@@ -20315,6 +20315,15 @@ class Handler(BaseHTTPRequestHandler):
             out["participants"] = [
                 {**p, "rotations": [{k: r[k] for k in ROTATION_SHOWN if k in r} for r in p["rotations"]]}
                 if p.get("rotations") else p for p in out.get("participants", [])]
+            # #434: the state of each Slack post the PO proposed (its rows are
+            # notices, which do not change; the state lives in slack_channel).
+            slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
+                               and pj.get("slackChannel")), None)
+            if slack_proj:
+                try:
+                    out["slackPosts"] = slack_channel.proposals_of(slack_proj)
+                except Exception as e:      # noqa: BLE001 — the rows show as waiting
+                    print(f"[slack] proposals of {rid}: {e!r}", flush=True)
             status = {k: v for k, v in out.items() if k != "messages"}
             status_text = json.dumps(status, sort_keys=True)
             status_sig = hashlib.sha1(status_text.encode("utf-8")).hexdigest()[:20]
@@ -24442,6 +24451,24 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
+            return
+        if p == "/api/slack/proposal":
+            # #434: {projectId, id, action: send | discard, text?}: the
+            # owner's click on a post the PO proposed. Only the page clicks:
+            # nothing reaches Slack without a person (rule 1).
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            try:
+                rec = slack_channel.act(str(data.get("projectId") or ""), str(data.get("id") or ""),
+                                        str(data.get("action") or ""),
+                                        data.get("text") if isinstance(data.get("text"), str) else None,
+                                        who="owner")
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "proposal": rec})
             return
         if p == "/api/projects/task-agent-tools":
             # {projectId, value: "ensemble" | "own" | null}. Missing/null

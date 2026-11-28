@@ -74,6 +74,7 @@ import re
 import threading
 import time
 import unicodedata
+import uuid
 
 import durable
 import slack_reader
@@ -105,6 +106,12 @@ CHANNEL_LIMIT = 100
 EXCERPT = 300
 TEXT_MAX = 4000
 _WAKE_MAX = 4000
+POSTS_PER_DAY = 6           # #434, rule 3: the PO's posts per channel per calendar day (hub time)
+OWN_TEXT_S = 2 * 86400      # a sent post's words are known this long (its read-back may lack its time)
+KEEP_DONE_S = 14 * 86400    # a sent or discarded proposal is kept this long
+POST_MAX = 4000
+CANVAS_MAX = 30000
+ROBOT = "\U0001F916"
 SENDER = "ensemble"
 PREFIX = "[slack] "
 NOTICE = "slack"
@@ -112,6 +119,9 @@ NOTICE = "slack"
 _LOCK = threading.Lock()        # one change of a state file at a time
 _READING = threading.Lock()     # one read run at a time
 _LAST = 0.0
+# What a read keeps from the state as it is when it saves: sends, clicks and
+# deliver change these while a read runs.
+SHARED = ("queue", "lastWake", "proposals", "ownPosts", "ownTexts", "statusCanvas")
 _PO_BUSY: dict[str, bool] = {}  # PO room -> busy at the last look (a wake is idle -> busy)
 _WOKE: set[str] = set()         # project ids whose PO woke since their last read
 
@@ -205,7 +215,8 @@ def _state_file(project_id: str):
 def _fresh(ch: dict) -> dict:
     return {"channel": ch["id"], "since": ch["setAt"], "name": ch.get("name") or "",
             "lastTs": f"{ch['setAt']:.6f}", "seen": {}, "threads": {}, "canvases": {},
-            "comments": {}, "ownPosts": [], "prefix": "", "queue": [], "lastWake": 0.0,
+            "comments": {}, "ownPosts": [], "ownTexts": [], "proposals": {}, "statusCanvas": {},
+            "prefix": "", "queue": [], "lastWake": 0.0,
             "page": {}, "readAt": {}, "tcur": {},
             "lastTry": 0.0, "lastOk": 0.0,
             "status": {"state": "new", "since": 0.0, "detail": "", "downNoticed": False}}
@@ -255,7 +266,11 @@ def status_of(project: dict) -> dict | None:
     s = st["status"]
     return {"state": s.get("state") or "new", "detail": s.get("detail") or "",
             "since": s.get("since") or 0.0, "lastOk": st["lastOk"], "lastTry": st["lastTry"],
-            "name": ch.get("name") or st.get("name") or ""}
+            "name": ch.get("name") or st.get("name") or "",
+            # #434: today's posts and the Status canvas, for the settings row
+            "postsToday": _sent_today(st, time.time()), "postsPerDay": POSTS_PER_DAY,
+            "statusCanvas": {k: st["statusCanvas"].get(k) or "" for k in ("id", "link", "title")}
+            if st["statusCanvas"].get("id") else None}
 
 
 def add_canvas(project_id: str, file_id: str, title: str = "") -> bool:
@@ -271,16 +286,40 @@ def add_canvas(project_id: str, file_id: str, title: str = "") -> bool:
     return True
 
 
-def note_own_post(project_id: str, ts: str) -> None:
-    """Step 2's seam: a message the PO posted (after its click) is not delivered back to it."""
+def note_own_post(project_id: str, ts: str, text: str = "") -> None:
+    """A message the PO posted (after the owner's click) is not delivered back
+    to it: known by its time, and by its words when the answer gave no time."""
     proj = _d.find_project(project_id)
     ch = sanitize((proj or {}).get("slackChannel"))
     if not ch:
         return
     with _LOCK:
         st = _state_for(project_id, ch)
-        st["ownPosts"] = (st["ownPosts"] + [str(ts)])[-200:]
+        _note_own(st, ts, text, time.time())
         _save(project_id, st)
+
+
+def _note_own(st: dict, ts: str, text: str, now: float) -> None:
+    if ts:
+        st["ownPosts"] = (st["ownPosts"] + [str(ts)])[-200:]
+        st["threads"].setdefault(str(ts), float(ts))
+    words = _own_words(text)
+    if words:
+        st["ownTexts"] = [o for o in st["ownTexts"] if now - float(o.get("at") or 0) <= OWN_TEXT_S][-50:]
+        st["ownTexts"].append({"w": words, "at": now})
+
+
+def _own_words(text) -> str:
+    """A post's words, as alike as Slack's copy of them: markup, links and 🤖 aside."""
+    s = flatten(text)
+    s = re.sub(r"\((https?://[^)\s]+)\)|https?://\S+", " ", s)
+    s = re.sub(r"[*_~`>#\[\]()|]|🤖", " ", s)
+    return " ".join(s.lower().split())[:300]
+
+
+def _own_text(st: dict, text) -> bool:
+    words = _own_words(text)
+    return bool(words) and any(o.get("w") == words for o in st.get("ownTexts") or [])
 
 
 # ---------------------------------------------------------------------------
@@ -530,7 +569,13 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
             fid = cm.group(1)
             if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
                 st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
-        if key in seen or m.bot or m.ts in own:
+        if m.ts in own or _own_text(st, m.text):
+            # The PO's own post, sent after the owner's click: not shown
+            # again, but its thread is watched for replies (#434).
+            st["threads"].setdefault(m.ts, float(m.ts))
+            seen.setdefault(key, now)
+            continue
+        if key in seen or m.bot:
             continue
         st["threads"].setdefault(m.ts, float(m.ts))
         items.append(_item("message", m, ch, st, key, thread_key(ch["id"], m.ts)))
@@ -550,7 +595,8 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
         for r in ans.get("replies") or []:
             key = f"r:{parent_ts}:{r.ts}"
             st["threads"][parent_ts] = max(float(st["threads"].get(parent_ts) or 0), float(r.ts))
-            if (key in seen or f"m:{r.ts}" in seen or r.bot or r.ts in own or float(r.ts) <= since
+            if (key in seen or f"m:{r.ts}" in seen or r.bot or r.ts in own or _own_text(st, r.text)
+                    or float(r.ts) <= since
                     or any(i["key"] == f"m:{r.ts}" for i in items)):
                 continue
             items.append(_item("reply", r, ch, st, key, thread_key(ch["id"], parent_ts), parentTs=parent_ts,
@@ -717,6 +763,8 @@ def _notice_text(it: dict, chan: str) -> str:
 
 def _wake_part(it: dict) -> str:
     who = it["author"]
+    if it["kind"] == "outcome":
+        return who          # what became of the PO's own proposal (#434)
     if it["kind"] == "reply":
         who += f" (reply in the thread \"{_excerpt(it.get('parentText'), 60)}\")"
     elif it["kind"] == "comment":
@@ -794,7 +842,15 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         cur = _state_for(pid, ch)
         if cur["since"] != st["since"]:
             return []      # the channel was changed meanwhile
-        st["queue"], st["lastWake"] = cur["queue"], cur["lastWake"]     # deliver may have changed them
+        # deliver, a send or a click may have changed these meanwhile
+        for k in SHARED:
+            st[k] = cur[k]
+        for t, at in cur["threads"].items():      # a post sent meanwhile: its thread is watched
+            if t not in base["threads"]:
+                st["threads"].setdefault(t, at)
+        for fid, cv in cur["canvases"].items():   # a canvas made meanwhile
+            if fid not in base["canvases"]:
+                st["canvases"].setdefault(fid, cv)
         if err is not None:
             _down(project, ch, st, err, now)
             _save(pid, st)
@@ -850,6 +906,441 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
     if posted:
         _log(f"{len(posted)} new in {chan} posted to the PO chat")
     return posted
+
+
+# ---------------------------------------------------------------------------
+# Step 2: the PO's posts and the Status canvas, sent on the owner's click (#434)
+# ---------------------------------------------------------------------------
+
+class Refused(Exception):
+    """A proposal or a click the hub turns down; the message says why, plainly."""
+
+
+OPEN = ("pending", "sending", "failed")
+
+
+def mark(text) -> str:
+    """The text with 🤖 in its first line (rule 2), after a heading's ``#``s.
+    Applied when the PO proposes and again at the click, so it cannot be left out."""
+    s = str(text or "").replace("\r\n", "\n").strip("\n")
+    lines = s.split("\n")
+    if ROBOT in lines[0]:
+        return s
+    m = re.match(r"\s*#{1,6}\s+", lines[0])
+    lines[0] = (m.group(0) + ROBOT + " " + lines[0][m.end():]) if m else (ROBOT + " " + lines[0])
+    return "\n".join(lines)
+
+
+def _counts(p: dict) -> bool:
+    """Whether a proposal is a post (rule 3): a message, a reply, or the post
+    that announces a new canvas. A canvas update is not."""
+    return p.get("kind") in ("post", "reply") or (p.get("kind") == "canvas" and bool(p.get("create")))
+
+
+def _same_day(a: float, b: float) -> bool:
+    return time.localtime(a)[:3] == time.localtime(b)[:3]
+
+
+def _sent_today(st: dict, now: float) -> int:
+    return sum(1 for p in st["proposals"].values()
+               if _counts(p) and p.get("posted") and _same_day(float(p.get("postedAt") or 0), now))
+
+
+def posts_left(st: dict, now: float) -> int:
+    """Posts the PO may still propose today: the day's 6, less those sent today
+    and those still waiting for a click."""
+    waiting = sum(1 for p in st["proposals"].values() if _counts(p) and p.get("state") in OPEN
+                  and not p.get("posted"))
+    return max(0, POSTS_PER_DAY - _sent_today(st, now) - waiting)
+
+
+_TS_ONLY = re.compile(r"\d{9,11}\.\d{6}")
+
+
+def _ts_of_ref(ref: str) -> str:
+    """The message time a Slack link (``…/p1700000000123456``) or a bare time names."""
+    ref = str(ref or "").strip()
+    if _TS_ONLY.fullmatch(ref):
+        return ref
+    m = re.search(r"/p(\d{10})(\d{6})(?:[?#]|$)", ref)
+    return f"{m.group(1)}.{m.group(2)}" if m else ""
+
+
+def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
+    """The thread a reply goes to: the Slack item ``ref`` names, as the PO got
+    it from the channel (a message, a reply in a thread, or a post of its own).
+    Raises Refused."""
+    want = _ts_of_ref(ref)
+    if not want:
+        raise Refused("replyTo is the Slack link (Open in Slack) or the time of a message the channel "
+                      "showed you.")
+    room = _d.chatroom.get_room(room_id) or {}
+    for m in reversed(room.get("messages") or []):
+        sl = m.get("slack") if m.get("noticeKind") == NOTICE else None
+        if not isinstance(sl, dict) or sl.get("ts") != want or sl.get("channel") != ch["id"]:
+            continue
+        if sl.get("kind") == "comment":
+            raise Refused("a reply to a canvas comment is not possible yet (a later step): post in the "
+                          "channel instead.")
+        if sl.get("kind") not in ("message", "reply", "post"):
+            continue
+        return {"threadTs": sl.get("parentTs") or sl["ts"], "author": _clean(sl.get("author") or "")[:80],
+                "text": _excerpt(sl.get("text") or "", 200), "link": sl.get("permalink") or ""}
+    raise Refused(f"no Slack message {want} of this channel is in your chat: reply to one the hub "
+                  "showed you, by its Open in Slack link.")
+
+
+def _project_channel(project_id: str) -> tuple[dict, dict]:
+    proj = _d.find_project(project_id)
+    ch = sanitize((proj or {}).get("slackChannel"))
+    if not proj or not ch:
+        raise Refused("this project has no Slack channel: the owner sets one in the project's settings.")
+    if not _po_room(proj):
+        raise Refused("this project has no PO chat.")
+    return proj, ch
+
+
+def _proposal_text(p: dict, chan: str) -> str:
+    if p["kind"] == "reply":
+        head = f"PO proposes a reply in {chan}, in the thread of {p['parent'].get('author') or 'a message'}"
+    elif p["kind"] == "canvas":
+        head = (f"PO proposes the Status canvas \"{p['title']}\" for {chan}, and the post that links it"
+                if p.get("create") else
+                f"PO proposes a Status canvas update" + (f", section \"{p['section']}\"" if p.get("section")
+                                                         else ", the whole canvas"))
+    else:
+        head = f"PO proposes a post in {chan}"
+    return f"{head}. It waits for the owner's Send:\n\n{p['text']}"
+
+
+def propose(project_id: str, text, reply_to: str = "", canvas: bool = False, section: str = "",
+            title: str = "", announce: str = "", by: str = "", now: float | None = None) -> dict:
+    """The PO proposes a post, a reply in a Slack thread, or a Status canvas
+    change. Nothing reaches Slack: the proposal waits in the PO chat for the
+    owner's Send (rule 1). Returns ``{"id", "kind", "postsLeft"}``; raises Refused."""
+    now = time.time() if now is None else now
+    proj, ch = _project_channel(project_id)
+    body = str(text or "").replace("\r\n", "\n").strip()
+    if not body:
+        raise Refused("text is empty.")
+    limit = CANVAS_MAX if canvas else POST_MAX
+    if len(body) > limit:
+        raise Refused(f"text is longer than {limit} characters.")
+    rec = {"id": "sp-" + uuid.uuid4().hex[:10], "text": mark(body), "at": now, "by": str(by or "")[:40],
+           "state": "pending", "why": "", "link": "", "ts": "", "edited": False, "posted": False}
+    room_id = _po_room(proj)
+    if canvas:
+        if reply_to:
+            raise Refused("a canvas change is not a reply: leave replyTo out.")
+        rec["kind"] = "canvas"
+        rec["section"] = _clean(section)[:120]
+        rec["title"] = _clean(title)[:120]
+        rec["announce"] = str(announce or "").replace("\r\n", "\n").strip()[:POST_MAX]
+    else:
+        if section or title or announce:
+            raise Refused("section, title and announce go with canvas: true.")
+        rec["kind"] = "reply" if reply_to else "post"
+        if reply_to:
+            rec["parent"] = _reply_target(room_id, ch, reply_to)
+            rec["threadTs"] = rec["parent"]["threadTs"]
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        if canvas:
+            rec["create"] = not st["statusCanvas"].get("id")
+            if rec["create"]:
+                if rec["section"]:
+                    raise Refused("the channel has no Status canvas yet: the first proposal makes it, "
+                                  "whole (leave section out).")
+                rec["title"] = rec["title"] or f"Status of {_chan_label(ch, st)}"
+                if any(p.get("kind") == "canvas" and p.get("create") and p.get("state") in OPEN
+                       for p in st["proposals"].values()):
+                    raise Refused("a Status canvas already waits for the owner's Send: one canvas per "
+                                  "channel. Have the owner send or discard it first.")
+        if _counts(rec) and posts_left(st, now) <= 0:
+            raise Refused(f"no posts left today: at most {POSTS_PER_DAY} a day in {_chan_label(ch, st)}, "
+                          "counting those sent today and those waiting for a click (rule 3). Propose it "
+                          "tomorrow, or have the owner discard one that waits.")
+        chan = _chan_label(ch, st)
+        meta = {"noticeKind": NOTICE, "slack": {
+            "kind": "proposal", "proposal": rec["id"], "postKind": rec["kind"], "channel": ch["id"],
+            "channelName": ch.get("name") or st.get("name") or "", "text": rec["text"],
+            "threadTs": rec.get("threadTs") or "", "parentAuthor": (rec.get("parent") or {}).get("author", ""),
+            "parentText": (rec.get("parent") or {}).get("text", ""),
+            "parentLink": (rec.get("parent") or {}).get("link", ""),
+            "canvasTitle": rec.get("title") or "", "section": rec.get("section") or "",
+            "create": bool(rec.get("create"))}}
+        msg = _d.chatroom.post_notice(room_id, SENDER, _proposal_text(rec, chan), meta)
+        if not msg:
+            raise Refused("the proposal could not be written to the PO chat; nothing was proposed.")
+        rec["mid"] = str(msg.get("id") or "") if isinstance(msg, dict) else ""
+        st["proposals"][rec["id"]] = rec
+        _prune_proposals(st, now)
+        _save(project_id, st)
+        left = posts_left(st, now)
+    _log(f"the PO proposed a {rec['kind']} for {chan} ({rec['id']})")
+    return {"id": rec["id"], "kind": rec["kind"], "postsLeft": left, "create": bool(rec.get("create"))}
+
+
+def _prune_proposals(st: dict, now: float) -> None:
+    st["proposals"] = {k: p for k, p in st["proposals"].items()
+                       if p.get("state") in OPEN or now - float(p.get("doneAt") or p.get("at") or 0) <= KEEP_DONE_S}
+
+
+def _tell(st: dict, p: dict, what: str, now: float) -> None:
+    """The PO is told what became of its proposal, in its next [slack] line."""
+    st["queue"].append({"key": f"o:{p['id']}:{what}", "at": now, "kind": "outcome", "author": what,
+                        "text": _excerpt(p.get("text"), 120), "link": p.get("link") or ""})
+
+
+def act(project_id: str, proposal_id: str, action: str, text=None, who: str = "",
+        now: float | None = None, background: bool = True) -> dict:
+    """The owner's click on a proposal: ``send`` (with ``text`` when edited)
+    or ``discard``. Only the page calls it. Returns the proposal as the page
+    shows it; raises Refused."""
+    now = time.time() if now is None else now
+    proj, ch = _project_channel(project_id)
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        p = st["proposals"].get(str(proposal_id or ""))
+        if p is None:
+            raise Refused("no such proposal (it may be older than two weeks).")
+        if p["state"] not in ("pending", "failed"):
+            raise Refused(f"this proposal is already {p['state']}.")
+        if action == "discard":
+            p.update(state="discarded", doneAt=now, why="")
+            _tell(st, p, "the owner discarded your Slack proposal", now)
+            _save(project_id, st)
+            return view(p, st, now)
+        if action != "send":
+            raise Refused("action is send or discard.")
+        if text is not None:
+            body = str(text).replace("\r\n", "\n").strip()
+            if not body:
+                raise Refused("the text is empty.")
+            if len(body) > (CANVAS_MAX if p["kind"] == "canvas" else POST_MAX):
+                raise Refused("the text is too long.")
+            if mark(body) != p["text"]:
+                p["text"], p["edited"] = mark(body), True
+        p["text"] = mark(p["text"])
+        if _counts(p) and not p.get("posted") and _sent_today(st, now) >= POSTS_PER_DAY:
+            p.update(state="failed", why=f"Not sent: {POSTS_PER_DAY} posts were already sent today in "
+                                         f"{_chan_label(ch, st)} (rule 3). Send it again tomorrow.")
+            _save(project_id, st)
+            return view(p, st, now)
+        p.update(state="sending", why="", clickedAt=now, clickedBy=str(who or "")[:40])
+        _save(project_id, st)
+        out = view(p, st, now)
+    if background:
+        threading.Thread(target=_send, args=(project_id, p["id"]), daemon=True, name="slack-send").start()
+    else:
+        _send(project_id, p["id"])
+    return out
+
+
+def view(p: dict, st: dict, now: float | None = None) -> dict:
+    """What the page shows of a proposal."""
+    now = time.time() if now is None else now
+    return {"id": p["id"], "state": p["state"], "kind": p["kind"], "text": p["text"], "why": p.get("why") or "",
+            "link": p.get("link") or "", "edited": bool(p.get("edited")), "at": p.get("at") or 0,
+            "doneAt": p.get("doneAt") or 0, "create": bool(p.get("create")),
+            "canvasLink": p.get("canvasLink") or "", "postsLeft": posts_left(st, now)}
+
+
+def proposals_of(project: dict, now: float | None = None) -> dict:
+    """``{proposal id: view}`` of a project's proposals, for the PO chat."""
+    ch = sanitize((project or {}).get("slackChannel"))
+    if not ch:
+        return {}
+    with _LOCK:
+        st = _state_for(project["id"], ch)
+    return {k: view(p, st, now) for k, p in st["proposals"].items()}
+
+
+def _update(project_id: str, ch: dict, pid: str, **fields) -> dict | None:
+    """Changes one proposal in the saved state (under the lock); None when it is gone."""
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        p = st["proposals"].get(pid)
+        if p is None:
+            return None
+        p.update(fields)
+        _save(project_id, st)
+        return copy.deepcopy(p)
+
+
+def _send(project_id: str, pid: str) -> None:
+    """Makes the clicked proposal's writes, each a run of its own (slack_reader.write)."""
+    now = time.time()
+    try:
+        proj, ch = _project_channel(project_id)
+    except Refused:
+        return
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        p = copy.deepcopy(st["proposals"].get(pid))
+        prefix, canvas = st["prefix"], dict(st["statusCanvas"])
+    if p is None or p["state"] != "sending":
+        return
+    try:
+        if p["kind"] == "canvas":
+            prefix = _send_canvas(project_id, ch, p, canvas, prefix)
+        else:
+            sent, prefix = slack_reader.write(slack_reader.Write(
+                slack_reader.SEND, p["text"], channel=ch["id"], thread_ts=p.get("threadTs") or ""), prefix)
+            _posted(project_id, ch, p, sent, now)
+        done = _update(project_id, ch, pid, state="sent", doneAt=time.time(), why="")
+        if done:
+            with _LOCK:
+                st = _state_for(project_id, ch)
+                st["prefix"] = prefix or st["prefix"]
+                _tell(st, done, "the owner sent your Slack proposal", time.time())
+                _save(project_id, st)
+            _log(f"{done['kind']} {pid} sent to {_chan_label(ch, st)}")
+    except (slack_reader.ReadError, Refused) as e:
+        why = _clean(str(e))[:400]
+        code = getattr(e, "code", "")
+        lead = {"unsure": "Maybe sent", "not_connected": "Not sent", "not_signed_in": "Not sent"}.get(code, "Not sent")
+        failed = _update(project_id, ch, pid, state="failed", why=f"{lead}: {why}", failedAt=time.time(),
+                         failCode=code or "refused")
+        with _LOCK:
+            st = _state_for(project_id, ch)
+            if getattr(e, "prefix", ""):
+                st["prefix"] = e.prefix
+            if failed:
+                _tell(st, failed, f"your Slack proposal was not sent ({why[:120]})", time.time())
+            _save(project_id, st)
+        _log(f"{pid} not sent: {why[:200]}")
+    except Exception as e:      # never leave a proposal "sending" for good
+        _update(project_id, ch, pid, state="failed", why=f"Not sent: {_clean(str(e))[:300]}")
+        _log(f"{pid} send error: {str(e)[:200]}")
+
+
+def _posted(project_id: str, ch: dict, p: dict, sent, now: float, announce_of: str = "") -> None:
+    """A message is in the channel: noted as the PO's own (never shown back),
+    its thread watched, and a row in the PO chat that its replies join."""
+    ts = sent.ts
+    thread = p.get("threadTs") or ""
+    link = sent.link or (slack_reader.link_for(ch.get("workspace") or "", ch["id"], ts, thread) if ts else "")
+    if not sent.guarded:
+        _log(f"{p['id']}: the guard did not see the call (hooks off?); the answer was checked instead")
+    fields = {"posted": True, "postedAt": time.time(), "ts": ts, "link": link}
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        q = st["proposals"].get(p["id"])
+        if q is not None:
+            q.update(fields)
+        _note_own(st, ts, announce_of or p["text"], now)
+        _save(project_id, st)
+    p.update(fields)
+    proj = _d.find_project(project_id) or {}
+    room_id = _po_room(proj)
+    if ts and room_id:
+        key = f"r:{thread}:{ts}" if thread else f"m:{ts}"
+        chan = f"#{ch.get('name')}" if ch.get("name") else ch["id"]
+        text = announce_of or p["text"]
+        _d.chatroom.post_notice(room_id, SENDER, f"**PO** posted in {chan} (Slack), sent by the owner: "
+                                                 f"{text}" + (f" — {link}" if link else ""), {
+            "noticeKind": NOTICE, "slackKey": key, "outsideThread": thread_key(ch["id"], thread or ts),
+            "slack": {"kind": "post", "proposal": p["id"], "proposalMid": p.get("mid") or "",
+                      "author": "PO", "authorId": "", "channel": ch["id"], "channelName": ch.get("name") or "",
+                      "ts": ts, "parentTs": thread, "permalink": link, "text": _text(text)}})
+
+
+_SECTION_ID = re.compile(r"\b(temp:C:[A-Za-z0-9]+)\b|\bsection[_ ]?id\b[\"'\s:=]+([A-Za-z0-9:_.-]{4,})", re.I)
+_HEADING = re.compile(r"^\s*(?:[-*]\s*)?#{1,6}\s+(?P<h>.+?)\s*#*\s*$")
+
+
+def _heading_words(h: str) -> str:
+    h = re.sub(r"<!--.*?-->|\{[^}]*\}|\bsection[_ ]?id\b.*$|temp:C:[A-Za-z0-9]+", " ", h, flags=re.I)
+    return " ".join(re.sub(r"[*_`~#]|" + ROBOT, " ", h).lower().split())
+
+
+def canvas_sections(raw: str) -> list[dict]:
+    """The headings of a canvas read (``slack_read_canvas``) with their
+    section ids, where the answer gives them: an id on the heading's line, or
+    on the line just before or after it. **The layout has not been seen live**
+    (no Slack connector on the hub machine): read tolerantly; a heading whose
+    id cannot be found has ``id`` "" and is not updated."""
+    try:
+        data = json.loads(raw)
+        text = "\n".join(v if isinstance(v, str) else json.dumps(v) for v in data.values()) \
+            if isinstance(data, dict) else (data if isinstance(data, str) else json.dumps(data))
+    except ValueError:
+        text = str(raw or "")
+    lines = text.splitlines()
+    out = []
+    for i, ln in enumerate(lines):
+        m = _HEADING.match(ln)
+        if not m:
+            continue
+        sid = ""
+        for j in (i, i - 1, i + 1):
+            if 0 <= j < len(lines) and (j == i or not _HEADING.match(lines[j])):
+                s = _SECTION_ID.search(lines[j])
+                if s:
+                    sid = s.group(1) or s.group(2)
+                    break
+        out.append({"heading": _heading_words(m.group("h")), "id": sid})
+    return out
+
+
+def _send_canvas(project_id: str, ch: dict, p: dict, canvas: dict, prefix: str) -> str:
+    """A new Status canvas and the post that links it, or one update of it."""
+    if p.get("create"):
+        fid, link = p.get("canvasId") or "", p.get("canvasLink") or ""
+        if not fid:      # a Send again after the canvas was made only posts the announcement
+            sent, prefix = slack_reader.write(slack_reader.Write(
+                slack_reader.CREATE_CANVAS, p["text"], title=p.get("title") or "Status"), prefix)
+            if not sent.canvas_id:
+                raise slack_reader.ReadError("Slack's answer named no canvas: it may have been made. Look in "
+                                             "Slack before sending again.", "unsure")
+            fid, link = sent.canvas_id, sent.link if "/docs/" in (sent.link or "") else ""
+            if not link and ch.get("workspace") and ch.get("team"):
+                link = f"https://{ch['workspace']}/docs/{ch['team']}/{fid}"
+            with _LOCK:
+                st = _state_for(project_id, ch)
+                st["statusCanvas"] = {"id": fid, "link": link, "title": p.get("title") or "", "at": time.time()}
+                st["canvases"].setdefault(fid, {"title": _clean(p.get("title"))[:200], "at": time.time(),
+                                                **({"url": link} if link else {})})
+                st["prefix"] = prefix or st["prefix"]
+                q = st["proposals"].get(p["id"])
+                if q is not None:
+                    q.update(canvasId=fid, canvasLink=link)
+                _save(project_id, st)
+            p.update(canvasId=fid, canvasLink=link)
+        words = p.get("announce") or f"The status of this channel is now in a canvas: {p.get('title') or 'Status'}."
+        words = mark(words + (f"\n{link}" if link and link not in words else ""))
+        sent, prefix = slack_reader.write(slack_reader.Write(slack_reader.SEND, words, channel=ch["id"]), prefix)
+        _posted(project_id, ch, p, sent, time.time(), announce_of=words)
+        return prefix
+    fid = canvas.get("id")
+    if not fid:
+        raise Refused("the channel has no Status canvas: propose it first (canvas: true without section).")
+    label = f"canvas:{fid}"
+    res, prefix = slack_reader.run([slack_reader.Query(label, "canvas", {"canvas_id": fid})], prefix)
+    raw = res.raw.get(label)
+    if raw is None:
+        raise res.errors.get(label) or slack_reader.ReadError("the canvas could not be read before the update")
+    if label in res.errors and res.errors[label].code == "slack_error":
+        raise slack_reader.ReadError("the canvas could not be read before the update: "
+                                     + _clean(str(res.errors[label]))[:200], "slack_error")
+    sid = ""
+    if p.get("section"):
+        want = _heading_words(p["section"])
+        hits = [s for s in canvas_sections(raw) if s["heading"] == want]
+        if not hits:
+            raise Refused(f"the section \"{p['section']}\" is not in the canvas (it may have been renamed); "
+                          "nothing was sent.")
+        if not hits[0]["id"]:
+            raise Refused(f"the canvas read gave no id for the section \"{p['section']}\"; nothing was sent. "
+                          "Propose the whole canvas instead (leave section out).")
+        sid = hits[0]["id"]
+    sent, prefix = slack_reader.write(slack_reader.Write(
+        slack_reader.UPDATE_CANVAS, p["text"], canvas_id=fid, section_id=sid), prefix)
+    link = sent.link or canvas.get("link") or ""
+    _update(project_id, ch, p["id"], posted=True, postedAt=time.time(), link=link)
+    p["link"] = link
+    return prefix
 
 
 # ---------------------------------------------------------------------------
