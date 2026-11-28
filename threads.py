@@ -567,7 +567,7 @@ def card_tag(mid: str, n: int) -> str:
 
 
 SLACK_KEY = re.compile(r"slack-[CGD][A-Z0-9]{8,}-\d{10,20}")
-SLACK_ITEMS = ("message", "reply", "comment")
+SLACK_ITEMS = ("message", "reply", "comment", "post")
 
 
 def room_slack(room: dict | None) -> dict[str, list[dict]]:
@@ -621,6 +621,16 @@ def _slack_threads(out: dict, room: dict | None, side: dict) -> None:
         rows_of[str(root["id"])] = {"thr": [tid]}
         for m in rows[1:]:
             rows_of[str(m["id"])] = {"inThr": tid}
+        # #434: a post the PO sent has its thread line on its proposal row.
+        rsl = root.get("slack") or {}
+        if rsl.get("kind") == "post" and rsl.get("proposalMid"):
+            rows_of[str(rsl["proposalMid"])] = {"thr": [tid]}
+    # #434: the row of a sent post is its proposal (Sent, Open in Slack); the
+    # post's own notice is drawn only in its thread page.
+    for rows in room_slack(room).values():
+        for m in rows:
+            if (m.get("slack") or {}).get("kind") == "post":
+                rows_of[str(m["id"])] = {"hidden": True}
     out["slackRows"] = rows_of
 
 

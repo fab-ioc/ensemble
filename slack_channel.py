@@ -1275,7 +1275,9 @@ def canvas_sections(raw: str) -> list[dict]:
             continue
         sid = ""
         for j in (i, i - 1, i + 1):
-            if 0 <= j < len(lines) and (j == i or not _HEADING.match(lines[j])):
+            far = j - 1 if j < i else j + 1     # an id line between two headings is neither's
+            if 0 <= j < len(lines) and (j == i or (not _HEADING.match(lines[j]) and not (
+                    0 <= far < len(lines) and _HEADING.match(lines[far])))):
                 s = _SECTION_ID.search(lines[j])
                 if s:
                     sid = s.group(1) or s.group(2)
