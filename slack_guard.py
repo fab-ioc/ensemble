@@ -14,16 +14,20 @@ A call is let through only when:
 
 * it is that tool, and no call was let through in this run before (the
   marker file is made with O_EXCL as the last step);
-* every expected value is one of its string values, exactly (trailing
-  whitespace aside): the text, the channel id, the thread time for a reply,
-  the canvas id, the section id, the title;
-* each of its other values is empty, ``false``, ``null`` or one short
-  lowercase word (an option such as "replace"): never another id, time,
-  text, number or nested value, and never ``true`` (a broadcast).
+* every expected value is in a field named for its role, exactly (trailing
+  whitespace aside): the text in a text, message, content, markdown or body
+  field; the channel id in a channel field; the thread time in a thread field;
+  the canvas id in a canvas field; the section id in a section field; the
+  title in a title or name field. No field holds anything else, and no role
+  is given twice with another value;
+* each of its other values is empty, ``false`` or ``null``, or one of the
+  options the run allows (``expect["options"]``: "replace" for a canvas
+  update, nothing else): never another id, time, text, number, nested value
+  or option, and never ``true`` (a broadcast).
 
-A top-level post therefore cannot carry a thread time, and a reply cannot go
-to another thread. Anything unexpected, including an error in this script,
-refuses the call.
+A top-level post therefore cannot carry a thread time, a reply cannot go to
+another thread, and a canvas update cannot be anything but a replace.
+Anything unexpected, including an error in this script, refuses the call.
 
 Standard library only: it runs under the hub's own Python, not in the repo.
 """
@@ -34,7 +38,16 @@ import os
 import re
 import sys
 
-WORD = re.compile(r"[a-z][a-z_]{0,19}")
+# The field names each approved value may sit in. Slack does not publish the
+# write tools' parameter names, so a role is told by the name's words.
+ROLES = {
+    "text": re.compile(r"text|message|content|markdown|body", re.I),
+    "channel": re.compile(r"channel", re.I),
+    "thread": re.compile(r"thread", re.I),
+    "canvas": re.compile(r"canvas", re.I),
+    "section": re.compile(r"section", re.I),
+    "title": re.compile(r"title|name", re.I),
+}
 
 
 def _same(a: str, b: str) -> bool:
@@ -50,6 +63,7 @@ def check(call: dict, expect: dict) -> str:
     if not isinstance(args, dict):
         return "the call has no arguments"
     must = {k: v for k, v in (expect.get("values") or {}).items() if isinstance(v, str) and v}
+    options = {o for o in expect.get("options") or [] if isinstance(o, str)}
     matched = set()
     for key, val in args.items():
         if val is None or val is False or val == "":
@@ -58,11 +72,11 @@ def check(call: dict, expect: dict) -> str:
             return f"{key} may not be true"
         if not isinstance(val, str):
             return f"{key} is not one of the approved values"
-        hit = [k for k, v in must.items() if _same(val, v)]
+        hit = [r for r, v in must.items() if _same(val, v) and ROLES[r].search(str(key))]
         if hit:
             matched.update(hit)
             continue
-        if WORD.fullmatch(val):
+        if val in options:
             continue
         return f"{key} is not one of the approved values"
     missing = sorted(set(must) - matched)

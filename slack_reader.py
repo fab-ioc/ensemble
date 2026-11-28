@@ -89,6 +89,7 @@ TIMEOUT_S = 150
 class ReadError(Exception):
     """A read failed. ``code``: not_connected | not_signed_in | new_prefix |
     write_tool | unplanned_call | slack_error | unreadable | timeout | error.
+    A write adds refused | no_call | unsure (it may have gone out).
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
     did (the caller keeps it, so the next run names the right tools)."""
 
@@ -97,6 +98,7 @@ class ReadError(Exception):
         self.code = code
         self.raw = raw
         self.prefix = prefix
+        self.sent = None     # a write Slack took although it was not checked (code unsure)
 
 
 class ParseError(Exception):
@@ -432,6 +434,8 @@ SEND = "slack_send_message"
 CREATE_CANVAS = "slack_create_canvas"
 UPDATE_CANVAS = "slack_update_canvas"
 WRITE_FOR = (SEND, CREATE_CANVAS, UPDATE_CANVAS)
+# The options (one lowercase word) a write may carry besides the approved values.
+OPTIONS = {UPDATE_CANVAS: ("replace",)}
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slack_guard.py")
 EXPECT_ENV = "ENSEMBLE_SLACK_EXPECT"
 WRITE_PROMPT = (
@@ -582,6 +586,12 @@ def write_stream(lines, call: Write, prefix: str, guarded: bool = False) -> tupl
     if ok:
         sent = sent_of(tool_result_text(ok[0].get("content")))
         sent.guarded, sent.cost = guarded, float((final or {}).get("total_cost_usd") or 0)
+        if not guarded:
+            # Slack took a call the hub's check never saw: what went out was not checked.
+            e = ReadError("Slack took the call, but the hub's check did not see it, so what went out was "
+                          "not checked. Look in the channel.", "unsure")
+            e.sent, e.prefix = sent, found
+            raise e
         return sent, found
     if not mine:
         why = _final_error(final)
@@ -625,15 +635,15 @@ def _write_once(call: Write, used: str) -> tuple[Sent, str]:
     with tempfile.TemporaryDirectory(prefix="ensemble-slack-write-") as d:
         expect, marker = os.path.join(d, "expect.json"), os.path.join(d, "sent")
         with open(expect, "w", encoding="utf-8") as f:
-            json.dump({"tool": used + call.tool, "values": call.values(), "marker": marker}, f)
+            json.dump({"tool": used + call.tool, "values": call.values(), "marker": marker,
+                       "options": list(OPTIONS.get(call.tool, ()))}, f)
         env = {**run_env(), EXPECT_ENV: expect}
         cmd = build_write_command(find_claude(), used, call)
         try:
             lines, tail = _stream(cmd, env, lambda ev: check_write_init(ev, call, used))
         except ReadError as e:
-            if e.code == "timeout" and os.path.exists(marker):
-                raise ReadError("the run took too long after its call went out: it may have been sent. "
-                                "Look in the channel before sending again.", "unsure")
+            if os.path.exists(marker):
+                raise _maybe(e, "the run failed after its call went out") from None
             raise
         guarded = os.path.exists(marker)
     try:
@@ -641,7 +651,17 @@ def _write_once(call: Write, used: str) -> tuple[Sent, str]:
     except ReadError as e:
         if tail and e.code == "error":
             e.args = (f"{e} (Claude said: {tail[:200]})",)
+        if guarded and e.code not in ("unsure", "slack_error"):
+            # The guard let a call through: whatever the output says, it may have gone out.
+            raise _maybe(e, "the call went out but its answer could not be read") from None
         raise
+
+
+def _maybe(e: ReadError, what: str) -> ReadError:
+    out = ReadError(f"{what} ({_flat(str(e))[:200]}): it may have been sent. Look in the channel "
+                    "before sending again.", "unsure")
+    out.prefix = getattr(e, "prefix", "")
+    return out
 
 
 # ---------- the answers' layouts ----------
