@@ -562,8 +562,9 @@ def write_stream(lines, call: Write, prefix: str, guarded: bool = False) -> tupl
     """(what the one write did, the tool prefix). Raises ReadError: ``refused``
     (the guard or Claude refused the call: nothing was sent), ``no_call``
     (Haiku made none: nothing was sent), ``slack_error`` (Slack refused it),
-    ``unsure`` (the call went out but no answer came back: it may have been
-    sent), or a down code as for a read."""
+    ``unsure`` (the call went out but no answer came back, or an answer that
+    does not say plainly it was refused: it may have been sent), or a down
+    code as for a read."""
     events = _events(lines)
     init = next((e for e in events if _is_init(e)), None)
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
@@ -585,7 +586,7 @@ def write_stream(lines, call: Write, prefix: str, guarded: bool = False) -> tupl
         raise ReadError("more than one Slack write went out in one run", "unsure")
     if ok:
         sent = sent_of(tool_result_text(ok[0].get("content")))
-        sent.guarded, sent.cost = guarded, float((final or {}).get("total_cost_usd") or 0)
+        sent.guarded, sent.cost = guarded, _cost(final)
         if not guarded:
             # Slack took a call the hub's check never saw: what went out was not checked.
             e = ReadError("Slack took the call, but the hub's check did not see it, so what went out was "
@@ -607,7 +608,31 @@ def write_stream(lines, call: Write, prefix: str, guarded: bool = False) -> tupl
     text = tool_result_text(answered[-1].get("content"))
     if "Refused by the hub" in text or not guarded:
         raise ReadError(_flat(text)[:300] or "the call was refused. Nothing was sent.", "refused", text)
-    raise ReadError("Slack refused it: " + _flat(text)[:300], "slack_error", text)
+    if SLACK_REFUSED.search(text):
+        raise ReadError("Slack refused it: " + _flat(text)[:300], "slack_error", text)
+    # An error after the guard let the call through that does not say Slack
+    # turned it down (a connector timeout, a lost connection): it may be in Slack.
+    raise ReadError("the call went out and came back with an error (" + _flat(text)[:200]
+                    + "): it may have been sent. Look in the channel before sending again.", "unsure", text)
+
+
+# The errors that say Slack (or the connector, before calling Slack) turned
+# the call down, so nothing was posted: Slack's own error codes for a write
+# it refuses, and a call whose arguments did not validate. Any other error
+# after the call went out is "Maybe sent".
+SLACK_REFUSED = re.compile(
+    r"\b(?:channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_auth|not_authed"
+    r"|missing_scope|restricted_action|access_denied|invalid_arguments|invalid_blocks|invalid_channel"
+    r"|canvas_not_found|section_not_found|canvas_disabled|permission_denied|account_inactive"
+    r"|token_revoked|cannot_reply_to_message|thread_not_found|message_not_found|too_many_attachments"
+    r"|rate_limited|ratelimited)\b|input validation error|invalid_params|-32602", re.I)
+
+
+def _cost(final) -> float:
+    try:
+        return float((final or {}).get("total_cost_usd") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _flat(text: str) -> str:
@@ -655,6 +680,8 @@ def _write_once(call: Write, used: str) -> tuple[Sent, str]:
             # The guard let a call through: whatever the output says, it may have gone out.
             raise _maybe(e, "the call went out but its answer could not be read") from None
         raise
+    except Exception as e:      # the output could not be read: a call may have gone out
+        raise _maybe(e, "the run's output could not be read") from None
 
 
 def _maybe(e: ReadError, what: str) -> ReadError:

@@ -1154,9 +1154,9 @@ def act(project_id: str, proposal_id: str, action: str, text=None, who: str = ""
         _save(project_id, st)
         out = view(p, st, now)
     if background:
-        threading.Thread(target=_send, args=(project_id, p["id"]), daemon=True, name="slack-send").start()
+        threading.Thread(target=_send, args=(project_id, p["id"], ch), daemon=True, name="slack-send").start()
     else:
-        _send(project_id, p["id"])
+        _send(project_id, p["id"], ch)
     return out
 
 
@@ -1192,12 +1192,18 @@ def _update(project_id: str, ch: dict, pid: str, **fields) -> dict | None:
         return copy.deepcopy(p)
 
 
-def _send(project_id: str, pid: str) -> None:
-    """Makes the clicked proposal's writes, each a run of its own (slack_reader.write)."""
+def _send(project_id: str, pid: str, clicked: dict | None = None) -> None:
+    """Makes the clicked proposal's writes, each a run of its own (slack_reader.write).
+    ``clicked``: the channel as it was at the click, so a proposal whose channel
+    or PO chat is gone by now is not left "sending"."""
     now = time.time()
     try:
         proj, ch = _project_channel(project_id)
-    except Refused:
+    except Refused as e:
+        if clicked:
+            # Nothing was written yet: Send again may work once the chat is back.
+            _update(project_id, clicked, pid, state="failed", why=f"Not sent: {_clean(str(e))[:300]}",
+                    failedAt=time.time(), failCode="refused")
         return
     with _LOCK:
         st = _state_for(project_id, ch)

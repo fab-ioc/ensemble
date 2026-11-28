@@ -14,16 +14,19 @@ A call is let through only when:
 
 * it is that tool, and no call was let through in this run before (the
   marker file is made with O_EXCL as the last step);
-* every expected value is in a field named for its role, exactly (trailing
-  whitespace aside): the text in a text, message, content, markdown or body
-  field; the channel id in a channel field; the thread time in a thread field;
-  the canvas id in a canvas field; the section id in a section field; the
-  title in a title or name field. No field holds anything else, and no role
-  is given twice with another value;
+* every expected value is in a field whose whole name is one its role
+  operates through (``ROLES``; camelCase and snake_case alike), exactly
+  (trailing whitespace aside): the text in ``text``, ``message``,
+  ``content``, ``markdown``, ``document_content`` and the like; the channel id
+  in ``channel`` or ``channel_id``; the thread time in ``thread_ts``; the
+  canvas id in ``canvas_id``; the section id in ``section_id``; the title in
+  ``title``. A name that only contains a role's word (``message_preview``,
+  ``channel_context``) is not one. No field holds anything else;
 * each of its other values is empty, ``false`` or ``null``, or one of the
   options the run allows (``expect["options"]``: "replace" for a canvas
-  update, nothing else): never another id, time, text, number, nested value
-  or option, and never ``true`` (a broadcast).
+  update, nothing else) in an option field (``action``, ``operation``,
+  ``mode``…): never another id, time, text, number, nested value or option,
+  and never ``true`` (a broadcast).
 
 A top-level post therefore cannot carry a thread time, a reply cannot go to
 another thread, and a canvas update cannot be anything but a replace.
@@ -38,16 +41,27 @@ import os
 import re
 import sys
 
-# The field names each approved value may sit in. Slack does not publish the
-# write tools' parameter names, so a role is told by the name's words.
+# The field names each approved value may sit in, as whole names (after
+# camelCase is made snake_case). Slack does not publish the write tools'
+# parameter names, so these are the names such a parameter plausibly has; a
+# name not here refuses the call ("Not sent"), which is safe, and is added once
+# it is seen live.
+_TEXT = r"(?:(?:message|markdown|document|canvas|section|post|new|body)_)?(?:text|message|content|markdown|body|md)(?:_(?:text|markdown|md))?"
 ROLES = {
-    "text": re.compile(r"text|message|content|markdown|body", re.I),
-    "channel": re.compile(r"channel", re.I),
-    "thread": re.compile(r"thread", re.I),
-    "canvas": re.compile(r"canvas", re.I),
-    "section": re.compile(r"section", re.I),
-    "title": re.compile(r"title|name", re.I),
+    "text": re.compile(_TEXT),
+    "channel": re.compile(r"(?:channel|conversation)(?:_id)?"),
+    "thread": re.compile(r"thread(?:_(?:ts|id|time))?|parent(?:_message)?_ts"),
+    "canvas": re.compile(r"(?:canvas|document|file)(?:_id)?"),
+    "section": re.compile(r"section(?:_id)?"),
+    "title": re.compile(r"(?:canvas_|document_)?(?:title|name)"),
 }
+# The fields an allowed option (expect["options"]) may sit in.
+OPTION_FIELD = re.compile(r"action|operation|op|mode|type|edit_type|change_type|operation_type")
+
+
+def _field(key) -> str:
+    """A parameter name as snake_case: ``channelId`` and ``channel-id`` are ``channel_id``."""
+    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", str(key)).replace("-", "_").lower()
 
 
 def _same(a: str, b: str) -> bool:
@@ -72,11 +86,12 @@ def check(call: dict, expect: dict) -> str:
             return f"{key} may not be true"
         if not isinstance(val, str):
             return f"{key} is not one of the approved values"
-        hit = [r for r, v in must.items() if _same(val, v) and ROLES[r].search(str(key))]
+        field = _field(key)
+        hit = [r for r, v in must.items() if _same(val, v) and ROLES[r].fullmatch(field)]
         if hit:
             matched.update(hit)
             continue
-        if val in options:
+        if val in options and OPTION_FIELD.fullmatch(field):
             continue
         return f"{key} is not one of the approved values"
     missing = sorted(set(must) - matched)

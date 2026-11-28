@@ -38,7 +38,7 @@ NEW_CANVAS = "F000TEST09"
 # Slack tools), "slack_error" (Slack refuses), "no_answer" (the call goes
 # out, no answer comes back), "skip_hook" (the hook is not run), "garble"
 # (the output breaks off after the call), "no_ts" / "no_id" (Slack's answer
-# gives no time / no canvas id).
+# gives no time / no canvas id), "cost" (the result's total_cost_usd).
 WRITE_STAND_IN = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, subprocess, sys, time
@@ -101,7 +101,7 @@ WRITE_STAND_IN = textwrap.dedent('''\
     if results:
         print(json.dumps({"type": "user", "message": {"content": results}}))
     print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True,
-                      "total_cost_usd": 0.0001}))
+                      "total_cost_usd": behave.get("cost", 0.0001)}))
     sys.exit(1)
 ''')
 
@@ -357,6 +357,54 @@ class DownTests(_Posts):
         self.assertEqual(p["state"], "failed")
         self.assertIn("channel_not_found", p["why"])
 
+    def test_a_connector_error_after_the_call_went_out_is_maybe_sent(self):
+        out = self.propose()
+        self.behave(slack_error="Error: request to the Slack connector timed out")
+        self.click(out["id"])
+        p = self.proposal(out["id"])
+        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
+        self.assertTrue(p["unsure"])
+        self.behave()
+        with self.assertRaises(slack_channel.Refused):
+            self.click(out["id"])
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_cost_that_is_not_a_number_does_not_fail_a_sent_post(self):
+        out = self.propose()
+        self.behave(cost="bad")
+        self.click(out["id"])
+        self.assertEqual(self.proposal(out["id"])["state"], "sent")
+
+    def test_an_answer_that_cannot_be_read_after_the_call_is_maybe_sent(self):
+        out = self.propose()
+        with mock.patch.object(slack_reader, "sent_of", side_effect=ValueError("odd answer")):
+            self.click(out["id"])
+        p = self.proposal(out["id"])
+        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
+        self.assertTrue(p["unsure"])
+        with self.assertRaises(slack_channel.Refused):
+            self.click(out["id"])
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_the_po_chat_gone_after_the_click_is_not_sent_and_not_left_sending(self):
+        out = self.propose()
+        real = slack_channel._project_channel
+        calls = []
+
+        def gone(pid):
+            calls.append(pid)
+            if len(calls) > 1:
+                raise slack_channel.Refused("this project has no PO chat.")
+            return real(pid)
+        with mock.patch.object(slack_channel, "_project_channel", side_effect=gone):
+            self.click(out["id"])
+        p = self.proposal(out["id"])
+        self.assertEqual(p["state"], "failed")
+        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
+        self.assertEqual(self.sent(), [])
+        self.click(out["id"])
+        self.assertEqual(self.proposal(out["id"])["state"], "sent")
+
     def test_a_call_with_no_answer_says_maybe_sent(self):
         out = self.propose()
         self.behave(no_answer=True)
@@ -492,6 +540,29 @@ class GuardTests(_Posts):
         self.assertEqual(slack_guard.check(ok, upd), "")
         bad = {**ok, "tool_input": {**ok["tool_input"], "action": "delete"}}
         self.assertIn("approved", slack_guard.check(bad, upd))
+        stray = {**ok, "tool_input": {**ok["tool_input"], "title": "replace"}}
+        self.assertIn("approved", slack_guard.check(stray, upd))
+
+    def test_a_value_only_in_a_field_that_contains_its_role_word_is_refused(self):
+        exp = {"tool": PREFIX + "slack_send_message",
+               "values": {"text": "🤖 hi", "channel": CHAN, "thread": "", "canvas": "", "section": "", "title": ""}}
+        call = {"tool_name": PREFIX + "slack_send_message"}
+        for args in ({"message_preview": "🤖 hi", "channel_id": CHAN},
+                     {"text": "🤖 hi", "channel_context": CHAN},
+                     {"text": "🤖 hi", "channel_id": CHAN, "preview_text": "🤖 hi"}):
+            self.assertNotEqual(slack_guard.check({**call, "tool_input": args}, exp), "", args)
+        for args in ({"channel_id": CHAN, "text": "🤖 hi"}, {"channelId": CHAN, "message": "🤖 hi"},
+                     {"channel": CHAN, "markdown_text": "🤖 hi"}):
+            self.assertEqual(slack_guard.check({**call, "tool_input": args}, exp), "", args)
+        rep = {"tool": PREFIX + "slack_send_message",
+               "values": {"text": "🤖 hi", "channel": CHAN, "thread": "1795000000.000100"}}
+        self.assertEqual(slack_guard.check({**call, "tool_input": {
+            "channel_id": CHAN, "thread_ts": "1795000000.000100", "text": "🤖 hi"}}, rep), "")
+        upd = {"tool": PREFIX + "slack_update_canvas", "options": ["replace"],
+               "values": {"text": "x", "canvas": NEW_CANVAS, "section": "temp:C:abc"}}
+        self.assertEqual(slack_guard.check({"tool_name": PREFIX + "slack_update_canvas", "tool_input": {
+            "canvas_id": NEW_CANVAS, "section_id": "temp:C:abc", "operation": "replace",
+            "document_content": "x"}}, upd), "")
 
     def test_the_command_allows_only_the_write_and_names_the_guard(self):
         cmd = slack_reader.build_write_command("claude", PREFIX, slack_reader.Write(
