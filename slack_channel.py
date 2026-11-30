@@ -1045,7 +1045,7 @@ def _project_channel(project_id: str) -> tuple[dict, dict]:
     proj = _d.find_project(project_id)
     ch = sanitize((proj or {}).get("slackChannel"))
     if not proj or not ch:
-        raise Refused("this project has no Slack channel: the owner sets one in the project's settings.")
+        raise Refused("this project has no Collaboration channel: the owner sets one in the project's settings.")
     if not _po_room(proj):
         raise Refused("this project has no PO chat.")
     return proj, ch

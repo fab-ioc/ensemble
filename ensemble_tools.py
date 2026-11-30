@@ -748,12 +748,12 @@ PO_MESSAGE_TOOLS = [
 PO_MESSAGE_TOOL_NAMES = frozenset(t["name"] for t in PO_MESSAGE_TOOLS)
 
 # Offered only to a project's PO (#434, GitHub issue 75, step 2): a post in
-# the project's Slack channel, waiting for the owner's click.
+# the project's Collaboration channel (a Slack channel), waiting for the owner's click.
 SLACK_TOOLS = [
     {
         "name": "ensemble_slack_post",
         "description": (
-            "Propose a post in your project's Slack channel: a new message, a reply in a Slack "
+            "Propose a post in your project's Collaboration channel (in Slack): a new message, a reply in a Slack "
             "thread (replyTo: the Open in Slack link of a message or reply the hub showed you), or "
             "a change to the channel's Status canvas (canvas: true). Nothing reaches Slack until the "
             "owner clicks Send on it in your chat; the owner may edit it or discard it, and you are "

@@ -778,7 +778,7 @@ minutes and only when idle. Each item comes once; a restart does not repeat it.
 - **Answer in Slack only through `ensemble_slack_post`.** It proposes; the CEO
   sends. Never try to post, react or edit in Slack any other way.
 
-**Posting in the channel: you propose, the CEO clicks Send** (`ensemble_slack_post`).
+**Posting in the project's Collaboration channel: you propose, the CEO clicks Send** (`ensemble_slack_post`).
 Nothing reaches Slack until the CEO clicks *Send* on your proposal in your
 chat; they may *Edit* it first or *Discard* it. A later `[slack]` line tells you
 which (*sent*, *discarded*, or *not sent* and why). Do not propose the same
