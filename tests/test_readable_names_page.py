@@ -7,10 +7,13 @@ folder's listing fills it, and a path no listing showed is asked of
 * a path with no known name reads as its file name;
 * a listing's titles are kept, an entry without one reads as its name, a link
   is left alone, and only a change repaints;
-* paths are asked for together, a moment later, at most 200 at a time, never
-  twice; a null answer keeps the file name; a failed ask is not retried in a
-  loop;
-* Recent's first line is the readable name only when it is not the file name.
+* a path keeps its case where the hub's files do (Linux), so Foo.md and foo.md
+  keep a name each;
+* paths are asked for together, a moment later, at most 200 at a time, not
+  again while the name is fresh; a null answer keeps the file name; a failed
+  ask is not retried in a loop;
+* a name older than WS_NAMES_TTL is asked again (a saved heading shows), and a
+  listing read while an ask was on its way wins over its answer.
 
 It also checks the page shows the name where the spec says (tab, panel, its
 window, file header) and keeps the real path where it says (tooltip, path bar).
@@ -48,13 +51,16 @@ def fn(src: str, head: str) -> str:
 JS = r"""
 %s
 const asked = [], painted = [];
-let FAIL = false, ANSWER = null;
+let FAIL = false, ANSWER = null, DURING = null, NOW = 1000000;
+Date.now = () => NOW;
+let PLATFORM = { os: 'linux' };
 const timers = [];
 const setTimeout = (f, ms) => { timers.push(f); return timers.length; };
 async function run() { while (timers.length) await timers.shift()(); }
 async function api(url) {
   const q = JSON.parse(decodeURIComponent(url.split('?q=')[1]));
   asked.push(q.paths.length);
+  if (DURING) DURING();
   if (FAIL) throw new Error('500');
   return { names: q.paths.map((p, i) => ANSWER ? ANSWER(p, i) : 'Title of ' + wsTabName(p)) };
 }
@@ -63,13 +69,21 @@ function wsPaintTabs() { painted.push('tabs'); }
 function wsfPaint() {}
 const out = {};
 (async () => {
-  out.fallback = [wsReadable('/a/b/notes.md'), wsReadable('C:\\x\\y.md'), wsReadableOnly('/a/b/notes.md')];
+  out.fallback = [wsReadable('/a/b/notes.md'), wsReadable('C:\\x\\y.md')];
   wsNamesFromDir('/d', [{ name: 'plan.md', title: 'The plan' }, { name: 'app.py' }, { name: 'ln.md', link: true, title: 'Linked' }]);
-  out.fromDir = [wsReadable('/d/plan.md'), wsReadable('/d/app.py'), WS_NAMES.has(wsNorm('/d/ln.md')), painted.length];
+  out.fromDir = [wsReadable('/d/plan.md'), wsReadable('/d/app.py'), WS_NAMES.has(wsNameKey('/d/ln.md')), painted.length];
   wsNamesFromDir('/d', [{ name: 'plan.md', title: 'The plan' }, { name: 'app.py' }]);
   out.samePaints = painted.length;
-  out.only = [wsReadableOnly('/d/plan.md'), wsReadableOnly('/d/app.py')];
-  // Asked together, a moment later, 200 at a time, never twice.
+  // Case: two files on Linux keep a name each; on Windows and macOS one file.
+  wsNamesFromDir('/c', [{ name: 'Foo.md', title: 'Upper title' }, { name: 'foo.md', title: 'Lower title' }]);
+  out.linuxCase = [wsReadable('/c/Foo.md'), wsReadable('/c/foo.md'), wsReadable('/c/FOO.md')];
+  PLATFORM.os = 'win32';
+  wsNamesFromDir('C:\\w', [{ name: 'Foo.md', title: 'Win title' }]);
+  out.winCase = [wsReadable('c:/W/foo.MD'), wsReadable('C:\\w\\Foo.md\\')];
+  PLATFORM.os = 'darwin';
+  out.macCase = wsReadable('C:\\W\\FOO.md');
+  PLATFORM.os = 'linux';
+  // Asked together, a moment later, 200 at a time, never twice while fresh.
   const many = Array.from({ length: 250 }, (_, i) => '/m/f' + i + '.md');
   wsNamesWant(many.slice(0, 100)); wsNamesWant(many.slice(100)); wsNamesWant(['/d/plan.md', '', null]);
   out.beforeTick = asked.length;
@@ -78,11 +92,25 @@ const out = {};
   out.many = [wsReadable('/m/f0.md'), wsReadable('/m/f249.md')];
   wsNamesWant(many); await run();
   out.askedAgain = asked.length;
-  // null keeps the file name, and it is not asked again.
+  // null keeps the file name, and it is not asked again while fresh.
   ANSWER = () => null;
   wsNamesWant(['/n/x.md']); await run();
   wsNamesWant(['/n/x.md']); await run();
   out.nulls = [wsReadable('/n/x.md'), asked.length];
+  // A saved heading: a name known longer than WS_NAMES_TTL is asked again.
+  ANSWER = () => 'New heading';
+  wsNamesWant(['/m/f0.md']); await run();
+  out.fresh = [wsReadable('/m/f0.md'), asked.length];
+  NOW += WS_NAMES_TTL + 1;
+  wsNamesWant(['/m/f0.md', '/d/plan.md']); await run();
+  out.stale = [wsReadable('/m/f0.md'), asked.slice(-1)[0], painted.length > out.samePaints];
+  // A listing that arrives while the ask is on its way wins over its answer.
+  NOW += WS_NAMES_TTL + 1;
+  ANSWER = () => 'Old heading';
+  DURING = () => { NOW += 5; wsNamesFromDir('/r', [{ name: 'a.md', title: 'Listed heading' }]); };
+  wsNamesWant(['/r/a.md', '/r/b.md']); await run();
+  DURING = null;
+  out.race = [wsReadable('/r/a.md'), wsReadable('/r/b.md'), WS_NAMES_ASK.size];
   // A failed ask drops the paths: shown by their names, not asked in a loop.
   FAIL = true;
   wsNamesWant(['/f/a.md', '/f/b.md']); await run();
@@ -107,12 +135,16 @@ class TheNames(unittest.TestCase):
         cls.o = json.loads(proc.stdout)
 
     def test_an_unknown_path_reads_as_its_file_name(self):
-        self.assertEqual(self.o["fallback"], ["notes.md", "y.md", ""])
+        self.assertEqual(self.o["fallback"], ["notes.md", "y.md"])
 
     def test_a_listing_fills_the_names(self):
         self.assertEqual(self.o["fromDir"], ["The plan", "app.py", False, 1], "a link is left to /api/files/names")
         self.assertEqual(self.o["samePaints"], 1, "the same listing again repaints nothing")
-        self.assertEqual(self.o["only"], ["The plan", ""])
+
+    def test_two_files_that_differ_in_case_keep_a_name_each_where_case_counts(self):
+        self.assertEqual(self.o["linuxCase"], ["Upper title", "Lower title", "FOO.md"])
+        self.assertEqual(self.o["winCase"], ["Win title", "Win title"], "Windows: one file, however it is written")
+        self.assertEqual(self.o["macCase"], "Win title", "macOS ignores case too")
 
     def test_paths_are_asked_together_and_once(self):
         o = self.o
@@ -120,6 +152,13 @@ class TheNames(unittest.TestCase):
         self.assertEqual(o["asked"], [200, 50], "200 at a time; a known name is not asked")
         self.assertEqual(o["many"], ["Title of f0.md", "Title of f249.md"])
         self.assertEqual(o["askedAgain"], 2)
+
+    def test_a_saved_heading_shows_once_the_name_is_old(self):
+        self.assertEqual(self.o["fresh"], ["Title of f0.md", 3], "not asked again while fresh")
+        self.assertEqual(self.o["stale"], ["New heading", 2, True], "both old names asked again, and repainted")
+
+    def test_a_listing_read_meanwhile_wins_over_an_older_answer(self):
+        self.assertEqual(self.o["race"], ["Listed heading", "Old heading", 0])
 
     def test_no_name_keeps_the_file_name_and_a_failure_is_not_retried(self):
         self.assertEqual(self.o["nulls"], ["x.md", 3])

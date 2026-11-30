@@ -12037,20 +12037,27 @@ const wsTabName = p => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 
 // (readable_names.py). Kept per path: a folder's listing (/api/dir's `title`)
 // fills it, and a path no listing showed (a tab put back after a reload, a
 // Recent file) is asked of /api/files/names, 200 at a time. A path the hub
-// would not name is kept as its file name, so it is not asked again. The tab,
-// the file panel and its window, and Recent show it; the path bar, the
-// tooltips and every link keep the real path.
-const WS_NAMES = new Map();               // wsNorm(path) -> the name shown
-const WS_NAMES_ASK = new Map();           // wsNorm(path) -> path, waiting to be asked
-const WS_NAMES_MAX = 200;
+// would not name is kept as its file name, so it is not asked again until it
+// is WS_NAMES_TTL old: a file shown outside the listed folders (a tab, a
+// Recent file) may have a new heading since. The tab, the file panel and its
+// window, and Recent show it; the path bar, the tooltips and every link keep
+// the real path.
+const WS_NAMES = new Map();               // wsNameKey(path) -> {t: the name shown, at: when it was known}
+const WS_NAMES_ASK = new Map();           // wsNameKey(path) -> path, waiting to be asked
+const WS_NAMES_MAX = 200, WS_NAMES_TTL = 30000;
 let WS_NAMES_T = 0, WS_NAMES_BUSY = false;
-const wsReadable = p => WS_NAMES.get(wsNorm(p)) || wsTabName(p);
-// Recent's first line: the readable name, only when it is not the file's name.
-const wsReadableOnly = p => { const t = WS_NAMES.get(wsNorm(p)); return t && t !== wsTabName(p) ? t : ''; };
+// A path's key: case kept, except on a hub whose files ignore case (Windows,
+// macOS), so Foo.md and foo.md on Linux keep a name each.
+const wsNameKey = p => {
+  const k = (p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return typeof PLATFORM !== 'undefined' && !/^(win32|darwin)$/.test(PLATFORM.os) ? k : k.toLowerCase();
+};
+const wsReadable = p => { const e = WS_NAMES.get(wsNameKey(p)); return (e && e.t) || wsTabName(p); };
 // Keep a name; true when what a tab would show changed.
 function wsNameSet(p, title) {
-  const k = wsNorm(p), was = wsReadable(p);
-  WS_NAMES.set(k, title || wsTabName(p));
+  const k = wsNameKey(p), was = wsReadable(p);
+  WS_NAMES.delete(k);                     // kept newest last, so the oldest goes first
+  WS_NAMES.set(k, { t: title || wsTabName(p), at: Date.now() });
   WS_NAMES_ASK.delete(k);
   if (WS_NAMES.size > 50000) WS_NAMES.delete(WS_NAMES.keys().next().value);
   return was !== wsReadable(p);
@@ -12063,21 +12070,30 @@ function wsNamesFromDir(dir, entries) {
 }
 // Ask for the paths whose name is not known yet, together, a moment later.
 function wsNamesWant(paths) {
-  for (const p of paths) { const k = p && wsNorm(p); if (k && !WS_NAMES.has(k)) WS_NAMES_ASK.set(k, p); }
+  const old = Date.now() - WS_NAMES_TTL;
+  for (const p of paths) {
+    const k = p && wsNameKey(p), e = k && WS_NAMES.get(k);
+    if (k && (!e || e.at < old)) WS_NAMES_ASK.set(k, p);
+  }
   if (WS_NAMES_ASK.size && !WS_NAMES_T && !WS_NAMES_BUSY) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
 }
 async function wsNamesAsk() {
   WS_NAMES_T = 0;
   if (WS_NAMES_BUSY || !WS_NAMES_ASK.size) return;
   WS_NAMES_BUSY = true;
-  const paths = [...WS_NAMES_ASK.values()].slice(0, WS_NAMES_MAX);
+  const paths = [...WS_NAMES_ASK.values()].slice(0, WS_NAMES_MAX), sent = Date.now();
   let changed = false;
   try {
     const d = await api('/api/files/names?q=' + encodeURIComponent(JSON.stringify({ paths })));
     const names = (d && d.names) || [];
-    paths.forEach((p, i) => { if (wsNameSet(p, typeof names[i] === 'string' ? names[i] : '')) changed = true; });
+    paths.forEach((p, i) => {
+      // A listing read while this was on its way is as new: it wins.
+      const e = WS_NAMES.get(wsNameKey(p));
+      if (e && e.at >= sent) { WS_NAMES_ASK.delete(wsNameKey(p)); return; }
+      if (wsNameSet(p, typeof names[i] === 'string' ? names[i] : '')) changed = true;
+    });
   } catch (e) {
-    paths.forEach(p => WS_NAMES_ASK.delete(wsNorm(p)));   // shown by their file names; not asked in a loop
+    paths.forEach(p => WS_NAMES_ASK.delete(wsNameKey(p)));   // shown by their file names; not asked in a loop
   } finally { WS_NAMES_BUSY = false; }
   if (changed) wsNamesChanged();
   if (WS_NAMES_ASK.size) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
@@ -13325,7 +13341,7 @@ function wsfEnsure(v) {
 }
 // Recent files in the box: the list takes the tree's place with its own
 // filter, so a Go to file or text query waits, untouched, for it to close.
-function wsRecentRank(v) { wsNamesWant(v.recent.map(r => r.path)); v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq, wsReadableOnly); }
+function wsRecentRank(v) { wsNamesWant(v.recent.map(r => r.path)); v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable); }
 // Recent on or off. It opens on the file shown before the one showing, so
 // Enter goes back to it. `focus` puts the typing in the filter (the shortcut,
 // a click with a mouse); a tap leaves the phone's keyboard down.

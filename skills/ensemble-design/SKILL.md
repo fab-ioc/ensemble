@@ -761,7 +761,8 @@ The drawing is `Documents/ED-447-readable-file-names/ED-447-readable-names-look.
   inherited on a selected row). When they are the same, one line, as before. Folders too.
 - **Documents** rows use the same two lines; **Recent** puts the name over the path (see each).
 - **Tabs, file panels, their windows, the file header:** the readable name (`wsReadable`, from the
-  `WS_NAMES` cache that folder listings and `/api/files/names` fill). The tooltip, the path bar, the
+  `WS_NAMES` cache that folder listings and `/api/files/names` fill; keyed with the path's case on
+  Linux, asked again once 30 s old so a saved heading shows, a listing read meanwhile winning). The tooltip, the path bar, the
   header's second line (`ED-24-retry.md · Markdown · 5 KB`), comments, drags and links keep the real
   name and path.
 - **Rules:** tokens only, nothing under `--fs-100`, no opacity for the quiet line. The Files tree is not
@@ -850,10 +851,10 @@ one place to go to a file.
 - **Rows are Go to file's rows** (`wsGotoHtml`): the name, then its folder under its root in
   `--fg-muted`, the root's name in front when it is not the Workspace's first root, matched letters
   `mark.match`. **A filter narrows, it never reorders**: most recent stays first.
-- **A file with a readable name reads it first** (#447, `.wsr.two`): the name in the row's type, then
-  under it the path as above, in mono `--fs-100` `--fg-muted` (`--fg-subtle` on hover, inherited when
-  selected), matched letters marked. A file whose readable name is its file name keeps the one-line
-  row. The filter reads the path only until #448.
+- **Every row reads its name first** (#447, as drawn, `.wsr.two`): the readable name, else the file's
+  name, in the row's type, then under it the path as above, in mono `--fs-100` `--fg-muted`
+  (`--fg-subtle` on hover, inherited when selected), matched letters marked. The filter reads the
+  path only until #448.
 - **It opens on the file shown before the one showing**, so the shortcut and Enter go back to it.
 - **A recent file opens as it was left** (view, Wrap, marked line, scroll), through the one tab path
   (`wsOpenTabAt`): its tab if open, else a new tab with the state it last reported. Capped at 30,
