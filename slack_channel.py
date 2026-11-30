@@ -829,7 +829,10 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                               "ts": it["ts"], "parentTs": it.get("parentTs") or it.get("threadTs") or "",
                               "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
                               "line": it.get("line") or "", "permalink": it["link"], "text": it["text"]}}
-            if not _d.chatroom.post_notice(room_id, SENDER, _notice_text(it, chan), meta):
+            # #436: asked again before each row: switched off mid-loop, the rest
+            # waits (the cursor stays) and is read again once it is on.
+            if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
+                                                                         _notice_text(it, chan), meta):
                 failed = True
                 break
             st["seen"][it["key"]] = now
