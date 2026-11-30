@@ -13341,9 +13341,14 @@ async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (!force && f.list && f.list.key === key && !f.list.error
-                            && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL)
-                            && !docsFindStale(v, f.list))) return;
+  if (f.listing === key) return;
+  if (!force && f.list && f.list.key === key && !f.list.error
+      && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL) && !docsFindStale(v, f.list)) {
+    // A partial list used again before its wait, its timer spent off screen
+    // (the box was put back): read it when the wait is over.
+    if (f.list.partial && !f.titlesTimer) wsfTitlesLater(v, key);
+    return;
+  }
   f.listing = key;
   let list;
   try {
@@ -13389,7 +13394,7 @@ function wsfTitlesLater(v, key) {
     f.titlesTimer = 0;
     const root = wsfRoot(v);
     if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
-  }, f.list.wait);
+  }, Math.max(0, f.list.at + f.list.wait - Date.now()));
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
@@ -13483,7 +13488,7 @@ function wsfEnsure(v) {
   if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);
   if (!root || !wsfOn(f)) return;
   if (f.mode === 'files') {
-    if (!f.list || f.list.key !== wsNorm(root.path)) wsfList(v);
+    if (!f.list || f.list.key !== wsNorm(root.path) || f.list.partial) wsfList(v);
     else if (!f.ranked) wsfRank(v);
   } else if (!f.res && !f.pending && f.q.length >= WSF_MIN_TEXT) wsfSearch(v);
 }

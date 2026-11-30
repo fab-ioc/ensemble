@@ -263,6 +263,17 @@ const log = {};
   await wsfList(h.v); const early = h.s().calls;
   h.v.find.list.at -= h.v.find.list.wait; await wsfList(h.v);
   log.hidden = { ...hid, early, due: h.s().calls };
+  // Put back on screen before the wait is over, its timer spent off screen:
+  // the next use sets a timer for the rest of the wait, which reads the list.
+  h = sim([partial, full], false);
+  await wsfList(h.v);
+  await h.fire(5);
+  h.v.el.isConnected = true;
+  const before = h.s();
+  await wsfList(h.v);
+  const armed = h.s();
+  await h.fire(5);
+  log.back = { before, armed, after: h.s(), partial: h.v.find.list.partial };
   console.log(JSON.stringify(log));
 })();
 """
@@ -305,6 +316,17 @@ class PartialList(unittest.TestCase):
         self.assertEqual(self.r["hidden"]["pending"], 0)
         self.assertEqual(self.r["hidden"]["early"], 1, "a use of the box before its wait reads nothing")
         self.assertEqual(self.r["hidden"]["due"], 2, "a use once it is due reads it")
+
+    def test_a_box_put_back_before_the_wait_reads_the_list_when_it_is_over(self):
+        b = self.r["back"]
+        self.assertEqual((b["before"]["calls"], b["before"]["pending"]), (1, 0))
+        self.assertEqual((b["armed"]["calls"], b["armed"]["pending"]), (1, 1), "no read yet, a timer for the rest of the wait")
+        self.assertLessEqual(b["armed"]["delays"][-1], 3000)
+        self.assertEqual((b["after"]["calls"], b["after"]["pending"]), (2, 0))
+        self.assertFalse(b["partial"])
+        self.assertEqual(b["after"]["painted"][-1], ["D/ED-2-b.md"], "the later heading is found")
+        self.assertIn("f.list.key !== wsNorm(root.path) || f.list.partial) wsfList(v);", INDEX,
+                      "putting the box back with a query asks for the list")
 
 
 class Page(unittest.TestCase):
