@@ -6,7 +6,8 @@
 * Slack while off (not on the list, or on it with the switch off): no read,
   no Claude run, no row, no wake; what was queued is kept for when it is on;
   the real ``slack_reader.run`` refuses before it starts anything; a read
-  that meets the refusal changes nothing and says nothing.
+  that meets the refusal changes nothing and says nothing; a read that
+  succeeds after the switch went off posts nothing, a wake is not typed.
 * The hub: the slack-channel endpoint refuses while off; only a person on
   the list may set the switch, and only they see it and the Slack interval;
   a project's channel is hidden while off and back when on.
@@ -151,6 +152,38 @@ class SlackOffTests(_World):
         st_file = self.dir / "state" / "slack" / "p1.json"
         if st_file.exists():
             self.assertFalse(self.state()["status"]["downNoticed"])
+
+    def test_a_read_that_succeeds_after_the_switch_went_off_posts_nothing(self):
+        self.settings = {"experimental": True}
+        real = slack_reader.run.side_effect
+
+        def off_while_reading(queries, prefix):
+            out = real(queries, prefix)
+            self.settings = {}          # switched off while the run was going
+            return out
+        slack_reader.run.side_effect = off_while_reading
+        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 300), [])
+        self.assertEqual(len(self.slack.runs), 1)
+        self.assertEqual(self.room["messages"], [])
+        # On again: the same message is read and posted then, nothing lost.
+        slack_reader.run.side_effect = real
+        self.settings = {"experimental": True}
+        self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 360)), 1)
+        self.assertEqual(len(self.slack_rows()), 1)
+
+    def test_a_wake_is_not_typed_once_the_switch_went_off(self):
+        self.settings = {"experimental": True}
+        slack_channel.read_project(self.project, SET_AT + 300)
+        real = slack_channel._po_state
+
+        def off_while_looking(room_id):
+            out = real(room_id)
+            self.settings = {}          # switched off while deliver looked at the PO
+            return out
+        with mock.patch.object(slack_channel, "_po_state", side_effect=off_while_looking):
+            self.assertEqual(slack_channel.deliver(self.project, SET_AT + 360), [])
+        self.assertEqual(self.sess.typed, [])
+        self.assertEqual(len(self.state()["queue"]), 1)
 
 
 class ReaderDoorTests(unittest.TestCase):

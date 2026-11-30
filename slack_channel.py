@@ -796,6 +796,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
         if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"]:
             return []      # the channel was removed or changed meanwhile: nothing of this read is posted
+        if not experimental.enabled():
+            return []      # #436: Experimental was switched off during the read: nothing is posted or kept
         cur = _state_for(pid, ch)
         if cur["since"] != st["since"]:
             return []      # the channel was changed meanwhile
@@ -906,7 +908,8 @@ def deliver(project: dict, now: float | None = None) -> list[dict]:
                 state, sess = _po_state(room_id)
                 if state == "idle":
                     line, told = wake_line(st["queue"], _chan_label(ch, st))
-                    typed = bool(line) and _d._type_input(sess, line)
+                    # #436: asked again right before typing: it may have been switched off meanwhile.
+                    typed = bool(line) and experimental.enabled() and _d._type_input(sess, line)
         except Exception as e:
             _log(f"not delivered: {str(e)[:200]}")
         if typed:
