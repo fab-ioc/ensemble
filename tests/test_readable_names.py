@@ -3,10 +3,11 @@ a Markdown heading, an HTML title, else the name with spaces; only the start
 of a file read; one read per file version."""
 from __future__ import annotations
 
-import builtins
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -209,27 +210,13 @@ class Reading(Base):
     def test_huge_file_only_start_read(self):
         p = self.write("big-file.md", "x" * 10 + "\n" + "y" * (5 * 1024 * 1024))
         asked = []
-        real_open = builtins.open
+        real_read = os.read
 
-        class Spy:
-            def __init__(self, f):
-                self.f = f
+        def spy_read(fd, n):
+            asked.append(n)
+            return real_read(fd, n)
 
-            def read(self, n=-1):
-                asked.append(n)
-                return self.f.read(n)
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                self.f.close()
-
-        def spy_open(path, mode="r", *a, **k):
-            f = real_open(path, mode, *a, **k)
-            return Spy(f) if str(path) == p else f
-
-        with mock.patch("builtins.open", spy_open):
+        with mock.patch("os.read", spy_read):
             self.assertEqual(rn.readable_name(p), "big file")
         self.assertEqual(asked, [rn.HEAD_BYTES])
 
@@ -274,3 +261,115 @@ class Reading(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _within(test, seconds, fn):
+    """fn's answer, failing the test if it takes longer than ``seconds`` (a
+    hang is left behind in a daemon thread)."""
+    got = {}
+    t = threading.Thread(target=lambda: got.setdefault("v", fn()), daemon=True)
+    t0 = time.perf_counter()
+    t.start()
+    t.join(seconds)
+    test.assertFalse(t.is_alive(), f"still running after {seconds} s")
+    test.assertIn("v", got)
+    return got["v"], time.perf_counter() - t0
+
+
+@unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs here")
+class NotARegularFile(Base):
+    """PO merge check (1): a FIFO named .md made /api/dir hang forever."""
+
+    def test_a_fifo_named_md_is_not_read(self):
+        p = str(self.dir / "ED-9-pipe-notes.md")
+        os.mkfifo(p)
+        got, _ = _within(self, 3, lambda: rn.readable_name(p))
+        self.assertEqual(got, "ED-9 pipe notes")
+
+    def test_a_fifo_named_html_with_the_listings_stat_is_not_read(self):
+        p = str(self.dir / "page.html")
+        os.mkfifo(p)
+        st = os.stat(p)
+        got, _ = _within(self, 3, lambda: rn.readable_name(p, is_dir=False, size=st.st_size,
+                                                          mtime_ns=st.st_mtime_ns))
+        self.assertEqual(got, "page.html")
+
+    def test_a_link_to_a_fifo_is_not_read(self):
+        q = str(self.dir / "pipe")
+        os.mkfifo(q)
+        p = str(self.dir / "linked-notes.md")
+        os.symlink(q, p)
+        got, _ = _within(self, 3, lambda: rn.readable_name(p))
+        self.assertEqual(got, "linked notes")
+
+    def test_a_file_swapped_for_a_fifo_after_the_stat_is_not_read(self):
+        # The listing said "regular"; a FIFO is there by the read: the open
+        # is non-blocking and the open file's type is checked again.
+        p = str(self.dir / "swapped-notes.md")
+        os.mkfifo(p)
+        got, _ = _within(self, 3, lambda: rn.readable_name(p, is_dir=False, size=0, mtime_ns=1,
+                                                          checkout=False, regular=True))
+        self.assertEqual(got, "swapped notes")
+
+    def test_a_listing_that_says_not_regular_opens_nothing(self):
+        p = self.write("said-special.md", "# Heading\n")
+        with mock.patch.object(rn.os, "open", side_effect=AssertionError("open")):
+            self.assertEqual(rn.readable_name(p, is_dir=False, size=10, mtime_ns=1,
+                                             checkout=False, regular=False), "said special")
+
+
+class NoBacktracking(Base):
+    """PO merge check (2): the heading and link patterns backtracked."""
+
+    LIMIT = 0.25
+
+    def test_a_heading_with_a_long_run_of_spaces_and_tabs(self):
+        p = self.write("spaces.md", "# a" + " \t" * 8000 + "x\n")
+        got, took = _within(self, 5, lambda: rn.readable_name(p))
+        self.assertLess(took, self.LIMIT)
+        self.assertTrue(got.startswith("a x") or got.startswith("a"), got)
+
+    def test_a_heading_line_of_spaces_and_tabs_only(self):
+        p = self.write("blank-heading.md", "#" + " \t" * 8000 + "\n# Real\n")
+        got, took = _within(self, 5, lambda: rn.readable_name(p))
+        self.assertLess(took, self.LIMIT)
+        self.assertEqual(got, "Real")
+
+    def test_many_unclosed_brackets(self):
+        p = self.write("brackets.md", "# " + "[" * 8000 + "\n")
+        got, took = _within(self, 5, lambda: rn.readable_name(p))
+        self.assertLess(took, self.LIMIT)
+        self.assertTrue(got.startswith("[[["), got)
+
+    def test_many_unclosed_link_targets(self):
+        _, took = _within(self, 5, lambda: rn._clean("[a](" * 4000))
+        self.assertLess(took, self.LIMIT)
+
+    def test_the_link_pattern_is_linear_on_its_own(self):
+        # Without the line cap in front of it: 16,000 unclosed "[" took 0.86 s
+        # with the old pattern, 0.0005 s now; unclosed targets the same.
+        for text in ("[" * 16000, "[a](" * 4000, "![" * 8000, "[" + "](" * 8000):
+            _, took = _within(self, 5, lambda: rn._LINK.sub(r"\1", text))
+            self.assertLess(took, 0.05, text[:8])
+
+    def test_a_title_of_many_brackets_and_open_comments(self):
+        p = self.write("t.html", "<title>" + "[" * 8000 + "<!--" * 3000 + "</title>")
+        _, took = _within(self, 5, lambda: rn.readable_name(p))
+        self.assertLess(took, self.LIMIT)
+
+    def test_the_heading_rules_are_kept(self):
+        h = rn._h1
+        self.assertEqual(h("# Title"), "Title")
+        self.assertEqual(h("   # Indented ok"), "Indented ok")
+        self.assertIsNone(h("    # four spaces is code"))
+        self.assertIsNone(h("#no space"))
+        self.assertIsNone(h("#"))
+        self.assertIsNone(h("## second level"))
+        self.assertEqual(h("# Closed ###  "), "Closed")
+        self.assertEqual(h("# C#"), "C#")
+        self.assertEqual(h("#\tTabbed\t#"), "Tabbed")
+        self.assertEqual(h("# ###"), "###")       # as before: a lone run is the text
+        self.assertEqual(h("# a  #b"), "a  #b")
+
+    def test_a_link_in_a_heading_still_reads_as_its_text(self):
+        self.assertEqual(rn._clean("See [the plan](https://x/a) and ![pic](p.png)"), "See the plan and pic")

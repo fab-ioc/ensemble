@@ -34,6 +34,7 @@ import functools
 import html
 import os
 import re
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -41,6 +42,7 @@ from typing import Callable, Iterable
 
 HEAD_BYTES = 16 * 1024          # the most of a file ever read
 MAX_LEN = 160                   # a heading longer than this is cut, with "…"
+LINE_MAX = 1024                 # the most of one heading line (or title) looked at
 CACHE_MAX = 50_000              # files remembered; the oldest go first
 
 MARKDOWN = {".md", ".markdown", ".mdown", ".mkd"}
@@ -69,8 +71,9 @@ _STATS = {"hits": 0, "reads": 0}
 # A date wins over a reference it would start (PO-2026-11-30 -> "PO 2026-11-30").
 _KEEP = re.compile(r"(?<![A-Za-z0-9])(?:\d{4}-\d{2}-\d{2}|[A-Z][A-Z0-9]*-\d+(?!-\d{2}-\d{2}(?![0-9])))(?![A-Za-z0-9])")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_H1 = re.compile(r"^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
-_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# Linear: a link's text stops at the next "[" and its target at the next "(",
+# so a run of unclosed brackets is scanned once, not once per bracket.
+_LINK = re.compile(r"!?\[([^\[\]]*)\]\([^()]*\)")
 _TITLE = re.compile(rb"<title\b[^>]*>(.*?)</title\s*>", re.I | re.S)
 _WS = re.compile(r"\s+")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
@@ -106,12 +109,33 @@ def from_name(name: str, is_dir: bool = False) -> str:
 
 
 def _clean(text: str) -> str:
+    text = text[:LINE_MAX]
     text = _COMMENT.sub("", text)
     text = _LINK.sub(r"\1", text)
     text = text.replace("**", "").replace("__", "").replace("`", "")
     text = _WS.sub(" ", text).strip()
     if len(text) > MAX_LEN:
         text = text[: MAX_LEN - 1].rstrip() + "…"
+    return text
+
+
+def _h1(line: str) -> str | None:
+    """The text of an ATX ``# `` heading line, None if the line is not one.
+    By hand, not by regex: a long run of spaces and tabs costs one pass. Up to
+    three spaces before ``#``; a closing run of ``#`` after a space is dropped,
+    a ``#`` stuck to the text is kept (``# C#`` reads ``C#``)."""
+    line = line[:LINE_MAX]
+    i = 0
+    while i < 3 and i < len(line) and line[i] == " ":
+        i += 1
+    if line[i:i + 1] != "#" or line[i + 1:i + 2] not in (" ", "\t"):
+        return None
+    text = line[i + 1:].strip(" \t")
+    j = len(text)
+    while j > 0 and text[j - 1] == "#":
+        j -= 1
+    if 0 < j < len(text) and text[j - 1] in " \t":
+        text = text[:j].rstrip(" \t")
     return text
 
 
@@ -148,9 +172,9 @@ def markdown_heading(head: bytes) -> str:
         if k >= 0 and "-->" not in line[k + 4:]:
             comment = True
             continue
-        m = _H1.match(line)
-        if m:
-            title = _clean(m.group(1).strip())
+        h = _h1(line)
+        if h is not None:
+            title = _clean(h.strip())
             if title:
                 return title
     return ""
@@ -164,12 +188,34 @@ def html_title(head: bytes) -> str:
     return _clean(html.unescape(m.group(1).decode("utf-8", errors="replace")))
 
 
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0)
+
+
 def _from_file(path: str, name: str, ext: str) -> str:
+    """The heading or title read from a regular file; '' for anything else.
+    A FIFO, socket or device named .md would block a read (or do worse), so
+    the open is non-blocking (a FIFO's returns at once) and the open file's
+    type is checked before any read; ``readable_name`` checks the type first
+    from the stat it has, so this is for a file swapped in between."""
     try:
-        with open(path, "rb") as f:
-            head = f.read(HEAD_BYTES)
+        fd = os.open(path, _OPEN_FLAGS)
     except OSError:
         return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        parts, got = [], 0
+        while got < HEAD_BYTES:
+            chunk = os.read(fd, HEAD_BYTES - got)
+            if not chunk:
+                break
+            parts.append(chunk)
+            got += len(chunk)
+        head = b"".join(parts)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
     if not head or b"\x00" in head:
         return ""                   # empty, or not text
     return markdown_heading(head) if ext in MARKDOWN else html_title(head)
@@ -210,11 +256,12 @@ def in_checkout(folder: str) -> bool:
 
 def readable_name(path: str, *, is_dir: bool | None = None,
                   size: int | None = None, mtime_ns: int | None = None,
-                  checkout: bool | None = None) -> str:
+                  checkout: bool | None = None, regular: bool | None = None) -> str:
     """The name a person reads for ``path``: see the module's doc.
 
     ``size`` and ``mtime_ns`` are the file's, when the caller has them from a
-    listing; else the file is stat'ed. ``checkout`` says whether the path is
+    listing; else the file is stat'ed. ``regular`` is whether it is a regular
+    file (``S_ISREG`` of that stat): a FIFO, socket or device is never read. ``checkout`` says whether the path is
     inside a git checkout, when the caller knows (None: looked up). Never
     raises: a file that cannot be read reads as its name."""
     path = os.fspath(path)
@@ -234,9 +281,11 @@ def readable_name(path: str, *, is_dir: bool | None = None,
             st = os.stat(path)
         except OSError:
             return from_name(name)
-        if os.path.isdir(path):
+        if stat.S_ISDIR(st.st_mode):
             return from_name(name, True)
-        size, mtime_ns = st.st_size, st.st_mtime_ns
+        size, mtime_ns, regular = st.st_size, st.st_mtime_ns, stat.S_ISREG(st.st_mode)
+    if regular is False:
+        return from_name(name)
     with _LOCK:
         kept = _CACHE.get(path)
         if kept and kept[0] == size and kept[1] == mtime_ns:

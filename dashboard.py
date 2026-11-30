@@ -10662,7 +10662,8 @@ def files_names(query: dict) -> dict:
             out.append(None)
             continue
         out.append(readable_names.readable_name(path, is_dir=stat.S_ISDIR(st.st_mode),
-                                                size=st.st_size, mtime_ns=st.st_mtime_ns))
+                                                size=st.st_size, mtime_ns=st.st_mtime_ns,
+                                                regular=stat.S_ISREG(st.st_mode)))
     return {"names": out}
 
 
@@ -11344,7 +11345,7 @@ def list_dir(path: str) -> tuple[int, dict]:
             entries.append({"name": child.name, "type": "dir" if is_dir else "file",
                             "size": 0 if is_dir else st.st_size,
                             "mtime": int(st.st_mtime), **({"task": True} if task else {}),
-                            "_ns": st.st_mtime_ns,
+                            "_ns": st.st_mtime_ns, "_reg": stat.S_ISREG(st.st_mode),
                             "_sym": child.is_symlink() or fslinks.is_link(child)})
     except OSError as e:
         return 500, {"error": f"read_failed: {e}"}
@@ -11358,6 +11359,7 @@ def list_dir(path: str) -> tuple[int, dict]:
     checkout = readable_names.in_checkout(base)
     for e in entries:
         ns = e.pop("_ns", None)
+        reg = e.pop("_reg", None)
         sym = e.pop("_sym", False)
         if checkout or e.get("link"):
             continue
@@ -11367,7 +11369,8 @@ def list_dir(path: str) -> tuple[int, dict]:
         if sym and not workspace_access_ok(full):
             continue
         title = readable_names.readable_name(full, is_dir=e["type"] == "dir",
-                                             size=e["size"], mtime_ns=ns, checkout=False)
+                                             size=e["size"], mtime_ns=ns, checkout=False,
+                                             regular=reg)
         if title != e["name"]:
             e["title"] = title
     parent = str(d.parent) if workspace_access_ok(str(d.parent)) else ""

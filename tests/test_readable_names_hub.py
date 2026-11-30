@@ -63,6 +63,41 @@ class HubNames(unittest.TestCase):
         for e in res["entries"]:
             self.assertNotIn("_ns", e)
 
+    def _within(self, seconds, fn):
+        got = {}
+        t = threading.Thread(target=lambda: got.setdefault("v", fn()), daemon=True)
+        t.start()
+        t.join(seconds)
+        self.assertFalse(t.is_alive(), f"hung: still running after {seconds} s")
+        return got["v"]
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs here")
+    def test_a_fifo_named_md_or_html_does_not_hang_the_listing_or_the_names(self):
+        # PO merge check (1): /api/dir hung forever on a FIFO named .md.
+        os.mkfifo(self.d / "ED-9-pipe-notes.md")
+        os.mkfifo(self.d / "pipe.html")
+        real_open, opened = os.open, []
+
+        def spy_open(path, *a, **k):
+            if "pipe" in os.fspath(path):
+                opened.append(os.fspath(path))
+            return real_open(path, *a, **k)
+
+        with mock.patch.object(readable_names.os, "open", spy_open):
+            code, res = self._within(5, lambda: dashboard.list_dir(str(self.d)))
+            got = self._within(5, lambda: dashboard.files_names({"paths": [
+                str(self.d / "ED-9-pipe-notes.md"), str(self.d / "pipe.html")]}))
+        self.assertEqual(code, 200)
+        by = {e["name"]: e for e in res["entries"]}
+        self.assertEqual(by["ED-9-pipe-notes.md"]["title"], "ED-9 pipe notes")
+        self.assertNotIn("title", by["pipe.html"])
+        self.assertEqual(by["ED-24-slack-channel-per-shared-initiative.md"]["title"],
+                         "A Slack channel per shared initiative")
+        for e in res["entries"]:
+            self.assertNotIn("_reg", e)
+        self.assertEqual(got["names"], ["ED-9 pipe notes", "pipe.html"])
+        self.assertEqual(opened, [], "the listing's own stat says a FIFO is not read")
+
     def test_list_dir_in_checkout_has_no_titles(self):
         for d in (self.repo, self.repo / "docs"):
             code, res = dashboard.list_dir(str(d))
