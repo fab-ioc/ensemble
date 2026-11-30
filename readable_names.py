@@ -65,6 +65,8 @@ _H1 = re.compile(r"^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _TITLE = re.compile(rb"<title\b[^>]*>(.*?)</title\s*>", re.I | re.S)
 _WS = re.compile(r"\s+")
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_COMMENT_B = re.compile(rb"<!--.*?(?:-->|\Z)", re.S)   # an open one runs to the end
 _SEP = re.compile(r"[-_]")
 
 
@@ -96,6 +98,7 @@ def from_name(name: str, is_dir: bool = False) -> str:
 
 
 def _clean(text: str) -> str:
+    text = _COMMENT.sub("", text)
     text = _LINK.sub(r"\1", text)
     text = text.replace("**", "").replace("__", "").replace("`", "")
     text = _WS.sub(" ", text).strip()
@@ -119,7 +122,12 @@ def markdown_heading(head: bytes) -> str:
         else:
             return ""
     fence = ""
+    comment = False
     for line in lines[i:]:
+        if comment:                 # inside <!-- ... -->: no heading there
+            if "-->" in line:
+                comment = False
+            continue
         m = _FENCE.match(line)
         if fence:
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
@@ -128,9 +136,13 @@ def markdown_heading(head: bytes) -> str:
         if m:
             fence = m.group(1)
             continue
+        k = line.find("<!--")
+        if k >= 0 and "-->" not in line[k + 4:]:
+            comment = True
+            continue
         m = _H1.match(line)
         if m:
-            title = _clean(m.group(1).strip().rstrip("#").strip())
+            title = _clean(m.group(1).strip())
             if title:
                 return title
     return ""
@@ -138,7 +150,7 @@ def markdown_heading(head: bytes) -> str:
 
 def html_title(head: bytes) -> str:
     """An HTML page's ``<title>`` from its start, '' if none."""
-    m = _TITLE.search(head)
+    m = _TITLE.search(_COMMENT_B.sub(b"", head))
     if not m:
         return ""
     return _clean(html.unescape(m.group(1).decode("utf-8", errors="replace")))

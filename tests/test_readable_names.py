@@ -60,6 +60,24 @@ class Heading(Base):
         p = self.write("tags-only.md", "#hashtag\n#\n")
         self.assertEqual(rn.readable_name(p), "tags only")
 
+    def test_literal_trailing_hash_kept(self):
+        p = self.write("c-sharp.md", "# C#\n")
+        self.assertEqual(rn.readable_name(p), "C#")
+        p = self.write("c-sharp-2.md", "# Notes on C# ##\n")
+        self.assertEqual(rn.readable_name(p), "Notes on C#")
+
+    def test_heading_inside_html_comment_skipped(self):
+        p = self.write("commented.md",
+                       "<!--\n# Hidden\n```\n-->\n<!-- one line --> \n# Shown <!-- a note -->\n")
+        self.assertEqual(rn.readable_name(p), "Shown")
+
+    def test_html_title_inside_comment_skipped(self):
+        p = self.write("commented-page.html",
+                       "<head><!-- <title>Wrong</title> --><title>Right</title></head>")
+        self.assertEqual(rn.readable_name(p), "Right")
+        p = self.write("open-comment.html", "<head><!-- <title>Wrong</title>")
+        self.assertEqual(rn.readable_name(p), "open comment")
+
     def test_html_title(self):
         p = self.write("ED-447-look.html",
                        "<!doctype html><html><head><meta charset=utf-8>\n"

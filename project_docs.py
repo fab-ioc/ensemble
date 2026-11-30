@@ -203,6 +203,25 @@ def _folder_sig(*dirs: str) -> tuple:
     return tuple(out)
 
 
+def _fresh_readable(items: list[dict]) -> None:
+    """A heading or page title edited in place changes no folder's mtime, so
+    a kept list would show the old one (#447): look again at the files whose
+    readable name comes from what they say. One stat each; a file read only
+    when its version changed (readable_names keeps the rest)."""
+    for it in items:
+        path = it.get("path") or ""
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in readable_names.MARKDOWN and ext not in readable_names.PAGES:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        it.pop("readable", None)
+        it.update(_readable(path, os.path.basename(path), st,
+                            checkout=False if it.get("inCode") else None))
+
+
 def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) -> dict:
     """list_documents, kept LIST_TTL_S while neither folder's own mtime
     changes (a report added, removed or renamed at its top shows at once),
@@ -221,16 +240,19 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
         return None
 
     out = hit()
-    if out is None:
-        with _LIST_LOCK:
-            build = _LIST_BUILDS.setdefault(key, threading.Lock())
-        with build:
-            out = hit()
-            if out is None:
-                now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
-                out = list_documents(docs_dir, code_docs, limit)
-                with _LIST_LOCK:
-                    _LIST_CACHE[key] = (now, sig, out)
+    if out is not None:
+        out = copy.deepcopy(out)
+        _fresh_readable(out["items"])
+        return out
+    with _LIST_LOCK:
+        build = _LIST_BUILDS.setdefault(key, threading.Lock())
+    with build:
+        out = hit()
+        if out is None:
+            now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
+            out = list_documents(docs_dir, code_docs, limit)
+            with _LIST_LOCK:
+                _LIST_CACHE[key] = (now, sig, out)
     return copy.deepcopy(out)
 
 

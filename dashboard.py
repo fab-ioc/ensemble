@@ -11106,7 +11106,8 @@ def list_dir(path: str) -> tuple[int, dict]:
             entries.append({"name": child.name, "type": "dir" if is_dir else "file",
                             "size": 0 if is_dir else st.st_size,
                             "mtime": int(st.st_mtime), **({"task": True} if task else {}),
-                            "_ns": st.st_mtime_ns})
+                            "_ns": st.st_mtime_ns,
+                            "_sym": child.is_symlink() or fslinks.is_link(child)})
     except OSError as e:
         return 500, {"error": f"read_failed: {e}"}
     entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
@@ -11119,9 +11120,15 @@ def list_dir(path: str) -> tuple[int, dict]:
     checkout = readable_names.in_checkout(base)
     for e in entries:
         ns = e.pop("_ns", None)
+        sym = e.pop("_sym", False)
         if checkout or e.get("link"):
             continue
-        title = readable_names.readable_name(os.path.join(base, e["name"]), is_dir=e["type"] == "dir",
+        full = os.path.join(base, e["name"])
+        # A linked file's heading is its target's: say it only when the
+        # target is one this person may open (#447 review 1).
+        if sym and not workspace_access_ok(full):
+            continue
+        title = readable_names.readable_name(full, is_dir=e["type"] == "dir",
                                              size=e["size"], mtime_ns=ns, checkout=False)
         if title != e["name"]:
             e["title"] = title

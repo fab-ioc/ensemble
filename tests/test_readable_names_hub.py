@@ -116,6 +116,44 @@ class HubNames(unittest.TestCase):
         self.assertEqual(old["title"], "Tool icons")
         self.assertEqual(by["docs/plan-notes.md"]["readable"], "The plan")
 
+    def test_linked_file_out_of_reach_has_no_title(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        secret = Path(outside.name) / "secret-notes.md"
+        secret.write_text("# Secret outside title\n", encoding="utf-8")
+        inside = self.d / "ED-1-inside.md"
+        inside.write_text("# Inside title\n", encoding="utf-8")
+        try:
+            (self.d / "link-out.md").symlink_to(secret)
+            (self.d / "link-in.md").symlink_to(inside)
+        except OSError:
+            self.skipTest("no symlinks here")
+        with mock.patch.object(dashboard, "workspace_access_ok",
+                               lambda path: os.path.realpath(path).startswith(
+                                   os.path.realpath(self._tmp.name))):
+            code, res = dashboard.list_dir(str(self.d))
+        by = {e["name"]: e for e in res["entries"]}
+        self.assertEqual(code, 200)
+        self.assertNotIn("title", by["link-out.md"])
+        self.assertEqual(by["link-in.md"]["title"], "Inside title")
+
+    def test_documents_heading_edited_in_place_shows_while_list_is_kept(self):
+        p = self.d / "ED-24-slack-channel-per-shared-initiative.md"
+        project_docs._LIST_CACHE.clear()
+        first = project_docs.list_documents_cached(str(self.d))
+        by = {it["rel"]: it for it in first["items"]}
+        self.assertEqual(by[p.name]["readable"], "A Slack channel per shared initiative")
+        st = p.stat()
+        p.write_text("# Later\n", encoding="utf-8")
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(self.d, ns=(self.d.stat().st_atime_ns, self.d.stat().st_mtime_ns))
+        sig = project_docs._folder_sig(str(self.d), "")
+        self.assertEqual(sig, project_docs._LIST_CACHE[(str(self.d), "", project_docs.LIST_MAX)][1])
+        again = project_docs.list_documents_cached(str(self.d))
+        by = {it["rel"]: it for it in again["items"]}
+        self.assertEqual(by[p.name]["readable"], "Later")
+        self.assertEqual(by[p.name]["ref"], "ED-24")
+
     def test_endpoint_over_http(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
