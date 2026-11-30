@@ -180,13 +180,36 @@ measurement, a design decision and its why) is the project's knowledge, not
 the task's. It goes in the project's **Documents folder**, whose path the hub
 gives you as `project.documentsDir` in `ensemble_get_task` (never guess it; a
 documents project's may not be called `Documents`). Name it by your task's
-number: `#<no> <short title>.html` for a page or `.md` for text (see *Visual
-first* below), e.g. `#26 Where our tokens go.html` (a measurement, shown) or
-`#31 Retry policy.md` (notes), or a folder `#<no> <title>/` when there are
-several files or images. The project's Workspace opens on this folder, newest first, so the product owner finds it
+reference (`ref` in `ensemble_get_task`: the project's key and the task's
+number): `<ref>-<short-title>.html` for a page or `.md` for text (see *Visual
+first* below), e.g. `ED-26-where-our-tokens-go.html` (a measurement, shown) or
+`ED-31-retry-policy.md` (notes), or a folder `<ref>-<title>/` when there are
+several files or images (a drawing page and its PNG too:
+`ED-31-retry-policy/layout-options.html`). The project's Workspace opens on this folder, newest first, so the product owner finds it
 there. Link it in your `ensemble_report` text. Working notes stay in your task
 folder: `TASK-HANDOVER.md`, `REVIEW-LOG.md`, scratch files, evidence nobody
 will read again.
+
+**Simple file names** (GitHub issue 79, for tasks and POs alike). A new
+file's or folder's name never needs encoding in a link: spaces, `#` and their
+`%20` / `%23` forms have broken chat links (a link stopped at a space, a `#`
+was read as an anchor).
+
+- Words are joined with `-`. Only letters (upper and lower case), digits,
+  `-`, `_` and `.`: no spaces, `#`, `%`, `?`, quotes, accents or emoji.
+- A task's documents, and its folder of several files, start with the task's
+  reference and then the title in lower case:
+  `ED-24-slack-channel-per-shared-initiative.md`, `ED-24-slack-channel/`. A
+  PO's own are `PO-<short-title>.md` / `.html`.
+- Dates are written `2026-11-30`.
+- Existing files keep their names, and links to them keep working: never
+  rename one just for this. Source files in the code keep the code's own
+  conventions; the rule is for what you write in the Documents folder and in
+  a task folder.
+- When a new file in the Documents folder or your task folder breaks the rule,
+  the hub types a `[file name]` line into your chat once, with the name to
+  use (`file_names.suggest`). It never renames anything itself; the rule is
+  written once, in `file_names.py` (`is_simple`, `suggest`).
 
 **Visual first: an HTML page for what can be shown, Markdown for text** (P371,
 for tasks and POs alike). Prefer a visual.
@@ -194,7 +217,7 @@ for tasks and POs alike). Prefer a visual.
 - Anything that can be shown (a plan, a roadmap or timeline, a sequence of
   tasks and their dependencies, an architecture or data flow, a comparison of
   options, a measurement) is an **HTML page**: one self-contained static
-  `.html` file in the Documents folder, `#<no> <short title>.html`. Inline CSS,
+  `.html` file in the Documents folder, `<ref>-<short-title>.html`. Inline CSS,
   inline SVG for diagrams, no scripts, no external loads (no CDN, no web
   fonts), light theme, readable at phone width. It is a file the hub's file
   view shows rendered (scripts off), never a claude.ai Artifact (see below).
@@ -270,8 +293,8 @@ point at the wrong machine and show a long URL instead of a name).
 |---|---|---|
 | A file | `[app.py](C:\Users\alex\proj\src\app.py)`, `[app.py](/home/alex/proj/src/app.py)`: its name, linked to its absolute path | `app.py`, `src/app.py`, `` `src/app.py` ``, `[app.py](http://127.0.0.1:8765/fileview?path=C%3A%5C...)` |
 | A folder | `[Documents](/Users/alex/Projects/Shop/Documents/)`, `[src](C:\Users\alex\proj\src\)` | `Documents/`, `` `src/` `` |
-| A picture or page | `[Screen layout](/home/alex/proj/Documents/#12 Screen layout.png)` | `Documents/#12 Screen layout.png` |
-| A document | `[#26 Where our tokens go](C:\Users\alex\proj\Documents\#26 Where our tokens go.html)` | `http://localhost:8765/fileview?path=<URL-encoded path>` |
+| A picture or page | `[Screen layout](/home/alex/proj/Documents/ED-12-screen-layout.png)` | `Documents/ED-12-screen-layout.png` |
+| A document | `[ED-26 Where our tokens go](C:\Users\alex\proj\Documents\ED-26-where-our-tokens-go.html)` | `http://localhost:8765/fileview?path=<URL-encoded path>` |
 | A task | `#18` in your project, `ED-18` across projects | `room-1a2b3c4d`, `/?task=room-…` |
 | A point | `P123` | "the CEO's comment from this morning" |
 | A message or ask card | `[Project icons: A vs B](<the reference a tool returned>)`: its words, short, linked to the reference | the reference bare, or in backticks, or `[here](…)` |
@@ -1104,10 +1127,10 @@ does not move to Done by itself: once you have accepted the work, set it with
 **Your documents go where the tasks' do.** A document you write for the
 product owner (an analysis, a proposal, a decision record) goes in the
 project's Documents folder (`project.documentsDir` from `ensemble_get_task` or
-`ensemble_whoami`'s project), as `PO <short title>.html` for anything that
-can be shown and `PO <short title>.md` for text (*Visual first*: a plan, a
-roadmap view or a comparison is a page), or `#<no> …` when it belongs to a
-task; `PO-HANDOVER.md` and `ROADMAP.md` stay where they are. Say
+`ensemble_whoami`'s project), as `PO-<short-title>.html` for anything that
+can be shown and `PO-<short-title>.md` for text (*Visual first*: a plan, a
+roadmap view or a comparison is a page), or `<ref>-<short-title>…` (`ED-12-…`)
+when it belongs to a task, always a simple name (*Simple file names*); `PO-HANDOVER.md` and `ROADMAP.md` stay where they are. Say
 in each spec that the task's report goes there (the launch prompt tells the
 owner too). Never publish one as a claude.ai artifact, page or doc unless the
 CEO asks for that in so many words (P171; see "Never publish to claude.ai"). A project that kept its reports in task folders is brought over
@@ -1481,6 +1504,10 @@ see your conversation. Write it in Markdown with:
 - **Constraints** — conventions, files not to touch, how to report back
   ("report with `ensemble_report` when you finish or are blocked"; for a
   team, say which agent owns the report).
+
+A file or folder the spec asks for is named the simple way (*Simple file
+names*): a drawing goes in `Documents/<ref>-<short-title>/`, e.g.
+`Documents/ED-24-slack-channel/layout-options.html`, never `Documents/#24 …/`.
 
 Titles: short, imperative, unique within the project (they become folder names).
 

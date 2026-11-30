@@ -2,9 +2,11 @@
 
 Task folders hold working notes (TASK-HANDOVER.md, REVIEW-LOG.md) and
 checkouts; the project's knowledge — a task's deliverable report, a design
-decision — goes in one folder per project, in its home, named by the task:
-``#<no> <short title>.html`` (a static page, for anything that can be shown)
-or ``.md`` (text), or a folder ``#<no> <title>/`` for several files (P371).
+decision — goes in one folder per project, in its home, named by the task's
+reference: ``ED-<no>-<short-title>.html`` (a static page, for anything that
+can be shown) or ``.md`` (text), or a folder ``ED-<no>-<title>/`` for several
+files (P371; simple names, GitHub issue 79, file_names.py). Older ones are
+``#<no> <short title>.md``: both are read.
 The Workspace opens on it, newest first.
 
 The folder's name is chosen once and kept in the project's project.json
@@ -37,6 +39,8 @@ MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp",
              ".mp4", ".webm", ".mov", ".mp3", ".wav"}
 LIST_MAX = 1000
 _NO_RE = re.compile(r"^#(\d+)(?:\s+|$)")
+# A simple name's task reference: ED-12-short-title (file_names.py).
+_REF_NO_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}-(\d+)(?:[-_]+|$)")
 _NAME_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -73,7 +77,8 @@ def choose_name(home: str, documents_project: bool) -> str:
 
 def doc_title(name: str) -> tuple[int | None, str]:
     """The task number and the title a Documents entry names:
-    ``#12 Short title.md`` -> (12, "Short title")."""
+    ``#12 Short title.md`` -> (12, "Short title"), ``ED-12-short-title.md``
+    -> (12, "short-title")."""
     stem = name
     for ext in (".md", ".markdown"):
         if stem.lower().endswith(ext):
@@ -81,7 +86,7 @@ def doc_title(name: str) -> tuple[int | None, str]:
             break
     else:
         stem = os.path.splitext(stem)[0] if "." in stem[1:] else stem
-    m = _NO_RE.match(stem)
+    m = _NO_RE.match(stem) or _REF_NO_RE.match(stem)
     if not m:
         return None, stem.strip() or name
     rest = stem[m.end():].strip()

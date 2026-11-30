@@ -645,6 +645,12 @@ def request(home: str, who=None, reason: str = "turn") -> None:
     _WAKE.set()
 
 
+def wake() -> None:
+    """Run the scheduler's next tick now (a task's turn ended: the name
+    notes, dashboard._name_notes_tick, look at its folders then)."""
+    _WAKE.set()
+
+
 def _take_requests() -> list[dict]:
     with _REQS_LOCK:
         out = list(_REQS.values())
