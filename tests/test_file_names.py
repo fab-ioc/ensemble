@@ -373,6 +373,68 @@ class TheHub(Hub):
         self.assertEqual([f for f, _, _ in folders], [str(self.docs)])
 
 
+class HeldByAMenu(unittest.TestCase):
+    """Review 3: a note an open menu would only queue is not counted as
+    typed: it waits, and when it never gets typed its names stay new."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sess = mock.Mock(id="pty-x", meta={"room": "room-x", "identity": "claude"})
+        self.typed = []
+        for target, attr, value in (
+                (dashboard.chatroom, "get_room", lambda rid, public=False: {"id": rid}),
+                (dashboard.rotation, "task_owners", lambda room: [{"identity": "claude"}]),
+                (dashboard.rotation, "_pty", lambda part: self.sess),
+                (dashboard.rotation, "is_rotating", lambda *a: False),
+                (dashboard.rotation, "awaiting_handover", lambda *a: False),
+                (dashboard.restart_drain, "holding", lambda: False),
+                (dashboard.rotation, "_transcript_of", lambda part: ("", lambda p: [])),
+                (dashboard.rotation, "_idle", lambda part, rows: True),
+                (dashboard.rotation, "_submitted_lately", lambda sess: False),
+                (dashboard, "_type_input", lambda sess, line: self.typed.append(line) or True),
+                (dashboard.time, "sleep", lambda s: None)):
+            p = mock.patch.object(target, attr, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.dict(dashboard._MENU_HELD, {"pty-x": [("earlier", None, True, None, "")]})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_line_a_menu_would_hold_is_not_typed(self):
+        self.assertTrue(dashboard._menu_would_hold(self.sess))
+        self.assertFalse(dashboard._checkpoint_tell("room-x", "[file name] x", wait_s=0.05, typed_only=True))
+        self.assertEqual(self.typed, [], "it waits: a held line could still be dropped")
+        self.assertTrue(dashboard._checkpoint_tell("room-x", "checkpoint", wait_s=0.05),
+                        "a checkpoint line may still be held by the menu, as before")
+        dashboard._MENU_HELD.pop("pty-x")
+        self.assertFalse(dashboard._menu_would_hold(self.sess))
+        self.assertTrue(dashboard._checkpoint_tell("room-x", "[file name] x", wait_s=0.05, typed_only=True))
+
+    def test_the_name_stays_new_when_its_note_was_not_typed(self):
+        docs = Path(self.tmp.name) / "Documents"
+        _touch(docs / "Old.md", time.time() - 60)
+        notes = name_notes.Notes(Path(self.tmp.name) / "state.json")
+        notes.baseline([str(docs)], now=time.time() - 30)
+        _touch(docs / "New plan.md")
+        found = notes.check(str(docs), task_ref="ED-446")
+        calls, real = [], dashboard._checkpoint_tell
+
+        def tell(rid, line, wait_s=900, *, typed_only=False):
+            calls.append(typed_only)
+            return real(rid, line, 0.05, typed_only=typed_only)
+        with mock.patch.object(dashboard, "_name_notes", lambda: notes), \
+                mock.patch.object(dashboard, "_checkpoint_tell", tell):
+            dashboard._name_note_tell("room-x", name_notes.line(found), found)
+            end = time.time() + 5
+            while notes.pending and time.time() < end:
+                pass                                       # time.sleep is patched out here
+        self.assertEqual(calls, [True])
+        self.assertEqual(self.typed, [])
+        self.assertEqual([f["name"] for f in notes.check(str(docs), task_ref="ED-446")], ["New plan.md"],
+                         "not typed: named again after the next turn")
+
+
 class TheInstructions(unittest.TestCase):
     def test_the_task_brief_and_the_po_charter(self):
         n = dashboard.FILE_NAMES_NOTE

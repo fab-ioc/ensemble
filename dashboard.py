@@ -2992,10 +2992,12 @@ def _checkpoint_told_line(res: dict, rec_at: float) -> str:
             f"files and the branch; your conversation is unchanged. Re-read the files before you go on.")
 
 
-def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> bool:
+def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900, *, typed_only: bool = False) -> bool:
     """Type the owner the line once it is idle, through the normal send path
     (recorded as hub input). Gives up when it is not running or never idles.
-    True when the terminal took the line."""
+    True when the terminal took the line. ``typed_only``: a line an open
+    menu would hold (_menu_hold) waits here instead, so True means it was
+    typed, never only queued (the name notes count on that)."""
     end = time.time() + wait_s
     while time.time() < end:
         room = chatroom.get_room(room_id, public=False)
@@ -3013,6 +3015,8 @@ def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> bool:
                     or restart_drain.holding()):
                 tpath, reader = rotation._transcript_of(part)
                 ready = rotation._idle(part, reader(tpath)) and not rotation._submitted_lately(sess)
+        if ready and typed_only and _menu_would_hold(sess):
+            ready = False
         if ready:
             return bool(_type_input(sess, line))
         time.sleep(3)
@@ -5161,6 +5165,25 @@ def _menu_restore_once(now: float | None = None) -> None:
             _menu_save()
         if start:
             threading.Thread(target=_menu_drain, args=(sess,), daemon=True).start()
+
+
+def _menu_would_hold(sess) -> bool:
+    """Whether a line typed now would be held (_menu_hold): lines held before
+    a restart, a held queue, or an open menu. Changes nothing."""
+    pid = str(getattr(sess, "id", "") or "")
+    if not pid:
+        return False
+    meta = getattr(sess, "meta", None) or {}
+    key = (str(meta.get("room") or ""), str(meta.get("identity") or ""))
+    with _MENU_LOCK:
+        if (key in _MENU_RESTORE and pid not in _MENU_HELD) or pid in _MENU_HELD:
+            return True
+        if pid not in _MENUS:
+            return False
+    try:
+        return bool(menu_open(sess))
+    except Exception:   # noqa: BLE001
+        return True
 
 
 def _menu_hold(sess, text, provenance, record, parts, now="") -> bool:
@@ -8822,7 +8845,7 @@ def _name_note_tell(rid: str, line: str, found: list[dict]) -> None:
     def go():
         ok = False
         try:
-            ok = _checkpoint_tell(rid, line)
+            ok = _checkpoint_tell(rid, line, typed_only=True)
         except Exception as e:
             print(f"name notes: {rid}: {e}", flush=True)
         _name_notes().told(found, ok)
