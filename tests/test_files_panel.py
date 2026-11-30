@@ -47,7 +47,7 @@ def pure_block() -> str:
     return INDEX[i:INDEX.index("// ---- Files panel, pure: end", i)]
 
 
-DEPS = ["esc", "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsRowsHtml", "wsCtxKey", "isDocsProject", "wsDocsProjectOf",
+DEPS = ["esc", "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsNmHtml", "wsRowsHtml", "wsCtxKey", "isDocsProject", "wsDocsProjectOf",
         "projectById", "registeredProjects", "wsHidden", "wsProjectForRow", "wsTaskFolder", "histWho", "HIST_DID", "histDid",
         "histRel", "wsfRoot", "wsFetchDir"]
 # The Files panel's own wiring that runs without a page.
@@ -496,7 +496,7 @@ class ThePureParts(unittest.TestCase):
         self.assertEqual(self.out["findStale"], [False, True, False, False, True, False])
         self.assertIn("if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);", js_function("wsfEnsure"))
         lst = js_function("wsfList")
-        self.assertIn("&& !docsFindStale(v, f.list))) return;", lst)
+        self.assertIn("&& !docsFindStale(v, f.list)) {", lst)
         self.assertEqual(lst.count("tasks: v.ctx.docs ? docsTasksShown() : undefined"), 2, "an error is kept for its setting too")
         self.assertIn("old.tasks = list.tasks;", lst)
         self.assertIn("if (v.ctx.docs) res.tasks = docsTasksShown();", js_function("wsfSearch"))

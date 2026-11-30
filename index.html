@@ -1876,6 +1876,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wsr-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-family: var(--font-mono); }
   .wsr.on .wsr-dir, .wsr.on .wsr-ln { color: inherit; }
   .wsr mark.match { padding: 0; border-radius: var(--r-100); font-weight: inherit; }
+  /* A Recent file with a readable name (#447): the name, then its path on a line of its own. */
+  .wsr.two { flex-direction: column; align-items: stretch; gap: 0; }
+  .wsr-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: var(--fs-100); line-height: 16px; color: var(--fg-muted); }
+  .wsr:hover .wsr-path { color: var(--fg-subtle); }   /* muted on --hover is under 4.5:1 in Light */
+  .wsr.on .wsr-path { color: inherit; }
   .scopebar { display: flex; align-items: center; gap: 8px; padding: 8px 0 4px; font-size: 12px; color: var(--fg-subtle); min-width: 0; }
   .scopebar .lbl { font-weight: 600; white-space: nowrap; }
   .scopebar select, .chp-repo { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--fg); max-width: 44ch; }
@@ -1896,6 +1901,14 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wse .tw { width: 12px; flex: 0 0 auto; color: var(--fg-muted); font-size: 10px; }
   .wse .nm { overflow: hidden; text-overflow: ellipsis; }
   .wse.dir .nm { font-weight: 600; }
+  /* A readable name over the real one (#447): the file's heading or title,
+     then its name in mono, quieter, each cut with an ellipsis. */
+  .wse .nm.two { display: flex; flex-direction: column; min-width: 0; line-height: 16px; }
+  .wse.doc .nm { flex: 1 1 auto; }   /* fills its row: Documents' tags line up, before the date */
+  .wse .nm.two > span { overflow: hidden; text-overflow: ellipsis; }
+  .wse .nm-r { font-family: var(--font-mono); font-size: var(--fs-100); font-weight: 400; color: var(--fg-muted); }
+  .wse:hover .nm-r { color: var(--fg-subtle); }       /* muted on --hover is under 4.5:1 in Light */
+  .wse.on .nm-r { color: inherit; }
   .wse .sz { margin-left: auto; padding-left: 8px; color: var(--fg-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .wse.none { color: var(--fg-muted); cursor: default; white-space: normal; }   /* a sentence: it wraps in a narrow tree */
   .wse.none:hover { background: transparent; }
@@ -3591,6 +3604,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   }
   #agents-banner-dismiss:hover { color: var(--fg); background: var(--hover); }
   #settings-agents .agent-row { margin: 4px 0; font-size: 13px; }
+  /* #445: each agent's "Use in this hub" switch, a rule between agents. */
+  #settings-agents .agent-item + .agent-item { border-top: 1px solid var(--border); margin-top: var(--s-300); padding-top: var(--s-300); }
+  #settings-agents .agent-item .nt-on { font-weight: 400; margin-top: var(--s-200); }
+  #settings-agents .agent-rows { margin-bottom: var(--s-400); }
+  #settings-agents #agents-off-note { margin-top: var(--s-300); }
   #settings-agents .agent-row a { color: var(--link); }
   #settings-app .autostart-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 8px; }
   /* Notifications (#359): a switch for this device, a test, the devices. */
@@ -4319,6 +4337,35 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     color: var(--fg-muted); font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; text-align: left; }
   .ldp-more:hover { color: var(--fg); text-decoration: underline; }
   .ldp-sep { height: 0; border-top: 1px solid var(--border); margin: 6px 2px; }
+  /* #437 (the drawing "#437 Services"): SERVICES under the projects. A row is the Service's icon in the
+     project tile's column, its name over what is true now, then the count pill or one lozenge (Down, Off).
+     Fine shows no colour; one or two failed checks are amber; Down is the one red. */
+  .ldp-svc-title { margin-top: 8px; }
+  .ldp-svc .ldp-row { align-items: flex-start; padding-right: 28px; }
+  .ldp-svc-ico { flex: none; display: grid; place-items: center; width: 22px; height: 17px; color: var(--fg-subtle); }
+  .ldp-svc-ico svg, .svc-pref-ico svg { display: block; width: 12px; height: 12px; }
+  .ldp-svc-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .ldp-svc-sub { font-size: 11px; line-height: 16px; font-weight: 400; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ldp-svc .ldp-row[aria-current="true"] .ldp-svc-sub:not(.svc-warn):not(.svc-down),
+  .ldp-svc .ldp-row:hover .ldp-svc-sub:not(.svc-warn):not(.svc-down) { color: var(--fg-subtle); }
+  .ldp-svc-sub.svc-warn, .svc-pref-st .svc-warn { color: var(--c-warning-fg); }
+  .ldp-svc-sub.svc-down, .svc-pref-st .svc-down { color: var(--c-danger-fg); }
+  .ldp-svc .ldp-n { margin-top: 1px; }
+  .ldp-svc .loz { flex: none; margin-top: 1px; }
+  .ldp-svc-none { margin: 0 6px 4px; font-size: 11px; line-height: 1.4; color: var(--fg-muted); }
+  .dcm-note { margin: 0; padding: var(--s-100) var(--s-200); max-width: 240px; font-size: var(--fs-200); color: var(--fg-muted); }
+  /* Settings › Experimental › Services: a switch per Service, its description, then its schedule and state. */
+  .svc-prefs { margin-top: 8px; border: 1px solid var(--border); border-radius: var(--r-200); }
+  .svc-prefs:empty { display: none; }
+  .svc-pref { padding: 12px; }
+  .svc-pref + .svc-pref { border-top: 1px solid var(--border); }
+  .svc-pref-head { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+  .svc-pref-ico { display: grid; place-items: center; color: var(--fg-subtle); }
+  .svc-pref-desc { margin: 4px 0 0 28px; font-size: var(--fs-300); }
+  .svc-pref-meta { margin: 4px 0 0 28px; font-size: var(--fs-200); color: var(--fg-muted); }
+  .svc-pref-none { margin: 0; padding: 12px; }
+  .svc-how-link { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
+  .svc-how-link:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); border-radius: var(--r-100); }
   /* #362 (P335, drawing option A): pinned projects. A pin button beside ⋯ on hover or focus (outline: Pin
      to the top; filled: Unpin), a filled pin mark on a pinned row, and on a pinned row the swatch turns into
      a grip: the row drags inside the pinned group. The slot is the one drop target (--selected-bg + --accent). */
@@ -5485,6 +5532,7 @@ window.DOC_LISTENERS_PAUSED = false;
     <h4>Coding agents</h4>
     <div class="agent-rows"></div>
     <button type="button" class="po-btn def" id="agents-recheck">Check again</button>
+    <p class="cfg-hint" id="agents-off-note">Off: the hub starts no agent of that kind and reads none of its usage. A seat that names it runs on the other kind from its next start. Nothing is deleted; switching it on again brings it back.</p>
   </div>
   <div class="settings-section" id="settings-feedback">
     <h4>Feedback</h4>
@@ -5500,7 +5548,7 @@ window.DOC_LISTENERS_PAUSED = false;
     <h4>Agent models</h4>
     <h5 class="sp-sub">Which agent</h5>
     <!-- P205: the kind every seat the hub chooses goes to while it is usable. -->
-    <div class="pref-row">
+    <div class="pref-row" id="pref-prefer-row">
       <span class="pref-label" id="pref-prefer-label">Prefer</span>
       <div class="seg pref-seg" id="pref-prefer" role="group" aria-labelledby="pref-prefer-label">
         <button type="button" data-val="claude">Claude</button>
@@ -5509,23 +5557,26 @@ window.DOC_LISTENERS_PAUSED = false;
       </div>
     </div>
     <p class="cfg-hint" id="pref-prefer-note">Claude or Codex: new tasks, reviews, handovers and PO switches go to that agent whenever it is usable, at any percent below its limit; the other one is used only while it is spent (at 100%, stopped by its limit or a login, or not installed), and it comes back at the next start once it is usable. Weekly pacing is not used then. Balanced: the hub moves work to the agent with more room, by the warning and the week's pace below. A task that keeps its agents is not moved either way.</p>
+    <!-- #445: while a kind is off in Coding agents, Prefer is not offered. -->
+    <p class="cfg-hint" id="pref-prefer-off" hidden></p>
     <h5 class="sp-sub">Models</h5>
-    <div class="pref-row" style="margin-top: 16px;">
+    <div class="pref-row" id="pref-model-claude-row" style="margin-top: 16px;">
       <label class="pref-label" for="pref-model-claude">Claude model</label>
       <select id="pref-model-claude" class="pref-select" data-kind="claude" data-field="model" disabled></select>
     </div>
     <!-- What runs, in words: a phone's select cuts a long choice short. -->
     <p class="cfg-hint" id="pref-model-claude-note" role="status" hidden></p>
-    <div class="pref-row">
+    <div class="pref-row" id="pref-model-codex-row">
       <label class="pref-label" for="pref-model-codex">Codex model</label>
       <select id="pref-model-codex" class="pref-select" data-kind="codex" data-field="model" disabled></select>
     </div>
     <p class="cfg-hint" id="pref-model-codex-note" role="status" hidden></p>
-    <div class="pref-row">
+    <div class="pref-row" id="pref-effort-codex-row">
       <label class="pref-label" for="pref-effort-codex">Codex reasoning effort</label>
       <select id="pref-effort-codex" class="pref-select" data-kind="codex" data-field="effort" disabled></select>
     </div>
     <p class="cfg-hint" id="pref-effort-codex-note" role="status" hidden></p>
+    <p class="cfg-hint" id="pref-models-off" hidden><em></em></p>
     <p class="cfg-hint">What an agent the hub starts runs on when its seat names no model: task owners, reviewers, POs, handovers and PO switches. A seat that names a model keeps it. A change applies from each agent's next start. It is passed at launch: Claude's and Codex's own settings are never changed.</p>
     <h5 class="sp-sub">Task agents’ tools</h5>
     <div class="pref-row" style="margin-top: 16px;">
@@ -5566,20 +5617,6 @@ window.DOC_LISTENERS_PAUSED = false;
              placeholder="20" autocomplete="off"> <span class="pref-label">minutes</span></span>
     </div>
     <p class="cfg-hint" data-noun="A running agent that does nothing this long moves to Waiting and its PO gets one line, at most one an hour per {project}. Repeats back off to every 6 hours. A wait the PO or the owner marked does not count. The smallest value is 5. 0 = off.">A running agent that does nothing this long moves to Waiting and its PO gets one line, at most one an hour per project. Repeats back off to every 6 hours. A wait the PO or the owner marked does not count. The smallest value is 5. 0 = off.</p>
-    <h5 class="sp-sub">Slack</h5>
-    <!-- #431: how often the hub reads each project's Slack channel into its PO chat. -->
-    <div class="pref-row" style="margin-top: 14px;">
-      <label class="pref-label" for="pref-slack-poll">Read Slack channels every</label>
-      <select id="pref-slack-poll" class="pref-select">
-        <option value="1">1 minute</option>
-        <option value="2">2 minutes</option>
-        <option value="5">5 minutes</option>
-        <option value="10">10 minutes</option>
-        <option value="15">15 minutes</option>
-        <option value="30">30 minutes</option>
-      </select>
-    </div>
-    <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute.</p>
     <h5 class="sp-sub">Weekly pacing</h5>
     <!-- ED-164: spread each kind's 7-day allowance over the week. -->
     <div class="pref-row" style="margin-top: 14px;">
@@ -5832,6 +5869,34 @@ window.DOC_LISTENERS_PAUSED = false;
       <select id="pref-prune-auto" class="pref-select"></select>
     </div>
     <p class="cfg-hint" id="prune-auto-hint" role="status"></p>
+  </div>
+  <!-- #436 (P482): features still being tried, only for a person on the hub's
+       list (experimental.py, PREFS.experimentalAllowed); renderPrefs hides the
+       page otherwise. What they set shows only while the switch is on. -->
+  <div class="settings-section" id="settings-experimental" style="display: none;">
+    <h4>Experimental</h4>
+    <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
+    <p class="cfg-hint">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
+    <div id="pref-experimental-on" hidden>
+      <h5 class="sp-sub">Collaboration channel</h5>
+      <!-- #431: how often the hub reads each project's collaboration channel into its PO chat. -->
+      <div class="pref-row" style="margin-top: 14px;">
+        <label class="pref-label" for="pref-slack-poll">Read collaboration channels every</label>
+        <select id="pref-slack-poll" class="pref-select">
+          <option value="1">1 minute</option>
+          <option value="2">2 minutes</option>
+          <option value="5">5 minutes</option>
+          <option value="10">10 minutes</option>
+          <option value="15">15 minutes</option>
+          <option value="30">30 minutes</option>
+        </select>
+      </div>
+      <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
+      <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
+      <h5 class="sp-sub">Services</h5>
+      <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
+      <div id="pref-services" class="svc-prefs"></div>
+    </div>
   </div>
   <!-- #407 (P437): About, opened by the account menu's About Ensemble. The head line
        names the version (renderRuntimeConfig) and, while an update is available,
@@ -6387,6 +6452,10 @@ const LINK_RE = (() => {
 })();
 // The relative paths, and the bare names, linked before #433.
 const OLD_REL_RE = new RegExp(String.raw`^(?:(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:` + BARE_EXT + String.raw`))(?::\d+(?::\d+)?)?$`);
+// A file link drawn from a path written bare in running text (data-bare):
+// static/filelinks.js shows it as the file's readable name (issue 79 step 4),
+// the path in its title. [text](path) and a code span keep their words.
+const bareLink = h => h && h.replace(/(<a href="[^"]*"[^>]*?) (?=class="file-link)/, '$1 data-bare="1" ');
 const LINK_A = String.fromCharCode(0xE002), LINK_Z = String.fromCharCode(0xE003);
 const LINK_MARK_RE = new RegExp('[' + LINK_A + LINK_Z + ']', 'g');
 function linkify(t, keep) {
@@ -6402,7 +6471,7 @@ function linkify(t, keep) {
     if (url != null) {
       // A hub URL written bare shows the thing's name, not the address (#296).
       const [u, tail] = trimUrlTail(url), nm = hubUrlName(u);
-      return p1 + put(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null)) + tail;
+      return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
@@ -6423,7 +6492,7 @@ function linkify(t, keep) {
     let h = fileRefHtml(s.path, pth, s.line, 'text', '', soft);
     if (rel != null && /^\s$/.test(p4)) alts = withLeads(before + p4, pth, alts);
     if (h && alts.length) h = h.replace(/(<a href="[^"]*")(?=[^>]*class="file-link)/, `$1 data-alts="${esc(JSON.stringify(alts))}"`);
-    return h ? (p2 ?? p3 ?? p4) + put(h) + tail : m;
+    return h ? (p2 ?? p3 ?? p4) + put(bareLink(h)) + tail : m;
   });
 }
 // A folder whose last name has spaces, without a separator after it, may end
@@ -9678,6 +9747,35 @@ function agentModelOptions(kind) {
   }
   return opts;
 }
+// #445: a kind switched off hides Prefer and that kind's model rows, and says so.
+function agentsOffNow() {
+  const off = PREFS && Array.isArray(PREFS.agentsOff) ? PREFS.agentsOff : AGENTS_OFF;
+  return off.filter(k => k === 'claude' || k === 'codex');
+}
+function renderAgentsOff() {
+  const off = agentsOffNow(), kind = off.length === 1 ? off[0] : '';
+  const name = AGENT_KIND_NAME[kind] || '', left = kind ? AGENT_KIND_NAME[kind === 'claude' ? 'codex' : 'claude'] : '';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('pref-prefer-row', !kind);
+  show('pref-prefer-note', !kind);
+  const preferOff = document.getElementById('pref-prefer-off');
+  if (preferOff) {
+    preferOff.hidden = !kind;
+    preferOff.textContent = kind ? `${name} is off in Coding agents: every seat runs on ${left}. Prefer comes back, as it was set, when ${name} is on again.` : '';
+  }
+  show('pref-model-claude-row', kind !== 'claude');
+  show('pref-model-claude-note', kind !== 'claude');
+  for (const id of ['pref-model-codex-row', 'pref-model-codex-note', 'pref-effort-codex-row', 'pref-effort-codex-note']) {
+    show(id, kind !== 'codex');
+  }
+  const modelsOff = document.getElementById('pref-models-off');
+  if (modelsOff) {
+    modelsOff.hidden = !kind;
+    modelsOff.firstElementChild.textContent = kind === 'codex'
+      ? 'No Codex model or Codex reasoning effort rows while Codex is off.'
+      : kind === 'claude' ? 'No Claude model row while Claude is off.' : '';
+  }
+}
 function renderAgentModels() {
   const fill = (id, opts, value) => {
     const sel = document.getElementById(id);
@@ -9826,6 +9924,7 @@ function renderPrefs() {
     if (!preset && one && document.activeElement !== one) one.value = w.one;
     if (!preset && many && document.activeElement !== many) many.value = w.many;
   }
+  renderAgentsOff();
   const preferSeg = document.getElementById('pref-prefer');
   if (preferSeg) {
     const value = ['claude', 'codex'].includes(PREFS.preferAgent) ? PREFS.preferAgent : 'balanced';
@@ -9850,6 +9949,14 @@ function renderPrefs() {
   if (paceMargin && document.activeElement !== paceMargin) {
     paceMargin.value = PREFS.paceMarginPoints ?? 10;
   }
+  // #436: the Experimental page only for a person on the list; its rows only while on.
+  const expPage = document.getElementById('settings-experimental');
+  if (expPage) expPage.style.display = PREFS.experimentalAllowed ? '' : 'none';
+  const expBox = document.getElementById('pref-experimental');
+  if (expBox) expBox.checked = !!PREFS.experimentalOn;
+  const expOn = document.getElementById('pref-experimental-on');
+  if (expOn) expOn.hidden = !PREFS.experimentalOn;
+  svcPrefsRender();   // #437: Settings › Experimental › Services
   const slackPoll = document.getElementById('pref-slack-poll');
   if (slackPoll && document.activeElement !== slackPoll) slackPoll.value = String(PREFS.slackPollMin || 5);
   const paceBrake = document.getElementById('pref-pace-brake');
@@ -10335,12 +10442,17 @@ async function checkAgents(refresh) {
   let info = null;
   try { info = await api('/api/app/agents' + (refresh ? '?refresh=1' : '')); } catch { return; }
   if (!info || !Array.isArray(info.agents)) return;
-  const line = a => !a.installed
-    ? `${esc(a.name)} is not installed. <a href="${esc(a.installUrl)}" target="_blank" rel="noopener">Install ${esc(a.name)}</a>`
-    : a.signedIn === false ? `${esc(a.name)} is not signed in. ${esc(a.signIn)}`
-    : `${esc(a.name)} is ready.`;
+  const line = (a, bold) => {
+    const n = bold ? `<strong>${esc(a.name)}</strong>` : esc(a.name);
+    return !a.installed
+      ? `${n} is not installed. <a href="${esc(a.installUrl)}" target="_blank" rel="noopener">Install ${esc(a.name)}</a>`
+      : a.signedIn === false ? `${n} is not signed in. ${esc(a.signIn)}`
+      : `${n} is ready.`;
+  };
+  AGENTS_OFF = Array.isArray(info.off) ? info.off : [];
   const rows = document.querySelector('#settings-agents .agent-rows');
-  if (rows) rows.innerHTML = info.agents.map(a => `<p class="agent-row">${line(a)}</p>`).join('');
+  if (rows) rows.innerHTML = info.agents.map(a => `<div class="agent-item" data-kind="${esc(a.key)}">`
+    + `<p class="agent-row">${line(a, true)}</p>${agentSwitchHtml(a, info.agents)}</div>`).join('');
   const banner = document.getElementById('agents-banner');
   if (!banner) return;
   // Only when no agent is ready: one is enough, and Settings lists the rest.
@@ -10354,6 +10466,50 @@ async function checkAgents(refresh) {
   document.getElementById('agents-banner-text').innerHTML =
     'Ensemble needs Claude Code or Codex. ' + missing.map(line).join(' ');
   banner.hidden = false;
+}
+// #445: an agent kind switched off in Settings › Coding agents.
+let AGENTS_OFF = [];
+const AGENT_KIND_NAME = { claude: 'Claude', codex: 'Codex' };
+function agentSwitchHtml(a, all) {
+  if (!a.installed && a.on !== false) return '';   // nothing to switch off
+  const k = a.key, other = all.find(x => x.key !== k);
+  const otherName = other ? (AGENT_KIND_NAME[other.key] || other.name) : 'the other kind';
+  const name = AGENT_KIND_NAME[k] || a.name;
+  const box = `<label class="nt-on"><input type="checkbox" class="agent-on" data-kind="${esc(k)}"`
+    + `${a.on !== false ? ' checked' : ''}${a.lockedWhy ? ' disabled' : ''}> Use in this hub</label>`;
+  const why = a.lockedWhy ? a.lockedWhy
+    : a.on === false ? `Off: the hub starts no ${name} agent and reads no ${name} usage. Seats that name ${name} run on ${otherName} from their next start; one running now finishes its turn.`
+    : '';
+  return box + `<p class="nt-what agent-on-why" role="status"${why ? '' : ' hidden'}>${esc(why)}</p>`;
+}
+async function setAgentOn(box) {
+  const k = box.dataset.kind;
+  const off = AGENTS_OFF.filter(x => x !== k);
+  if (!box.checked) off.push(k);
+  box.disabled = true;
+  try {
+    const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ agentsOff: off }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.checked = !box.checked;
+      box.disabled = false;
+      const why = box.closest('.agent-item')?.querySelector('.agent-on-why');
+      if (why) { why.textContent = body.message || body.error || `Not changed (HTTP ${r.status}).`; why.hidden = false; }
+      toast('Not changed: ' + (body.message || body.error || `HTTP ${r.status}`), 5000, 'err');
+      return;
+    }
+    PREFS = body; renderPrefs();
+    toast('preference saved', 1500, 'ok');
+  } catch (e) {
+    box.checked = !box.checked; box.disabled = false;
+    toast('Not changed: ' + e.message, 5000, 'err');
+    return;
+  }
+  await checkAgents();
+  renderAgentModels();
+  try { await loadAgentOptions(); } catch {}
+  try { refreshUsage(); } catch {}
 }
 // Start at sign-in: the app only (a checkout has install-task.ps1 / install-launchd.sh).
 async function initAutostart() {
@@ -10385,6 +10541,15 @@ function initSetupSettings() {
       PREFS = r; renderPrefs(); toast('Projects folder saved', 2500, 'ok');
     } catch(e) { toast('Projects folder not changed: ' + e.message, 5000, 'err'); }
   });
+  // #436: the Experimental switch; the projects follow (a collaboration channel shows only while on).
+  document.getElementById('pref-experimental')?.addEventListener('change', async ev => {
+    await setPref('experimental', ev.target.checked);
+    if (!!PREFS.experimentalOn !== ev.target.checked) ev.target.checked = !!PREFS.experimentalOn;
+    await svcLoad(true);   // #437: the Services show (or go) with it
+    await refreshProjects(); renderRows(); ldpPaint();
+  });
+  svcPrefsWire();
+  document.getElementById('pref-slack-poll')?.addEventListener('change', ev => setPref('slackPollMin', +ev.target.value));
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
     catch(e) { ev.target.checked = !ev.target.checked; }
@@ -10866,6 +11031,7 @@ async function refreshProjects() {
   try { PROJECTS = await apiProjects(); _projFailed = false; _projTs = Date.now(); poColourBroadcast(); }
   catch (e) { _projFailed = true; }
   finally { globalThis.EnsembleProgress?.clear(progressKey); }
+  svcLoad();   // #437: the Services, with the projects (at most every 10 s)
 }
 function viewSwitchHtml() {
   const b = (m, label) => `<button data-view="${m}" class="${VIEW_MODE === m ? 'on' : ''}">${label}</button>`;
@@ -10927,7 +11093,7 @@ const SDOT_TIP = { work: 'working', wait: 'waiting for you', danger: 'needs you'
 const sdotTip = (sn, st) => (attnDot(sn) || {}).tip || (st === 'idle' && sn.runState === 'command' ? commandWords(sn) : SDOT_TIP[st]);
 function projectsLandingHtml() {
   if (!PROJECTS) return `<p class="empty">${esc(nounText('Loading {projects}…'))}</p>`;
-  const cards = pinSorted(PROJECTS.projects).map(p => {   // #362: the pinned first
+  const cards = pinSorted(PROJECTS.projects.filter(p => !p.service)).map(p => {   // #437: not a Service   // #362: the pinned first
     const tasks = projectTasks(p);
     const count = tasks.length;
     const rows = tasks.slice(0, 4).map(sn => {
@@ -10992,7 +11158,7 @@ function registerProjectFlow(prefillPath) {
 }
 function pickProjectOptions(allowNone, chosen) {
   return (allowNone ? `<option value="">${esc(nounText('(no {project} — Unassigned)'))}</option>` : '')
-    + registeredProjects().map(p => `<option value="${esc(p.id)}"${p.id === chosen ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    + pickableProjects().map(p => `<option value="${esc(p.id)}"${p.id === chosen ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
     + `<option value="__new__">${esc(nounText('+ New {project}…'))}</option>`;
 }
 // Modal project picker → resolves to a project id ('' = none) or null if cancelled.
@@ -11380,6 +11546,7 @@ const WSF_SHOWN = 200;        // files listed for a query; the rest are counted
 const WSF_Q_MAX = 500;        // the hub's own limit on a query
 const WSF_MIN_TEXT = 2;       // characters before a text search runs
 const WSF_LIST_TTL = 30000;   // a file list older than this is read again when the box is used
+const WSF_TITLES_RETRY = 3000;   // a list whose readable names are not all read yet is read again this soon
 // What a letter is worth where it lands: at the start of the file's name, of
 // a word (after / \ _ - . or a space) or of a camelCase hump; inside the
 // file's own name; right after the letter before it. Letters jumped over cost
@@ -11454,19 +11621,34 @@ function wsFuzzy(query, path, lower) {
   if (lp.startsWith(lq, base)) score += WSF_AT_NAME;   // and the name starts with the query
   return { score: score - n * 0.01, hits };            // then the shorter path
 }
-// The files a query finds, best first: the first `max`, how many in all, and
-// every path found (a longer query only ever finds fewer, so the next letter
-// typed searches those alone). `lower` is the paths through wsfLower, in the
-// same order, when the caller keeps them.
-function wsFuzzyRank(query, files, max, lower) {
+// Best first: the higher score, then the shorter path, then the path A to Z.
+const wsfOrder = (a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+// How a query finds one file (issue 79 step 3): by its real path, or by its
+// readable name (`title`, #447) in its folder, "Documents/A Slack channel per
+// shared initiative". The better of the two counts; on a tie the readable
+// name, which is what the row shows first. `at` says which one `hits` count
+// through: 'title' (the folder, then the readable name) or 'path'.
+function wsFuzzyBoth(query, path, lower, title) {
+  const r = wsFuzzy(query, path, lower);
+  if (!title) return r && { score: r.score, hits: r.hits, at: 'path' };
+  const t = wsFuzzy(query, path.slice(0, path.lastIndexOf('/') + 1) + title);
+  if (t && (!r || t.score >= r.score)) return { score: t.score, hits: t.hits, at: 'title' };
+  return r && { score: r.score, hits: r.hits, at: 'path' };
+}
+// The files a query finds, best first (wsfOrder): the first `max`, how many in
+// all, and every path found (a longer query only ever finds fewer, so the next
+// letter typed searches those alone). `lower` is the paths through wsfLower,
+// in the same order, when the caller keeps them; `titles` the readable name of
+// each path that has one ({path: name}), matched as well as the path.
+function wsFuzzyRank(query, files, max, lower, titles) {
   const all = [];
   for (let i = 0; i < files.length; i++) {
-    const p = files[i], lp = lower ? lower[i] : undefined, r = wsFuzzy(query, p, lp);
-    if (r) all.push({ path: p, score: r.score, hits: r.hits, lp });
+    const p = files[i], lp = lower ? lower[i] : undefined, t = titles && titles[p] || '', r = wsFuzzyBoth(query, p, lp, t);
+    if (r) all.push({ path: p, score: r.score, hits: r.hits, at: r.at, title: t, lp });
   }
   const pool = all.map(x => x.path), poolLower = lower ? all.map(x => x.lp) : null;
-  all.sort((a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits })), total: all.length, pool, poolLower };
+  all.sort(wsfOrder);
+  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits, at: x.at, title: x.title })), total: all.length, pool, poolLower };
 }
 // "name.py:120" goes to line 120 of what "name.py" finds.
 function wsGotoQuery(raw) {
@@ -11555,13 +11737,22 @@ function wsFindNote(f) {
   if (r.listTruncated) parts.push(`Only the first ${wsfCount(r.filesListed, 'file', 'files')} were searched.`);
   return parts.join(' ');
 }
-// The rows a query finds, as HTML: name first, then its folder, both marked.
+// The rows a query or Recent finds, as HTML (#447's drawing): the readable
+// name (`title`, else the file's own name), then its path, folder and real
+// name, on a line of its own; the letters found marked where they were found.
+// `at` 'title': in the folder and the readable name (wsFuzzyBoth). Else the
+// hits count through the path: a file whose name is its readable name has
+// them on its name in the first line, one with a readable name of its own on
+// the path line. A readable name that is the file's own name is no name of
+// its own (Recent may pass one).
 function wsGotoHtml(uid, items) {
   return items.map((it, i) => {
-    const b = it.path.lastIndexOf('/') + 1;
-    return `<div class="wsr" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
-      + `<span class="wsr-nm">${wsMarkAt(it.path.slice(b), it.hits, b)}</span>`
-      + (b ? `<span class="wsr-dir">${wsMarkAt(it.path.slice(0, b - 1), it.hits, 0)}</span>` : '') + '</div>';
+    const b = it.path.lastIndexOf('/') + 1, dir = it.path.slice(0, b), real = it.path.slice(b);
+    const own = it.title && it.title !== real ? it.title : '';
+    const nm = it.at === 'title' ? wsMarkAt(it.title, it.hits, b) : own ? esc(own) : wsMarkAt(real, it.hits, b);
+    const path = own && it.at !== 'title' ? wsMarkAt(it.path, it.hits, 0) : wsMarkAt(dir, it.hits, 0) + esc(real);
+    return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
+      + `<span class="wsr-nm">${nm}</span><span class="wsr-path">${path}</span></div>`;
   }).join('');
 }
 function wsHitsHtml(uid, rows) {
@@ -11703,14 +11894,16 @@ function wsRevealTidy(open, tmp, dirs, roots) {
 // The recent files a filter finds, most recent first (a filter narrows the
 // list, it never reorders it). Each is shown as its path under its root, with
 // the root's name in front when that is not the Workspace's first root.
-function wsRecentItems(recent, roots, q) {
+// `named(path)`: the file's readable name when it differs from its file name
+// (#447), shown first on its row; the filter still reads the path.
+function wsRecentItems(recent, roots, q, named) {
   const out = [];
   for (const r of recent) {
     const root = wsRootOf(roots, r.path);
     const rel = root ? wsNamesUnder(root.path, r.path).join('/') : r.path.replace(/\\/g, '/');
     const shown = root && roots[0] && root !== roots[0] ? root.label + '/' + rel : rel;
     const m = wsFuzzy(q, shown);
-    if (m) out.push({ abs: r.path, path: shown, hits: m.hits });
+    if (m) out.push({ abs: r.path, path: shown, hits: m.hits, title: (named && named(r.path)) || '' });
   }
   return out;
 }
@@ -11810,6 +12003,13 @@ function wsPanelHtml(o) {
     </div>
   </div>`;
 }
+// A tree row's name (#447): the readable name, and under it the real one in
+// mono when they differ (a code file, anything in a checkout: one line).
+function wsNmHtml(name, title) {
+  return title && title !== name
+    ? `<span class="nm two"><span class="nm-t">${esc(title)}</span><span class="nm-r">${esc(name)}</span></span>`
+    : `<span class="nm">${esc(name)}</span>`;
+}
 // The tree's HTML is a pure function of the view's state, so expanded folders
 // and the selection are preserved by construction. It is written to the DOM
 // only when it actually differs — the refresh tick normally touches nothing.
@@ -11855,10 +12055,10 @@ function wsRowsHtml(v, dir) {
     }
     if (e.type === 'dir') {
       const open = v.open.has(p);
-      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span><span class="nm">${esc(e.name)}</span>${more(e.name, t)}</div>`
+      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span>${wsNmHtml(e.name, e.title)}${more(e.name, t)}</div>`
         + `<div class="wsk" data-dir="${esc(p)}"${open ? '' : ' hidden'}>${open ? wsRowsHtml(v, p) : ''}</div>`;
     }
-    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span><span class="nm">${esc(e.name)}</span><span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
+    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span>${wsNmHtml(e.name, e.title)}<span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
   }).join('');
   // The server stops at 2000 entries. Say so rather than quietly showing a
   // folder that looks complete and isn't.
@@ -11962,6 +12162,94 @@ function wsDragMark(v, el, path, kind, title) {
   return el;
 }
 const wsTabName = p => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+// ---- Readable names: begin ---------------------------------------------------
+// The name a person reads for a file (#447, GitHub issue 79): its Markdown
+// heading, its page's title, else its name with spaces; the hub works it out
+// (readable_names.py). Kept per path: a folder's listing (/api/dir's `title`)
+// fills it, and a path no listing showed (a tab put back after a reload, a
+// Recent file) is asked of /api/files/names, 200 at a time. A path the hub
+// would not name is kept as its file name, so it is not asked again until it
+// is WS_NAMES_TTL old: a file shown outside the listed folders (a tab, a
+// Recent file) may have a new heading since. The tab, the file panel and its
+// window, and Recent show it; the path bar, the tooltips and every link keep
+// the real path.
+const WS_NAMES = new Map();               // wsNameKey(path) -> {t: the name shown, at: when it was known}
+const WS_NAMES_ASK = new Map();           // wsNameKey(path) -> path, waiting to be asked
+const WS_NAMES_MAX = 200, WS_NAMES_TTL = 30000;
+let WS_NAMES_T = 0, WS_NAMES_BUSY = false;
+// A path's key: case kept, except on a hub whose files ignore case (Windows,
+// macOS), so Foo.md and foo.md on Linux keep a name each.
+const wsNameKey = p => {
+  const k = (p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return typeof PLATFORM !== 'undefined' && !/^(win32|darwin)$/.test(PLATFORM.os) ? k : k.toLowerCase();
+};
+const wsReadable = p => { const e = WS_NAMES.get(wsNameKey(p)); return (e && e.t) || wsTabName(p); };
+// Keep a name; true when what a tab would show changed.
+function wsNameSet(p, title) {
+  const k = wsNameKey(p), was = wsReadable(p);
+  WS_NAMES.delete(k);                     // kept newest last, so the oldest goes first
+  WS_NAMES.set(k, { t: title || wsTabName(p), at: Date.now() });
+  WS_NAMES_ASK.delete(k);
+  if (WS_NAMES.size > 50000) WS_NAMES.delete(WS_NAMES.keys().next().value);
+  return was !== wsReadable(p);
+}
+// The names a folder's listing gave (an entry with no `title` reads as its name).
+function wsNamesFromDir(dir, entries) {
+  let changed = false;
+  for (const e of entries || []) if (!e.link && wsNameSet(wsJoin(dir, e.name), e.title)) changed = true;
+  if (changed) wsNamesChanged();
+}
+// Ask for the paths whose name is not known yet, together, a moment later.
+function wsNamesWant(paths) {
+  const old = Date.now() - WS_NAMES_TTL;
+  for (const p of paths) {
+    const k = p && wsNameKey(p), e = k && WS_NAMES.get(k);
+    if (k && (!e || e.at < old)) WS_NAMES_ASK.set(k, p);
+  }
+  if (WS_NAMES_ASK.size && !WS_NAMES_T && !WS_NAMES_BUSY) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+async function wsNamesAsk() {
+  WS_NAMES_T = 0;
+  if (WS_NAMES_BUSY || !WS_NAMES_ASK.size) return;
+  WS_NAMES_BUSY = true;
+  const paths = [...WS_NAMES_ASK.values()].slice(0, WS_NAMES_MAX), sent = Date.now();
+  let changed = false;
+  try {
+    const d = await api('/api/files/names?q=' + encodeURIComponent(JSON.stringify({ paths })));
+    const names = (d && d.names) || [];
+    paths.forEach((p, i) => {
+      // A listing read while this was on its way is as new: it wins.
+      const e = WS_NAMES.get(wsNameKey(p));
+      if (e && e.at >= sent) { WS_NAMES_ASK.delete(wsNameKey(p)); return; }
+      if (wsNameSet(p, typeof names[i] === 'string' ? names[i] : '')) changed = true;
+    });
+  } catch (e) {
+    paths.forEach(p => WS_NAMES_ASK.delete(wsNameKey(p)));   // shown by their file names; not asked in a loop
+  } finally { WS_NAMES_BUSY = false; }
+  if (changed) wsNamesChanged();
+  if (WS_NAMES_ASK.size) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+// A name shown changed: the tab rows, the file panels' titles and frames, and
+// an open Recent list say it now. Each paints only what differs.
+function wsNamesChanged() {
+  WS_VIEWS.forEach(v => {
+    wsPaintTabs(v);
+    if (v.find && v.find.recent) wsfPaint(v);
+    v.frames.forEach((f, k) => { const t = v.tabs.find(x => wsNorm(x.path) === k); if (t && f.title !== wsReadable(t.path)) f.title = wsReadable(t.path); });
+  });
+  pdFileTitles();
+}
+// Each file panel's title is its readable name (Dock's tab, title bar and window).
+function pdFileTitles() {
+  const d = typeof PD !== 'undefined' && PD.dock;
+  if (!d || !PD.rt.size) return;
+  for (const [id, e] of PD.rt) {
+    if (e.kind !== 'file') continue;
+    const t = wsReadable(e.path);
+    try { if (d.title(id) !== t) d.setTitle(id, t); } catch (err) {}
+  }
+}
+// ---- Readable names: end -----------------------------------------------------
 const wsTabEl = (strip, path) => [...strip.querySelectorAll('.wst-tab')].find(e => wsSame(e.dataset.path, path));
 // The tab row, rewritten only when a tab opens, closes, switches or goes
 // missing, so a refresh never replaces a tab under the pointer. Keyboard focus
@@ -11971,9 +12259,11 @@ function wsPaintTabs(v) {
   if (!strip) return;
   // Files as panels: no tab is the pane's (files are panels, the roadmap the Roadmap tool's, #389).
   const tabs = wsPanelsMode() ? [] : v.tabs;
+  wsNamesWant(tabs.map(t => t.path));
   const html = tabs.map((t, i) => {
     // The roadmap's tab is its own view, which says so when it is not written yet.
-    const on = wsSame(t.path, v.sel), name = wsTabName(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
+    // A tab reads the file's readable name (#447); its tooltip keeps the path.
+    const on = wsSame(t.path, v.sel), name = wsReadable(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
     return `<div class="wst-tab${on ? ' on' : ''}${gone ? ' gone' : ''}" role="tab" id="${v.uid}-${i}" aria-selected="${on}" tabindex="${on ? 0 : -1}"`
       + ` data-path="${esc(t.path)}" title="${esc(tildeify(t.path) + (gone ? ' (no longer exists)' : ''))}" aria-label="${esc(name + (gone ? ', no longer exists' : ''))}">`
       + `<span class="wst-nm">${esc(name)}</span>`
@@ -12072,7 +12362,7 @@ function wsPaintViewNow(v, box) {
   if (key && !v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12361,7 +12651,8 @@ function wsPanelAdd(v, t, where) {
   v.panels.set(k, { id, el, path: t.path, at: Date.now() });
   PD.rt.set(id, { kind: 'file', v, path: t.path, el });
   let res = null;
-  try { res = PD.dock.addPanel({ id, title: wsTabName(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
+  wsNamesWant([t.path]);   // named by its readable name once known (pdFileTitles)
+  try { res = PD.dock.addPanel({ id, title: wsReadable(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
   if (res !== 'added') { v.panels.delete(k); PD.rt.delete(id); return false; }
   wsPanelPaint(v, t);
   wsPanelsRemember();
@@ -12388,7 +12679,7 @@ function wsPanelPaint(v, t) {
   } else if (!v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame on';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12670,8 +12961,9 @@ function wsDocsNodeHtml(v, st, rm) {
   const head = `<div class="wse dir wsroot documents" data-docs="1" title="${esc(nounText('The roadmap, then the reports and design notes of the {project}’s tasks, newest first'))}">`
     + `<span class="tw">${open ? '▾' : '▸'}</span><span class="nm">Documents</span><span class="wsroot-kind">documents</span></div>`;
   if (!open) return head + '<div class="wsk" data-docs="1" hidden></div>';
-  const row = (path, name, tag, tip, when, attr) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
-    + `<span class="tw"></span><span class="nm">${esc(name)}</span>${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
+  // real: the file's name under the readable one (#447), when the hub sent one.
+  const row = (path, name, tag, tip, when, attr, real) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
+    + `<span class="tw"></span>${wsNmHtml(real || name, real ? name : '')}${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
   const rmWhen = rm && rm.exists && rm.mtime ? wsDocsDate(rm.mtime) : rm && !rm.exists ? 'not written yet' : '';
   let body = row(wsRoadmapPath(v), 'Roadmap', '', nounText('ROADMAP.md, always first: the {project}’s roadmap, which you and the PO both edit')
     + (rm && rm.exists && rm.mtime ? ' · saved ' + wsDocsWhen(rm.mtime) : ''), rmWhen,
@@ -12680,13 +12972,18 @@ function wsDocsNodeHtml(v, st, rm) {
   if (!s.data) return head + `<div class="wsk" data-docs="1">${body}<div class="wse none">${s.err ? 'The documents could not be read: ' + esc(s.err) : 'Loading the documents…'}</div></div>`;
   const d = s.data, items = d.items || [];
   const dir = d.dir ? tildeify(d.dir) : nounText('the {project}’s Documents folder');
-  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, named after the task (“#12 Title.html” for a page, “#12 Title.md” for text).</div>`;
+  // #446's simple names: the task's reference, then the title in lower case.
+  const ex = ((wsDocsProject(v) || {}).key || 'ED') + '-12-short-title';
+  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, each starting with its task’s reference (“${esc(ex)}.html” for a page, “${esc(ex)}.md” for text).</div>`;
   // A plan's page and its Markdown share a title (P371): those rows say which is which.
-  const named = it => it.title || wsTabName(it.path), seen = new Map();
+  // Its readable name (#447: heading, page title, name with spaces), else the
+  // title an old "#12 Title.md" gives; its task's reference (ED-24), else #12.
+  const named = it => it.readable || it.title || wsTabName(it.path), seen = new Map();
   for (const it of items) seen.set(named(it), (seen.get(named(it)) || 0) + 1);
   const label = it => { const n = named(it), ext = /\.[^./\\]+$/.exec(wsTabName(it.path));
     return seen.get(n) > 1 && ext ? n + ext[0].toLowerCase() : n; };
-  body += items.map(it => row(it.path, label(it), it.inCode ? 'docs' : it.no ? '#' + it.no : '', wsDocsTip(it), wsDocsDate(it.mtime), '')).join('');
+  body += items.map(it => row(it.path, label(it), it.ref || (it.inCode ? 'docs' : it.no ? '#' + it.no : ''), wsDocsTip(it), wsDocsDate(it.mtime), '',
+                             it.readable ? wsTabName(it.path) : '')).join('');
   if (d.truncated) body += `<div class="wse none">The ${items.length.toLocaleString('en-US')} newest only; the rest are in ${esc(dir)}.</div>`;
   return head + `<div class="wsk" data-docs="1">${body}</div>`;
 }
@@ -12704,7 +13001,13 @@ function wsDocsFindPool(v, rootPath) {
   if (!wsDocsProject(v)) return [];
   const d = v.docsList && v.docsList.data, out = [], rp = wsRoadmapPath(v);
   if (!wsUnder(rootPath, rp)) out.push({ abs: rp, path: 'Documents/ROADMAP.md' });
-  for (const it of (d && d.items) || []) if (!wsUnder(rootPath, it.path)) out.push({ abs: it.path, path: 'Documents/' + (it.rel || wsTabName(it.path)) });
+  for (const it of (d && d.items) || []) {
+    if (wsUnder(rootPath, it.path)) continue;
+    const path = 'Documents/' + (it.rel || wsTabName(it.path));
+    // its readable name (#447), matched as well (issue 79 step 3)
+    const title = it.readable && it.readable !== path.slice(path.lastIndexOf('/') + 1) ? it.readable : '';
+    out.push(title ? { abs: it.path, path, title } : { abs: it.path, path });
+  }
   return out;
 }
 // The Documents folder, when Text search has to search it besides its root.
@@ -12810,6 +13113,7 @@ async function wsFetchDir(v, dir) {
   try {
     const d = await api('/api/dir?path=' + encodeURIComponent(dir));
     v.dirs.set(dir, { entries: d.entries || [], error: '', gen: ++WS_DIR_GEN });
+    wsNamesFromDir(dir, d.entries);
   } catch (e) {
     v.dirs.set(dir, { entries: [], error: e.message || 'failed', gen: ++WS_DIR_GEN });
   } finally { globalThis.EnsembleProgress?.clear('workspace:' + dir); }
@@ -13049,12 +13353,23 @@ function wsfSize(v) {
 }
 // The file list for Go to file, read when the box is used and again once it
 // is WSF_LIST_TTL old. A list that comes back the same repaints nothing.
-async function wsfList(v) {
+// One whose readable names are not all read yet (`titlesPartial`: the hub
+// stopped reading headings at its time budget) is read again sooner, after
+// `wait`: WSF_TITLES_RETRY, doubled each time a list brings no new name, up to
+// WSF_LIST_TTL. While Go to file is on screen a timer reads it then (`force`);
+// typing in the box never reads it before then.
+async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
-                            && !docsFindStale(v, f.list))) return;
+  if (f.listing === key) return;
+  if (!force && f.list && f.list.key === key && !f.list.error
+      && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL) && !docsFindStale(v, f.list)) {
+    // A partial list used again before its wait, its timer spent off screen
+    // (the box was put back): read it when the wait is over.
+    if (f.list.partial && !f.titlesTimer) wsfTitlesLater(v, key);
+    return;
+  }
   f.listing = key;
   let list;
   try {
@@ -13063,7 +13378,10 @@ async function wsfList(v) {
     // are when the list arrives ("Task folders" may have changed meanwhile).
     const apart = v.ctx.docs ? await docsApartOf(v) : null;
     const files = apart ? (d.files || []).filter(p => !docsApartPath(p, apart)) : d.files || [];
-    list = { key, root: d.root || root.path, files, truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
+    // Each file's readable name, when it has one (issue 79 step 3), matched as well.
+    const titles = d.titles && typeof d.titles === 'object' ? d.titles : {};
+    list = { key, root: d.root || root.path, files, titles, tkey: JSON.stringify(titles), partial: !!d.titlesPartial,
+             truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
              tasks: v.ctx.docs ? docsTasksShown() : undefined };
   } catch (e) {
     list = { key, root: root.path, files: null, truncated: false, max: 0, at: Date.now(), error: e.message || 'failed',
@@ -13072,11 +13390,32 @@ async function wsfList(v) {
     if (f.listing === key) f.listing = '';
   }
   const old = f.list;
-  if (old && old.key === key && old.files && list.files && old.files.length === list.files.length
-      && old.files.join('\n') === list.files.join('\n')) { old.at = list.at; old.tasks = list.tasks; return; }
-  f.list = list;
-  f.pool = null;
-  if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  const same = old && old.key === key && old.files && list.files && old.files.length === list.files.length
+      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey;
+  f.titlesTries = list.partial && same ? (f.titlesTries || 0) + 1 : 0;
+  list.wait = list.partial ? Math.min(WSF_TITLES_RETRY * 2 ** f.titlesTries, WSF_LIST_TTL) : WSF_LIST_TTL;
+  if (same) {
+    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial; old.wait = list.wait;
+  } else {
+    f.list = list;
+    f.pool = null;
+    if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  }
+  wsfTitlesLater(v, key);
+}
+// A list with names still to read is read again after its `wait`, while the
+// box is on screen in Go to file; else the next use of the box reads it. One
+// timer per box; none once the wait has grown to WSF_LIST_TTL.
+function wsfTitlesLater(v, key) {
+  const f = v.find;
+  clearTimeout(f.titlesTimer);
+  f.titlesTimer = 0;
+  if (!f.list || f.list.key !== key || !f.list.partial || !(f.list.wait < WSF_LIST_TTL)) return;
+  f.titlesTimer = setTimeout(() => {
+    f.titlesTimer = 0;
+    const root = wsfRoot(v);
+    if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
+  }, Math.max(0, f.list.at + f.list.wait - Date.now()));
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
@@ -13084,14 +13423,16 @@ function wsfRank(v) {
   const lq = wsfNormQ(q).toLowerCase();
   if (!l.lower) l.lower = l.files.map(wsfLower);
   const narrow = f.pool && f.pool.at === l.at && lq.startsWith(f.pool.q);
-  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower);
+  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower, l.titles);
   f.pool = { at: l.at, q: lq, paths: r.pool, lower: r.poolLower };
   // The project's documents outside the listed folder are found too.
   let items = r.items, total = r.total;
   const extra = wsDocsFindPool(v, l.root);
   if (extra.length) {
-    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN), abs = new Map(extra.map(e => [e.path, e.abs]));
-    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort((a, b) => b.score - a.score).slice(0, WSF_SHOWN);
+    const titles = {};
+    for (const e of extra) if (e.title) titles[e.path] = e.title;
+    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN, null, titles), abs = new Map(extra.map(e => [e.path, e.abs]));
+    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort(wsfOrder).slice(0, WSF_SHOWN);
     total += x.total;
   }
   f.ranked = { items, total, root: l.root };
@@ -13168,13 +13509,13 @@ function wsfEnsure(v) {
   if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);
   if (!root || !wsfOn(f)) return;
   if (f.mode === 'files') {
-    if (!f.list || f.list.key !== wsNorm(root.path)) wsfList(v);
+    if (!f.list || f.list.key !== wsNorm(root.path) || f.list.partial) wsfList(v);
     else if (!f.ranked) wsfRank(v);
   } else if (!f.res && !f.pending && f.q.length >= WSF_MIN_TEXT) wsfSearch(v);
 }
 // Recent files in the box: the list takes the tree's place with its own
 // filter, so a Go to file or text query waits, untouched, for it to close.
-function wsRecentRank(v) { v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq); }
+function wsRecentRank(v) { wsNamesWant(v.recent.map(r => r.path)); v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable); }
 // Recent on or off. It opens on the file shown before the one showing, so
 // Enter goes back to it. `focus` puts the typing in the filter (the shortcut,
 // a click with a mouse); a tap leaves the phone's keyboard down.
@@ -16514,7 +16855,7 @@ function pdPanelName(k) {
   if (PD_TITLES[k]) return PD_TITLES[k];
   const e = PD.rt.get(k);
   if (!e) return k;
-  if (e.kind === 'file') return wsTabName(e.path);
+  if (e.kind === 'file') return wsReadable(e.path);
   if (e.kind === 'thread') return e.title || 'Thread';
   const r = ALL_ROWS.find(x => x.roomId === e.room);
   return r ? pdRowTitle(r) : 'Chat';
@@ -18459,7 +18800,7 @@ function pdProjectName() { return (projectById(PD.pid) || {}).name || ''; }
 // its tab, title bar, the Panels menu and its window's name at once): the
 // conversation's task, or the PO's chat; a chat panel's task, renamed. Here
 // when the middle changes (pdPlaceChat) and after each refresh of the rows. A
-// file panel is named by its path, which is also its id: nothing to follow.
+// file panel is named by its readable name (#447, pdFileTitles), its id the path.
 // On a phone (the narrow dock, tabs that scroll sideways) a task's
 // conversation tab keeps reading "Chat"; the PO's is its project's name too,
 // cut short (.pd-tab-name) so the row grows by little.
@@ -18473,6 +18814,7 @@ function pdSyncTitles() {
     const r = ALL_ROWS.find(x => x.roomId === e.room);
     if (r) { try { d.setTitle(id, pdRowTitle(r)); } catch (err) {} }
   }
+  pdFileTitles();
   pdTabExtrasSync();
   pdRoadmapSync();
 }
@@ -19455,7 +19797,8 @@ function ldpModel() {
   // moves it. Its own count falling while you are in it (ldpInKey) does not either.
   const seenP = new Set(), projs = [], inKey = ldpInKey();
   for (const e of rec.recent.filter(x => x.po || x.proj).concat(rec.quiet)) {
-    if (!e.pid || e.pid === UNASSIGNED_ID || seenP.has(e.pid)) continue;
+    // #437: a Service's project is listed under Services, never here.
+    if (!e.pid || e.pid === UNASSIGNED_ID || seenP.has(e.pid) || svcOfProject(e.pid)) continue;
     seenP.add(e.pid);
     const n = ldpCount(e.pid);
     projs.push({ pid: e.pid, name: e.project || e.pid, n, k: inKey(e.pid, n) });
@@ -19663,6 +20006,7 @@ function ldpHtml(m) {
     const rest = m.projs.length - LDP_N;
     h += `<button type="button" class="ldp-more" data-ldp-more="proj" aria-expanded="${LDP.more}">${esc(LDP.more ? 'Fewer' : `${rest} more ${noun(rest === 1 ? 'one' : 'many')}`)}</button>`;
   }
+  h += svcSectionHtml(selAll, lp);   // #437: SERVICES, under the projects
   if (m.loose.length) {
     h += '<div class="ldp-sep" role="separator"></div>';
     const ls = LDP.moreLoose ? m.loose : m.loose.slice(0, LDP_LOOSE_N);
@@ -19690,6 +20034,230 @@ function ldpHtml(m) {
   }
   return h;
 }
+// ---- #437 (P482 step 2, the drawing "#437 Services"): Services ---------------
+// A Service is a built-in initiative: its project and PO are made the first
+// time it is switched on (Settings › Experimental), and it is listed under
+// SERVICES in the left panel, never among the projects. SVC.list is
+// GET /api/services, read with the projects (at most every 10 s) and only
+// while Experimental is on (the hub answers 404 otherwise).
+var SVC = { list: [], sig: '', at: 0, busy: false, again: false, q: Promise.resolve(), prefSig: '' };
+var SVC_POLL_MS = 10000;
+async function svcLoad(force) {
+  if (!(PREFS && PREFS.experimentalOn)) {
+    if (SVC.sig) { SVC.list = []; SVC.sig = ''; svcChanged(); }
+    return;
+  }
+  if (SVC.busy) { if (force) SVC.again = true; return; }
+  if (!force && Date.now() - SVC.at < SVC_POLL_MS) return;
+  SVC.busy = true; SVC.at = Date.now();
+  let list = null;
+  try { const r = await api('/api/services'); list = Array.isArray(r && r.services) ? r.services : []; }
+  catch (e) { if (/^404\b/.test(String(e && e.message))) list = []; }   // a failed read keeps what is shown
+  finally { SVC.busy = false; }
+  if (list) {
+    const sig = JSON.stringify(list);
+    if (sig !== SVC.sig) { SVC.list = list; SVC.sig = sig; svcChanged(); }
+  }
+  if (SVC.again) { SVC.again = false; return svcLoad(true); }
+}
+function svcChanged() {
+  try { ldpPaint(); } catch (e) {}
+  svcPrefsRender();
+}
+function svcByName(name) { return SVC.list.find(s => s.name === name) || null; }
+// The Service a project is, or null (its project carries `service`).
+function svcOfProject(pid) {
+  const pj = pid ? projectById(pid) : null;
+  return pj && pj.service ? pj.service : null;
+}
+// The projects a person picks among (pickers, the switcher, the cards): never a Service's.
+function pickableProjects() { return registeredProjects().filter(p => !p.service); }
+// Its icon, as shipped with the hub (inline SVG in currentColor), else a plain one.
+function svcIcon(s) {
+  let t = String((s && s.icon) || '').trim();
+  if (!/^<svg[\s>]/i.test(t)) return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  return t.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+// How long ago, for a check's time (patched in place by svcTick: never in a signature).
+function svcAgo(ts) {
+  const m = Math.floor((Date.now() / 1000 - Number(ts)) / 60);
+  if (!(m >= 1)) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  return `${Math.floor(m / 1440)} d ago`;
+}
+function svcTick() {
+  const roots = [];
+  try { roots.push(ldPart('ld-projs')); } catch (e) {}
+  roots.push(document.getElementById('pref-services'));
+  for (const root of roots) {
+    if (!root) continue;
+    for (const sp of root.querySelectorAll('[data-svc-at]')) {
+      const w = svcAgo(sp.getAttribute('data-svc-at'));
+      if (sp.textContent !== w) sp.textContent = w;
+    }
+  }
+}
+setInterval(() => { if (!document.hidden && SVC.list.length) svcTick(); }, 15000);
+// What is true now, as the row's second line says it: { cls, html, loz }.
+// Fine shows no colour; one or two failed checks amber; Down (DOWN_AFTER in
+// a row) the one red; Off a grey lozenge.
+function svcState(s) {
+  const lc = s.lastCheck || null;
+  const tok = esc(`${fmtTokens(+s.tokensToday || 0)} tokens today`);
+  if (!s.on) return { cls: '', html: 'No checks · its setup and chat are kept', loz: 'off' };
+  if (s.down) {
+    const n = +s.failures || 0;
+    return { cls: 'svc-down', loz: 'down',
+      html: `${n} check${n === 1 ? '' : 's'} failed` + (s.lastOkAt ? ` · last ok ${clockOf(s.lastOkAt)}` : '') };
+  }
+  if (!lc || !lc.at) return { cls: '', html: s.running ? 'Checking now…' : 'Not checked yet' };
+  if (!lc.ok) return { cls: 'svc-warn', html: `Last check failed ${clockOf(lc.at)} · ${tok}` };
+  return { cls: '', html: `Checked <span data-svc-at="${+lc.at}"></span> · ${tok}` };
+}
+// The SERVICES section of the left panel (only while Experimental is on and
+// the hub ships a Service): one row per Service that has been on once (it has
+// its project), else a line saying where to switch one on.
+function svcSectionHtml(selAll, lp) {
+  if (!(PREFS && PREFS.experimentalOn) || !SVC.list.length) return '';
+  const rows = SVC.list.filter(s => s.projectId);
+  let h = '<div class="ldp-sep" role="separator"></div><div class="ldp-title ldp-svc-title" role="heading" aria-level="3">Services</div>';
+  if (!rows.length) return h + '<p class="ldp-svc-none">None is on. Switch one on in Settings › Experimental.</p>';
+  for (const s of rows) {
+    const st = svcState(s), pid = s.projectId, n = ldpCount(pid), on = !selAll && lp === pid;
+    const pill = n ? `<span class="ldp-n" title="${n} waiting on you">${n}</span>` : '';
+    const loz = st.loz === 'down' ? '<span class="loz danger" title="Its last checks all failed">Down</span>'
+      : st.loz === 'off' ? '<span class="loz neutral" title="Switched off in Settings › Experimental">Off</span>' : '';
+    h += `<div class="ldp-item ldp-svc" data-svc-row="${esc(s.name)}">`
+      + `<button type="button" class="ldp-row" data-ldp-proj="${esc(pid)}" data-ldp-svc="${esc(s.name)}"${on ? ' aria-current="true" data-cur' : ''} title="${esc(s.title)}">`
+      + `<span class="ldp-svc-ico" aria-hidden="true">${svcIcon(s)}</span>`
+      + `<span class="ldp-svc-txt"><span class="ldp-name">${esc(s.title)}</span><span class="ldp-svc-sub${st.cls ? ' ' + st.cls : ''}">${st.html}</span></span>`
+      + pill + loz + '</button>'
+      + `<button type="button" class="ldp-dots" data-ldp-smenu="${esc(s.name)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc('More for ' + s.title)}" title="More">⋯</button>`
+      + '</div>';
+  }
+  return h;
+}
+// A Service row's menu (its ⋯ or a right click): no Rename, Move, Close or
+// Delete, since it ships with the hub.
+function svcMenu(b, name, rect) {
+  const s = svcByName(name);
+  if (!s) return;
+  const it = (act, label, dis, tip) => `<button type="button" role="menuitem" class="ov-item dcm-item" data-act="${act}"`
+    + (tip ? ` title="${esc(tip)}"` : '') + (dis ? ' disabled aria-disabled="true"' : '') + `>${esc(label)}</button>`;
+  ldpMenuOpen(b, rect, 'Actions for ' + s.title, `<div class="dcm-head">${esc(s.title)}</div>`
+    + it('open', 'Open', !s.projectId, 'Its PO chat')
+    + it('how', 'How it works')
+    + it('check', 'Check now', !s.on || s.running,
+      !s.on ? 'Switched off: switch it on in Settings first' : s.running ? 'A check is running now' : 'Run its check now, outside its schedule')
+    + '<div class="dcm-rule" role="separator"></div>'
+    + it('settings', 'Switch on or off in Settings…')
+    + '<p class="dcm-note">A Service has no Rename, Move, Close or Delete: it ships with the hub.</p>',
+  '[data-ldp-smenu]', el => {
+    const a = el.dataset.act;
+    ldpMenuClose();
+    if (a === 'open') { ldSelSet(s.projectId); projPick(s.projectId); ibxRepaint(); }
+    else if (a === 'how') svcHow(name);
+    else if (a === 'check') svcCheckNow(name);
+    else if (a === 'settings') openSettings('experimental', b);
+    return true;
+  });
+}
+// Its HOW.md, in the page's dialog.
+function svcHow(name) {
+  const s = svcByName(name);
+  if (!s) return;
+  const dlg = pdModal();
+  dlg.innerHTML = `<h3>${esc(s.title)}: how it works</h3>`
+    + `<div class="svc-how">${s.how ? mdToHtml(s.how) : '<p class="cfg-hint">This Service has no notes on how it works.</p>'}</div>`
+    + '<div class="actions"><button type="button" id="svc-how-close" class="secondary">Close</button></div>';
+  if (!dlg.open) dlg.showModal();
+  const c = dlg.querySelector('#svc-how-close');
+  c.onclick = () => dlg.close();
+  c.focus();
+}
+async function svcPost(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let out = {};
+  try { out = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(out.message || out.error || `${r.status} ${r.statusText}`);
+  return out;
+}
+async function svcCheckNow(name) {
+  const s = svcByName(name), title = s ? s.title : name;
+  try {
+    const out = await svcPost('/api/services/check-now', { name });
+    toast(out.started ? `Checking ${title} now: its row says how it went` : `A check of ${title} is running already`, 3500, 'ok');
+  } catch (e) { toast(`${title} not checked: ${e.message}`, 5000, 'err'); }
+  svcLoad(true);
+  setTimeout(() => svcLoad(true), 4000);
+}
+// Settings › Experimental › Services: each Service this hub ships, a switch
+// that is saved as it is clicked. Its rows are drawn again only when the set
+// of Services changes; otherwise each is patched in place (the switch the
+// person is on keeps its focus).
+function svcPrefsRender() {
+  const box = document.getElementById('pref-services');
+  if (!box) return;
+  const shape = JSON.stringify(SVC.list.map(s => [s.name, s.title, s.description, s.icon]));
+  if (shape !== SVC.prefSig) {
+    SVC.prefSig = shape;
+    box.innerHTML = SVC.list.length ? SVC.list.map(s =>
+      `<div class="svc-pref" data-svc="${esc(s.name)}">`
+      + `<label class="svc-pref-head"><input type="checkbox" data-svc-switch="${esc(s.name)}">`
+      + `<span class="svc-pref-ico" aria-hidden="true">${svcIcon(s)}</span><span class="svc-pref-title">${esc(s.title)}</span></label>`
+      + (s.description ? `<p class="svc-pref-desc">${esc(s.description)}</p>` : '')
+      + `<p class="svc-pref-meta"><span class="svc-pref-st"></span> <button type="button" class="svc-how-link" data-svc-how="${esc(s.name)}">How it works</button></p>`
+      + '</div>').join('')
+      : '<p class="cfg-hint svc-pref-none">No Services ship with this hub yet.</p>';
+  }
+  for (const s of SVC.list) {
+    const row = box.querySelector(`.svc-pref[data-svc="${CSS.escape(s.name)}"]`);
+    if (!row) continue;
+    const cb = row.querySelector('[data-svc-switch]');
+    if (cb && !cb.dataset.busy) cb.checked = !!s.on;
+    const st = row.querySelector('.svc-pref-st');
+    const sched = esc(String(s.scheduleWords || '').replace(/\.$/, ''));
+    let words;
+    if (!s.on) words = `<span>Off: no checks.${s.projectId ? ' Its setup and its chat are kept.' : ''}</span>`;
+    else {
+      const x = svcState(s);
+      words = `<span class="${x.cls}">${x.loz === 'down' ? 'Down: ' : ''}${x.html}.</span>`;
+    }
+    const html = `${sched ? sched + '. ' : ''}${words}`;
+    if (st && st.dataset.sig !== html) { st.dataset.sig = html; st.innerHTML = html; }
+  }
+  svcTick();
+}
+function svcPrefsWire() {
+  const box = document.getElementById('pref-services');
+  if (!box || box.dataset.wired) return;
+  box.dataset.wired = '1';
+  box.addEventListener('click', ev => {
+    const h = ev.target.closest('[data-svc-how]');
+    if (h) { ev.preventDefault(); svcHow(h.getAttribute('data-svc-how')); }
+  });
+  box.addEventListener('change', ev => {
+    const cb = ev.target.closest('[data-svc-switch]');
+    if (!cb) return;
+    const name = cb.getAttribute('data-svc-switch'), on = cb.checked;
+    cb.dataset.busy = '1';
+    // Saved in the order they were clicked.
+    SVC.q = SVC.q.then(async () => {
+      const s = svcByName(name), title = s ? s.title : name;
+      try {
+        await svcPost('/api/services/switch', { name, on });
+        toast(on ? `${title} is on: its PO chat is under Services in the left panel` : `${title} is off: no checks; its setup and its chat are kept`, 3500, 'ok');
+      } catch (e) {
+        cb.checked = !on;
+        toast(`${title} not switched ${on ? 'on' : 'off'}: ${e.message}`, 5000, 'err');
+      }
+      delete cb.dataset.busy;
+      await svcLoad(true);
+      try { await refreshProjects(); renderRows(); ldpPaint(); } catch (e) {}
+    });
+  });
+}
 function ldpPaint() {
   if (typeof LDP === 'undefined') return;
   const el = ldPart('ld-projs');
@@ -19702,7 +20270,7 @@ function ldpPaint() {
   rowExpandBeforeChange(el);
   // Keep focus on the same control across the repaint.
   const a = document.activeElement, keep = a && el.contains(a)
-    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
+    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
       + (a.hasAttribute('data-ldp-menu') ? '[data-ldp-menu]' : (a.classList.contains('ldp-row') ? '.ldp-row' : ''))
     : '';
   // #420: a project's thread rows are the same nodes after the repaint (moved
@@ -19714,6 +20282,7 @@ function ldpPaint() {
   if (keepNode && keepNode.isConnected) keepNode.focus({ preventScroll: true });
   else if (keep) { const b = el.querySelector(keep); if (b) b.focus(); }
   ldtTick();
+  svcTick();   // #437: a check's age, patched in place
 }
 // ---- #420 (GitHub issue 68, drawing option A): threads under a project -------
 // An unfolded project row lists its PO chat's threads under it: Main chat, the
@@ -20156,7 +20725,7 @@ function ldpProjMenu(b, pid, rect) {
     + it('rename', nounText('Rename {project}…'))
     + it('settings', nounText('{Project} settings…'))
     // #443: last, after a rule, in danger text (as drawn).
-    + (pj.registered && pid !== UNASSIGNED_ID ? '<div class="dcm-rule" role="separator"></div>'
+    + (pj.registered && pid !== UNASSIGNED_ID && !pj.service ? '<div class="dcm-rule" role="separator"></div>'
       + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="close" aria-haspopup="dialog">${esc(nounText('Close {project}…'))}</button>` : ''),
   '[data-ldp-pmenu]', it => {
     const a = it.dataset.act;
@@ -20202,7 +20771,7 @@ function pinList() {
 }
 function pinCan(pid) {
   const r = projectById(pid);
-  return !!(r && r.registered && pid !== UNASSIGNED_ID);
+  return !!(r && r.registered && pid !== UNASSIGNED_ID && !r.service);   // #437: not a Service
 }
 // `list` (projects with .id) with the pinned first, in their order.
 function pinSorted(list) {
@@ -20685,6 +21254,12 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
       ldpPaint();
       return;
     }
+    const sm = b.getAttribute('data-ldp-smenu');   // #437: a Service row's ⋯
+    if (sm) {
+      if (LDP_MENU && LDP_MENU.btn === b) { ldpMenuClose(); return; }
+      svcMenu(b, sm, b.getBoundingClientRect());
+      return;
+    }
     const pm = b.getAttribute('data-ldp-pmenu');
     if (pm) {
       if (LDP_MENU && LDP_MENU.btn === b) { ldpMenuClose(); return; }
@@ -20725,6 +21300,12 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
     if (b.hasAttribute('data-ldp-room')) ldpOpenLoose(b);
   });
   box.addEventListener('contextmenu', (e) => {
+    const sr = e.target.closest('.ldp-item .ldp-row[data-ldp-svc]');
+    if (sr) {   // #437: a Service's menu, never a project's
+      e.preventDefault();
+      svcMenu(sr, sr.getAttribute('data-ldp-svc'), { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY });
+      return;
+    }
     const pr = e.target.closest('.ldp-item .ldp-row[data-ldp-proj]');
     if (pr) {
       const pid = pr.getAttribute('data-ldp-proj'), pj = projectById(pid);
@@ -21059,6 +21640,8 @@ function makePoWords(v) {
              'Choose a conversation with one agent, or start a fresh PO.'],
     unsupported: [`It is a ${agent} conversation: only a Claude or a Codex conversation can be made a PO.`,
                   'Choose a Claude or a Codex conversation.'],
+    agent_off: [`${agent.charAt(0).toUpperCase() + agent.slice(1).toLowerCase()} is off in Settings.`,
+                'Switch it on in Settings › Coding agents, or choose another conversation.'],
     not_installed: [`${agent.charAt(0).toUpperCase() + agent.slice(1).toLowerCase()} is not installed on this machine.`,
                     `Install ${agent}, or choose another conversation.`],
     other_project: [`It belongs to the ${noun('one')} ${q('project')}.`,
@@ -21595,8 +22178,8 @@ function slackChannelDialogHtml(pj, typed, err) {
   const ch = pj.slackChannel || null;
   const val = typed != null ? typed : ch ? (ch.url || [ch.name, ch.id].filter(Boolean).join(' ')) : '';
   const every = +(PREFS && PREFS.slackPollMin) || 5;
-  return `<h3>Slack channel</h3>`
-    + `<div class="im-field sc-field"><label for="slack-channel-in">Channel link, or name and id</label>`
+  return `<h3>Collaboration channel</h3>`
+    + `<div class="im-field sc-field"><label for="slack-channel-in">Slack channel link, or name and id</label>`
     + `<input type="text" id="slack-channel-in" autocomplete="off" spellcheck="false" placeholder="https://….slack.com/archives/C…" value="${esc(val)}"></div>`
     + `<p class="cfg-hint">The hub reads this channel’s messages, thread replies and canvas comments every ${every} minute${every === 1 ? '' : 's'}, and when the PO wakes, through your own Claude Slack connector. It never posts.</p>`
     + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
@@ -21631,7 +22214,7 @@ async function slackChannelChoose(pid) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectId: pid, channel: value }),
       });
-      toast(value ? 'Slack channel saved; the hub reads it from now on' : 'Slack channel removed', 3500, 'ok');
+      toast(value ? 'Collaboration channel saved; the hub reads it from now on' : 'Collaboration channel removed', 3500, 'ok');
       await refreshProjects(); renderRows();
       break;
     } catch (e) {
@@ -21857,8 +22440,9 @@ function psSettingsRowsHtml(pj, phone) {
     const v = phone ? (n ? `Past conversations (${n})` : m.agent || 'claude') : [m.agent || 'claude', shortModel(m.model), past].filter(Boolean).join(' · ');
     rows.push({ k: 'PO', v: esc(v), act: n ? 'past' : '', btn: 'Past conversations…' });
   } else rows.push({ k: 'PO', v: 'none', act: poChooseOffered(pj) ? 'po' : '', btn: 'Set up the PO…' });
-  // #431: the Slack channel the hub reads into the PO chat.
-  rows.push({ k: 'Slack channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
+  // #431: the collaboration channel (in Slack) the hub reads into the PO chat;
+  // #436: only while Experimental is on (the hub sends no channel otherwise).
+  if (PREFS && PREFS.experimentalOn) rows.push({ k: 'Collaboration channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
   return rows.map(r => phone
     ? (r.act ? `<button type="button" class="ps-set ps-set-go" data-ps-act="${r.act}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span><span class="ps-go" aria-hidden="true">›</span></button>`
              : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span></div>`)
@@ -23856,7 +24440,7 @@ function renderRows() {
   if (!SELECTED_PROJECT && !_projFailed) {
     const html = phoneNow() ? projectsChromeHtml() + projectsLandingHtml() : homeEmptyHtml();
     if (writeSlot($('#view'), html)) wireProjectsChrome();
-    setViewCount(phoneNow() && PROJECTS ? `${PROJECTS.projects.length} ${noun('many')}` : '');
+    setViewCount(phoneNow() && PROJECTS ? `${PROJECTS.projects.filter(p => !p.service).length} ${noun('many')}` : '');
     return;
   }
   if (dockPj) {
@@ -24209,7 +24793,7 @@ async function refresh({ now = false, until = 0 } = {}) {
           && Array.isArray(p.projects) && !p.projects.some(x => x.id === SELECTED_PROJECT) ? SELECTED_PROJECT : '';
         PROJECTS = p; _projFailed = false; renderAttention();
         if (gone) projGone(gone);
-        if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); })
+        if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); svcLoad(); })
         .catch(() => { if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); } })
         .finally(() => { if (showProjectProgress) globalThis.EnsembleProgress?.clear(projectProgressKey); _projInFlight = false; });
     }
@@ -24582,7 +25166,8 @@ let AGENT_OPTIONS = [{ key: 'claude', displayName: 'Claude' }];
 async function loadAgentOptions() {
   try {
     const a = await api('/api/agents');
-    if (Array.isArray(a) && a.length) AGENT_OPTIONS = a.filter(x => x.installed !== false);
+    // #445: a kind switched off in Settings is not offered either.
+    if (Array.isArray(a) && a.length) AGENT_OPTIONS = a.filter(x => x.installed !== false && x.on !== false);
   } catch {}
 }
 function agentSelect(sel) {
@@ -24591,7 +25176,7 @@ function agentSelect(sel) {
   // first. Offering it means the save fails loudly instead.
   const opts = AGENT_OPTIONS.some(o => o.key === sel) || !sel
     ? AGENT_OPTIONS
-    : AGENT_OPTIONS.concat([{ key: sel, displayName: sel + ' (not installed)' }]);
+    : AGENT_OPTIONS.concat([{ key: sel, displayName: sel + (agentsOffNow().includes(sel) ? ' (off in Settings)' : ' (not installed)') }]);
   return `<select class="duo-agent">` + opts.map(o =>
     `<option value="${esc(o.key)}"${o.key === sel ? ' selected' : ''}>${esc(o.displayName || o.key)}</option>`
   ).join('') + `</select>`;
@@ -24694,7 +25279,7 @@ function showNewSessionModal(projectId, opts) {
   const follow = o.followOf || null;
   const followNo = follow ? (taskNoText(follow) || `“${detailTitle(follow)}”`) : '';
   const projOpts = (sel) => `<option value="">${esc(nounText('(no {project} — Unassigned)'))}</option>`
-    + registeredProjects().map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    + pickableProjects().map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
     + `<option value="__new__">${esc(nounText('+ New {project}…'))}</option>`;
   dlg.innerHTML = `
     <h3>${follow ? `Sub-task of ${esc(followNo)}` : 'New task'}</h3>
@@ -24730,7 +25315,7 @@ function showNewSessionModal(projectId, opts) {
   const agentsBox = $('#ns-agents');
   // No model named: the seat runs on the one chosen in Settings (Agent
   // models), and follows a later change of it.
-  addAgentRow(agentsBox, 'claude', '', 'engineer');
+  addAgentRow(agentsBox, AGENT_OPTIONS.some(o => o.key === 'claude') ? 'claude' : (AGENT_OPTIONS[0]?.key || 'claude'), '', 'engineer');
   if (follow) $('#ns-task').value = `Follow-up of ${followNo}${follow.no ? ` (${detailTitle(follow)})` : ''}.\n\n`;
   $('#ns-title').focus();
   // New task…: the chooser opens (a select opens only on a click, so
@@ -25187,7 +25772,7 @@ function swRender() {
   if (!on) { swExpandHide(); SW_SHOWN = null; TaskCard.refresh(el.ownerDocument); return; }
   const box = $('#sw-list'), pick = $('#sw-proj');
   const projects = registeredProjects(), chosen = swProject(), view = swView();
-  writeSlot(pick, swFilterHtml(projects, chosen));
+  writeSlot(pick, swFilterHtml(projects.filter(p => !p.service), chosen));   // #437: a Service is no filter
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const un = projectById(UNASSIGNED_ID);
   const gOpts = { project: chosen, dayStart: today / 1000, unassigned: (un && un.sessions) || [] };
@@ -26147,9 +26732,12 @@ function renderUsage() {
     : 'Plan allowance — click for detail';
 
   $('#usage-sub').textContent = '— account-wide, not per task';
-  $('#usage-list').innerHTML = usageBrakeHtml() + sources.map(usageSourceHtml).join('');
+  // #445: a kind switched off is not read; one line says why it is missing.
+  const off = (Array.isArray(USAGE.off) ? USAGE.off : []).filter(k => AGENT_KIND_NAME[k]);
+  const offNote = off.map(k => `<div class="usage-pace usage-off"><em>No ${esc(AGENT_KIND_NAME[k])} section: it is off in Settings, so its usage is not read.</em></div>`).join('');
+  $('#usage-list').innerHTML = usageBrakeHtml() + sources.map(usageSourceHtml).join('') + offNote;
   $('#usage-foot').textContent =
-    'Claude and Codex have separate allowances — they are never added together. '
+    (off.length ? '' : 'Claude and Codex have separate allowances — they are never added together. ')
     + 'These windows are shared by every task on this machine, so they say nothing '
     + 'about what any one task cost.';
 
@@ -27051,8 +27639,8 @@ function projMenuSettingsHtml(pj) {
       + `<span class="pm-name">Past PO conversations (${pastCount(pj)})…</span></button>` : '',
     poChooseOffered(pj) ? `<button class="pm-item pm-set po-choose" data-proj="${esc(pj.id)}" title="Make a conversation you already had, or a fresh one, its PO: the other tasks report to it, and its conversation joins this page">`
       + `<span class="pm-name">Set up the PO…</span></button>` : '',
-    // #443: last, in danger text; on a phone too (with Project settings…).
-    `<button class="pm-item pm-set proj-close-btn danger" data-proj="${esc(pj.id)}" aria-haspopup="dialog" title="${esc(nounText('It leaves this hub\'s list; nothing on disk is deleted'))}">`
+    // #443: last, in danger text; on a phone too (with Project settings…). #437: not a Service.
+    pj.service ? '' : `<button class="pm-item pm-set proj-close-btn danger" data-proj="${esc(pj.id)}" aria-haspopup="dialog" title="${esc(nounText('It leaves this hub\'s list; nothing on disk is deleted'))}">`
       + `<span class="pm-name">${esc(nounText('Close {project}…'))}</span></button>`,
   ].filter(Boolean);
   const ico = typeof ldpSwatch === 'function' ? ldpSwatch(pj.id, 'pm-sw') : '';
@@ -27149,7 +27737,7 @@ function projMenuRefresh() {
   if (k) k.focus({ preventScroll: true });
 }
 function projMenuHtml() {
-  const list = (PROJECTS && PROJECTS.projects) || [];
+  const list = ((PROJECTS && PROJECTS.projects) || []).filter(p => !p.service);   // #437: Services are under Services
   const here = projHere();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const un = projectById(UNASSIGNED_ID);
@@ -27287,7 +27875,7 @@ $('#proj-switch').addEventListener('keydown', (ev) => {
 $('#proj-menu').addEventListener('input', (ev) => {
   if (!ev.target.matches('.pm-find')) return;
   const m = $('#proj-menu'), q = ev.target.value;
-  const list = (PROJECTS && PROJECTS.projects) || [];
+  const list = ((PROJECTS && PROJECTS.projects) || []).filter(p => !p.service);
   const box = m.querySelector('.pm-all');
   const cards = q.trim() ? '' : (box.querySelector('.pm-cards') || { outerHTML: '' }).outerHTML;
   const thr = m.querySelector('.pm-thr');   // #420: its rows go under the row found
@@ -27834,6 +28422,7 @@ const SP_ICONS = {
   runtime: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>',
   projects: '<path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h7l2 2"/>',
   remote: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+  experimental: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>',
 };
 const SP = { tab: '', opener: null };
 const spSections = () => [...document.querySelectorAll('#sp-pages > .settings-section')];
@@ -27890,6 +28479,7 @@ function openSettings(tab, opener) {
   loadAgentModels();            // what the agents offer may have changed
   loadMoveCheck();
   ntRefresh();                  // this device's notifications (#359)
+  svcLoad(true);                // #437: how each Service stands now
 }
 // The move check's open items (#331): one list in "This instance", only when there is one.
 async function loadMoveCheck() {
@@ -30231,8 +30821,6 @@ if ('serviceWorker' in navigator) {
       setPref('taskAgentTools', sel.value);
     } else if (sel.id === 'pref-pace-brake') {
       setPref('paceBrake', sel.value).then(refreshUsage);
-    } else if (sel.id === 'pref-slack-poll') {
-      setPref('slackPollMin', +sel.value);
     } else if (sel.dataset.kind) {
       setAgentModel(sel);
     }
@@ -30406,6 +30994,9 @@ if ('serviceWorker' in navigator) {
   initAutostart();
   initSetupSettings();
   document.getElementById('agents-recheck')?.addEventListener('click', () => checkAgents(true));
+  document.querySelector('#settings-agents .agent-rows')?.addEventListener('change', ev => {
+    if (ev.target.matches('input.agent-on')) setAgentOn(ev.target);
+  });
   document.getElementById('agents-banner-dismiss')?.addEventListener('click', () => {
     const b = document.getElementById('agents-banner');
     try { localStorage.setItem('ens-agents-hidden', b.dataset.sig || ''); } catch {}

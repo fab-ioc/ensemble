@@ -652,9 +652,11 @@ _PROMPT = (
 def write_up(facts: str) -> tuple[str, str]:
     """(text, how): the model's digest, or the plain facts and why the model
     wasn't used. Never raises."""
-    bin_path = _d._claude_bin()
+    bin_path = _d._helper_claude_bin()
     if not bin_path:
-        return facts, "plain facts — the claude command line was not found"
+        return facts, ("plain facts — Claude is off in Settings"
+                       if not _d.agent_switch.is_on("claude")
+                       else "plain facts — the claude command line was not found")
     workspace = _d.DASHBOARD_DIR / "_rename_workspace"
     try:
         workspace.mkdir(parents=True, exist_ok=True)

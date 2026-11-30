@@ -29,7 +29,7 @@ Every project has a home folder in the hub's projects folder, `~/EnsembleProject
 
 | Path | What it holds |
 |---|---|
-| `Documents/` | Reports, plans and design notes, named after their task, such as `#12 Search release plan.html` or `.md`. Open it from the project's Workspace (under **Tasks & notes** when the project's code lives elsewhere). |
+| `Documents/` | Reports, plans and design notes, named after their task with a simple name, such as `ED-12-search-release-plan.html` or `.md`: words joined with `-`, only letters, digits, `-`, `_` and `.`, so a link to it needs no encoding. The hub says once when an agent's new file breaks this, and renames nothing. Open it from the project's Workspace (under **Tasks & notes** when the project's code lives elsewhere). |
 | `ROADMAP.md`, `PO-HANDOVER.md` | The PO's plan for the project and its notes for the next PO session |
 | One folder per task | `TASK-HANDOVER.md` (the owner's state when a session hands over) and `REVIEW-LOG.md` (every review verdict); a code task's checkout is its `repo/` folder |
 
