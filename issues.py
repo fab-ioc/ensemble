@@ -127,7 +127,9 @@ def _load() -> dict:
     return out
 
 
-def _save(state: dict) -> None:
+def _save(state: dict, strict: bool = False) -> None:
+    """Write the state; a failure is logged, or raised with ``strict`` (the
+    CEO's answer to a card: never reported as taken when it was not kept)."""
     f = _state_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -136,6 +138,8 @@ def _save(state: dict) -> None:
         tmp.replace(f)
     except OSError as e:
         _log(f"cannot save what was seen: {e}")
+        if strict:
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -430,10 +434,10 @@ def answer(room_id: str, mid: str, option: str, comment: str = "",
                 part["text"] = (str(part.get("text") or "") + f" The CEO adds: {said}").strip()
             key = f"plan:{n}:{mid}"
             if line and key not in {q["key"] for q in st["queue"]}:
-                st["queue"].append({"key": key, "line": line[:_WAKE_MAX], "number": int(n), "at": now,
+                st["queue"].append({"key": key, "line": line[:_WAKE_MAX], "number": int(n.rsplit("#", 1)[-1]), "at": now,
                                     "how": "", **part})
         rec["answer"], rec["answeredAt"] = ("plan" if option == PLAN else "not now"), now
-        _save(st)
+        _save(st, strict=True)
     _log(f"#{n}: the CEO chose " + (PLAN if rec["answer"] == "plan" else NOT_NOW))
     return rec["answer"]
 
@@ -456,7 +460,7 @@ def undo(room_id: str, mid: str) -> str | None:
             st["queue"] = [q for q in st["queue"] if q["key"] != key]
         rec["answer"] = ""
         rec.pop("answeredAt", None)
-        _save(st)
+        _save(st, strict=True)
     return "withdrawn"
 
 
@@ -510,8 +514,12 @@ def poll(now: float | None = None) -> list[dict]:
     with _LOCK:
         st = _load()
         if st["repo"] != repo:
+            # The cards already posted stay theirs (review 1): one still open
+            # in the chat is answered as an issue's card, never as an ask.
             st = {"repo": repo, "lastPoll": now, "lastGood": now, "commentsAfter": _iso(now), "issues": {},
-                  "comments": {}, "queue": []}
+                  "comments": {}, "queue": [],
+                  # Under the old repo's name: a number of the new one is another issue.
+                  "cards": {(k if "#" in k else f"{st['repo']}#{k}"): v for k, v in st["cards"].items()}}
             for i in issues:
                 st["issues"][str(i["number"])] = {"open": True, "seen": now}
             _save(st)

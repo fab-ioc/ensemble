@@ -4419,7 +4419,7 @@ function askCardHtml(m, a, total, P) {
   // at this question; aimed, the card is marked and Reply says so.
   const aimed = replyKey() === key;
   return `<div class="qa${aimed ? ' aimed' : ''}" data-ask="${esc(key)}">${head}<div class="qa-opts" role="group" aria-label="${esc('Answer: ' + hubUrlWords(a.question, m.id, a.n))}">${opts}`
-    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${replyBtnHtml(key, aimed)}</div></div>`;
+    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${isIssueCard(m) ? '' : replyBtnHtml(key, aimed)}</div></div>`;  // #451: an issue's card takes Plan it / Not now only
 }
 // A card's Reply (#408): "↩ Reply", or "Replying in the box ↓" while the box is aimed at it.
 function replyBtnHtml(key, on) {

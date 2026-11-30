@@ -543,8 +543,12 @@ class CardEndpoint(_PointsWorld):
                                 "line": card["line"], "part": {}, "key": "card:7"}
             issues._save(st)
         self.sent = []
-        p = mock.patch.object(dashboard.Handler, "_resume_room",
-                              lambda h, room, **k: self.sent.append(k) or {"delivered": 1})
+        def resume(h, room, **k):
+            self.sent.append(k)
+            if k.get("key"):
+                dashboard.sends.mark(room["id"], [k["key"]], "delivered")
+            return {"delivered": 1}
+        p = mock.patch.object(dashboard.Handler, "_resume_room", resume)
         p.start()
         self.addCleanup(p.stop)
         lg = mock.patch.object(issues, "_log")
@@ -596,3 +600,52 @@ class CardEndpoint(_PointsWorld):
         status, r = http("/api/room/ask/close", {"roomId": self.rid, "mid": self.mid, "n": 0})
         self.assertEqual(status, 200, r)
         self.assertEqual((self.sent, self.queue()), ([], []))
+
+    def test_words_aimed_at_the_card_are_a_plain_message_and_leave_it_open(self):
+        status, r = http("/api/room/resume", {"roomId": self.rid, "text": "plan it now", "key": "k1",
+                                              "answers": {"mid": self.mid, "n": 0}})
+        self.assertEqual(status, 200, r)
+        self.assertNotIn("answered", r)
+        self.assertFalse(self.sent[0]["text"].startswith("Re “"), self.sent[0]["text"])
+        self.assertNotIn(self.mid, dashboard.points.load(self.rid).get("asks") or {})
+        self.assertEqual(len(asks.open_cards(chatroom.get_room(self.rid, public=False))), 1)
+        self.assertEqual(self.queue(), [])
+
+    def test_a_failed_save_keeps_the_card_open(self):
+        with mock.patch.object(issues.durable, "write_tmp", side_effect=OSError("disk full")):
+            status, r = http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0, "option": issues.PLAN})
+        self.assertEqual((status, r.get("error")), (500, "not_saved"), r)
+        self.assertEqual(self.queue(), [])
+        self.assertEqual(len(asks.open_cards(chatroom.get_room(self.rid, public=False))), 1)
+        self.assertEqual(http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0,
+                                                "option": issues.PLAN})[0], 200, "tried again: taken")
+
+    def test_a_card_of_the_old_repo_is_still_an_issue_card(self):
+        with issues._LOCK:
+            st = issues._load()
+            st["repo"] = "fab-ioc/other"
+            issues._save(st)
+        settings = {"feedbackRepo": REPO}
+        gh = FakeGitHub()
+        gh.issue(7, "Another seven")
+        with mock.patch.object(dashboard, "load_settings", side_effect=lambda: settings), \
+                mock.patch.object(issues.feedback, "run", side_effect=gh.run):
+            issues.poll(T0)                     # first look at the new repo
+        self.assertEqual(list(issues._load()["cards"]), ["fab-ioc/other#7"])
+        status, r = http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0, "option": issues.PLAN})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.sent, [], "never sent as an agent's ask")
+        [q] = issues._load()["queue"]
+        self.assertEqual((q["key"], q["number"]), (f"plan:fab-ioc/other#7:{self.mid}", 7))
+
+    def test_a_card_the_hub_no_longer_knows_is_refused_and_stays_open(self):
+        with issues._LOCK:
+            st = issues._load()
+            st["cards"] = {}
+            issues._save(st)
+        status, r = http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0, "option": issues.PLAN})
+        self.assertEqual((status, r.get("error")), (409, "not_open"), r)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(asks.open_cards(chatroom.get_room(self.rid, public=False))), 1)
+        self.assertEqual(http("/api/room/ask/close", {"roomId": self.rid, "mid": self.mid, "n": 0})[0], 200)
+        self.assertEqual(self.sent, [], "closed: nobody told")
