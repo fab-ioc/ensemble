@@ -650,6 +650,9 @@ def write(call: Write, prefix: str) -> tuple[Sent, str]:
     """Make one approved write. Returns (what it did, tool prefix); raises
     ReadError. A run whose tools have another prefix is stopped at its first
     line and made again, once, with that prefix."""
+    if not experimental.enabled():
+        # #436: the last door: no write reaches Slack while Experimental is off.
+        raise ReadError(experimental.REFUSAL + " Nothing was sent.", OFF, prefix=prefix)
     try:
         return _write_once(call, prefix or DEFAULT_PREFIX)
     except ReadError as e:

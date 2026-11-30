@@ -24493,6 +24493,9 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(403, {"error": "page_only", "message": why})
                 return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
             try:
                 rec = slack_channel.act(str(data.get("projectId") or ""), str(data.get("id") or ""),
                                         str(data.get("action") or ""),

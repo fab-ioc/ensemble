@@ -294,6 +294,18 @@ class HubTests(Hub):
         self.assertEqual(st, 200, body)
         self.assertEqual(dashboard.find_project(self.ed)["slackChannel"]["id"], CHAN)
 
+    def test_the_proposal_click_refuses_while_off(self):
+        # #434: the owner's Send on a PO's Slack proposal.
+        for allowed, on in ((False, True), (True, False)):
+            with self.subTest(allowed=allowed, on=on):
+                self.allowed = allowed
+                dashboard.save_settings({"experimental": on})
+                with mock.patch.object(dashboard.slack_channel, "act") as act:
+                    st, body = self.req("POST", "/api/slack/proposal",
+                                        {"projectId": self.ed, "id": "sp-0000000001", "action": "send"})
+                self.assertEqual((st, body["error"]), (403, "experimental_off"))
+                act.assert_not_called()
+
     def test_only_a_person_on_the_list_may_set_the_switch(self):
         st, body = self.req("PUT", "/api/settings", {"experimental": True})
         self.assertEqual(st, 403, body)

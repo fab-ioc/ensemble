@@ -1084,6 +1084,7 @@ def propose(project_id: str, text, reply_to: str = "", canvas: bool = False, sec
     change. Nothing reaches Slack: the proposal waits in the PO chat for the
     owner's Send (rule 1). Returns ``{"id", "kind", "postsLeft"}``; raises Refused."""
     now = time.time() if now is None else now
+    _experimental()
     proj, ch = _project_channel(project_id)
     body = str(text or "").replace("\r\n", "\n").strip()
     if not body:
@@ -1157,12 +1158,19 @@ def _tell(st: dict, p: dict, what: str, now: float) -> None:
                         "text": _excerpt(p.get("text"), 120), "link": p.get("link") or ""})
 
 
+def _experimental() -> None:
+    """#436: while Experimental is off the PO proposes nothing and no click sends."""
+    if not experimental.enabled():
+        raise Refused(experimental.REFUSAL)
+
+
 def act(project_id: str, proposal_id: str, action: str, text=None, who: str = "",
         now: float | None = None, background: bool = True) -> dict:
     """The owner's click on a proposal: ``send`` (with ``text`` when edited)
     or ``discard``. Only the page calls it. Returns the proposal as the page
     shows it; raises Refused."""
     now = time.time() if now is None else now
+    _experimental()
     proj, ch = _project_channel(project_id)
     with _LOCK:
         st = _state_for(project_id, ch)
@@ -1218,8 +1226,8 @@ def view(p: dict, st: dict, now: float | None = None) -> dict:
 def proposals_of(project: dict, now: float | None = None) -> dict:
     """``{proposal id: view}`` of a project's proposals, for the PO chat."""
     ch = sanitize((project or {}).get("slackChannel"))
-    if not ch:
-        return {}
+    if not ch or not experimental.enabled():
+        return {}      # off (#436): the page shows the proposals without buttons
     with _LOCK:
         st = _state_for(project["id"], ch)
     return {k: view(p, st, now) for k, p in st["proposals"].items()}

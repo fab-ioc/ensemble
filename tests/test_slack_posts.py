@@ -20,11 +20,25 @@ from pathlib import Path
 from unittest import mock
 
 import dashboard
+import experimental
 import slack_channel
 import slack_guard
 import slack_reader
 import threads
 from tests.test_slack_channel import ANN, CHAN, PREFIX, SET_AT, WS, _World, ts
+
+# #436: these tests are of a hub where Experimental is on (set by hand, as in
+# test_slack_channel: a test here ends with mock.patch.stopall); off is ExperimentalOffTests.
+_ENABLED = experimental.enabled
+
+
+def setUpModule():
+    experimental.enabled = lambda: True
+
+
+def tearDownModule():
+    experimental.enabled = _ENABLED
+
 
 TEAM = "T000TEST01"
 NEW_CANVAS = "F000TEST09"
@@ -714,3 +728,59 @@ class SeamTests(unittest.TestCase):
         for bad in ({**top, "kind": "comment"}, {**top, "kind": "canvas"}, {"kind": "message"}):
             with self.assertRaises(slack_channel.Refused):
                 slack_channel.reply_thread(bad)
+
+
+class ExperimentalOffTests(_Posts):
+    """#436 (P482): while Experimental is off the PO proposes nothing, no
+    click sends, the page gets no proposal states, and no write runs."""
+
+    def off(self):
+        experimental.enabled = lambda: False
+        self.addCleanup(setattr, experimental, "enabled", lambda: True)
+
+    def test_propose_and_act_refuse_and_nothing_is_sent(self):
+        out = self.propose()
+        self.off()
+        for call in (self.propose, lambda: self.click(out["id"]), lambda: self.click(out["id"], "discard")):
+            with self.assertRaises(slack_channel.Refused) as e:
+                call()
+            self.assertEqual(str(e.exception), experimental.REFUSAL)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.proposal(out["id"])["state"], "pending")
+        self.assertEqual(len(self.slack_rows("proposal")), 1)
+
+    def test_the_page_gets_no_proposal_states(self):
+        out = self.propose()
+        project = dashboard.find_project("p1")
+        self.assertIn(out["id"], slack_channel.proposals_of(project))
+        self.off()
+        self.assertEqual(slack_channel.proposals_of(project), {})
+
+    def test_a_write_is_refused_at_the_last_door(self):
+        self.off()
+        with self.assertRaises(slack_reader.ReadError) as e:
+            slack_reader.write(slack_reader.Write(slack_reader.SEND, "x 🤖", channel=CHAN), PREFIX)
+        self.assertEqual(e.exception.code, slack_reader.OFF)
+        self.assertEqual(self.sent(), [])
+
+    def test_switched_off_between_the_click_and_the_send_is_not_sent(self):
+        out = self.propose()
+        real = slack_channel._project_channel
+        calls = []
+
+        def switch(pid):
+            calls.append(pid)
+            if len(calls) > 1:              # _send, after act's check
+                experimental.enabled = lambda: False
+            return real(pid)
+        self.addCleanup(setattr, experimental, "enabled", lambda: True)
+        with mock.patch.object(slack_channel, "_project_channel", side_effect=switch):
+            self.click(out["id"])
+        p = self.proposal(out["id"])
+        self.assertEqual(p["state"], "failed")
+        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
+        self.assertFalse(p.get("unsure"))
+        self.assertEqual(self.sent(), [])
+        experimental.enabled = lambda: True
+        self.click(out["id"])
+        self.assertEqual(self.proposal(out["id"])["state"], "sent")
