@@ -106,7 +106,7 @@ class HubNames(unittest.TestCase):
         self.assertEqual((code, res["title"]), (200, "The look"))
 
     def test_documents_readable_and_ref(self):
-        got = project_docs.list_documents(str(self.d), str(self.repo / "docs"))
+        got = project_docs.list_documents(str(self.d), str(self.repo / "docs"), key="ED")
         by = {it["rel"]: it for it in got["items"]}
         it = by["ED-24-slack-channel-per-shared-initiative.md"]
         self.assertEqual((it["readable"], it["ref"]), ("A Slack channel per shared initiative", "ED-24"))
@@ -115,6 +115,11 @@ class HubNames(unittest.TestCase):
         self.assertNotIn("ref", old)
         self.assertEqual(old["title"], "Tool icons")
         self.assertEqual(by["docs/plan-notes.md"]["readable"], "The plan")
+        # A reference is read only with the project's own key (#446).
+        other = project_docs.list_documents(str(self.d), key="PO")
+        it = {i["rel"]: i for i in other["items"]}["ED-24-slack-channel-per-shared-initiative.md"]
+        self.assertNotIn("ref", it)
+        self.assertEqual(it["readable"], "A Slack channel per shared initiative")
 
     def test_linked_file_out_of_reach_has_no_title(self):
         outside = tempfile.TemporaryDirectory()
@@ -140,7 +145,7 @@ class HubNames(unittest.TestCase):
     def test_documents_heading_edited_in_place_shows_while_list_is_kept(self):
         p = self.d / "ED-24-slack-channel-per-shared-initiative.md"
         project_docs._LIST_CACHE.clear()
-        first = project_docs.list_documents_cached(str(self.d))
+        first = project_docs.list_documents_cached(str(self.d), key="ED")
         by = {it["rel"]: it for it in first["items"]}
         self.assertEqual(by[p.name]["readable"], "A Slack channel per shared initiative")
         st = p.stat()
@@ -148,8 +153,8 @@ class HubNames(unittest.TestCase):
         os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
         os.utime(self.d, ns=(self.d.stat().st_atime_ns, self.d.stat().st_mtime_ns))
         sig = project_docs._folder_sig(str(self.d), "")
-        self.assertEqual(sig, project_docs._LIST_CACHE[(str(self.d), "", project_docs.LIST_MAX)][1])
-        again = project_docs.list_documents_cached(str(self.d))
+        self.assertEqual(sig, project_docs._LIST_CACHE[(str(self.d), "", project_docs.LIST_MAX, "ED")][1])
+        again = project_docs.list_documents_cached(str(self.d), key="ED")
         by = {it["rel"]: it for it in again["items"]}
         self.assertEqual(by[p.name]["readable"], "Later")
         self.assertEqual(by[p.name]["ref"], "ED-24")

@@ -59,7 +59,8 @@ _CACHE: "OrderedDict[str, tuple[int, int, str]]" = OrderedDict()
 _STATS = {"hits": 0, "reads": 0}
 
 # A task reference (ED-24, S-3) or a date (2026-11-30) keeps its own "-".
-_KEEP = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]*-\d+|\d{4}-\d{2}-\d{2})(?![A-Za-z0-9])")
+# A date wins over a reference it would start (PO-2026-11-30 -> "PO 2026-11-30").
+_KEEP = re.compile(r"(?<![A-Za-z0-9])(?:\d{4}-\d{2}-\d{2}|[A-Z][A-Z0-9]*-\d+(?!-\d{2}-\d{2}(?![0-9])))(?![A-Za-z0-9])")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _H1 = re.compile(r"^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")

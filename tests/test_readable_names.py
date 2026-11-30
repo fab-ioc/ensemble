@@ -104,6 +104,11 @@ class NoHeading(Base):
         p = self.write("ED-3-notes_from_2026-11-30.md", "text")
         self.assertEqual(rn.readable_name(p), "ED-3 notes from 2026-11-30")
 
+    def test_a_date_wins_over_a_reference(self):
+        self.assertEqual(rn.spaced("PO-2026-11-30-review"), "PO 2026-11-30 review")
+        self.assertEqual(rn.spaced("ED-24-2026-11-30-notes"), "ED-24 2026-11-30 notes")
+        self.assertEqual(rn.spaced("RFC-2616-notes"), "RFC-2616 notes")
+
     def test_lowercase_word_number_is_spaced(self):
         self.assertEqual(rn.from_name("plan-step-2.png"), "plan step 2")
 

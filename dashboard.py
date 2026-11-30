@@ -132,6 +132,7 @@ import quiet_reports
 import ensemble_tools
 # A documents project's automatic file history (a private git dir per project).
 import history as file_history
+import name_notes
 import checkpoints
 import prune
 import protected_paths
@@ -2992,30 +2993,35 @@ def _checkpoint_told_line(res: dict, rec_at: float) -> str:
             f"files and the branch; your conversation is unchanged. Re-read the files before you go on.")
 
 
-def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> None:
+def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900, *, typed_only: bool = False) -> bool:
     """Type the owner the line once it is idle, through the normal send path
-    (recorded as hub input). Gives up when it is not running or never idles."""
+    (recorded as hub input). Gives up when it is not running or never idles.
+    True when the terminal took the line. ``typed_only``: a line an open
+    menu would hold (_menu_hold) waits here instead, so True means it was
+    typed, never only queued (the name notes count on that)."""
     end = time.time() + wait_s
     while time.time() < end:
         room = chatroom.get_room(room_id, public=False)
         owners = rotation.task_owners(room) if room else []
         if not owners:
-            return
+            return False
         part = owners[0]
         ready = False
         with rotation.GATE:
             sess = rotation._pty(part)
             if sess is None:
-                return
+                return False
             ident = part.get("identity", "")
             if not (rotation.is_rotating(room_id, ident) or rotation.awaiting_handover(room_id, ident)
                     or restart_drain.holding()):
                 tpath, reader = rotation._transcript_of(part)
                 ready = rotation._idle(part, reader(tpath)) and not rotation._submitted_lately(sess)
+        if ready and typed_only and _menu_would_hold(sess):
+            ready = False
         if ready:
-            _type_input(sess, line)
-            return
+            return bool(_type_input(sess, line))
         time.sleep(3)
+    return False
 
 
 def checkpoint_restore(room_id: str, n=None, undo=None) -> tuple[int, dict]:
@@ -3576,13 +3582,28 @@ VISUAL_FIRST_NOTE = (
     "[its name](its absolute path). A UI choice for the CEO is "
     "still ONE side-by-side PNG on the ask card.")
 
+# Simple file names (GitHub issue 79, file_names.py): a new file's name never
+# needs encoding in a link. For POs and tasks alike; name_notes.py says it once
+# in the agent's chat when a new file in Documents or a task folder breaks it.
+FILE_NAMES_NOTE = (
+    "Give every new file and folder a simple name, so a link to it never needs encoding: words "
+    "joined with `-`, only letters, digits, `-`, `_` and `.` (no spaces, `#`, `%`, `?`, quotes, "
+    "accents or emoji), dates as `2026-11-30`. A task's documents, and its folder of several "
+    "files, start with the task's reference (`ref` in ensemble_get_task), then the title in lower "
+    "case: `ED-24-slack-channel-per-shared-initiative.md`, `ED-24-slack-channel/`. Existing files "
+    "keep their names, and source files in the code keep the code's own conventions. When a new "
+    "file in the Documents folder or a task folder breaks this, the hub says so once in your chat, "
+    "with the name to use; it never renames anything.")
+
 # Where a task's knowledge goes (project_docs): the project's Documents folder.
 DOCUMENTS_NOTE = (
     "Your deliverable reports and design-decision notes go in the project's Documents folder "
-    "(`project.documentsDir` in ensemble_get_task) as `#<task no> <short title>.html` (a page, for "
-    "anything that can be shown) or `.md` (text), or a folder `#<task no> <title>/` for several "
-    "files; link them in ensemble_report, each as [its name](its absolute path). TASK-HANDOVER.md and other working notes stay in your "
-    "task folder. " + VISUAL_FIRST_NOTE + " " + NO_WEB_ARTIFACT_NOTE)
+    "(`project.documentsDir` in ensemble_get_task) as `<task ref>-<short-title>.html` (a page, for "
+    "anything that can be shown) or `.md` (text), e.g. `ED-24-retry-policy.md`, or a folder "
+    "`<task ref>-<title>/` for several files (a drawing and its PNG too); link them in "
+    "ensemble_report, each as [its name](its absolute path). TASK-HANDOVER.md and other working "
+    "notes stay in your task folder. " + FILE_NAMES_NOTE + " " + VISUAL_FIRST_NOTE + " "
+    + NO_WEB_ARTIFACT_NOTE)
 
 # GitHub issue 17 (ED-216): a denial by Claude's own safety check reads "denied
 # by the Claude Code auto mode classifier", and an agent took that for the
@@ -5147,6 +5168,25 @@ def _menu_restore_once(now: float | None = None) -> None:
             threading.Thread(target=_menu_drain, args=(sess,), daemon=True).start()
 
 
+def _menu_would_hold(sess) -> bool:
+    """Whether a line typed now would be held (_menu_hold): lines held before
+    a restart, a held queue, or an open menu. Changes nothing."""
+    pid = str(getattr(sess, "id", "") or "")
+    if not pid:
+        return False
+    meta = getattr(sess, "meta", None) or {}
+    key = (str(meta.get("room") or ""), str(meta.get("identity") or ""))
+    with _MENU_LOCK:
+        if (key in _MENU_RESTORE and pid not in _MENU_HELD) or pid in _MENU_HELD:
+            return True
+        if pid not in _MENUS:
+            return False
+    try:
+        return bool(menu_open(sess))
+    except Exception:   # noqa: BLE001
+        return True
+
+
 def _menu_hold(sess, text, provenance, record, parts, now="") -> bool:
     """Hold a hub line while a menu is open (or lines held before it wait):
     True when held, typed in order by _menu_drain once the menu closes."""
@@ -6149,6 +6189,7 @@ HUB_INPUT_KINDS = (
     ("[typed again] ", "again"),        # sends.py: a message the agent had not taken in
     ("[from the PO]", "po"),             # PO/tool ruling typed into a task
     ("[checkpoint] ", "checkpoint"),    # _checkpoint_told_line: the code was put back (ED-197)
+    (name_notes.PREFIX, "filename"),    # name_notes.line: a new file's name needs encoding (issue 79)
     ("[review limit] ", "reviewlimit"),  # review_limit_line: no more reviews for the task (#288)
     ("[quiet reports] ", "quiet"),      # quiet_reports.batch_line: reports that did not wake the PO
 )
@@ -7847,6 +7888,8 @@ def made_po_charter(project: dict) -> str:
         f"{', including the paragraph on a documents project’s PO' if docs else ''}) is your "
         f"operating model: you create and start tasks with the ensemble_* tools, read their "
         f"reports, and keep `PO-HANDOVER.md` and `ROADMAP.md` in {home} current. {TASK_NAME_NOTE} "
+        f"{FILE_NAMES_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
+        f"asks for a drawing names its folder `<task ref>-<short-title>/` in Documents. "
         f"{VISUAL_FIRST_NOTE} {NO_WEB_ARTIFACT_NOTE}"
         + ("" if docs else f" The project's code is in {project.get('path', '')}.")
         + (service_hub.charter_note(project) if project.get("service") else ""))
@@ -8700,6 +8743,7 @@ def _history_turn_ends() -> list[tuple[str, list]]:
     for rid in [r for r in _HISTORY_BUSY if r not in idle]:
         if _HISTORY_BUSY.pop(rid):
             ended.append(rid)
+    _name_notes_tick(ended)
     if not ended:
         return []
     docs = {p["id"]: p for p in load_projects() if p.get("kind") == "documents"}
@@ -8715,7 +8759,9 @@ def _history_turn_ends() -> list[tuple[str, list]]:
 def _history_nudge(room_id: str, reason: str) -> None:
     """A task said something (a chat message ends its turn, or a report):
     if it works in a documents project, ask for a snapshot credited to it.
-    Only queues it; the history's thread takes the snapshot."""
+    Only queues it; the history's thread takes the snapshot. Any task's
+    folders are looked at for new file names then too (_name_notes_ask)."""
+    _name_notes_ask([room_id])
     try:
         room = chatroom.get_room(room_id)
         proj = find_project(_room_project_id(room_id, room)) if room else None
@@ -8724,6 +8770,195 @@ def _history_nudge(room_id: str, reason: str) -> None:
                                  [{"id": room_id, "title": room.get("title", "")}], reason)
     except Exception:
         pass
+
+
+# The one-time note about a new file's name (issue 79, name_notes.py): the
+# names the hub has seen break the rule, and the rooms that asked for a look
+# (a chat message or a report, or a turn's end) and wait for the worker.
+# The work runs on a thread of its own (_name_notes_worker), never on the
+# history's: a slow folder or an error there delays no snapshot.
+_NAME_NOTES: name_notes.Notes | None = None
+_NAME_NOTES_ASKED: list[str] = []
+_NAME_NOTES_LOCK = threading.Lock()
+_NAME_NOTES_WAKE = threading.Event()
+_NAME_NOTES_STARTED = False
+# The hub's start: on the very first run a file made after it is new, so one
+# an agent makes while the first look is still to come is named, not known.
+_NAME_NOTES_SINCE = time.time()
+# A first look that failed is tried again only after this long, not on
+# every history tick.
+NAME_NOTES_BASELINE_RETRY_S = 600
+_NAME_NOTES_BASELINE_AFTER = 0.0
+
+
+def _name_notes() -> name_notes.Notes:
+    """The state, in the hub's state folder (name-notes.json)."""
+    global _NAME_NOTES
+    path = Path(DASHBOARD_DIR) / name_notes.STATE_NAME
+    if _NAME_NOTES is None or _NAME_NOTES.path != path:
+        _NAME_NOTES = name_notes.Notes(path)
+    return _NAME_NOTES
+
+
+def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tuple[str, list, bool]]:
+    """[(folder, skip, is_documents)] a room's new files are looked for in: its project's
+    Documents folder, and its task folder unless that is the project's home
+    or code folder (a task working in the folder itself). Never the code:
+    a checkout, another task's folder and the seats' folders are skipped."""
+    out = []
+    docs = project_documents_dir(project, persist=False) if project else ""
+    home = project_home(project, create=False) if project else ""
+    code = (project or {}).get("path") or ""
+    if docs:
+        out.append((docs, [], True))
+    tdir = (room.get("taskDir") or "").strip()
+    # A code folder that is not the home (a code project's checkout) holds no
+    # task folder of ours; one that is the home (a project made by name, a
+    # documents project) holds them all.
+    in_code = bool(code) and name_notes._inside(tdir, code) \
+        and not (home and name_notes._norm(code) == name_notes._norm(home))
+    if tdir and not in_code and not any(x and name_notes._norm(tdir) == name_notes._norm(x)
+                                        for x in (home, code)):
+        seats = [os.path.join(tdir, p.get("identity", "")) for p in room.get("participants", [])
+                 if p.get("identity")]
+        out.append((tdir, seats + [docs] + ([code] if code and code != home else []), False))
+    return out
+
+
+def _name_notes_baseline() -> int:
+    """The first run: every Documents folder and task folder there is now is
+    known, so nothing from before this shipped is ever named."""
+    folders: list[str] = []
+    for p in load_projects():
+        try:
+            folders.append(project_documents_dir(p, persist=False))
+        except Exception:
+            pass
+    skip = [p.get("path") or "" for p in load_projects()]
+    for r in chatroom.list_rooms():
+        t = (r.get("taskDir") or "").strip()
+        if t:
+            folders.append(t)
+    return _name_notes().baseline(dict.fromkeys(folders), skip=skip, now=_NAME_NOTES_SINCE)
+
+
+def _name_note_tell(rid: str, line: str, found: list[dict]) -> None:
+    """Type the note to the room's owner once it is idle (_checkpoint_tell),
+    on a thread of its own: the worker never waits for an agent. Its names
+    are known once the line was typed; when it was not (no owner running,
+    never idle), they are looked for again after the task's next turn."""
+    def go():
+        ok = False
+        try:
+            ok = _checkpoint_tell(rid, line, typed_only=True)
+        except Exception as e:
+            print(f"name notes: {rid}: {e}", flush=True)
+        _name_notes().told(found, ok)
+    threading.Thread(target=go, daemon=True, name="name-note").start()
+
+
+def _name_notes_tick(ended: list[str]) -> None:
+    """On the history's thread, each tick: the rooms whose turn just ended
+    are handed to the name notes' worker (_name_notes_ask), and the first
+    tick starts the first look. Only queues; never raises."""
+    try:
+        first = (_NAME_NOTES is None or _NAME_NOTES.fresh) and time.time() >= _NAME_NOTES_BASELINE_AFTER
+        if ended or first:
+            _name_notes_ask(ended)
+    except Exception as e:
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_ask(rids) -> None:
+    """Queue rooms for a look at their folders and wake the worker."""
+    with _NAME_NOTES_LOCK:
+        for r in rids or ():
+            if r and r not in _NAME_NOTES_ASKED:
+                _NAME_NOTES_ASKED.append(r)
+    _NAME_NOTES_WAKE.set()
+
+
+def start_name_notes() -> None:
+    """The name notes' worker thread, started once with the hub (main)."""
+    global _NAME_NOTES_STARTED
+    with _NAME_NOTES_LOCK:
+        if _NAME_NOTES_STARTED:
+            return
+        _NAME_NOTES_STARTED = True
+    threading.Thread(target=_name_notes_worker, daemon=True, name="name-notes").start()
+
+
+def _name_notes_worker() -> None:
+    """The name notes' own thread: waits to be asked, then looks."""
+    while True:
+        _name_notes_worker_once()
+
+
+def _name_notes_worker_once(timeout: float | None = None) -> None:
+    """One turn of the worker; an error is printed, never raised."""
+    if not _NAME_NOTES_WAKE.wait(timeout):
+        return
+    _NAME_NOTES_WAKE.clear()
+    try:
+        _name_notes_run()
+    except Exception as e:                          # keep the thread alive
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_run() -> None:
+    """The rooms asked for, and the first look when there is no state yet:
+    their folders are looked at for new names that break the rule
+    (name_notes.Notes.check). Each new one is typed once to that room's
+    owner, when it is idle; a note holds at most name_notes.MAX_IN_LINE
+    names, the rest are named after the next turn."""
+    with _NAME_NOTES_LOCK:
+        rids = list(_NAME_NOTES_ASKED)
+        _NAME_NOTES_ASKED.clear()
+    global _NAME_NOTES_BASELINE_AFTER
+    notes = _name_notes()
+    if notes.fresh:
+        if time.time() < _NAME_NOTES_BASELINE_AFTER:
+            return                      # no state yet: nothing could be named anyway
+        try:
+            _name_notes_baseline()
+        except Exception as e:
+            _NAME_NOTES_BASELINE_AFTER = time.time() + NAME_NOTES_BASELINE_RETRY_S
+            print(f"name notes: the first look failed, again in {NAME_NOTES_BASELINE_RETRY_S // 60} min: {e}",
+                  flush=True)
+            return
+    if not rids:
+        return
+    links, keys = load_session_projects(), project_keys(load_projects())
+    for rid in rids:
+        try:
+            room = chatroom.get_room(rid)
+            if not room:
+                continue
+            pid = _room_project_id(rid, room, links)
+            project = find_project(pid) if pid else None
+            key = keys.get(pid, "") if pid else ""
+            no = room.get("no") if isinstance(room.get("no"), int) else None
+            is_po = bool(project) and project.get("poRoomId") == rid
+            ref = f"{key}-{no}" if key and no and not is_po else ""
+            # In Documents a name that starts with another task's number is
+            # that task's: it is left for its own turn. A PO's are those
+            # without one. A task folder's names are all its own.
+            mine = ((lambda n: name_notes.task_no_in(n) is None) if is_po or not no
+                    else (lambda n, no=no: name_notes.task_no_in(n) in (None, no)))
+            found = []
+            for folder, skip, is_docs in _name_notes_folders(rid, room, project):
+                room_left = name_notes.MAX_IN_LINE - len(found)
+                if room_left <= 0:
+                    break
+                found += notes.check(folder, skip=skip, leave={plan_picture.FILE_NAME},
+                                     task_ref=ref, key=key, mine=mine if is_docs else None,
+                                     room=room_left)
+            if found:
+                line = name_notes.line(found)
+                print(f"name notes: {rid}: {len(found)} new name(s) told", flush=True)
+                _name_note_tell(rid, line, found)
+        except Exception as e:
+            print(f"name notes: {rid}: {e}", flush=True)
 
 
 def _history_homes() -> dict:
@@ -12145,8 +12380,8 @@ def project_documents(project: dict) -> dict:
     code_docs = ""
     if project.get("kind") != "documents" and project.get("path"):
         code_docs = os.path.join(project["path"], "docs")
-    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs)
     key = project_keys(load_projects()).get(project.get("id", ""), "") or project.get("key", "")
+    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs, key=key)
     return {"projectId": project.get("id", ""), "key": key, **out}
 
 
@@ -26188,6 +26423,7 @@ def main():
     # Documents projects: every version of every file, snapshotted on its own
     # thread (a task's turn or report, a scan every few minutes, Snapshot now).
     file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
+    start_name_notes()
     checkpoint_scheduler()
 
     # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
