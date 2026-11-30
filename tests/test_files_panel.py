@@ -47,7 +47,7 @@ def pure_block() -> str:
     return INDEX[i:INDEX.index("// ---- Files panel, pure: end", i)]
 
 
-DEPS = ["esc", "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsRowsHtml", "wsCtxKey", "isDocsProject", "wsDocsProjectOf",
+DEPS = ["esc", "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsNmHtml", "wsRowsHtml", "wsCtxKey", "isDocsProject", "wsDocsProjectOf",
         "projectById", "registeredProjects", "wsHidden", "wsProjectForRow", "wsTaskFolder", "histWho", "HIST_DID", "histDid",
         "histRel", "wsfRoot", "wsFetchDir"]
 # The Files panel's own wiring that runs without a page.

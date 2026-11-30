@@ -824,7 +824,7 @@ async function main() {
       await q.evalIn('PD.dock.reveal("workspace"); 0');
       await q.until('!!PD.els.workspace.querySelector(".wsp-tree > .wse[data-docs]") && PD.els.workspace.querySelectorAll(".wse.doc").length >= 2', 20000);
       out.docsProject = await q.evalIn(`(() => { const rows = [...PD.els.workspace.querySelectorAll('.wse.doc')]; return { first: rows[0].querySelector('.nm').textContent,
-        rows: rows.slice(1).map(r => r.querySelector('.nm').textContent), files: !!PD.els.workspace.querySelector('.dcs-files .wsp-tree > .wse[data-docs]') }; })()`);
+        rows: rows.slice(1).map(r => (r.querySelector('.nm-t') || r.querySelector('.nm')).textContent), files: !!PD.els.workspace.querySelector('.dcs-files .wsp-tree > .wse[data-docs]') }; })()`);
       out.docsMove = await q.evalIn(`(async () => { const row=[...PD.els.workspace.querySelectorAll('.wse.doc[data-path]')].find(x => !x.dataset.task && !x.dataset.roadmap); await FileDrag.prepare(row);
         const dt=new DataTransfer(); row.dispatchEvent(new DragEvent('dragstart', {bubbles:true,cancelable:true,dataTransfer:dt}));
         const out={draggable:row.draggable,effect:dt.effectAllowed,moving:!!DOCS_DRAG,plain:dt.getData('text/plain'),types:[...dt.types]};
