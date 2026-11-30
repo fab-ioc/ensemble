@@ -131,7 +131,7 @@ class Hub(unittest.TestCase):
 class NewProject(Hub):
     def test_a_code_project_with_the_session_as_its_po(self):
         code = self.base / "code" / "engine"
-        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code)})
+        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual(status, 200, out)
         proj, rid = out["project"], out["room"]["id"]
         self.assertEqual((proj["name"], proj.get("kind", "code"), proj["poRoomId"]), ("Engine", "code", rid))
@@ -238,7 +238,7 @@ class NewProject(Hub):
     def test_a_session_that_does_not_start_leaves_nothing(self):
         self.start_error = dashboard.StartRoomError("claude could not be started")
         code = self.base / "code" / "engine"
-        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code)})
+        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual((status, out.get("error")), (400, "cannot_make_po"), out)
         self.assertIn("could not be started", out["message"])
         self.nothing_left()
@@ -279,7 +279,7 @@ class NewProject(Hub):
 
         def ask(name):
             results.append(self.call({**self.session(), "name": name, "kind": "code",
-                                      "path": str(self.base / "code" / name)}))
+                                      "path": str(self.base / "code" / name), "makeFolder": True}))
 
         with mock.patch.object(dashboard.Handler, "_start_or_resume_room", slow):
             threads = [threading.Thread(target=ask, args=(n,)) for n in ("One", "Two")]
@@ -405,7 +405,7 @@ class ATask(Hub):
     def test_a_failed_start_gives_the_task_back_as_it_was(self):
         rid = self.task()
         self.start_error = RuntimeError("no terminal")
-        status, out = self.call({"roomId": rid, "name": "Engine", "kind": "code", "path": str(self.base / "code")})
+        status, out = self.call({"roomId": rid, "name": "Engine", "kind": "code", "path": str(self.base / "code"), "makeFolder": True})
         self.assertEqual(status, 400, out)
         room = chatroom.get_room(rid, public=False)
         self.assertEqual(room["spec"], "Look into engines.")
@@ -424,7 +424,7 @@ class ATask(Hub):
         held.fail("no terminal")
         dashboard._RESUMES[rid] = held
         self.start_error = RuntimeError("no terminal")
-        status, out = self.call({"roomId": rid, "name": "Engine", "kind": "code", "path": str(self.base / "code")})
+        status, out = self.call({"roomId": rid, "name": "Engine", "kind": "code", "path": str(self.base / "code"), "makeFolder": True})
         self.assertEqual(status, 400, out)
         pending = dashboard.pending_input(rid)
         self.assertEqual([it["text"] for it in pending["items"]], ["carry on with the pistons"])
@@ -576,7 +576,7 @@ class TheSessionsFiles(Hub):
         status, seen = self.call_url(self.FILES_URL, {**self.session(), "kind": "code"})
         self.assertEqual((status, seen["offer"], seen["documents"], seen["reason"]), (200, False, False, ""))
         code = self.base / "code" / "engine"
-        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code),
+        status, out = self.call({**self.session(), "name": "Engine", "kind": "code", "path": str(code), "makeFolder": True,
                                  "bringFiles": True})
         self.assertEqual(status, 200, out)
         self.assertFalse(out["files"]["ok"])

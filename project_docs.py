@@ -27,7 +27,9 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+import file_names
 import fslinks
+import readable_names
 
 DEFAULT_NAME = "Documents"
 # For a documents project the folder is the CEO's own: a name already there is
@@ -144,7 +146,8 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, ke
             if "/" in rel:
                 no, group = doc_title(top, key)
             items.append({"path": e.path, "rel": rel, "title": title, "no": no, "group": group,
-                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False})
+                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False,
+                          **_readable(e.path, e.name, st, key=key)})
     cbase = Path(code_docs) if code_docs else None
     if cbase and cbase.is_dir():
         for e in _walk(cbase, 6):
@@ -156,11 +159,30 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, ke
                 continue
             rel = _rel(e.path, cbase)
             items.append({"path": e.path, "rel": "docs/" + rel, "title": doc_title(e.name)[1], "no": None,
-                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True})
+                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True,
+                          **_readable(e.path, e.name, st, checkout=False, key=key)})
     items.sort(key=lambda x: (-x["mtime"], x["rel"].lower()))
     return {"dir": docs_dir, "exists": bool(base and base.is_dir()),
             "codeDocs": code_docs if cbase and cbase.is_dir() else "",
             "items": items[:limit], "truncated": len(items) > limit}
+
+
+def _readable(path: str, name: str, st, checkout: bool | None = None, key: str = "") -> dict:
+    """``readable``: the name a person reads for the file (issue 79: its
+    heading or title, else its name with spaces), only when it differs from
+    the file's name; ``ref``: the task reference a simple name starts with
+    (``ED-24-…``, file_names.task_ref_of), only with the project's own key,
+    as doc_title reads it. The page shows ``readable`` over ``title`` when
+    there is one, so an older ``#12 Title.md`` with no heading reads as before."""
+    out: dict = {}
+    ref = file_names.task_ref_of(name)
+    if ref and key and ref.split("-", 1)[0] == key.upper():
+        out["ref"] = ref
+    got = readable_names.readable_name(path, is_dir=False, size=st.st_size,
+                                       mtime_ns=st.st_mtime_ns, checkout=checkout)
+    if got != name:
+        out["readable"] = got
+    return out
 
 
 def _rel(path: str, base: Path) -> str:
@@ -187,6 +209,27 @@ def _folder_sig(*dirs: str) -> tuple:
         except OSError:
             out.append(None)
     return tuple(out)
+
+
+def _fresh_readable(items: list[dict]) -> None:
+    """A heading or page title edited in place changes no folder's mtime, so
+    a kept list would show the old one (#447): look again at the files whose
+    readable name comes from what they say. One stat each; a file read only
+    when its version changed (readable_names keeps the rest)."""
+    for it in items:
+        path = it.get("path") or ""
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in readable_names.MARKDOWN and ext not in readable_names.PAGES:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        got = _readable(path, os.path.basename(path), st,
+                        checkout=False if it.get("inCode") else None)
+        it.pop("readable", None)
+        if "readable" in got:       # the name, and so its ref, did not change
+            it["readable"] = got["readable"]
 
 
 def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, key: str = "") -> dict:
@@ -218,7 +261,11 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
                 out = list_documents(docs_dir, code_docs, limit, proj_key)
                 with _LIST_LOCK:
                     _LIST_CACHE[key] = (now, sig, out)
-    return copy.deepcopy(out)
+    # Every answer, kept or just built (a file saved while another request's
+    # walk ran), looks again at what headings say now (#447 review 2).
+    out = copy.deepcopy(out)
+    _fresh_readable(out["items"])
+    return out
 
 
 # ---- Migration: copy the reports task folders hold into Documents -------------

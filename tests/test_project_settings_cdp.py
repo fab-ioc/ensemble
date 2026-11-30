@@ -416,10 +416,10 @@ class ProjectSettingsInChrome(unittest.TestCase):
             self.assertTrue(ico["loaded"], ico)
 
     def test_the_row_menu(self):
-        self.assertEqual(self.g("rowMenu"), ["Wheels", "Open", "Rename project…", "Project settings…"])
+        self.assertEqual(self.g("rowMenu"), ["Wheels", "Open", "Pin to the top", "Rename project…", "Project settings…", "Close project…"])
         self.assertEqual(self.g("rowMenuFocus"), "Open")
         self.assertTrue(self.g("rowMenuGone"))
-        self.assertEqual(self.g("ctxMenu"), ["Open", "Rename project…", "Project settings…"])
+        self.assertEqual(self.g("ctxMenu"), ["Open", "Pin to the top", "Rename project…", "Project settings…", "Close project…"])
 
     def test_rename_opens_with_the_name_selected(self):
         d = self.g("renameOpen")
@@ -478,7 +478,7 @@ class ProjectSettingsInChrome(unittest.TestCase):
         self.assertEqual(d["choice"], "square")
         self.assertEqual(d["up"], "Upload image…")
         self.assertEqual(d["img"], "none yet")
-        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO"])
+        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO", "Slack"])
         self.assertIn("its tasks are", d["sets"][1])
         self.assertTrue(d["sets"][3].startswith("PO claude"), d["sets"])
         self.assertEqual((d["sample"]["w"], d["sample"]["h"]), (22, 22))
@@ -532,13 +532,13 @@ class ProjectSettingsInChrome(unittest.TestCase):
         self.assertTrue(self.g("pickEsc"), "Escape on the dialog still closes it")
 
     def test_the_board_word(self):
-        self.assertEqual(self.g("nounMenu"), ["Open", "Rename initiative…", "Initiative settings…"])
+        self.assertEqual(self.g("nounMenu"), ["Open", "Pin to the top", "Rename initiative…", "Initiative settings…", "Close initiative…"])
         self.assertEqual(self.g("nounDlg")["title"], "Initiative settings")
         self.assertEqual(self.g("nounDup")["note"], "Another initiative is already called motors two. Pick another name.")
         self.assertTrue(self.g("escClosed"))
 
     def test_a_phone(self):
-        self.assertEqual(self.g("phoneMenu"), ["Project settings…"])
+        self.assertEqual(self.g("phoneMenu"), ["Project settings…", "Close project…"])
         d = self.g("phone")
         self.assertEqual(d["box"]["x"], 8)
         self.assertEqual(d["box"]["w"], 374)

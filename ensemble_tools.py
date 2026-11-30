@@ -1714,7 +1714,8 @@ def _plan_usage(ctx, args, handler):
         # What the hub itself goes by when it picks a kind for a seat that
         # names no model: each kind's worst current window, Codex's taken from
         # the pool its agents run on.
-        "kinds": {kind: _d._kind_usage(snap, kind) for kind in ("claude", "codex")},
+        "kinds": {kind: _d._kind_usage(snap, kind) for kind in ("claude", "codex")
+                  if _d.agent_switch.is_on(kind)},     # an off kind is not shown (#445)
         # Each kind's weekly pace mark: past it, new seats go to the other kind.
         "pace": _d.pace_view(snap),
         "note": ("`pace.kinds.*.burn`: points an hour and the percent projected at the "

@@ -1315,6 +1315,10 @@ const LINK_RE = (() => {
 })();
 // The relative paths, and the bare names, linked before #433.
 const OLD_REL_RE = new RegExp(String.raw`^(?:(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:` + BARE_EXT + String.raw`))(?::\d+(?::\d+)?)?$`);
+// A file link drawn from a path written bare in running text (data-bare):
+// static/filelinks.js shows it as the file's readable name (issue 79 step 4),
+// the path in its title. [text](path) and a code span keep their words.
+const bareLink = h => h && h.replace(/(<a href="[^"]*"[^>]*?) (?=class="file-link)/, '$1 data-bare="1" ');
 const LINK_A = String.fromCharCode(0xE002), LINK_Z = String.fromCharCode(0xE003);
 const LINK_MARK_RE = new RegExp('[' + LINK_A + LINK_Z + ']', 'g');
 function linkify(t, keep) {
@@ -1330,7 +1334,7 @@ function linkify(t, keep) {
     if (url != null) {
       // A hub URL written bare shows the thing's name, not the address (#296).
       const [u, tail] = trimUrlTail(url), nm = hubUrlName(u);
-      return p1 + put(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null)) + tail;
+      return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
@@ -1351,7 +1355,7 @@ function linkify(t, keep) {
     let h = fileRefHtml(s.path, pth, s.line, 'text', '', soft);
     if (rel != null && /^\s$/.test(p4)) alts = withLeads(before + p4, pth, alts);
     if (h && alts.length) h = h.replace(/(<a href="[^"]*")(?=[^>]*class="file-link)/, `$1 data-alts="${esc(JSON.stringify(alts))}"`);
-    return h ? (p2 ?? p3 ?? p4) + put(h) + tail : m;
+    return h ? (p2 ?? p3 ?? p4) + put(bareLink(h)) + tail : m;
   });
 }
 // A folder whose last name has spaces, without a separator after it, may end
@@ -2251,8 +2255,8 @@ function remarkAll() {
 // its CSS path, where it sat on the page and its HTML (long values cut).
 // `list`: the comments to write up (a quick reaction's own); all of them without.
 function buildBody(list = CMTS) {
-  const base = document.getElementById('name').textContent || 'file';
   const path = new URLSearchParams(location.search).get('path') || '';
+  const base = FV_NAME.base || 'file';   // the file's own name, never the heading shown (#447)
   const gone = c => LOST.has(c.cid) ? '\n_(The file changed since: this spot is not in it now.)_' : '';
   const fence = s => { let f = '```'; while (s.includes(f)) f += '`'; return f; };
   // A code span no backtick in its text can end early.
@@ -3340,6 +3344,21 @@ function fvBackButton() {
 // (no comment being written, no text typed, no selection, no held pointer) and
 // no input for 5 s; never while text is being typed.
 let FV_RELOAD = null;
+// The header names the file as a person reads it (#447, GitHub issue 79): its
+// heading or page title, else its name with spaces (the hub's `title`, from
+// /api/file/version, so a saved heading shows within the 30 s check). The real
+// name then leads the line beside it: "ED-24-retry.md · Markdown · 5 KB".
+// The window's title follows; comments and drags keep the real name and path.
+const FV_NAME = { base: '', title: '', detail: '' };
+function fvNamePaint() {
+  const n = document.getElementById('name'), m = document.getElementById('meta');
+  const t = FV_NAME.title && FV_NAME.title !== FV_NAME.base ? FV_NAME.title : '';
+  const shown = t || FV_NAME.base || 'file';
+  if (n && n.textContent !== shown) n.textContent = shown;
+  if (document.title !== shown) document.title = shown;
+  const meta = [t ? FV_NAME.base : '', FV_NAME.detail].filter(Boolean).join(' · ');
+  if (m && m.textContent !== meta) m.textContent = meta;
+}
 const fvChg = window.fvChg = (() => {
   const CHECK_MS = 30000, QUIET_MS = 5000, RECHECK_MS = 5000;
   const S = { seen: '', pending: false, reloading: false, checking: false, checkedAt: 0, timer: 0 };
@@ -3351,6 +3370,7 @@ const fvChg = window.fvChg = (() => {
       const r = await fetch('/api/file/version?path=' + encodeURIComponent(PATH_Q) + CTX, { cache: 'no-store' });
       if (r.status === 404) return 'gone';
       const j = r.ok ? await r.json() : null;
+      if (j && typeof j.title === 'string' && j.title !== FV_NAME.title) { FV_NAME.title = j.title; fvNamePaint(); }
       return (j && j.version) || '';
     } catch (e) { return ''; }
   }
@@ -3522,8 +3542,8 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
   const main = document.getElementById('main');
   const nameEl = document.getElementById('name');
   const base = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-  nameEl.textContent = base;
-  document.title = base || 'file';
+  FV_NAME.base = base;
+  fvNamePaint();
   const src = '/api/file?path=' + encodeURIComponent(path) + CTX;
   document.getElementById('raw').href = src;
   // The hub's port, so links to its loopback address can be made this page's.
@@ -3643,8 +3663,7 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
   const noteTruncated = () => { notes.length = 0; if (res.truncated) notes.push(`Showing the first ${fmtSize(byteLen(text))} of ${fmtSize(res.size)} — use Raw for the whole file.`); };
   noteTruncated();
   const lang = HL.langOf(base, text);
-  const metaEl = document.getElementById('meta');
-  const setMeta = detail => { metaEl.textContent = [detail, fmtSize(res.size)].filter(Boolean).join(' · '); };
+  const setMeta = detail => { FV_NAME.detail = [detail, fmtSize(res.size)].filter(Boolean).join(' · '); fvNamePaint(); };
   const linesOf = n => n.toLocaleString() + (n === 1 ? ' line' : ' lines');
 
   // The ways to show this file, the first one the default. A link to a line
@@ -3715,6 +3734,8 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
     if (notes.length) main.appendChild(noteEl(notes));
     const div = document.createElement('div');
     div.className = 'md';
+    // a document reads as written: its bare paths keep their words (static/filelinks.js)
+    div.dataset.keepPaths = '1';
     div.innerHTML = mdToHtml(text);
     main.appendChild(div);
     enableComments(div);

@@ -24,6 +24,16 @@
 // its name, so a page left open costs a few stat calls, not a walk of every
 // folder each RECHECK_MS. A hub older than /api/files/check
 // answers 404: then nothing is marked and every link stays as it was.
+//
+// A link drawn from a path written bare in running text (data-bare, the
+// pages' linkify) shows the file's readable name instead (issue 79 step 4):
+// the same request asks for it ("names": true) and the hub answers a folder's
+// or a document's heading, title or cleaned name, or null for code, config,
+// a checkout or a missing file, which keep the path as written. The path the
+// link opens is its title; the words it was drawn with are data-written. A
+// link with a line, or with children (a code span), keeps its words, and so
+// does a path inside a document the file view shows (data-keep-paths). Names
+// are kept for the page's life: a heading edited later shows after a reload.
 const FileLinks = (() => {
   // ?path=&line=&room=&roomName=&cwd=&thread=&threadName=, in that order (tests
   // compare hrefs). thread: the PO chat's thread the link is in (#414), where
@@ -37,8 +47,10 @@ const FileLinks = (() => {
   }
   const SEP = '\u0001', BATCH = 80, RECHECK_MS = 10000;
   const MISSING_TITLE = 'This file does not exist yet';
+  const DRAG_TIP = 'Drag out of Ensemble';
   const state = new Map();   // path SEP room SEP cwd -> true (there) | false (not there) | null (not known: the search was cut short)
   const fixes = new Map();   // the same keys -> the full path the link opens instead (#450)
+  const names = new Map();   // the same keys -> the readable name a bare link shows, or null
   const queue = new Map();   // the same keys, waiting for the next request -> true: a first ask
                              // (the hub may search by name), false: a recheck (it does not)
   const asking = new Set();  // keys in the request on its way
@@ -55,13 +67,37 @@ const FileLinks = (() => {
   // href names that file, its words stay as written. The new key is known to
   // be there, so it is never asked again.
   function retarget(a, fix) {
-    const h = a.getAttribute('href') || '', q = new URLSearchParams(h.slice('/fileview?'.length));
+    const h = a.getAttribute('href') || '', q = new URLSearchParams(h.slice('/fileview?'.length)), was = keyOf(a);
     a.setAttribute('href', href(fix, { line: q.get('line'), room: q.get('room'), roomName: q.get('roomName'),
       cwd: q.get('cwd'), thread: q.get('thread'), threadName: q.get('threadName') }));
     a.dataset.fixedFrom = q.get('path') || '';
     if (!a.getAttribute('title')) a.title = fix;
     const k = keyOf(a);
     if (k) state.set(k, true);
+    // its readable name came with the answer for the path as written
+    if (k && !names.has(k)) names.set(k, names.get(was) ?? null);
+  }
+  // A bare link to a file that is there shows its readable name, once the hub has given one.
+  function nameOf(a) {
+    if (!a.dataset || !a.dataset.bare || a.children.length || !a.parentNode) return;
+    // a document shown in the file view keeps its paths as written: only chat is named
+    if (a.closest && a.closest('[data-keep-paths]')) return;
+    const h = a.getAttribute('href') || '', q = new URLSearchParams(h.slice('/fileview?'.length));
+    if (q.get('line')) return;
+    const k = keyOf(a), nm = names.get(k);
+    if (state.get(k) !== true || typeof nm !== 'string' || !nm) return;
+    if (a.dataset.alts) {
+      // settle may still move it to a longer reading: named once every reading is answered
+      let alts;
+      try { alts = JSON.parse(a.dataset.alts); } catch (e) { alts = []; }
+      if (Array.isArray(alts) && alts.some(x => Array.isArray(x) && typeof x[0] === 'string' && x[0] && !state.has(keyAt(a, x[0])))) return;
+    }
+    if (a.dataset.written == null) a.dataset.written = a.textContent;
+    if (a.textContent !== nm) a.textContent = nm;
+    // the path it opens, before static/filedrag.js's tip when that is on it already
+    const cur = a.getAttribute('title') || '', i = cur.indexOf(DRAG_TIP);
+    const tip = i < 0 ? '' : (i >= 3 && cur.slice(i - 3, i) === ' \u00b7 ' ? cur.slice(i - 3) : ' \u00b7 ' + cur.slice(i));
+    a.title = (q.get('path') || '') + tip;
   }
   function paint(a, there) {
     // A soft link (#433) is a link once the hub has the place and plain text
@@ -71,6 +107,7 @@ const FileLinks = (() => {
     if (a.classList.contains('file-soft')) {
       a.classList.toggle('file-found', there === true);
       if (there === true) a.removeAttribute('tabindex'); else a.setAttribute('tabindex', '-1');
+      if (there === true) nameOf(a);
       return;
     }
     const was = a.classList.contains('file-missing');
@@ -83,6 +120,7 @@ const FileLinks = (() => {
       if (a.dataset.titleWas) a.title = a.dataset.titleWas; else a.removeAttribute('title');
       delete a.dataset.titleWas;
     }
+    if (there === true) nameOf(a);
   }
   // A link with other readings (data-alts: [path, characters it takes from
   // the text before the link, where it ends in the link's text] each): a
@@ -102,7 +140,7 @@ const FileLinks = (() => {
     if (!Array.isArray(alts) || !alts.length || a.children.length || !a.parentNode) return;
     // a picture's link sits under its thumbnail, in the page's .path-img
     const wrap = a.parentNode.classList && a.parentNode.classList.contains('path-img') ? a.parentNode : null;
-    const text = a.textContent || '', own = keyOf(a);
+    const text = a.dataset.written != null ? a.dataset.written : (a.textContent || ''), own = keyOf(a);
     const all = alts.filter(x => Array.isArray(x) && typeof x[0] === 'string' && x[0] && x[1] >= 0 && x[2] > 0 && x[2] <= text.length)
       .map(([p, left, end]) => ({ p, left, end, k: keyAt(a, p) })).concat([{ p: null, left: 0, end: text.length, k: own }])
       .sort((x, y) => (y.left + y.end) - (x.left + x.end));
@@ -119,6 +157,8 @@ const FileLinks = (() => {
       b.setAttribute('href', href(x.p, { line: q.get('line'), room: q.get('room'), roomName: q.get('roomName'),
         cwd: q.get('cwd'), thread: q.get('thread'), threadName: q.get('threadName') }));
       delete b.dataset.alts;
+      delete b.dataset.written;
+      b.removeAttribute('title');
       b.textContent = (x.left ? prev.data.slice(prev.data.length - x.left) : '') + text.slice(0, x.end);
       if (x.left) prev.data = prev.data.slice(0, prev.data.length - x.left);
       a.parentNode.insertBefore(b, a);
@@ -195,22 +235,25 @@ const FileLinks = (() => {
     });
     let again = false;
     try {
-      const q = tail ? { ctx, items } : { ctx, items, tail: false };
+      const q = tail ? { ctx, items, names: true } : { ctx, items, tail: false, names: true };
       const r = await fetch('/api/files/check?q=' + encodeURIComponent(JSON.stringify(q)), { cache: 'no-store' });
       if (r.status === 404) { off = true; return; }
       if (!r.ok) { keys.forEach(k => failed.set(k, tail)); return; }
       const got = (await r.json()) || {}, there = got.there || [], fix = got.fix || [];
+      const nms = Array.isArray(got.names) ? got.names : [];
       const changed = new Set();
       keys.forEach((k, i) => {
         // null: the hub's search was cut short (#450 review 2): not known missing, left as drawn
         if (typeof there[i] !== 'boolean' && there[i] !== null) return;
         if (there[i] && typeof fix[i] === 'string' && fix[i]) { fixes.set(k, fix[i]); changed.add(k); }
-        if (state.get(k) !== there[i]) changed.add(k);
+        const nm = there[i] && typeof nms[i] === 'string' ? nms[i] : null;
+        if (state.get(k) !== there[i] || (names.get(k) ?? null) !== nm) changed.add(k);
         state.set(k, there[i]);
+        names.set(k, nm);
       });
       if (changed.size && typeof document !== 'undefined') {
         for (const a of links(document)) { const k = keyOf(a); if (changed.has(k)) paint(a, state.get(k)); }
-        for (const a of document.querySelectorAll('a.file-link[data-alts]')) settle(a);
+        for (const a of document.querySelectorAll('a.file-link[data-alts]')) { settle(a); if (a.parentNode) nameOf(a); }
       }
       again = queue.size > 0;
     } catch (e) {

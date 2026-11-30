@@ -260,7 +260,7 @@ class EveryEndpoint(Hub):
 
     def test_a_typed_folder_wins(self):
         code = self.base / "work" / "mine"
-        status, out = self.call_url("/api/projects/new", {"name": "My Day Job", "kind": "code", "path": str(code)})
+        status, out = self.call_url("/api/projects/new", {"name": "My Day Job", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual(status, 200, out)
         self.assertEqual(os.path.normcase(out["project"]["path"]), os.path.normcase(str(code)))
         self.assertFalse((self.root / "My-Day-Job").exists())
@@ -268,7 +268,7 @@ class EveryEndpoint(Hub):
 
     def test_a_typed_folder_in_the_projects_root(self):
         code = self.root / "Typed"
-        status, out = self.call({"fresh": "claude", "name": "Typed", "kind": "code", "path": str(code)})
+        status, out = self.call({"fresh": "claude", "name": "Typed", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual(status, 200, out)
         self.assertEqual(commits(code), ["Initial commit"])
         proj = dashboard.find_project(out["project"]["id"])

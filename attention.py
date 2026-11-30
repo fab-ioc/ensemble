@@ -1002,10 +1002,17 @@ def _room_summaries() -> list[dict]:
     except Exception:
         projects, links = [], {}
     po_ids = {p.get("poRoomId") for p in projects if p.get("poRoomId")}
+    # A closed project's PO and tasks (#443) are not on the Inbox.
+    try:
+        gone = _d.closed_room_filter()
+    except Exception:
+        gone = None
     for entry in entries:
         rid = entry["id"]
         live_ids.add(rid)
         room = entry["room"]
+        if gone is not None and gone(rid, room):
+            continue
         mtime = entry["signature"]
         if _d.chatroom.room_is_cold(room, _d._room_is_live) and rid not in po_ids:
             held = _COLD_HUMAN.get(rid)
@@ -1031,9 +1038,9 @@ def _room_summaries() -> list[dict]:
             _SUMMARY_CACHE[rid] = (mtime, summary)
         out.append(summary)
     with _CACHE_LOCK:                       # forget deleted rooms
-        for gone in [k for k in _SUMMARY_CACHE if k not in live_ids]:
-            _SUMMARY_CACHE.pop(gone, None)
-            _COLD_HUMAN.pop(gone, None)
+        for old in [k for k in _SUMMARY_CACHE if k not in live_ids]:
+            _SUMMARY_CACHE.pop(old, None)
+            _COLD_HUMAN.pop(old, None)
     return out
 
 

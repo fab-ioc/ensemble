@@ -101,6 +101,7 @@ import attention
 import first_run
 # What the task list read from each transcript, kept across hub starts (ED-200).
 import filefacts
+import readable_names
 import filetable
 # Multi-agent chat rooms (pairing live sessions into a collaborating "duo").
 import backup
@@ -120,6 +121,8 @@ import issues
 import slack_channel
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
+# An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
+import agent_switch
 # Services (#437, P482 step 2): built-in helpers that check something on a schedule.
 import service_hub
 # A task in a PO project that stopped without saying so: nudge, then tell the PO.
@@ -145,6 +148,7 @@ import peer_process
 import points
 import asks
 import hub_links
+import folder_picker
 # A PO chat's threads (#210): derived from its transcripts and points ledger.
 import threads
 import inbox
@@ -229,6 +233,8 @@ due.bind(sys.modules[__name__])
 issues.bind(sys.modules[__name__])
 slack_channel.bind(sys.modules[__name__])
 experimental.bind(sys.modules[__name__])
+agent_switch.bind(sys.modules[__name__])
+usage.kind_on = agent_switch.is_on       # a kind switched off is not read (#445)
 service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
@@ -2366,6 +2372,11 @@ _SETTINGS_DEFAULTS = {
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
+    # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
+    # kinds switched off. The hub never starts one and reads none of its usage;
+    # the last kind on cannot be switched off.
+    "agentsOff": [],
+    "agentsOffAt": 0,
     # The PO's rotation (rotation.py): past this many tokens of context per
     # model call, the PO writes its handover and a fresh session takes over
     # from it. 0 = off.
@@ -2639,6 +2650,39 @@ def projects_root_change_allowed(path: str) -> bool:
         return False
 
 
+# GitHub issue 77: a folder typed by hand that is not there is made only
+# after the person says yes (the request carries makeFolder: true).
+FOLDER_MISSING = "This folder does not exist. Make it?"
+
+
+def folder_missing(path: str) -> str:
+    """The folder ``path`` names when it is nothing yet, a folder the hub
+    would make; "" otherwise (it is there, a file is, or empty). A plain name
+    is read as register_project reads it, a folder in the projects root; any
+    other relative path register_project refuses, so it is "" here."""
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    p = Path(os.path.expanduser(raw))
+    if not p.is_absolute():
+        if any(sep in raw for sep in ("/", "\\")) or raw in (".", ".."):
+            return ""
+        p = PROJECTS_ROOT / raw
+    p = Path(os.path.normpath(str(p)))     # a/new/.. is a, there already
+    try:
+        if p.exists():
+            return ""
+    except OSError:
+        return ""
+    return str(p)
+
+
+def folder_make_error(folder: str, e: OSError) -> str:
+    """Why ``folder`` could not be made, in plain words."""
+    why = "no permission" if isinstance(e, PermissionError) else (e.strerror or str(e)).lower()
+    return f"{folder} could not be made: {why}. Choose another folder."
+
+
 PINNED_MAX = 200
 
 
@@ -2661,6 +2705,9 @@ def clean_pinned_projects(v) -> list:
 _saved_projects_root = load_settings().get("projectsRoot")
 if isinstance(_saved_projects_root, str) and os.path.isabs(_saved_projects_root):
     PROJECTS_ROOT = Path(_saved_projects_root)
+# The projects folder is the hub's backup repo, not a code checkout (#447):
+# readable names stay on under it. A lambda, so a moved folder follows.
+readable_names.not_checkouts = lambda: (str(PROJECTS_ROOT),)
 
 
 def set_project_pins(data) -> tuple[int, dict]:
@@ -3245,7 +3292,7 @@ def save_settings(settings: dict) -> dict:
 def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
     global PROJECTS_ROOT
     current = load_settings()
-    projects_root_changed = False
+    projects_root_changed = agents_switched = False
     if pins is not None:
         current["pinnedProjects"] = clean_pinned_projects(pins)
     for change in _agent_model_changes(settings):
@@ -3363,6 +3410,15 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             projects_root_changed = True
         if k == "preferAgent" and v not in PREFER_CHOICES:
             continue
+        if k == agent_switch.SETTING:
+            if not isinstance(v, list) or agent_switch.refusal(v):
+                continue
+            v = agent_switch.clean(v)
+            if v != agent_switch.clean(current.get(k)):
+                current[agent_switch.CHANGED_AT] = time.time()
+                agents_switched = True
+        if k == agent_switch.CHANGED_AT:
+            continue                                     # set by the hub, above
         if k == "paceBrake" and v not in pacing.MODES:
             continue
         if k in ("paceMarginPoints", "balanceHysteresisPercent",
@@ -3421,6 +3477,8 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             tmp.unlink()
     # The pool Codex is judged by follows the model chosen here.
     usage.remark_codex()
+    if agents_switched:
+        usage.wake()            # a kind switched on or off: the bar follows at once (#445)
     if projects_root_changed:
         PROJECTS_ROOT = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
     return current
@@ -4065,7 +4123,9 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         tokens = _codex_cap_tokens(room)
         if tokens:
             briefs.append(CODEX_CAP_BRIEF.format(tokens=tokens))
-    reader = _reader_task(room, role) and (agent_key != "codex" or bool(shutil.which("claude")))
+    # A Codex agent's reader is a Claude run: none while Claude is off (#445).
+    reader = _reader_task(room, role) and (agent_key != "codex" or (
+        bool(shutil.which("claude")) and agent_switch.is_on("claude")))
     if reader:
         briefs.append(READER_BRIEF.get(agent_key, READER_BRIEF["codex"]))
     args: list[str] = []
@@ -7450,7 +7510,7 @@ def _projects_files_sig(dirs: list[str]) -> tuple:
     """The files load_projects read, by stat: the root, its folders'
     project.json and projects.json. Looked at on every call."""
     return (str(PROJECTS_ROOT), _stat_sig(PROJECTS_ROOT), str(PROJECTS_FILE),
-            _stat_sig(PROJECTS_FILE),
+            _stat_sig(PROJECTS_FILE), _stat_sig(_closed_file()),
             tuple(_stat_sig(os.path.join(d, "project.json")) for d in dirs))
 
 
@@ -7615,7 +7675,10 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                     _add(p)
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    return out
+    # A project closed on this hub (#443) is not on its list; its files are
+    # all there, and New project on its folder brings it back.
+    closed = load_closed_projects()
+    return [p for p in out if p["id"] not in closed] if closed else out
 
 
 def save_projects(projects: list[dict]) -> None:
@@ -7686,6 +7749,11 @@ def new_project_folders(name: str, projects: list[dict] | None = None) -> tuple[
         with contextlib.suppress(OSError):
             taken.add(_folder_key(project_home(p, create=False)))
     base = str(PROJECTS_ROOT / project_folder_name(name))
+    was = closed_project_on_folder(base)
+    if was is not None and _same_folder(was.get("home") or was.get("path") or "", base):
+        # The home of a project closed on this hub (#443): New project on it
+        # brings that project back (register_project), its code where it was.
+        return os.path.normpath(base), os.path.normpath(was.get("path") or os.path.join(base, NEW_CODE_SUBFOLDER))
     home, n = base, 2
 
     def free(h: str) -> bool:
@@ -7736,7 +7804,7 @@ def _git_init_new(folder: str) -> str:
 
 def register_project(path: str, name: str = "", kind: str = "code",
                      make_home: bool = True, init_git: bool = False,
-                     home: str = "") -> tuple[bool, dict, str]:
+                     home: str = "", reopen: bool = True) -> tuple[bool, dict, str]:
     """Register a folder as a project (idempotent by normalized path). The folder
     is created if missing. A code folder that was already in the projects root
     (empty or not) is used in place and never written to: the project's own
@@ -7747,6 +7815,8 @@ def register_project(path: str, name: str = "", kind: str = "code",
     apart from the project's home like one that was there already, so its
     tasks can be worktrees of it. ``home`` (New project given no folder,
     new_project_folders): the code project's home, the folder ``path`` is in.
+    A folder (or ``home``) of a project closed on this hub (#443) brings that
+    project back, as it was ("reopened"); with ``reopen`` False it is refused.
     Returns (ok, project, message)."""
     raw = (path or "").strip()
     if not raw:
@@ -7759,16 +7829,33 @@ def register_project(path: str, name: str = "", kind: str = "code",
             return False, {}, "use a plain project name, or an absolute path"
         p = PROJECTS_ROOT / raw
     norm = os.path.normpath(str(p))
+    # The folder made is the one checked: /a/ghost/.. is /a, and ghost is
+    # never made on the way (folder_missing reads it the same way).
+    p = Path(norm)
     try:
         existed = p.is_dir()
     except OSError:
         existed = False
     home = os.path.normpath(home) if home and (kind or "code") != "documents" else ""
+    sharing_now = projects_on_folder(norm, load_projects())
+    # The open project of that name on the folder is the one meant, before
+    # any closed one (#443 review 1).
+    meant_open = bool(name.strip()) and any(_same_project_name(e.get("name") or "", name)
+                                             for e in sharing_now)
+    was = None if meant_open else closed_project_on_folder(norm, name, home, shared=bool(sharing_now))
+    if was is not None:
+        if not reopen:
+            return False, {}, (f"the folder is the closed project {was.get('name') or was['id']}; "
+                               f"add it back with New project")
+        back = reopen_closed_project(was["id"])
+        if back is not None:
+            return True, back, "reopened"
+        # Its files are no longer there: a project is made on the folder as for any other.
     home_was = bool(home) and os.path.isdir(home)     # before the code folder in it is made
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        return False, {}, f"cannot create/access folder: {e}"
+        return False, {}, folder_make_error(norm, e)
     # Never a folder that was there already: only one this call made.
     made_repo = init_git and not existed and (kind or "code") != "documents" \
         and not _git_init_new(norm)
@@ -7860,6 +7947,15 @@ class MakePoError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+class FolderMissingError(MakePoError):
+    """The new project's code folder is not there and the person has not
+    said to make it (GitHub issue 77)."""
+
+    def __init__(self, folder: str):
+        super().__init__(FOLDER_MISSING, 409)
+        self.folder = folder
 
 
 def project_po_room(project: dict) -> dict | None:
@@ -8034,6 +8130,8 @@ def make_po_verdict(f: dict, target: dict | None = None, now: float | None = Non
     if agent not in MAKE_PO_AGENTS:
         return {"ok": False, "code": "unsupported", "agent": agent}
     installed = f.get("installed")
+    if not agent_switch.is_on(agent):
+        return {"ok": False, "code": "agent_off", "agent": agent}
     if agent not in (MAKE_PO_AGENTS if installed is None else installed):
         return {"ok": False, "code": "not_installed", "agent": agent}
     proj = f.get("project") or None
@@ -8078,6 +8176,8 @@ def make_po_words(v: dict, *, project_word: str | None = None) -> dict:
                    "Choose a conversation with one agent, or start a fresh PO."),
         "unsupported": (f"It is a {v.get('agent', '')} conversation: only a Claude or a Codex conversation "
                         f"can be made a PO.", "Choose a Claude or a Codex conversation."),
+        "agent_off": (f"{v.get('agent', '').capitalize()} is off in Settings.",
+                      f"Switch it on in Settings › Coding agents, or choose another conversation."),
         "not_installed": (f"{v.get('agent', '').capitalize()} is not installed on this machine.",
                           f"Install {v.get('agent', '')}, or choose another conversation."),
         "other_project": (f"It belongs to the {pn} {q('project')}.",
@@ -8137,7 +8237,9 @@ class _PoFacts:
         self.by_id = {p["id"]: p for p in self.projects}
         self.links = load_session_projects()
         self.po_of = {(p.get("poRoomId") or "").strip(): p for p in self.projects if (p.get("poRoomId") or "").strip()}
-        self.installed = tuple(a for a in MAKE_PO_AGENTS if _agent_installed(a, wait=False))
+        # A kind switched off in Settings (#445) is offered as not installed.
+        self.installed = tuple(a for a in MAKE_PO_AGENTS
+                               if agent_switch.is_on(a) and _agent_installed(a, wait=False))
         self._dirs: dict[str, bool] = {}
 
     def is_dir(self, cwd: str) -> bool:
@@ -8249,7 +8351,8 @@ def make_po_facts(data: dict, wait: bool = True) -> dict:
     """The facts of the conversation a po-from-session request names, read
     from the hub now (a task's room, a session's terminal and transcript).
     ``wait=False``: a page's read (:func:`_agent_installed`)."""
-    installed = tuple(a for a in MAKE_PO_AGENTS if _agent_installed(a, wait))
+    installed = tuple(a for a in MAKE_PO_AGENTS
+                      if agent_switch.is_on(a) and _agent_installed(a, wait))
     rid = (data.get("roomId") or "").strip()
     projects = load_projects()
     po_of = {(p.get("poRoomId") or "").strip(): p for p in projects if (p.get("poRoomId") or "").strip()}
@@ -8380,9 +8483,12 @@ def po_candidates(project_id: str = "", path: str = "", kind: str = "code", name
             "folder": folder_info, "installed": list(facts.installed), "candidates": out}
 
 
-def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
+def _new_po_project(name: str, kind: str, path: str,
+                    make_folder: bool = False) -> tuple[dict, callable]:
     """Create the project a session becomes the PO of, by the New project
-    path (register_project, set_project_kind). Returns (project, undo)."""
+    path (register_project, set_project_kind). A code folder given that is
+    not there is made only with ``make_folder`` (FolderMissingError).
+    Returns (project, undo)."""
     name = (name or "").strip()
     kind = (kind or "code").strip().lower()
     if not name:
@@ -8404,7 +8510,10 @@ def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
         if not Path(os.path.expanduser(raw)).is_absolute():
             raise MakePoError("Give the code folder as a full path, such as "
                               + (r"C:\work\my-project." if os.name == "nt" else "/home/me/my-project."))
-    target = Path(os.path.expanduser(raw))
+        missing = "" if derived_home or make_folder else folder_missing(raw)
+        if missing:
+            raise FolderMissingError(missing)
+    target = Path(os.path.normpath(os.path.expanduser(raw)))
     if not target.is_absolute():
         target = PROJECTS_ROOT / raw
     existed = target.exists()
@@ -8419,7 +8528,8 @@ def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
     except OSError:
         pass
     home_was = bool(derived_home) and os.path.isdir(derived_home)
-    ok, proj, msg = register_project(raw, name, kind, make_home=False, init_git=True, home=derived_home)
+    ok, proj, msg = register_project(raw, name, kind, make_home=False, init_git=True, home=derived_home,
+                                     reopen=False)
     if not ok:
         raise MakePoError(f"The project could not be created: {msg}.")
     if proj["id"] in before or msg == "already registered":
@@ -10280,6 +10390,291 @@ def unregister_project(project_id: str) -> bool:
     return True
 
 
+# ---- A project closed (#443, GitHub issue 76) -------------------------------
+# Close project takes a project off this hub's list, Board and Inbox and never
+# touches a file of it: its folders, code, Documents, roadmap, project.json and
+# its projects.json entry stay as they are. The hub keeps what it closed in its
+# own closed_projects.json, {id: {id, name, path, home, poRoomId, createdAt,
+# closedAt}}: load_projects leaves those ids out, and their tasks and PO are
+# left out of the task list, the left list and the Inbox (closed_room_filter).
+# New project on the same folder (its code folder or its home) brings it back
+# under its id: tasks, numbers, chats, PO, key, icon and settings as they were.
+
+_CLOSED_CACHE: dict = {}
+_CLOSED_LOCK = threading.RLock()
+
+
+def _closed_file() -> Path:
+    return DASHBOARD_DIR / "closed_projects.json"
+
+
+def load_closed_projects() -> dict[str, dict]:
+    """The projects closed on this hub, by id; parsed again only when the file changed."""
+    f = _closed_file()
+    sig = (str(f), _stat_sig(f))
+    hit = _CLOSED_CACHE.get("hit")
+    if hit and hit[0] == sig:
+        return copy.deepcopy(hit[1])
+    out: dict[str, dict] = {}
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            out = {k: v for k, v in d.items()
+                   if isinstance(k, str) and k and isinstance(v, dict) and (v.get("path") or v.get("home"))}
+    except (OSError, json.JSONDecodeError):
+        pass
+    _CLOSED_CACHE["hit"] = (sig, copy.deepcopy(out)) if _settled(sig) else None
+    return out
+
+
+def save_closed_projects(m: dict[str, dict]) -> None:
+    DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+    f = _closed_file()
+    tmp = f.with_suffix(".json.tmp")
+    durable.write_tmp(tmp, json.dumps(m, indent=2, sort_keys=True))
+    tmp.replace(f)
+    _CLOSED_CACHE.pop("hit", None)
+    with _PROJECTS_CACHE_LOCK:
+        _PROJECTS_CACHE.pop("hit", None)
+
+
+def closed_room_filter(closed: dict[str, dict] | None = None):
+    """A predicate ``(rid, room_or_row) -> bool``: whether a task, its PO or a
+    session row belongs to a closed project (or to one of ``closed``, records
+    of the closed shape); None when there is none. It goes by what the rest of
+    the hub goes by: the recorded link, the room's own project, else the
+    project whose folder holds it, the open and the closed ranked together as
+    _project_for_cwd ranks them: the longest folder, a home over a code folder,
+    then the oldest. So a code folder shared by an open and a closed project
+    goes to the older of the two."""
+    closed = load_closed_projects() if closed is None else closed
+    if not closed:
+        return None
+    ids = set(closed)
+    pos = {(r.get("poRoomId") or "").strip() for r in closed.values()} - {""}
+    links = load_session_projects()
+    every = load_projects() + [{"id": k, "path": r.get("path") or r.get("home") or "",
+                                "home": r.get("home") or "", "createdAt": r.get("createdAt") or 0}
+                               for k, r in closed.items()]
+
+    def gone(rid: str, room: dict | None = None) -> bool:
+        room = room or {}
+        rid = rid or room.get("roomId") or room.get("id") or ""
+        if rid and rid in pos:
+            return True
+        pid = (links.get(rid) or links.get(room.get("sessionId") or "")
+               or room.get("projectId") or _project_for_cwd(room.get("cwd") or "", every))
+        return pid in ids
+    return gone
+
+
+def room_project_closed(room: dict, closed: dict[str, dict] | None = None) -> dict | None:
+    """The closed project a room belongs to (of ``closed`` when given), or
+    None (most rooms, cheaply)."""
+    closed = load_closed_projects() if closed is None else closed
+    if not closed or not room:
+        return None
+    gone = closed_room_filter(closed)
+    if gone is None or not gone(room.get("id") or "", room):
+        return None
+    rid = room.get("id") or ""
+    for r in closed.values():
+        if rid and (r.get("poRoomId") or "") == rid:
+            return r
+    links = load_session_projects()
+    pid = links.get(rid) or room.get("projectId") or ""
+    return closed.get(pid) or next(iter(closed.values()))
+
+
+def closed_start_refusal(room: dict) -> str:
+    """Why a room's agents are not started: its project is closed; "" otherwise."""
+    r = room_project_closed(room)
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return (f"Its project{' ' + name if name else ''} is closed; add it back with New "
+                f"project on its folder to start it.")
+    closing = dict(_CLOSING)
+    r = room_project_closed(room, closing) if closing else None
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return f"Its project{' ' + name if name else ''} is being closed; it is not started."
+    return ""
+
+
+# The rooms whose agents are being launched now (#443 review 1): a launch
+# checks that its project is open and is counted here in one step under
+# _CLOSED_LOCK, until its terminal is up; a close, under the same lock, sees
+# it as running. So a start either is refused (the close came first) or is
+# named by the close: never stopped unannounced, never left running after.
+_LAUNCHING: dict[str, int] = {}
+# The projects being closed now, {id: the record a close will save}: a close
+# stops their running work outside _CLOSED_LOCK (stop_task waits for a room's
+# launch lock, which a launcher holds while it takes _CLOSED_LOCK), so while it
+# does, their starts are refused here rather than queued behind the close.
+_CLOSING: dict[str, dict] = {}
+
+
+@contextlib.contextmanager
+def closed_launch_gate(room: dict):
+    """Around the launch of one of a room's agents: refused (StartRoomError)
+    when its project is closed; else the room counts as starting until the
+    launch returns or fails."""
+    rid = room.get("id") or ""
+    with _CLOSED_LOCK:
+        why = closed_start_refusal(room)
+        if why:
+            raise StartRoomError(why)
+        _LAUNCHING[rid] = _LAUNCHING.get(rid, 0) + 1
+    try:
+        yield
+    finally:
+        with _CLOSED_LOCK:
+            n = _LAUNCHING.get(rid, 0) - 1
+            if n > 0:
+                _LAUNCHING[rid] = n
+            else:
+                _LAUNCHING.pop(rid, None)
+
+
+def project_running_rooms(project_id: str, projects: list[dict] | None = None) -> list[dict]:
+    """The PO and the tasks of a project with a live terminal: [{roomId, no,
+    ref, title, isPo}], the PO first, then by number."""
+    projects = load_projects() if projects is None else projects
+    proj = next((p for p in projects if p["id"] == project_id), None)
+    if proj is None:
+        return []
+    live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
+    with _CLOSED_LOCK:
+        starting = set(_LAUNCHING)
+    live |= starting
+    if not live:
+        return []
+    links = load_session_projects()
+    po = (proj.get("poRoomId") or "").strip()
+    key = (proj.get("key") or "").strip()
+    out = []
+    for rid in sorted(live):
+        room = chatroom.get_room(rid)
+        if room is None:
+            continue
+        is_po = rid == po
+        if not is_po and _task_project(room, links, projects) != project_id:
+            continue
+        no = room.get("no") if isinstance(room.get("no"), int) else None
+        out.append({"roomId": rid, "no": no, "isPo": is_po,
+                    "ref": "PO" if is_po else (f"#{no}" if no else ""),
+                    "key": key, "title": (room.get("title") or "")[:120],
+                    **({"starting": True} if rid in starting else {})})
+    out.sort(key=lambda x: (not x["isPo"], x["no"] if x["no"] is not None else 10 ** 9, x["roomId"]))
+    return out
+
+
+def close_project(project_id: str, stop_running: bool = False, check: bool = False,
+                  shown: list | None = None) -> tuple[int, dict]:
+    """POST /api/projects/close: (status, body). ``check``: what a close would
+    stop, nothing done. Running tasks (and the PO) are stopped first when
+    ``stop_running`` says so, else refused (409 running); one that does not
+    stop keeps the project open (409 not_stopped). ``shown``: the rooms the
+    confirm named; one running that it did not name refuses the close (409
+    running), so nothing is stopped unannounced. No project file changes."""
+    pid = (project_id or "").strip()
+    with _CLOSED_LOCK:
+        projects = load_projects()
+        proj = next((p for p in projects if p["id"] == pid), None)
+        if proj is None:
+            return 404, {"error": "no_such_project"}
+        home = ""
+        with contextlib.suppress(OSError):
+            home = project_home(proj, create=False) or ""
+        running = project_running_rooms(pid, projects)
+        about = {"projectId": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
+                 "home": home, "running": running}
+        if check:
+            return 200, {"ok": True, **about}
+        named = {str(x) for x in shown if isinstance(x, str)} if isinstance(shown, list) else None
+        # Only what the confirm named is stopped: no list, or one running that
+        # it did not name (or one still starting), and nothing is stopped.
+        if running and (not stop_running or named is None or any(r["roomId"] not in named or r.get("starting")
+                                                                 for r in running)):
+            return 409, {"error": "running", **about}
+        if pid in _CLOSING:
+            return 409, {"error": "closing", "message": "It is being closed already.", **about}
+        # From here its starts are refused (closed_start_refusal), and the
+        # stops below run without _CLOSED_LOCK: no start anywhere waits on them.
+        _CLOSING[pid] = {"id": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
+                         "home": home, "poRoomId": (proj.get("poRoomId") or "").strip(),
+                         "key": proj.get("key") or "", "createdAt": proj.get("createdAt") or 0}
+    try:
+        for r in running:
+            try:
+                stop_task(r["roomId"])
+            except Exception as e:      # noqa: BLE001 — named below as not stopped
+                print(f"[close] {pid}: {r['roomId']} not stopped: {e!r}", flush=True)
+        stopped = [r["roomId"] for r in running]
+        still = [r for r in running if _room_has_live_pty(r["roomId"])]
+        if still:
+            return 409, {"error": "not_stopped", **about, "running": still}
+        with _CLOSED_LOCK:
+            # The last look, under the gate: a start that got past its check
+            # before this close is running or starting now; it is named, never
+            # stopped unannounced, and the project stays open.
+            now = project_running_rooms(pid, projects)
+            if now:
+                return 409, {"error": "running", **about, "running": now, "stopped": stopped}
+            closed = load_closed_projects()
+            closed[pid] = {**_CLOSING[pid], "closedAt": int(time.time())}
+            try:
+                save_closed_projects(closed)
+            except OSError as e:
+                return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
+                             "reason": e.strerror or str(e), **about, "running": now, "stopped": stopped}
+    finally:
+        with _CLOSED_LOCK:
+            _CLOSING.pop(pid, None)
+    # From here a start of its rooms is refused (closed_launch_gate).
+    invalidate_session_listing()
+    return 200, {"ok": True, "closed": closed[pid], "stopped": stopped}
+
+
+def closed_project_on_folder(folder: str, name: str = "", home: str = "",
+                             shared: bool = False) -> dict | None:
+    """The closed project New project on ``folder`` (or on ``home``) brings
+    back: the one whose code folder or home it is. Of several, or when an open
+    project uses the folder too (``shared``), only the one of that name or of
+    that home; else none (#443 review 1: never another project than the one
+    meant)."""
+    closed = load_closed_projects()
+    if not closed:
+        return None
+    hits = [r for r in closed.values()
+            if any(a and b and _same_folder(a, b)
+                   for a in (r.get("path") or "", r.get("home") or "")
+                   for b in (folder or "", home or ""))]
+    if not hits:
+        return None
+    named = [r for r in hits if name and _same_project_name(r.get("name") or "", name)]
+    if named:
+        return sorted(named, key=_registered_order)[0]
+    housed = [r for r in hits if home and r.get("home") and _same_folder(r["home"], home)]
+    if housed:
+        return sorted(housed, key=_registered_order)[0]
+    if shared or len(hits) > 1:
+        return None
+    return hits[0]
+
+
+def reopen_closed_project(project_id: str) -> dict | None:
+    """Bring a closed project back: its record goes, and it is on the list
+    again from its own files. The project, or None."""
+    with _CLOSED_LOCK:
+        closed = load_closed_projects()
+        if closed.pop(project_id, None) is None:
+            return None
+        save_closed_projects(closed)
+    invalidate_session_listing()
+    return find_project(project_id)
+
+
 def _file_ref_bases(room_id: str = "", cwd: str = "") -> list[str]:
     """The folders of ``_file_ref_places``, in order."""
     return _file_ref_places(room_id, cwd)[0]
@@ -10632,7 +11027,8 @@ def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tai
     the one file of its name in the room's folders), so the page opens that
     one; {"status": "broken", "why", "close": files of a close name} — it
     cannot open. ``tail``: False only looks where the path says (the page's
-    periodic recheck walks no folder). ``ok``: _readable_check()."""
+    periodic recheck walks no folder). ``ok``: _readable_check(). An "ok"
+    answer also has "at", the file it opens (for its readable name)."""
     try:
         fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget)
     except (OSError, ValueError):
@@ -10640,12 +11036,12 @@ def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tai
     written = path.strip()
     if fp is not None:
         if not _WS_ROUTE.match(written):
-            return {"status": "ok"}
+            return {"status": "ok", "at": str(fp)}
         if not _link_opens(fp):
             return {"status": "broken", "why": "outside the folders the hub shows"}
         same = os.path.normcase(os.path.normpath(str(fp))) == os.path.normcase(os.path.normpath(written.rstrip("/\\") or written))
         if same and how == "absolute":
-            return {"status": "ok"}
+            return {"status": "ok", "at": str(fp)}
         return {"status": "fixed", "fix": str(fp), "why": "it is at " + str(fp)}
     if not tail:
         return {"status": "broken", "why": "no file or folder at this path"}
@@ -10810,7 +11206,12 @@ def files_check(query: dict) -> dict:
     one Budget of entries walked. "there" is whether the file view opens
     the link (link_verdict, #450): true, false, or null when the walk was cut
     short before it was found (not known missing); "fix", per item, the full path the link
-    opens instead when its file is under another path ('' when none)."""
+    opens instead when its file is under another path ('' when none). With
+    "names": true the answer also has "names": for a path that is there, the
+    text a chat link written as that bare path shows (readable_names.link_name
+    of the file it opens: a folder's or a document's readable name; null for
+    code, a checkout, or one this person may not read), so a page gets the
+    names in the same request (issue 79 step 4)."""
     ctxs = query.get("ctx") if isinstance(query, dict) else None
     items = query.get("items") if isinstance(query, dict) else None
     if not isinstance(ctxs, list) or not isinstance(items, list):
@@ -10818,6 +11219,8 @@ def files_check(query: dict) -> dict:
     places: dict[int, tuple[list[str], list[str]]] = {}
     out: list[bool | None] = []
     fixes: list[str] = []
+    names: list[str | None] = []
+    want_names = query.get("names") is True
     ok = _readable_check()
     tail = query.get("tail", True) is not False
     budget = file_refs.Budget()
@@ -10826,6 +11229,7 @@ def files_check(query: dict) -> dict:
         if not isinstance(path, str) or not path.strip():
             out.append(False)
             fixes.append("")
+            names.append(None)
             continue
         if not isinstance(ci, int) or not 0 <= ci < len(ctxs):
             ci = -1
@@ -10843,7 +11247,46 @@ def files_check(query: dict) -> dict:
         # does not mark it (#450 review 2)
         out.append(True if v["status"] in ("ok", "fixed") else None if v["status"] == "unchecked" else False)
         fixes.append(v.get("fix") or "")
-    return {"there": out, "fix": fixes}
+        got = v.get("at") or v.get("fix") or ""
+        names.append(readable_names.link_name(got) if want_names and got and ok(got) else None)
+    out_d: dict = {"there": out, "fix": fixes}
+    if want_names:
+        out_d["names"] = names
+    return out_d
+
+
+FILES_NAMES_MAX = 200
+
+
+def files_names(query: dict) -> dict:
+    """GET /api/files/names?q={"paths": [absolute path, ...]}: the name a
+    person reads for each (readable_names.readable_name: a Markdown heading,
+    an HTML title, else the name with spaces; real names inside a git
+    checkout), in order; null for a path the hub may not read or that is not
+    there. At most FILES_NAMES_MAX paths; each answer is kept per file
+    version, so asking again reads nothing. What a tab, Recent, Go to file
+    (issue 79 step 3) and a chat link's text (step 4) show."""
+    paths = query.get("paths") if isinstance(query, dict) else None
+    if not isinstance(paths, list):
+        return {"error": "bad_query"}
+    out: list[str | None] = []
+    for raw in paths[:FILES_NAMES_MAX]:
+        if not isinstance(raw, str) or not raw.strip():
+            out.append(None)
+            continue
+        path = os.path.expanduser(raw.strip())
+        if not os.path.isabs(path) or not workspace_access_ok(path):
+            out.append(None)
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            out.append(None)
+            continue
+        out.append(readable_names.readable_name(path, is_dir=stat.S_ISDIR(st.st_mode),
+                                                size=st.st_size, mtime_ns=st.st_mtime_ns,
+                                                regular=stat.S_ISREG(st.st_mode)))
+    return {"names": out}
 
 
 _FILE_AT_DOT = {"", ".", ".."}
@@ -10976,8 +11419,11 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
         return 404, {"error": "not_found"}
     if not stat.S_ISREG(st.st_mode):
         return 404, {"error": "not_found"}
-    # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel)
-    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size, "path": str(fp)}
+    # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel);
+    # title: the name a person reads (issue 79), new after a save that changed the heading
+    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
+                 "path": str(fp), "title": readable_names.readable_name(
+                     str(fp), is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns)}
 
 
 def file_download_mime(path: Path) -> str:
@@ -11549,12 +11995,37 @@ def list_dir(path: str) -> tuple[int, dict]:
                 continue
             entries.append({"name": child.name, "type": "dir" if is_dir else "file",
                             "size": 0 if is_dir else st.st_size,
-                            "mtime": int(st.st_mtime), **({"task": True} if task else {})})
+                            "mtime": int(st.st_mtime), **({"task": True} if task else {}),
+                            "_ns": st.st_mtime_ns, "_reg": stat.S_ISREG(st.st_mode),
+                            "_sym": child.is_symlink() or fslinks.is_link(child)})
     except OSError as e:
         return 500, {"error": f"read_failed: {e}"}
     entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+    entries = entries[:2000]
+    # The name a person reads (issue 79): a heading, a page's title, or the
+    # name with spaces; only when it differs, and never inside a checkout.
+    # One read per file version (readable_names keeps it), so a tree's
+    # refresh reads no file again.
+    base = str(d)
+    checkout = readable_names.in_checkout(base)
+    for e in entries:
+        ns = e.pop("_ns", None)
+        reg = e.pop("_reg", None)
+        sym = e.pop("_sym", False)
+        if checkout or e.get("link"):
+            continue
+        full = os.path.join(base, e["name"])
+        # A linked file's heading is its target's: say it only when the
+        # target is one this person may open (#447 review 1).
+        if sym and not workspace_access_ok(full):
+            continue
+        title = readable_names.readable_name(full, is_dir=e["type"] == "dir",
+                                             size=e["size"], mtime_ns=ns, checkout=False,
+                                             regular=reg)
+        if title != e["name"]:
+            e["title"] = title
     parent = str(d.parent) if workspace_access_ok(str(d.parent)) else ""
-    return 200, {"path": str(d), "parent": parent, "entries": entries[:2000]}
+    return 200, {"path": str(d), "parent": parent, "entries": entries}
 
 
 def read_workspace_file(path: str, line: int = 0) -> tuple[int, dict]:
@@ -12070,8 +12541,55 @@ def ws_files(root: str) -> tuple[int, dict]:
         return bad
     t0 = time.monotonic()
     files, cut = workspace_search.list_files(root, _ws_enclosing_ignores(root))
+    titles, partial = _ws_titles(root, files)
     return 200, {"root": root, "files": files, "truncated": cut, "max": workspace_search.FILES_MAX,
+                 "titles": titles, "titlesPartial": partial,
                  "ms": round((time.monotonic() - t0) * 1000)}
+
+
+WS_TITLES_READ_S = 1.0   # the most time one list spends reading headings not yet kept
+
+
+def _ws_titles(root: str, files: list[str]) -> tuple[dict[str, str], bool]:
+    """The readable name of each listed file whose name differs from it (issue
+    79 step 3: Go to file matches both), by its path relative to ``root``, and
+    whether some were left out. readable_names.readable_name gives each, so a
+    heading is read once per file version and the query itself reads nothing.
+    Only documents can differ; code keeps its name and so does anything in a
+    checkout, which is asked once per folder. A first list of a large folder
+    reads headings for WS_TITLES_READ_S at most; the rest are then answered
+    only from what is kept, and come with a later list."""
+    out: dict[str, str] = {}
+    checkouts: dict[str, bool] = {}
+    partial = False
+    until = time.monotonic() + WS_TITLES_READ_S
+    for rel in files:
+        folder, _, name = rel.rpartition("/")
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in readable_names.DOCUMENTS:
+            continue
+        full = os.path.join(root, *rel.split("/"))
+        co = checkouts.get(folder)
+        if co is None:
+            co = checkouts[folder] = readable_names.in_checkout(os.path.dirname(full))
+        if co:
+            continue
+        if ext in readable_names.MARKDOWN or ext in readable_names.PAGES:
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            read = time.monotonic() < until
+            title = readable_names.readable_name(full, is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns,
+                                                 checkout=False, regular=stat.S_ISREG(st.st_mode), read=read)
+            if title is None:
+                partial = True
+                title = readable_names.from_name(name)
+        else:
+            title = readable_names.from_name(name)
+        if title != name:
+            out[rel] = title
+    return out, partial
 
 
 # tag -> (the highest seq seen, its child while it runs)
@@ -12773,6 +13291,13 @@ def rename_session_folder(cwd: str, new_slug: str) -> tuple[bool, str, str]:
 RENAME_PROMPT_PREFIX = "[ensemble-rename] "
 
 _CLAUDE_BIN: str | None = None
+
+
+def _helper_claude_bin() -> str | None:
+    """``claude`` for a helper run (a title, the progress check, a task's
+    goal), or None while Claude is switched off in Settings (#445): the helper
+    then falls back as it does when the command is not found."""
+    return _claude_bin() if agent_switch.is_on("claude") else None
 
 
 def _claude_bin() -> str | None:
@@ -13542,7 +14067,7 @@ def claude_rename(session_id: str, max_turns: int = 12, timeout: int = 60) -> st
     workspace.mkdir(parents=True, exist_ok=True)
     before = set(PROJ_DIR.glob("*/*.jsonl"))
 
-    bin_path = _claude_bin()
+    bin_path = _helper_claude_bin()
     if not bin_path:
         _cleanup_new_jsonls(before)
         return None
@@ -14732,6 +15257,18 @@ def _refresh_sessions(n: int, lock: threading.Lock) -> None:
         lock.release()
 
 
+def _without_closed(rows: list) -> list:
+    """The rows of the task list less those of a closed project (#443)."""
+    try:
+        gone = closed_room_filter()
+    except Exception as e:      # noqa: BLE001 — a list with them beats no list
+        print(f"[sessions] closed projects not read: {e!r}", flush=True)
+        return rows
+    if gone is None:
+        return rows
+    return [r for r in rows if not gone(r.get("roomId") or "", r)]
+
+
 def _refresh_sessions_locked(n: int, hit) -> list:
     global _SESS_FIRST_SAVED
     gen = _SESS_GEN
@@ -14743,6 +15280,7 @@ def _refresh_sessions_locked(n: int, hit) -> list:
     finally:
         if key:
             progress.clear(key)
+    rows = _without_closed(rows)
     _SESS_CACHE[n] = (time.time(), gen, rows)
     _SESS_BOOT.discard(n)
     if not _SESS_FIRST_SAVED:
@@ -16548,7 +17086,7 @@ def _load_restart_caches() -> None:
         return
     for key, rows in cached["sessions"].items():
         n = int(key)
-        _SESS_CACHE[n] = (time.time(), _SESS_GEN, rows)
+        _SESS_CACHE[n] = (time.time(), _SESS_GEN, _without_closed(rows))
         _SESS_BOOT.add(n)
     with _TRANSCRIPT_INDEX_LOCK:
         # Listed again on its first miss: it may predate files made since.
@@ -17612,9 +18150,44 @@ class StartRoomError(Exception):
     """A first launch that cannot be satisfied by an installed agent kind."""
 
 
+class AgentOffError(StartRoomError):
+    """A stopped seat of a kind switched off in Settings that cannot be moved
+    to the other kind (#445): refused with a 409, as session-resume and adopt."""
+
+
 class MissingFolderError(StartRoomError):
     """A seat's folder is missing and the hub cannot make it again: the start
     is refused, never moved to another folder (seat_folders.py, ED-344)."""
+
+
+def _move_off_seat(room_full: dict, part: dict) -> None:
+    """The last guard of a fresh start (#445): a seat that still names a kind
+    switched off in Settings starts on the other kind with that kind's default
+    model, recorded on the seat (``part`` too) and said once in the task's
+    chat. Every allocation already avoids an off kind; this catches the paths
+    that start a recorded seat as it is (a task's later start, a seat added to
+    a running task). A resumed conversation is not moved: it is the agent
+    running now, and it moves at its next fresh start."""
+    agent_switch.retry_pending(room_full["id"], part, held=room_full)
+    kind = part.get("agent", "")
+    if agent_switch.is_on(kind):
+        return
+    other = agent_switch.other(kind)
+    if not (other and agent_switch.usable(other)):
+        raise StartRoomError(f"{_agent_kind_name(kind)} is off in Settings and "
+                             f"{_agent_kind_name(other)} is not installed on this machine.")
+    fields = {"agent": other, "model": ""}
+    kinds = rotation.session_kinds(part)
+    if kinds:
+        fields["sessionKinds"] = kinds
+    part.update(fields)
+    try:
+        chatroom.patch_participant(room_full["id"], part["identity"], fields)
+    except Exception as e:                               # noqa: BLE001
+        print(f"[agents-off] {room_full.get('id')}/{part.get('identity')}: seat not "
+              f"recorded as {other}: {str(e)[:200]}", flush=True)
+    agent_switch.note_moved(room_full["id"], part["identity"], kind, other,
+                            held=room_full, held_part=part)
 
 
 def check_signed_in(agent_key: str, env: dict | None = None) -> None:
@@ -17799,7 +18372,13 @@ def _kind_usage(snapshot: dict, kind: str, codex_model: str = "") -> dict:
 
 def hub_preference(settings: dict | None = None) -> str:
     """Settings › Agent models › Prefer: "claude", "codex", or "" (balanced)."""
-    value = (settings if settings is not None else load_settings()).get("preferAgent")
+    settings = settings if settings is not None else load_settings()
+    # A kind switched off (#445) leaves the other as the only choice; the saved
+    # value is kept and counts again once both are on.
+    left = agent_switch.only_on(settings)
+    if left:
+        return left
+    value = settings.get("preferAgent")
     return value if value in ("claude", "codex") else ""
 
 
@@ -17854,7 +18433,7 @@ def _spent_why(kind: str, reading: dict, installed, blocked: dict,
     login problem, which a usage reading says nothing about."""
     name = _agent_kind_name(kind)
     if not installed(kind):
-        return f"{name} is not installed on this machine"
+        return f"{name} {agent_switch.unavailable_phrase(kind)}"
     known = reading.get("state") == "known"
     percent = float(reading["percent"]) if known else None
     if known and percent >= PREFER_SPENT_PERCENT:
@@ -17877,7 +18456,8 @@ def _prefer_reason(decision: dict, who: str) -> str:
     other = "codex" if prefer == "claude" else "claude"
     spent = decision.get("spent") or {}
     action = "switched to" if decision.get("changed") else "kept on"
-    said = f"{_agent_kind_name(prefer)} preferred by Settings"
+    said = (f"{_agent_kind_name(prefer)} the only agent on in Settings" if decision.get("onlyOn")
+            else f"{_agent_kind_name(prefer)} preferred by Settings")
     if decision["decision"] == "prefer_setting":
         reading = (decision.get("figures") or {}).get(prefer, {})
         usage_note = (f" ({_usage_reason_phrase(prefer, reading)})"
@@ -17995,7 +18575,7 @@ def pace_view(snapshot: dict, now: float | None = None) -> dict:
             "planLabels": cfg["labels"], "planSources": cfg["sources"],
             "brake": pacing.view(),
             "kinds": {k: _kind_pace(snapshot, k, "", cfg["margin"], now)
-                      for k in ("claude", "codex")}}
+                      for k in ("claude", "codex") if agent_switch.is_on(k)}}
 
 
 def _pace_reason_phrase(kind: str, reading: dict) -> str:
@@ -18131,10 +18711,14 @@ def _use_before_reset_why(decision: dict, kind: str) -> str:
 
 
 def _seat_for_kind(preference: dict, kind: str) -> dict:
-    """Copy a preferred seat onto ``kind`` without leaking another kind's model."""
+    """Copy a preferred seat onto ``kind`` without leaking another kind's model.
+    A seat that names a kind switched off in Settings runs on ``kind``'s
+    default model, not its ``alt`` model (#445)."""
     model = ""
     if preference.get("agent") == kind:
         model = preference.get("model", "")
+    elif not agent_switch.is_on(preference.get("agent", "")):
+        model = ""
     else:
         alt = preference.get("alt") or {}
         if alt.get("agent") == kind:
@@ -18205,8 +18789,9 @@ def choose_agent_kind_for_seat(preferred_kind: str, snapshot: dict,
     limit = {kind: alarm if near[kind] else warn for kind in ("claude", "codex")}
     preferred_usage = figures.get(preferred_kind, {"state": "unknown"})
     other_usage = figures.get(other_kind, {"state": "unknown"})
-    installed = installed or (lambda kind: bool(
-        agents.get_agent(kind) and agents.get_agent(kind).installed()))
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(installed or (lambda kind: bool(
+        agents.get_agent(kind) and agents.get_agent(kind).installed())))
     current_kind = current_kind or preferred_kind
 
     def result(kind: str, decision: str) -> dict:
@@ -18247,7 +18832,7 @@ def choose_agent_kind_for_seat(preferred_kind: str, snapshot: dict,
         else:
             raise StartRoomError(f"agent_unavailable:{prefer}")
         return {**result(kind, code), "preferredKind": prefer, "prefer": prefer,
-                "spent": spent}
+                "spent": spent, "onlyOn": agent_switch.only_on() == prefer}
 
     if not installed(preferred_kind):
         if other_kind and installed(other_kind):
@@ -18347,8 +18932,9 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
     owner_i = _allocation_owner_index(preferred)
     owner_kind = preferred[owner_i].get("agent", "")
     other_kind = {"claude": "codex", "codex": "claude"}.get(owner_kind, "")
-    installed = installed or (lambda kind: bool(
-        agents.get_agent(kind) and agents.get_agent(kind).installed()))
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(installed or (lambda kind: bool(
+        agents.get_agent(kind) and agents.get_agent(kind).installed())))
     warn = snapshot.get("warnPercent", usage.WARN_PERCENT)
     alarm = snapshot.get("alarmPercent", usage.ALARM_PERCENT)
     # The owner's seat as Codex: its own model, or the one it names for Codex.
@@ -18416,8 +19002,13 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
                 raise StartRoomError(f"agent_unavailable:{old_kind}")
             chosen[i] = _seat_for_kind(preferred[i], new_kind)
             switched.append(f"{_agent_kind_name(old_kind)} to {_agent_kind_name(new_kind)}")
+        off = [i for i in unavailable_seats
+               if not agent_switch.is_on(preferred[i].get("agent", ""))]
         reason = (f"Unavailable agent seat switched from {', '.join(switched)} because its "
-                  f"preferred kind is not installed on this machine.")
+                  f"preferred kind "
+                  + ("is off in Settings." if len(off) == len(unavailable_seats)
+                     else "is not installed on this machine or off in Settings." if off
+                     else "is not installed on this machine."))
         return result(reason, True)
 
     decision = choose_agent_kind_for_seat(owner_kind, snapshot, installed=installed,
@@ -18432,7 +19023,8 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
         reason = "Preferred line-up kept because a current allowance reading is unavailable."
     elif decision["decision"] == "other_uninstalled":
         name = _agent_kind_name(other_kind) if other_kind else "The other agent kind"
-        reason = f"Preferred line-up kept because {name} is not installed on this machine."
+        reason = (f"Preferred line-up kept because {name} "
+                  f"{agent_switch.unavailable_phrase(other_kind)}.")
     elif decision["chosenKind"] == other_kind and other_kind:
         old_owner_kind = owner_kind
         chosen[owner_i] = _seat_for_kind(preferred[owner_i], other_kind)
@@ -18485,7 +19077,9 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
         return None                         # pre-feature room: historical behavior
     if isinstance(room_full.get("allocation"), dict):
         return room_full["allocation"]     # a failed spawn does not re-decide
-    if len(preferred) == 1 and room_full.get("lineupPickedByHuman") is True:
+    if (len(preferred) == 1 and room_full.get("lineupPickedByHuman") is True
+            and agent_switch.is_on(preferred[0].get("agent", ""))):
+        # A kind switched off since (#445) is not kept: the rule below moves it.
         seat = preferred[0]
         agent = agents.get_agent(seat.get("agent", ""))
         if not (agent and agent.installed()):
@@ -18553,6 +19147,10 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
     chatroom.update_room(room_full)
     _patch_task_json(room_full.get("taskDir", ""),
                      agents=allocation["chosen"], allocation=allocation)
+    # A seat that names a kind switched off in Settings (#445): said once.
+    for seat, got in zip(preferred, allocation["chosen"]):
+        agent_switch.note_moved(room_full["id"], got["identity"], seat.get("agent", ""),
+                                got["agent"], held=room_full)
     return allocation
 
 
@@ -18639,11 +19237,11 @@ def _review_allocation_reason(decision: dict, owner: dict) -> str:
     if code.startswith("prefer_"):
         return _prefer_reason(decision, "Reviewer")
     if code == "preferred_uninstalled":
-        return (f"Reviewer {action} {chosen_name} because {preferred_name} is not installed "
-                "on this machine.")
+        return (f"Reviewer {action} {chosen_name} because {preferred_name} "
+                f"{agent_switch.unavailable_phrase(preferred_kind)}.")
     if code == "other_uninstalled":
         return (f"Reviewer {action} {chosen_name}, different from owner {owner_name}, because "
-                f"{owner_name} is not installed on this machine.")
+                f"{owner_name} {agent_switch.unavailable_phrase(owner_kind)}.")
     if code == "unknown":
         return (f"Reviewer {action} {chosen_name} because a current allowance reading is "
                 "unavailable.")
@@ -18762,7 +19360,9 @@ def apply_review_allocation(room_full: dict, identity: str) -> tuple[dict, dict,
         # A task that keeps its agents reviews on the kind its seat names.
         preferred_kind = seat_preference["agent"]
     snapshot = {}
-    installed = lambda kind: bool(agents.get_agent(kind) and agents.get_agent(kind).installed())
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(
+        lambda kind: bool(agents.get_agent(kind) and agents.get_agent(kind).installed()))
     try:
         snapshot = usage.snapshot()
         # The reviewer as Codex: the model it has now, or the one its seat names.
@@ -18839,6 +19439,10 @@ def apply_review_allocation(room_full: dict, identity: str) -> tuple[dict, dict,
     ]
     _patch_task_json(room_full.get("taskDir", ""), agents=assigned,
                      reviewAllocations=room_full["reviewAllocations"])
+    # A reviewer seat that names a kind switched off in Settings (#445): said once.
+    agent_switch.note_moved(room_full["id"], identity,
+                            seat_preference.get("agent") or current_kind, chosen["agent"],
+                            held=room_full, held_part=part)
     return room_full, part, allocation
 
 
@@ -20620,6 +21224,15 @@ class Handler(BaseHTTPRequestHandler):
             got = files_check(query if isinstance(query, dict) else {})
             self._send_json(400 if got.get("error") else 200, got)
             return
+        if p == "/api/files/names":
+            # The names a person reads for these files (issue 79).
+            try:
+                query = json.loads((parse_qs(u.query).get("q", [""])[0]) or "{}")
+            except (ValueError, RecursionError):
+                query = None
+            got = files_names(query if isinstance(query, dict) else {})
+            self._send_json(400 if got.get("error") else 200, got)
+            return
         if p == "/api/file/owner":
             # Where the file view sends a comment on this file (#297).
             q = parse_qs(u.query)
@@ -20675,7 +21288,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, hub_typing.view())
             return
         if p == "/api/agents":
-            self._send_json(200, agents.agents_info())
+            # ``on``: not switched off in Settings › Coding agents (#445); the
+            # pickers do not offer an off kind.
+            off = agent_switch.off_kinds()
+            self._send_json(200, [{**a, "on": a.get("key") not in off}
+                                  for a in agents.agents_info()])
             return
         if p == "/api/projects":
             q = parse_qs(u.query, keep_blank_values=True)
@@ -21160,7 +21777,8 @@ class Handler(BaseHTTPRequestHandler):
             # First run: is claude / codex installed and signed in, as their
             # own CLIs say (never their sign-in files).
             refresh = parse_qs(u.query).get("refresh", [""])[0] == "1"
-            self._send_json(200, app_setup.agents_check(refresh=refresh))
+            # Each with its Use in this hub switch (#445).
+            self._send_json(200, agent_switch.decorate(app_setup.agents_check(refresh=refresh)))
             return
         if p == "/api/claude-retention":
             # How long Claude Code keeps conversations against how old the
@@ -21267,6 +21885,9 @@ class Handler(BaseHTTPRequestHandler):
                 "packaged": app_version.packaged(),
                 # What is on disk now; an open tab compares it with what it loaded.
                 "pages": page_stamps(),
+                # The computer's own folder window (issue 77): only for a page
+                # opened on this computer, where the window would show.
+                "folderPicker": folder_picker.tool() if self._is_local() else "",
             })
             return
         if p.startswith("/api/jira-links/"):
@@ -21341,10 +21962,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 self._send_json(400, {"error": "expected_object"})
                 return
-            if "projectsRoot" in data or "remoteAccessEnabled" in data:
+            if "projectsRoot" in data or "remoteAccessEnabled" in data or agent_switch.SETTING in data:
                 refusal = self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
+            if agent_switch.SETTING in data:
+                # #445: the last kind on stays on; say why instead of ignoring it.
+                why = agent_switch.refusal(data[agent_switch.SETTING])
+                if why:
+                    self._send_json(400, {"error": "agents_off_refused", "message": why})
                     return
             if "experimental" in data:
                 # #436: only the person, on the page, and only one on the list.
@@ -21370,7 +21997,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "projects_root_not_empty", "message":
                                           "Choose an empty folder before making a project."})
                     return
+                # A new one that is not there is made only after asking (issue 77).
+                missing = folder_missing(root) if root and root != str(PROJECTS_ROOT) else ""
+                if missing and data.get("makeFolder") is not True:
+                    self._send_json(409, {"error": "folder_missing", "message": FOLDER_MISSING, "folder": missing})
+                    return
+                if missing:
+                    try:
+                        Path(missing).mkdir(parents=True, exist_ok=True)
+                    except OSError as e:
+                        self._send_json(400, {"error": "cannot_make_folder", "message": folder_make_error(missing, e)})
+                        return
                 data["projectsRoot"] = root
+            data.pop("makeFolder", None)
             if "startAtSignIn" in data:
                 if not app_version.packaged():
                     self._send_json(400, {"error": "autostart_unsupported", "message":
@@ -21677,6 +22316,10 @@ class Handler(BaseHTTPRequestHandler):
                         threads.drop_send(rid, key)
                     except Exception as e:      # noqa: BLE001 — a record no balloon will pair
                         print(f"[threads] {rid}: reply record kept: {e!r}", flush=True)
+            if isinstance(exc, AgentOffError):
+                # Switched off in Settings (#445): as session-resume and adopt.
+                return (409, {"error": str(exc), "message": str(exc), "kept": kept,
+                              **({"send": sends.get(rid, key)} if kept and key else {})})
             return (400, {"error": str(exc) or exc.__class__.__name__, "kept": kept,
                           **({"send": sends.get(rid, key)} if kept and key else {})})
         return (200, {"ok": True, **result,
@@ -22203,6 +22846,7 @@ class Handler(BaseHTTPRequestHandler):
         bearer token, in its own working dir, seeded with the collaboration
         briefing + task. Returns {sessionId, cwd, launch}."""
         ident = part["identity"]
+        _move_off_seat(room_full, part)
         agent_key = part["agent"]
         token = seat_token(room_full, ident)
         url = self._mcp_url()
@@ -22307,6 +22951,14 @@ class Handler(BaseHTTPRequestHandler):
     def _launch_room_agent_pty(self, room_full: dict, part: dict, task: str,
                                collab: bool = True, prompt: str | None = None,
                                cwd: str | None = None) -> dict:
+        """``_launch_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._launch_room_agent_pty_now(room_full, part, task, collab=collab, prompt=prompt, cwd=cwd)
+
+    def _launch_room_agent_pty_now(self, room_full: dict, part: dict, task: str,
+                                   collab: bool = True, prompt: str | None = None,
+                                   cwd: str | None = None) -> dict:
         """Headless variant: spawn the agent in a dashboard-owned PTY (no
         terminal window). Returns {ptyId, cwd, sessionId}. The PtySession owns
         liveness; the doorbell is a PTY write.
@@ -22324,6 +22976,7 @@ class Handler(BaseHTTPRequestHandler):
             # Launching would make its removed folder again, empty (#260).
             raise RuntimeError(pruned_refusal(room_full)["message"])
         ident = part["identity"]
+        _move_off_seat(room_full, part)
         agent_key = part["agent"]
         # The seat's model, else the one Settings chose for its kind.
         model, effort = hub_launch_model(agent_key, part.get("model"))
@@ -22400,6 +23053,14 @@ class Handler(BaseHTTPRequestHandler):
     def _resume_room_agent_pty(self, room_full: dict, part: dict,
                                collab: bool = True, seed: str = "",
                                human: bool = False) -> dict:
+        """``_resume_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._resume_room_agent_pty_now(room_full, part, collab=collab, seed=seed, human=human)
+
+    def _resume_room_agent_pty_now(self, room_full: dict, part: dict,
+                                   collab: bool = True, seed: str = "",
+                                   human: bool = False) -> dict:
         """Relaunch an agent in a fresh PTY, RESUMING its prior conversation
         (claude --resume / codex resume). Used to recover a session after a
         dashboard restart killed its PTY. Returns {ptyId, cwd, sessionId,
@@ -22407,6 +23068,8 @@ class Handler(BaseHTTPRequestHandler):
         started with ``seed`` as its first prompt instead."""
         if room_full.get("pruned"):
             raise RuntimeError(pruned_refusal(room_full)["message"])
+        if not agent_switch.is_on(part.get("agent", "")):
+            return self._resume_moved_off(room_full, part, collab=collab, human=human)
         ident = part["identity"]
         agent_key = part["agent"]
         # As at its launch: a resumed conversation carries on on the model
@@ -22472,6 +23135,41 @@ class Handler(BaseHTTPRequestHandler):
         first_run.watch(sess, cwd)     # its CLI's trust screen, if it shows one (ED-340)
         return {"ptyId": sess.id, "cwd": cwd, "sessionId": sid, "prompted": False}
 
+    def _resume_moved_off(self, room_full: dict, part: dict, collab: bool,
+                          human: bool) -> dict:
+        """A stopped seat whose kind is switched off in Settings (#445) is not
+        resumed: like an owner handover, it starts fresh on the other kind from
+        its handover (TASK-HANDOVER.md, a PO's PO-HANDOVER.md), with the one
+        line in its chat. ``part`` gets the new kind and session. A conversation
+        driven by hand, or one brought in from the history, has no handover to
+        start from: refused, in the words of session-resume and adopt."""
+        old_kind = part.get("agent", "")
+        if human or _conversation_as_found(room_full, part):
+            raise AgentOffError(f"{_agent_kind_name(old_kind)} is off in Settings.")
+        old_sid = (part.get("sessionId") or "").strip()
+        _move_off_seat(room_full, part)      # the other kind, its line in the chat
+        new_kind = part["agent"]
+        proj = next((p for p in load_projects()
+                     if (p.get("poRoomId") or "") == room_full["id"]), None)
+        if proj is not None:
+            brief = rotation.first_prompt(proj, room_full, old_sid, 0, cause="agent_off",
+                                          kinds=(old_kind, new_kind))
+        else:
+            brief = rotation.task_first_prompt(
+                room_full, old_sid, 0, rotation.task_handover_path(room_full, part),
+                not collab, off=(old_kind, new_kind))
+        cwd = (part.get("cwd") or "").strip() or None
+        if cwd and not os.path.isdir(cwd):
+            cwd = None
+        part["sessionId"] = ""
+        info = (self._launch_room_agent_pty(room_full, part, brief, collab=True, cwd=cwd)
+                if collab else
+                self._launch_room_agent_pty(room_full, part, "", collab=False,
+                                            prompt=brief, cwd=cwd))
+        part["sessionId"] = info["sessionId"]
+        part["hubStarted"] = True
+        return {**info, "prompted": True}
+
     def _start_room(self, room_full: dict) -> list[dict]:
         """``_start_room_now`` under the room's launch lock (see
         ``_start_or_resume_room``). While a restart drains, held for after
@@ -22492,6 +23190,9 @@ class Handler(BaseHTTPRequestHandler):
         room, and its retry started a second one)."""
         rid = room_full["id"]
         with rotation.launch_lock(rid):
+            why = closed_start_refusal(room_full)
+            if why:
+                raise StartRoomError(why)
             if rotation.room_rotating(rid):
                 raise StartRoomError("An agent of this task is being handed to a fresh "
                                      "session; try again in a minute.")
@@ -23656,6 +24357,8 @@ class Handler(BaseHTTPRequestHandler):
             # A new conversation, started for the role: nothing to split or take.
             if fresh not in MAKE_PO_AGENTS:
                 raise MakePoError(make_po_refusal({"code": "unsupported", "agent": fresh}))
+            if not agent_switch.is_on(fresh):
+                raise MakePoError(make_po_refusal({"code": "agent_off", "agent": fresh}))
             if not _agent_installed(fresh):
                 raise MakePoError(make_po_refusal({"code": "not_installed", "agent": fresh}))
             target = _make_po_target(project)
@@ -23695,7 +24398,8 @@ class Handler(BaseHTTPRequestHandler):
             # project, as for the other ways to create one.
             project, undo_project = _new_po_project(
                 data.get("name") or label, data.get("kind") or "code",
-                (data.get("path") or "") if "path" in data else source_cwd)
+                (data.get("path") or "") if "path" in data else source_cwd,
+                make_folder=data.get("makeFolder") is True)
             pid = project["id"]
 
         made_room = False
@@ -24890,6 +25594,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             label = load_labels().get(sid, "")
             agent_key = (data.get("agent") or "claude").strip() or "claude"
+            if not agent_switch.is_on(agent_key):
+                # Switched off in Settings › Coding agents (#445): not started.
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(agent_key)} is off in Settings."})
+                return
             if agent_key != "claude":
                 # Non-Claude agent: resume via that agent's own CLI (e.g.
                 # `codex resume <id>`), launched verbatim by the OS backend.
@@ -24944,6 +25653,25 @@ class Handler(BaseHTTPRequestHandler):
             self._brief_agents(room["id"])
             self._send_json(200, {"ok": True, "room": chatroom.get_room(room["id"])})
             return
+        if p == "/api/folder/pick":
+            # {start}: open the computer's own folder window, wait for it
+            # (folder_picker.pick, at most 5 minutes, in this request's own
+            # thread) and answer {state: chosen, path} | cancelled | timeout |
+            # busy | failed, with error. Only for the page, on this computer.
+            if not self._is_local():
+                self._send_json(403, {"error": "loopback_only", "message":
+                                      "The folder window opens on the hub's computer: type the path here."})
+                return
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            start = data.get("start") if isinstance(data.get("start"), str) else ""
+            start = os.path.expanduser(start.strip()) if start.strip() else str(PROJECTS_ROOT)
+            if not os.path.isabs(start) or any(ch in start for ch in "\n\r\0"):
+                start = str(PROJECTS_ROOT)
+            self._send_json(200, folder_picker.pick(start))
+            return
         if p == "/api/projects/new":
             kind = "documents" if (data.get("kind") or "").strip().lower() == "documents" else "code"
             path, name = (data.get("path") or "").strip(), (data.get("name") or "").strip()
@@ -24951,11 +25679,20 @@ class Handler(BaseHTTPRequestHandler):
             if kind == "code" and not path and name:
                 # A home named after the project, in the projects root, its code in it.
                 home, path = new_project_folders(name)
+            # A code folder typed by hand is made only after asking (issue 77).
+            missing = folder_missing(path) if kind == "code" and not home and data.get("makeFolder") is not True else ""
+            if missing:
+                self._send_json(409, {"error": "folder_missing", "message": FOLDER_MISSING, "folder": missing})
+                return
             ok, proj, msg = register_project(path, name, kind, init_git=kind == "code", home=home)
             if not ok:
                 self._send_json(400, {"error": msg})
                 return
             payload = {"ok": True, "project": proj}
+            if msg == "reopened":
+                # A closed project brought back (#443): as it was, its kind too.
+                self._send_json(200, {**payload, "reopened": True})
+                return
             if (data.get("kind") or "").strip().lower() == "documents":
                 kok, kmsg = set_project_kind(proj["id"], "documents")
                 if kok:
@@ -25036,6 +25773,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 made = self._make_po_from_session(data)
+            except FolderMissingError as exc:
+                self._send_json(409, {"error": "folder_missing", "message": str(exc), "folder": exc.folder})
+                return
             except MakePoError as exc:
                 self._send_json(exc.status, {"error": "cannot_make_po", "message": str(exc)})
                 return
@@ -25082,8 +25822,9 @@ class Handler(BaseHTTPRequestHandler):
             code, body = set_project_pins(data)
             self._send_json(code, body)
             return
-        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete"):
-            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed or deleted.
+        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete",
+                 "/api/projects/close"):
+            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed, deleted or closed.
             why = service_hub.refusal(str((data or {}).get("projectId") or "").strip()
                                       if isinstance(data, dict) else "")
             if why:
@@ -25348,11 +26089,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, rotation.check(proj, force=bool(data.get("force")),
                                                 immediate=bool(data.get("immediate"))))
             return
-        if p == "/api/projects/delete":
-            # (A Service's initiative was refused above.)
-            pid = (data.get("projectId") or "").strip()
-            ok = unregister_project(pid)
-            self._send_json(200 if ok else 404, {"ok": ok})
+        if p in ("/api/projects/close", "/api/projects/delete"):
+            # #443: {projectId, stopRunning, check}. The project leaves this
+            # hub's list, Board and Inbox; no file of it changes. Only the page
+            # closes a project. /api/projects/delete is the old name of it.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not isinstance(data, dict):
+                self._send_json(400, {"error": "bad_json"})
+                return
+            shown = data.get("shown")
+            code, body = close_project(data.get("projectId") or "", bool(data.get("stopRunning")),
+                                       bool(data.get("check")), shown if isinstance(shown, list) else None)
+            self._send_json(code, body)
             return
         if p == "/api/roadmap":
             # Refused with 409 and the newer text when the file changed since
@@ -25898,6 +26649,16 @@ class Handler(BaseHTTPRequestHandler):
             # Bring existing (legacy / orphaned) session(s) into the headless
             # model: resume them in PTYs as a room, opened in the window.
             members_in = data.get("members")
+            off = next((k for k in ([m.get("agent", "") for m in members_in
+                                     if isinstance(m, dict)]
+                                    if isinstance(members_in, list) and members_in
+                                    else [(data.get("agent") or "claude").strip().lower()])
+                        if not agent_switch.is_on(k)), "")
+            if off:
+                # Switched off in Settings › Coding agents (#445): not resumed.
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(off)} is off in Settings."})
+                return
             if isinstance(members_in, list) and members_in:
                 # Multi-agent adopt (e.g. re-open an orphaned collaboration).
                 title = (data.get("label") or "session")[:120]
@@ -26023,6 +26784,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user_prompt = (data.get("initialPrompt") or "").strip()
             agent_key = (data.get("agent") or "claude").strip().lower()
+            if not agent_switch.is_on(agent_key):
+                # Switched off in Settings › Coding agents (#445).
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(agent_key)} is off in Settings."})
+                return
             ok, path, msg = create_cs_session(desc)
             if not ok:
                 self._send_json(400, {"error": msg})

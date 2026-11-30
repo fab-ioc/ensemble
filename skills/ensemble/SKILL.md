@@ -315,6 +315,24 @@ a hub URL yourself, and never copy a URL template with a placeholder such as
 `<URL-encoded path>` into a message. The link's text is always the thing's
 name, never a URL and never "here".
 
+**Readable names.** The hub shows a file by a readable name where it can: a
+Markdown file by its first `# ` heading, an HTML page by its `<title>`, any
+other document (pictures, PDFs, office files, text) by its name with `-` and
+`_` as spaces. Code and config files, and everything inside a git checkout,
+keep their real names. So name a document by what it says: its heading is what
+people see, and the real file name stays in the path bar and tooltips. Hub
+code gets it from `readable_names.readable_name(path)` (reads at most 16 KiB
+once per file version); the page gets it as `title` on `/api/dir` entries and
+`/api/file/version`, `readable` and `ref` on Documents items, and in batches
+from `GET /api/files/names?q={"paths":[...]}` (at most 200 absolute paths;
+`null` for one it may not read). Go to file finds a file by either name: its
+readable name or its real one (`titles` on `/api/ws/files`). Links you write
+still carry the real path. In chat, a path you write bare
+(`Documents/ED-24-plan.md`) shows as the file's readable name, the path in its
+tooltip; `[text](path)`, a code span, a path with a `:line`, a missing file and
+a code file show what you wrote. Pages get the names with the
+`/api/files/check` batch they already send (`"names": true`).
+
 **Never send a message that only points at a card you just posted.** The card
 is already in the person's Inbox and Needs you; a second message that links
 it is duplication.
@@ -1065,6 +1083,11 @@ the final choice without a network call:
   every owner, reviewer and handover on that kind while it is usable (below
   100%, not blocked, installed) and ignores pacing; the allocation note says
   "Claude preferred by Settings". Do not set `keepAgents` to get that.
+- A kind switched off in Settings › Coding agents (**Use in this hub**) is
+  never started, read or shown: every seat, rotation and PO runs on the kind
+  left, on its default model, and the chat says so once per seat. A task may
+  still name the off kind (the seat moves when it starts); making it a PO or
+  opening a session on it is refused with `agent_off`.
 - The hub projects each kind's week from its recent burn rate. The plan-panel
   allowance slider (0–40 points, shared with Settings › Agent models) sets the
   pace margin and raises the projection threshold to `100 + margin`; at the
