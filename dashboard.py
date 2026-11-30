@@ -4534,10 +4534,11 @@ def _type_input(sess, text: str, provenance: dict | None = None, *,
 def _type_input_now(sess, text: str, provenance: dict | None = None, *,
                     record: bool = True,
                     parts: list[tuple[str, dict]] | None = None, now: str = "") -> bool:
-    if text.startswith(service_hub.PREFIX) and not service_hub.line_ok(text):
+    if provenance is None and text.startswith(service_hub.PREFIX) and not service_hub.line_ok(text):
         # #437: a [service] line held (a menu was open, the agent was handed
-        # over) for a Service switched off since is dropped, not typed. True:
-        # nothing is left for the holder to try again.
+        # over) for a Service switched off or gone since is dropped, not typed.
+        # True: nothing is left for the holder to try again. A person's own
+        # words carry provenance and are never stopped here.
         print(f"[service] a held line for a Service now off was dropped", flush=True)
         return True
     checkpoint_wait_restore(str((getattr(sess, "meta", None) or {}).get("room") or ""))
