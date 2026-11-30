@@ -140,15 +140,19 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
     if is_on(from_kind) or from_kind == to_kind or not from_kind or not to_kind:
         return False
     try:
-        mark = f"{from_kind}@{(_d.load_settings() or {}).get(CHANGED_AT) or 0}"
+        since = (_d.load_settings() or {}).get(CHANGED_AT) or 0
+        mark = f"{from_kind}@{since}"
         room = _d.chatroom.get_room(room_id, public=False)
         part = _d.chatroom.participant(room or {}, identity)
         if part is None:
             return False
-        if part.get("offNoticed") == mark:                  # said already
-            if PENDING in part:
-                _d.chatroom.patch_participant(room_id, identity, {}, drop=(PENDING,))
+        if part.get("offNoticed") == mark or _said(room, identity, from_kind, since):
+            # Said already (or posted while its mark was not saved): no second line.
+            if part.get("offNoticed") != mark or PENDING in part:
+                _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark},
+                                              drop=(PENDING,))
             for seat in _held_seats(held, held_part, identity):
+                seat["offNoticed"] = mark
                 seat.pop(PENDING, None)
             return False
         msg = _d.chatroom.post_notice(room_id, _d.rotation.SENDER,
@@ -157,14 +161,6 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
                                        "fromAgent": from_kind, "agent": to_kind})
         if not msg:
             raise RuntimeError("the chat did not take the line")
-        _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark},
-                                      drop=(PENDING,))
-        if held is not None:
-            held.setdefault("messages", []).append(msg)
-        for seat in _held_seats(held, held_part, identity):
-            seat["offNoticed"] = mark
-            seat.pop(PENDING, None)
-        return True
     except Exception as e:                                   # noqa: BLE001
         print(f"[agents-off] {room_id}/{identity}: notice not posted: {str(e)[:200]}",
               flush=True)
@@ -179,6 +175,36 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
         for seat in _held_seats(held, held_part, identity):
             seat[PENDING] = dict(pending)
         return False
+    # Posted: the held copies get the line and the mark first, so the caller's
+    # whole-room write keeps both even when the mark's own write fails (review 3).
+    if held is not None:
+        held.setdefault("messages", []).append(msg)
+    for seat in _held_seats(held, held_part, identity):
+        seat["offNoticed"] = mark
+        seat.pop(PENDING, None)
+    try:
+        _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark},
+                                      drop=(PENDING,))
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[agents-off] {room_id}/{identity}: notice posted, mark not saved: "
+              f"{str(e)[:200]}", flush=True)
+    return True
+
+
+def _said(room: dict, identity: str, from_kind: str, since) -> bool:
+    """Whether the room already holds this seat's line for this switch-off."""
+    try:
+        since = float(since or 0)
+    except (TypeError, ValueError):
+        since = 0.0
+    for m in reversed((room or {}).get("messages") or []):
+        if (m.get("noticeKind") == "agentOff" and m.get("identity") == identity
+                and m.get("fromAgent") == from_kind):
+            try:
+                return float(m.get("ts") or 0) >= since
+            except (TypeError, ValueError):
+                return False
+    return False
 
 
 def _held_seats(held: dict | None, held_part: dict | None, identity: str) -> list:

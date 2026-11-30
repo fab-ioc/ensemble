@@ -279,6 +279,60 @@ class AllocationTests(_Base):
                     dashboard._move_off_seat(saved, seat)  # said once
                     self.assertEqual(len(self.notices(room["id"])), 1)
 
+    def test_a_posted_notice_whose_mark_was_not_saved_is_not_said_again(self):
+        """Review 3: the line is posted, then the seat's mark fails to save.
+        The first start still writes its room, and no start says it twice."""
+        real_patch = chatroom.patch_participant
+        for kind in OTHER:
+            left = OTHER[kind]
+            for allocate in (True, False):
+                with self.subTest(off=kind, allocate=allocate):
+                    self.off(kind)
+                    room = self.room([{"identity": "eng", "agent": kind, "role": "engineer"}],
+                                     launched=False,
+                                     agentPreference=[{"agent": kind, "role": "engineer"}])
+                    failed = []
+
+                    def patch(room_id, identity, fields, *a, **kw):
+                        if "offNoticed" in fields and not failed:
+                            failed.append(1)
+                            raise OSError("disk")
+                        return real_patch(room_id, identity, fields, *a, **kw)
+
+                    with mock.patch.object(chatroom, "patch_participant", side_effect=patch):
+                        self.assertEqual(self._first_start(room, allocate), [(left, "")])
+                    self.assertEqual(failed, [1])
+                    saved = chatroom.get_room(room["id"], public=False)
+                    self.assertTrue(saved["launched"])
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+                    seat = chatroom.agent_participants(saved)[0]
+                    self.assertNotIn(agent_switch.PENDING, seat)
+                    dashboard._move_off_seat(saved, seat)  # the next start
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+
+    def test_a_line_already_in_the_chat_is_not_posted_again(self):
+        """No held copy writes the mark back (the rotation path): the line in
+        the chat is enough, and a later switch-off says it again."""
+        self.off("codex")
+        room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
+        real_patch = chatroom.patch_participant
+
+        def patch(room_id, identity, fields, *a, **kw):
+            if "offNoticed" in fields:
+                raise OSError("disk")
+            return real_patch(room_id, identity, fields, *a, **kw)
+
+        with mock.patch.object(chatroom, "patch_participant", side_effect=patch):
+            self.assertTrue(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertFalse(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertTrue(chatroom.participant(chatroom.get_room(room["id"], public=False),
+                                             "eng").get("offNoticed"))
+        self.assertEqual(len(self.notices(room["id"])), 1)
+        self.off(None)
+        self.off("codex")                                # a new switch-off
+        self.assertTrue(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertEqual(len(self.notices(room["id"])), 2)
+
     def test_a_pending_notice_is_dropped_once_its_kind_is_on_again(self):
         self.off("codex")
         room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
