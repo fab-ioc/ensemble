@@ -1035,6 +1035,11 @@ the final choice without a network call:
   every owner, reviewer and handover on that kind while it is usable (below
   100%, not blocked, installed) and ignores pacing; the allocation note says
   "Claude preferred by Settings". Do not set `keepAgents` to get that.
+- A kind switched off in Settings › Coding agents (**Use in this hub**) is
+  never started, read or shown: every seat, rotation and PO runs on the kind
+  left, on its default model, and the chat says so once per seat. A task may
+  still name the off kind (the seat moves when it starts); making it a PO or
+  opening a session on it is refused with `agent_off`.
 - The hub projects each kind's week from its recent burn rate. The plan-panel
   allowance slider (0–40 points, shared with Settings › Agent models) sets the
   pace margin and raises the projection threshold to `100 + margin`; at the
