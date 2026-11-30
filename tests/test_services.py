@@ -457,6 +457,24 @@ class HandOff(Hub):
         self.exp = True
         self.assertEqual(service_hub.deliver("sample", MON_10 + 3), 1, "on again, it is told")
 
+    def test_a_line_held_by_a_menu_is_dropped_once_switched_off(self):
+        # _type_input says True while a slash-command menu holds the line; the
+        # menu's drain (or a fresh session) types it later through _type_input_now.
+        self.switch(True)
+        m = service_hub.manifest("sample")
+        line = service_hub.wake_line(m, [{"kind": "handoff", "text": "Ana (Sample): hi"}])
+        self.assertTrue(service_hub.line_ok(line))
+        self.switch(False)
+        self.assertFalse(service_hub.line_ok(line))
+        with mock.patch.object(dashboard.rotation, "reserve_hub_line") as reserve:
+            self.assertTrue(dashboard._type_input_now(SimpleNamespace(id="pty-1", meta={"room": "r"}), line),
+                            "dropped: nothing left for the menu's drain to try again")
+        reserve.assert_not_called()
+        self.switch(True)
+        self.exp = False
+        self.assertFalse(service_hub.line_ok(line), "nor while Experimental is off")
+        self.assertTrue(service_hub.line_ok("[slack] not a service line"))
+
     def test_the_hub_input_kind_is_registered(self):
         self.assertIn(("[service] ", "service"), dashboard.HUB_INPUT_KINDS)
 
