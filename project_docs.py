@@ -2,9 +2,11 @@
 
 Task folders hold working notes (TASK-HANDOVER.md, REVIEW-LOG.md) and
 checkouts; the project's knowledge — a task's deliverable report, a design
-decision — goes in one folder per project, in its home, named by the task:
-``#<no> <short title>.html`` (a static page, for anything that can be shown)
-or ``.md`` (text), or a folder ``#<no> <title>/`` for several files (P371).
+decision — goes in one folder per project, in its home, named by the task's
+reference: ``ED-<no>-<short-title>.html`` (a static page, for anything that
+can be shown) or ``.md`` (text), or a folder ``ED-<no>-<title>/`` for several
+files (P371; simple names, GitHub issue 79, file_names.py). Older ones are
+``#<no> <short title>.md``: both are read.
 The Workspace opens on it, newest first.
 
 The folder's name is chosen once and kept in the project's project.json
@@ -37,6 +39,10 @@ MEDIA_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp",
              ".mp4", ".webm", ".mov", ".mp3", ".wav"}
 LIST_MAX = 1000
 _NO_RE = re.compile(r"^#(\d+)(?:\s+|$)")
+# A simple name's task reference: ED-12-short-title (file_names.py), read
+# only with the project's own key, so PO-2026-..., RFC-2616-... and
+# COVID-19-... keep their plain titles.
+_REF_NO_TAIL = r"-(\d+)(?:[-_]+|$)"
 _NAME_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -71,9 +77,11 @@ def choose_name(home: str, documents_project: bool) -> str:
     return "Ensemble documents 50"
 
 
-def doc_title(name: str) -> tuple[int | None, str]:
+def doc_title(name: str, key: str = "") -> tuple[int | None, str]:
     """The task number and the title a Documents entry names:
-    ``#12 Short title.md`` -> (12, "Short title")."""
+    ``#12 Short title.md`` -> (12, "Short title"); with the project's key
+    ``ED``, ``ED-12-short-title.md`` -> (12, "short-title"). Another prefix
+    (``PO-2026-11-30-review.md``) names no task."""
     stem = name
     for ext in (".md", ".markdown"):
         if stem.lower().endswith(ext):
@@ -81,7 +89,7 @@ def doc_title(name: str) -> tuple[int | None, str]:
             break
     else:
         stem = os.path.splitext(stem)[0] if "." in stem[1:] else stem
-    m = _NO_RE.match(stem)
+    m = _NO_RE.match(stem) or (re.match(re.escape(key) + _REF_NO_TAIL, stem) if key else None)
     if not m:
         return None, stem.strip() or name
     rest = stem[m.end():].strip()
@@ -110,14 +118,15 @@ def _walk(base: Path, max_depth: int):
                 continue
 
 
-def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) -> dict:
+def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, key: str = "") -> dict:
     """The project's documents, newest first: every file of the Documents
     folder (media left out: a picture belongs to the document that shows it),
     and the Markdown under the main checkout's docs/ folder, marked inCode.
 
     Each item: path (absolute), rel (under its folder), title, no (the task
     number its top-level entry names, or None), group (the title of the
-    ``#<no> <title>/`` folder it is in, or ""), mtime, size, inCode."""
+    ``#<no> <title>/`` folder it is in, or ""), mtime, size, inCode.
+    ``key``: the project's key, for ``<key>-<no>-<title>`` names."""
     items: list[dict] = []
     base = Path(docs_dir) if docs_dir else None
     if base and base.is_dir():
@@ -130,10 +139,10 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) ->
                 continue
             rel = _rel(e.path, base)
             top = rel.split("/", 1)[0]
-            no, title = doc_title(e.name)
+            no, title = doc_title(e.name, key)
             group = ""
             if "/" in rel:
-                no, group = doc_title(top)
+                no, group = doc_title(top, key)
             items.append({"path": e.path, "rel": rel, "title": title, "no": no, "group": group,
                           "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False})
     cbase = Path(code_docs) if code_docs else None
@@ -180,13 +189,14 @@ def _folder_sig(*dirs: str) -> tuple:
     return tuple(out)
 
 
-def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) -> dict:
+def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, key: str = "") -> dict:
     """list_documents, kept LIST_TTL_S while neither folder's own mtime
     changes (a report added, removed or renamed at its top shows at once),
     one walk at a time per folder pair (#305: the Documents page polls it,
     and a big folder took seconds per call on a busy hub). A deep copy each
     call, so callers may change it."""
-    key = (docs_dir, code_docs, limit)
+    proj_key = key
+    key = (docs_dir, code_docs, limit, proj_key)
 
     def hit():
         now = time.monotonic()
@@ -205,7 +215,7 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
             out = hit()
             if out is None:
                 now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
-                out = list_documents(docs_dir, code_docs, limit)
+                out = list_documents(docs_dir, code_docs, limit, proj_key)
                 with _LIST_LOCK:
                     _LIST_CACHE[key] = (now, sig, out)
     return copy.deepcopy(out)

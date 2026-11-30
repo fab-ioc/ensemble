@@ -121,6 +121,8 @@ import slack_channel
 import experimental
 # An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
 import agent_switch
+# Services (#437, P482 step 2): built-in helpers that check something on a schedule.
+import service_hub
 # A task in a PO project that stopped without saying so: nudge, then tell the PO.
 import stall
 import idle
@@ -131,6 +133,7 @@ import quiet_reports
 import ensemble_tools
 # A documents project's automatic file history (a private git dir per project).
 import history as file_history
+import name_notes
 import checkpoints
 import prune
 import protected_paths
@@ -229,6 +232,7 @@ slack_channel.bind(sys.modules[__name__])
 experimental.bind(sys.modules[__name__])
 agent_switch.bind(sys.modules[__name__])
 usage.kind_on = agent_switch.is_on       # a kind switched off is not read (#445)
+service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
@@ -2997,30 +3001,35 @@ def _checkpoint_told_line(res: dict, rec_at: float) -> str:
             f"files and the branch; your conversation is unchanged. Re-read the files before you go on.")
 
 
-def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> None:
+def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900, *, typed_only: bool = False) -> bool:
     """Type the owner the line once it is idle, through the normal send path
-    (recorded as hub input). Gives up when it is not running or never idles."""
+    (recorded as hub input). Gives up when it is not running or never idles.
+    True when the terminal took the line. ``typed_only``: a line an open
+    menu would hold (_menu_hold) waits here instead, so True means it was
+    typed, never only queued (the name notes count on that)."""
     end = time.time() + wait_s
     while time.time() < end:
         room = chatroom.get_room(room_id, public=False)
         owners = rotation.task_owners(room) if room else []
         if not owners:
-            return
+            return False
         part = owners[0]
         ready = False
         with rotation.GATE:
             sess = rotation._pty(part)
             if sess is None:
-                return
+                return False
             ident = part.get("identity", "")
             if not (rotation.is_rotating(room_id, ident) or rotation.awaiting_handover(room_id, ident)
                     or restart_drain.holding()):
                 tpath, reader = rotation._transcript_of(part)
                 ready = rotation._idle(part, reader(tpath)) and not rotation._submitted_lately(sess)
+        if ready and typed_only and _menu_would_hold(sess):
+            ready = False
         if ready:
-            _type_input(sess, line)
-            return
+            return bool(_type_input(sess, line))
         time.sleep(3)
+    return False
 
 
 def checkpoint_restore(room_id: str, n=None, undo=None) -> tuple[int, dict]:
@@ -3592,13 +3601,28 @@ VISUAL_FIRST_NOTE = (
     "[its name](its absolute path). A UI choice for the CEO is "
     "still ONE side-by-side PNG on the ask card.")
 
+# Simple file names (GitHub issue 79, file_names.py): a new file's name never
+# needs encoding in a link. For POs and tasks alike; name_notes.py says it once
+# in the agent's chat when a new file in Documents or a task folder breaks it.
+FILE_NAMES_NOTE = (
+    "Give every new file and folder a simple name, so a link to it never needs encoding: words "
+    "joined with `-`, only letters, digits, `-`, `_` and `.` (no spaces, `#`, `%`, `?`, quotes, "
+    "accents or emoji), dates as `2026-11-30`. A task's documents, and its folder of several "
+    "files, start with the task's reference (`ref` in ensemble_get_task), then the title in lower "
+    "case: `ED-24-slack-channel-per-shared-initiative.md`, `ED-24-slack-channel/`. Existing files "
+    "keep their names, and source files in the code keep the code's own conventions. When a new "
+    "file in the Documents folder or a task folder breaks this, the hub says so once in your chat, "
+    "with the name to use; it never renames anything.")
+
 # Where a task's knowledge goes (project_docs): the project's Documents folder.
 DOCUMENTS_NOTE = (
     "Your deliverable reports and design-decision notes go in the project's Documents folder "
-    "(`project.documentsDir` in ensemble_get_task) as `#<task no> <short title>.html` (a page, for "
-    "anything that can be shown) or `.md` (text), or a folder `#<task no> <title>/` for several "
-    "files; link them in ensemble_report, each as [its name](its absolute path). TASK-HANDOVER.md and other working notes stay in your "
-    "task folder. " + VISUAL_FIRST_NOTE + " " + NO_WEB_ARTIFACT_NOTE)
+    "(`project.documentsDir` in ensemble_get_task) as `<task ref>-<short-title>.html` (a page, for "
+    "anything that can be shown) or `.md` (text), e.g. `ED-24-retry-policy.md`, or a folder "
+    "`<task ref>-<title>/` for several files (a drawing and its PNG too); link them in "
+    "ensemble_report, each as [its name](its absolute path). TASK-HANDOVER.md and other working "
+    "notes stay in your task folder. " + FILE_NAMES_NOTE + " " + VISUAL_FIRST_NOTE + " "
+    + NO_WEB_ARTIFACT_NOTE)
 
 # GitHub issue 17 (ED-216): a denial by Claude's own safety check reads "denied
 # by the Claude Code auto mode classifier", and an agent took that for the
@@ -4553,6 +4577,13 @@ def _type_input(sess, text: str, provenance: dict | None = None, *,
 def _type_input_now(sess, text: str, provenance: dict | None = None, *,
                     record: bool = True,
                     parts: list[tuple[str, dict]] | None = None, now: str = "") -> bool:
+    if provenance is None and text.startswith(service_hub.PREFIX) and not service_hub.line_ok(text):
+        # #437: a [service] line held (a menu was open, the agent was handed
+        # over) for a Service switched off or gone since is dropped, not typed.
+        # True: nothing is left for the holder to try again. A person's own
+        # words carry provenance and are never stopped here.
+        print(f"[service] a held line for a Service now off was dropped", flush=True)
+        return True
     checkpoint_wait_restore(str((getattr(sess, "meta", None) or {}).get("room") or ""))
     if text.startswith("[digest] "):
         text = "[digest] " + po_usage.head() + " | " + text[len("[digest] "):]
@@ -5156,6 +5187,25 @@ def _menu_restore_once(now: float | None = None) -> None:
             _menu_save()
         if start:
             threading.Thread(target=_menu_drain, args=(sess,), daemon=True).start()
+
+
+def _menu_would_hold(sess) -> bool:
+    """Whether a line typed now would be held (_menu_hold): lines held before
+    a restart, a held queue, or an open menu. Changes nothing."""
+    pid = str(getattr(sess, "id", "") or "")
+    if not pid:
+        return False
+    meta = getattr(sess, "meta", None) or {}
+    key = (str(meta.get("room") or ""), str(meta.get("identity") or ""))
+    with _MENU_LOCK:
+        if (key in _MENU_RESTORE and pid not in _MENU_HELD) or pid in _MENU_HELD:
+            return True
+        if pid not in _MENUS:
+            return False
+    try:
+        return bool(menu_open(sess))
+    except Exception:   # noqa: BLE001
+        return True
 
 
 def _menu_hold(sess, text, provenance, record, parts, now="") -> bool:
@@ -6142,6 +6192,7 @@ HUB_INPUT_KINDS = (
     ("[issue] ", "issue"),              # issues.py: a new or reopened issue of the feedback repo
     ("[issue comment] ", "issuecomment"),   # issues.py: a new comment on an open issue
     ("[slack] ", "slack"),              # slack_channel.py: what is new in the project's Slack channel (#431)
+    ("[service] ", "service"),          # service_hub.py: a Service's check found something for this PO (#437)
     ("[report] ", "report"),            # _ring_report: a task's ensemble_report
     ("[relay] ", "relay"),              # _relay_wake: a team room's doorbell
     ("[resumed] ", "resumed"),          # RESUME_NOTE
@@ -6159,6 +6210,7 @@ HUB_INPUT_KINDS = (
     ("[typed again] ", "again"),        # sends.py: a message the agent had not taken in
     ("[from the PO]", "po"),             # PO/tool ruling typed into a task
     ("[checkpoint] ", "checkpoint"),    # _checkpoint_told_line: the code was put back (ED-197)
+    (name_notes.PREFIX, "filename"),    # name_notes.line: a new file's name needs encoding (issue 79)
     ("[review limit] ", "reviewlimit"),  # review_limit_line: no more reviews for the task (#288)
     ("[quiet reports] ", "quiet"),      # quiet_reports.batch_line: reports that did not wake the PO
 )
@@ -7558,6 +7610,9 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                       # Its Slack channel, set by hand (#431, slack_channel.py).
                       **({"slackChannel": slack_channel.sanitize(meta.get("slackChannel"))}
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
+                      # The built-in Service it is (#437, service_hub.py), set by the hub only.
+                      **({"service": meta["service"]}
+                         if service_hub.NAME_RE.match(str(meta.get("service") or "")) else {}),
                       # Its own icon in place of the coloured square (#329).
                       **({"icon": _icon_meta(meta["icon"])} if _icon_meta(meta.get("icon")) else {}),
                       # Its own colour, from that icon (P366), and the icon it was worked out for.
@@ -7854,8 +7909,11 @@ def made_po_charter(project: dict) -> str:
         f"{', including the paragraph on a documents project’s PO' if docs else ''}) is your "
         f"operating model: you create and start tasks with the ensemble_* tools, read their "
         f"reports, and keep `PO-HANDOVER.md` and `ROADMAP.md` in {home} current. {TASK_NAME_NOTE} "
+        f"{FILE_NAMES_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
+        f"asks for a drawing names its folder `<task ref>-<short-title>/` in Documents. "
         f"{VISUAL_FIRST_NOTE} {NO_WEB_ARTIFACT_NOTE}"
-        + ("" if docs else f" The project's code is in {project.get('path', '')}."))
+        + ("" if docs else f" The project's code is in {project.get('path', '')}.")
+        + (service_hub.charter_note(project) if project.get("service") else ""))
 
 
 def made_po_first_input(project: dict, brought: dict | None = None) -> str:
@@ -8713,6 +8771,7 @@ def _history_turn_ends() -> list[tuple[str, list]]:
     for rid in [r for r in _HISTORY_BUSY if r not in idle]:
         if _HISTORY_BUSY.pop(rid):
             ended.append(rid)
+    _name_notes_tick(ended)
     if not ended:
         return []
     docs = {p["id"]: p for p in load_projects() if p.get("kind") == "documents"}
@@ -8728,7 +8787,9 @@ def _history_turn_ends() -> list[tuple[str, list]]:
 def _history_nudge(room_id: str, reason: str) -> None:
     """A task said something (a chat message ends its turn, or a report):
     if it works in a documents project, ask for a snapshot credited to it.
-    Only queues it; the history's thread takes the snapshot."""
+    Only queues it; the history's thread takes the snapshot. Any task's
+    folders are looked at for new file names then too (_name_notes_ask)."""
+    _name_notes_ask([room_id])
     try:
         room = chatroom.get_room(room_id)
         proj = find_project(_room_project_id(room_id, room)) if room else None
@@ -8737,6 +8798,195 @@ def _history_nudge(room_id: str, reason: str) -> None:
                                  [{"id": room_id, "title": room.get("title", "")}], reason)
     except Exception:
         pass
+
+
+# The one-time note about a new file's name (issue 79, name_notes.py): the
+# names the hub has seen break the rule, and the rooms that asked for a look
+# (a chat message or a report, or a turn's end) and wait for the worker.
+# The work runs on a thread of its own (_name_notes_worker), never on the
+# history's: a slow folder or an error there delays no snapshot.
+_NAME_NOTES: name_notes.Notes | None = None
+_NAME_NOTES_ASKED: list[str] = []
+_NAME_NOTES_LOCK = threading.Lock()
+_NAME_NOTES_WAKE = threading.Event()
+_NAME_NOTES_STARTED = False
+# The hub's start: on the very first run a file made after it is new, so one
+# an agent makes while the first look is still to come is named, not known.
+_NAME_NOTES_SINCE = time.time()
+# A first look that failed is tried again only after this long, not on
+# every history tick.
+NAME_NOTES_BASELINE_RETRY_S = 600
+_NAME_NOTES_BASELINE_AFTER = 0.0
+
+
+def _name_notes() -> name_notes.Notes:
+    """The state, in the hub's state folder (name-notes.json)."""
+    global _NAME_NOTES
+    path = Path(DASHBOARD_DIR) / name_notes.STATE_NAME
+    if _NAME_NOTES is None or _NAME_NOTES.path != path:
+        _NAME_NOTES = name_notes.Notes(path)
+    return _NAME_NOTES
+
+
+def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tuple[str, list, bool]]:
+    """[(folder, skip, is_documents)] a room's new files are looked for in: its project's
+    Documents folder, and its task folder unless that is the project's home
+    or code folder (a task working in the folder itself). Never the code:
+    a checkout, another task's folder and the seats' folders are skipped."""
+    out = []
+    docs = project_documents_dir(project, persist=False) if project else ""
+    home = project_home(project, create=False) if project else ""
+    code = (project or {}).get("path") or ""
+    if docs:
+        out.append((docs, [], True))
+    tdir = (room.get("taskDir") or "").strip()
+    # A code folder that is not the home (a code project's checkout) holds no
+    # task folder of ours; one that is the home (a project made by name, a
+    # documents project) holds them all.
+    in_code = bool(code) and name_notes._inside(tdir, code) \
+        and not (home and name_notes._norm(code) == name_notes._norm(home))
+    if tdir and not in_code and not any(x and name_notes._norm(tdir) == name_notes._norm(x)
+                                        for x in (home, code)):
+        seats = [os.path.join(tdir, p.get("identity", "")) for p in room.get("participants", [])
+                 if p.get("identity")]
+        out.append((tdir, seats + [docs] + ([code] if code and code != home else []), False))
+    return out
+
+
+def _name_notes_baseline() -> int:
+    """The first run: every Documents folder and task folder there is now is
+    known, so nothing from before this shipped is ever named."""
+    folders: list[str] = []
+    for p in load_projects():
+        try:
+            folders.append(project_documents_dir(p, persist=False))
+        except Exception:
+            pass
+    skip = [p.get("path") or "" for p in load_projects()]
+    for r in chatroom.list_rooms():
+        t = (r.get("taskDir") or "").strip()
+        if t:
+            folders.append(t)
+    return _name_notes().baseline(dict.fromkeys(folders), skip=skip, now=_NAME_NOTES_SINCE)
+
+
+def _name_note_tell(rid: str, line: str, found: list[dict]) -> None:
+    """Type the note to the room's owner once it is idle (_checkpoint_tell),
+    on a thread of its own: the worker never waits for an agent. Its names
+    are known once the line was typed; when it was not (no owner running,
+    never idle), they are looked for again after the task's next turn."""
+    def go():
+        ok = False
+        try:
+            ok = _checkpoint_tell(rid, line, typed_only=True)
+        except Exception as e:
+            print(f"name notes: {rid}: {e}", flush=True)
+        _name_notes().told(found, ok)
+    threading.Thread(target=go, daemon=True, name="name-note").start()
+
+
+def _name_notes_tick(ended: list[str]) -> None:
+    """On the history's thread, each tick: the rooms whose turn just ended
+    are handed to the name notes' worker (_name_notes_ask), and the first
+    tick starts the first look. Only queues; never raises."""
+    try:
+        first = (_NAME_NOTES is None or _NAME_NOTES.fresh) and time.time() >= _NAME_NOTES_BASELINE_AFTER
+        if ended or first:
+            _name_notes_ask(ended)
+    except Exception as e:
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_ask(rids) -> None:
+    """Queue rooms for a look at their folders and wake the worker."""
+    with _NAME_NOTES_LOCK:
+        for r in rids or ():
+            if r and r not in _NAME_NOTES_ASKED:
+                _NAME_NOTES_ASKED.append(r)
+    _NAME_NOTES_WAKE.set()
+
+
+def start_name_notes() -> None:
+    """The name notes' worker thread, started once with the hub (main)."""
+    global _NAME_NOTES_STARTED
+    with _NAME_NOTES_LOCK:
+        if _NAME_NOTES_STARTED:
+            return
+        _NAME_NOTES_STARTED = True
+    threading.Thread(target=_name_notes_worker, daemon=True, name="name-notes").start()
+
+
+def _name_notes_worker() -> None:
+    """The name notes' own thread: waits to be asked, then looks."""
+    while True:
+        _name_notes_worker_once()
+
+
+def _name_notes_worker_once(timeout: float | None = None) -> None:
+    """One turn of the worker; an error is printed, never raised."""
+    if not _NAME_NOTES_WAKE.wait(timeout):
+        return
+    _NAME_NOTES_WAKE.clear()
+    try:
+        _name_notes_run()
+    except Exception as e:                          # keep the thread alive
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_run() -> None:
+    """The rooms asked for, and the first look when there is no state yet:
+    their folders are looked at for new names that break the rule
+    (name_notes.Notes.check). Each new one is typed once to that room's
+    owner, when it is idle; a note holds at most name_notes.MAX_IN_LINE
+    names, the rest are named after the next turn."""
+    with _NAME_NOTES_LOCK:
+        rids = list(_NAME_NOTES_ASKED)
+        _NAME_NOTES_ASKED.clear()
+    global _NAME_NOTES_BASELINE_AFTER
+    notes = _name_notes()
+    if notes.fresh:
+        if time.time() < _NAME_NOTES_BASELINE_AFTER:
+            return                      # no state yet: nothing could be named anyway
+        try:
+            _name_notes_baseline()
+        except Exception as e:
+            _NAME_NOTES_BASELINE_AFTER = time.time() + NAME_NOTES_BASELINE_RETRY_S
+            print(f"name notes: the first look failed, again in {NAME_NOTES_BASELINE_RETRY_S // 60} min: {e}",
+                  flush=True)
+            return
+    if not rids:
+        return
+    links, keys = load_session_projects(), project_keys(load_projects())
+    for rid in rids:
+        try:
+            room = chatroom.get_room(rid)
+            if not room:
+                continue
+            pid = _room_project_id(rid, room, links)
+            project = find_project(pid) if pid else None
+            key = keys.get(pid, "") if pid else ""
+            no = room.get("no") if isinstance(room.get("no"), int) else None
+            is_po = bool(project) and project.get("poRoomId") == rid
+            ref = f"{key}-{no}" if key and no and not is_po else ""
+            # In Documents a name that starts with another task's number is
+            # that task's: it is left for its own turn. A PO's are those
+            # without one. A task folder's names are all its own.
+            mine = ((lambda n: name_notes.task_no_in(n) is None) if is_po or not no
+                    else (lambda n, no=no: name_notes.task_no_in(n) in (None, no)))
+            found = []
+            for folder, skip, is_docs in _name_notes_folders(rid, room, project):
+                room_left = name_notes.MAX_IN_LINE - len(found)
+                if room_left <= 0:
+                    break
+                found += notes.check(folder, skip=skip, leave={plan_picture.FILE_NAME},
+                                     task_ref=ref, key=key, mine=mine if is_docs else None,
+                                     room=room_left)
+            if found:
+                line = name_notes.line(found)
+                print(f"name notes: {rid}: {len(found)} new name(s) told", flush=True)
+                _name_note_tell(rid, line, found)
+        except Exception as e:
+            print(f"name notes: {rid}: {e}", flush=True)
 
 
 def _history_homes() -> dict:
@@ -10782,7 +11032,12 @@ def build_projects() -> dict:
     aliases = {r["id"]: r["aliases"] for r in ref_context("", projects_reg)["projects"]}
     # #436: a Slack channel is shown only while Experimental is on (kept meanwhile).
     slack_on = experimental.enabled()
+    # #437: a Service's initiative is shown only while Experimental is on, and
+    # then marked (the page lists it under Services, never among the projects).
+    hidden = set() if slack_on else {p["id"] for p in projects_reg if p.get("service")}
     for p in projects_reg:
+        if p["id"] in hidden:
+            continue
         groups[p["id"]] = {"id": p["id"], "name": p["name"], "path": p["path"], "key": keys.get(p["id"], ""),
                            "aliases": aliases.get(p["id"], []),
                            "home": project_home(p, create=False),
@@ -10790,6 +11045,7 @@ def build_projects() -> dict:
                            "documentsDir": project_documents_dir(
                                p, persist=not os.environ.get("ENSEMBLE_PTY_PREFLIGHT")),
                            "poRoomId": p.get("poRoomId", ""), "kind": p.get("kind") or "code",
+                           **({"service": p["service"]} if p.get("service") else {}),
                            **({"taskAgentTools": p["taskAgentTools"]}
                               if p.get("taskAgentTools") in TASK_AGENT_TOOLS_VALUES else {}),
                            # Its Slack channel and whether it can be read (#431).
@@ -10808,12 +11064,15 @@ def build_projects() -> dict:
     # finds and chooses the PO there) and is never a task live. It needs you
     # only when it cannot go on (PO_NEEDS_STATES), as in the bell.
     # It counts for the project that names it, whichever project keeps its room.
-    po_rooms = {p["poRoomId"]: p["id"] for p in projects_reg if p.get("poRoomId")}
+    po_rooms = {p["poRoomId"]: p["id"] for p in projects_reg if p.get("poRoomId") and p["id"] not in hidden}
+    hidden_po = {p["poRoomId"] for p in projects_reg if p.get("poRoomId") and p["id"] in hidden}
     needs_you = 0
     agents_live = 0
     for s in rows:
         sid = s.get("roomId") or s.get("sessionId") or ""
         pid = links.get(sid) or _project_for_cwd(s.get("cwd", ""), projects_reg)
+        if pid in hidden or s.get("roomId") in hidden_po:
+            continue
         if pid not in groups:
             pid = UNASSIGNED
             if UNASSIGNED not in groups:
@@ -10868,7 +11127,7 @@ def build_projects() -> dict:
     # most-recently-active first; Unassigned always last.
     projects.sort(key=lambda x: (x["id"] == UNASSIGNED, -(x["updatedAt"] or 0),
                                  x["name"].lower()))
-    registered_ids = {p["id"] for p in projects_reg}
+    registered_ids = {p["id"] for p in projects_reg} - hidden
     return {"projects": projects,
             "summary": {"needsYou": needs_you, "agentsLive": agents_live,
                         "changed": total_changed,
@@ -12090,8 +12349,8 @@ def project_documents(project: dict) -> dict:
     code_docs = ""
     if project.get("kind") != "documents" and project.get("path"):
         code_docs = os.path.join(project["path"], "docs")
-    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs)
     key = project_keys(load_projects()).get(project.get("id", ""), "") or project.get("key", "")
+    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs, key=key)
     return {"projectId": project.get("id", ""), "key": key, **out}
 
 
@@ -20288,6 +20547,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, built)
             return
+        if p == "/api/services":
+            # #437: the Services this hub ships and how each stands; nothing while Experimental is off.
+            if not experimental.enabled():
+                self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            self._send_json(200, {"services": service_hub.view()})
+            return
         if p == "/api/projects/documents":
             # ?project=<id>: its Documents folder and docs/ in its code,
             # newest first (the Workspace opens on it).
@@ -20986,7 +21252,13 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
-            save_settings(data)
+            if "experimental" in data:
+                # #437: a Service's post or typed line checks Experimental under
+                # this lock, so once the switch-off returns none goes out.
+                with service_hub._LOCK:
+                    save_settings(data)
+            else:
+                save_settings(data)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
@@ -23200,6 +23472,36 @@ class Handler(BaseHTTPRequestHandler):
         with _MAKE_PO_LOCK:
             return self._make_po_locked(data, plan)
 
+    def _service_on(self, name: str) -> None:
+        """#437: switch a Service on. The first time, its initiative (a
+        documents project marked ``service``) and a fresh PO are made; later,
+        the same initiative is used again, with a fresh PO only if its PO
+        chat is gone. All or nothing: a PO that cannot be made leaves it off
+        and takes back an initiative made by this request."""
+        m = service_hub.manifest(name)
+        with _MAKE_PO_LOCK:
+            proj, undo = service_hub.project_of(name), None
+            if proj is None:
+                title = m["title"]
+                taken = {(p.get("name") or "").strip().lower() for p in load_projects()}
+                if title.lower() in taken or (PROJECTS_ROOT / title).exists():
+                    title = f"{title} (Service)"
+                proj, undo = _new_po_project(title, "documents", "")
+                ok, msg = _set_project_meta(proj["id"], "service", name)
+                if not ok:
+                    undo()
+                    raise MakePoError(f"The Service could not be recorded on its initiative: {msg}.")
+            try:
+                if not proj.get("poRoomId") or chatroom.get_room(proj["poRoomId"]) is None:
+                    if proj.get("poRoomId"):
+                        set_project_po(proj["id"], "")
+                    self._make_po_locked({"fresh": "claude", "projectId": proj["id"]})
+            except Exception:
+                if undo:
+                    undo()
+                raise
+            service_hub.set_on(name, True)
+
     def _make_po_locked(self, data: dict, plan: dict | None = None) -> dict:
         rid = (data.get("roomId") or "").strip()
         sid = (data.get("sessionId") or "").strip()
@@ -24558,6 +24860,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, make_po_files_preview(data))
             return
+        if p in ("/api/services/switch", "/api/services/check-now"):
+            # #437: a Service switched on or off, or checked now, from Settings.
+            # Only the page, and only while Experimental is on.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            name = str((data or {}).get("name") or "") if isinstance(data, dict) else ""
+            if not service_hub.manifest(name):
+                self._send_json(404, {"error": "no_such_service"})
+                return
+            if p == "/api/services/check-now":
+                if not service_hub.load_state(name)["on"]:
+                    self._send_json(409, {"error": "off", "message": "Switch it on first."})
+                    return
+                started = not service_hub.running(name)
+                if started:
+                    threading.Thread(target=service_hub.run_check, args=(name,), kwargs={"force": True},
+                                     daemon=True, name=f"service-check-{name}").start()
+                self._send_json(200, {"ok": True, "started": started})
+                return
+            try:
+                if data.get("on") is True:
+                    self._service_on(name)
+                else:
+                    service_hub.set_on(name, False)
+            except MakePoError as exc:
+                self._send_json(exc.status, {"error": "cannot_switch_on", "message": str(exc)})
+                return
+            self._send_json(200, {"ok": True, "service": next(
+                (v for v in service_hub.view() if v["name"] == name), None)})
+            return
         if p == "/api/projects/po-from-session":
             # A past session (or a one-agent task in no project) becomes the
             # PO of a new project, or of one that has none: one request, all
@@ -24612,6 +24949,13 @@ class Handler(BaseHTTPRequestHandler):
             code, body = set_project_pins(data)
             self._send_json(code, body)
             return
+        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete"):
+            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed or deleted.
+            why = service_hub.refusal(str((data or {}).get("projectId") or "").strip()
+                                      if isinstance(data, dict) else "")
+            if why:
+                self._send_json(403, {"error": "service", "message": why})
+                return
         if p == "/api/projects/key":
             # {projectId, key}: the project's short key (ED), for ED-18.
             ok, msg = set_project_key(data.get("projectId", ""), data.get("key", ""))
@@ -24872,6 +25216,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 immediate=bool(data.get("immediate"))))
             return
         if p == "/api/projects/delete":
+            # (A Service's initiative was refused above.)
             pid = (data.get("projectId") or "").strip()
             ok = unregister_project(pid)
             self._send_json(200 if ok else 404, {"ok": ok})
@@ -26141,6 +26486,7 @@ def main():
     # Documents projects: every version of every file, snapshotted on its own
     # thread (a task's turn or report, a scan every few minutes, Snapshot now).
     file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
+    start_name_notes()
     checkpoint_scheduler()
 
     # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
@@ -26149,6 +26495,9 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
+    # Services (#437, service_hub.py): each one that is on is checked on its
+    # schedule, only while Experimental is on.
+    service_hub.start_scheduler()
 
     # The PO's rotation: a fresh session from its handover when it gets long.
     rotation.start_scheduler()

@@ -40,7 +40,8 @@ class ThePrompts(unittest.TestCase):
     def test_the_owner_note_names_both_kinds_and_keeps_p171(self):
         n = dashboard.DOCUMENTS_NOTE
         self.assert_rule(n, "DOCUMENTS_NOTE")
-        self.assertIn("`#<task no> <short title>.html` (a page, for anything that can be shown) or `.md` (text)", n)
+        self.assertIn("`<task ref>-<short-title>.html` (a page, for anything that can be shown) or `.md` (text)", n)
+        self.assertIn(dashboard.FILE_NAMES_NOTE, n, "simple names (issue 79)")
         self.assertIn(dashboard.NO_WEB_ARTIFACT_NOTE, n, "never claude.ai, as before")
         self.assertLess(n.index("Prefer a visual"), n.index("Never publish"))
         self.assertNotIn("Artifact tool", dashboard.VISUAL_FIRST_NOTE, "nothing that reads as publishing")
@@ -62,13 +63,13 @@ class ThePrompts(unittest.TestCase):
     def test_the_skill(self):
         i = SKILL.index("**Visual first: an HTML page for what can be shown, Markdown for text**")
         rule = SKILL[i:SKILL.index("**Never publish to claude.ai**", i)]
-        for words in ("Prefer a visual", "**HTML page**", "`#<no> <short title>.html`", "inline SVG for diagrams",
+        for words in ("Prefer a visual", "**HTML page**", "`<ref>-<short-title>.html`", "inline SVG for diagrams",
                       "no scripts, no external loads", "light theme, readable at phone width",
                       "never a claude.ai Artifact", "**Markdown** (`.md`)", "**Every plan, without being asked**", "when the plan picture is on", "`PO Plan.html`",
                       "it never replaces it", "by its name", "ONE side-by-side PNG on the ask card"):
             self.assertIn(words, rule, words)
-        self.assertIn("`#<no> <short title>.html` for a page or `.md` for text (see *Visual\nfirst* below)", SKILL)
-        self.assertIn("as `PO <short title>.html` for anything that\ncan be shown", SKILL, "the PO's own documents")
+        self.assertIn("`<ref>-<short-title>.html` for a page or `.md` for text (see *Visual\nfirst* below)", SKILL)
+        self.assertIn("as `PO-<short-title>.html` for anything that\ncan be shown", SKILL, "the PO's own documents")
         plan = SKILL[SKILL.index("## Planning work for a project"):SKILL.index("## Writing a good spec")]
         self.assertIn("with a visual page in the Documents folder", plan)
         self.assertIn("**Never publish to claude.ai** (the CEO's rule, P171", SKILL, "P171 is unchanged")

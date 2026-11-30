@@ -174,8 +174,9 @@ def seed(hub: Hub) -> dict:
     except RuntimeError:
         pass
     # A plan page in the project's Documents folder, for the rendered file-viewer shot.
-    docs = next(x for x in hub.get("/api/projects")["projects"] if x["id"] == pid)["documentsDir"]
-    plan = Path(docs) / f"#{active['no']} Search release plan.html"
+    proj = next(x for x in hub.get("/api/projects")["projects"] if x["id"] == pid)
+    docs = proj["documentsDir"]
+    plan = Path(docs) / f"{proj.get('key') or 'ED'}-{active['no']}-search-release-plan.html"
     plan.parent.mkdir(parents=True, exist_ok=True)
     plan.write_text((Path(__file__).with_name("plan.html")).read_text(encoding="utf-8"), encoding="utf-8")
     return {"project": pid, "po": po_id, "active": active["id"], "file": str(code / "src" / "search.py"),

@@ -3717,7 +3717,7 @@ const HUB_KIND_LABEL = { digest: 'Progress check', due: 'Due now', report: 'Repo
   resumed: 'Resumed', restart: 'Hub restarted', handover: 'Handover request', rotation: 'New session', madepo: 'Made PO', helper: 'Restart helper',
   points: 'Your open asks', pomsg: 'From another PO', stalled: 'Stall check', po: 'From the PO',
   issue: 'GitHub issue', issuecomment: 'GitHub issue comment', board: 'Board update', spec: 'Spec changed',
-  brief: 'Task brief', reviewbrief: 'Review brief', hub: 'Hub message', external: 'From outside', slack: 'Slack' };
+  brief: 'Task brief', reviewbrief: 'Review brief', hub: 'Hub message', external: 'From outside', slack: 'Slack', service: 'Service' };
 // A slash command the person ran (#253) is theirs, not the hub's.
 const isHubInput = m => !!m && m.from === 'user' && !!m.kind && m.kind !== 'human' && m.noticeKind !== 'command';
 // A message between two projects' POs (po_messages.py), kept in both POs'
@@ -4811,14 +4811,14 @@ function gapWords(g, items, N = CHAT_NAMES) {
     else if (isDigest(m)) add('progress check');
     else if (taskReport(m)) add('report');
     else if (isHubInput(m)) add(({ handover: 'handover note', rotation: 'session note', points: 'reminder', due: 'due item',
-      helper: 'restart note', restart: 'restart note', resumed: 'resume note', relay: 'team message', stalled: 'stall check', slack: 'Slack wake-up' })[m.kind] || 'hub line');
+      helper: 'restart note', restart: 'restart note', resumed: 'resume note', relay: 'team message', stalled: 'stall check', slack: 'Slack wake-up', service: 'Service wake-up' })[m.kind] || 'hub line');
     else if (whoName(m.from, N) === 'PO' || m.answers) add('PO note');
     else add('message');
   }
   const plural = { 'progress check': 'progress checks', report: 'reports', 'PO note': 'PO notes', 'PO to PO': 'PO to PO',
     'new session': 'new sessions', 'handover note': 'handover notes', 'session note': 'session notes', reminder: 'reminders',
     'due item': 'due items', 'restart note': 'restart notes', 'resume note': 'resume notes', 'team message': 'team messages',
-    'stall check': 'stall checks', 'Slack wake-up': 'Slack wake-ups', 'hub line': 'hub lines', message: 'messages' };
+    'stall check': 'stall checks', 'Slack wake-up': 'Slack wake-ups', 'Service wake-up': 'Service wake-ups', 'hub line': 'hub lines', message: 'messages' };
   return [...n].map(([k, c]) => `${c} ${c === 1 ? k : plural[k] || k}`).join(', ');
 }
 // The person's asks a gap's messages name, so none hides behind the row
@@ -8983,15 +8983,20 @@ function slackRowHtml(m, lines = []) {
   const at = stampHtml(s.kind !== 'down' && s.kind !== 'up' && +s.ts > 0 ? +s.ts : m.ts);
   if (s.kind === 'down' || s.kind === 'up') {
     const t = String(m.text || ''), c = t.indexOf(': ');
-    const body = s.kind === 'down' && c > 0 ? `<b>${esc(t.slice(0, c + 1))}</b> ${esc(t.slice(c + 2))}` : esc(t);
+    const body = (s.kind === 'down' || s.service) && c > 0 ? `<b>${esc(t.slice(0, c + 1))}</b> ${esc(t.slice(c + 2))}` : esc(t);
     return `<div class="msg slack sl-down" data-mid="${id}" data-key="sl:${id}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
       + (s.kind === 'down' && s.label ? `<span class="sl-loz">${esc(s.label)}</span>` : '') + `${at}</div><div class="sl-text">${body}</div></div>`;
   }
-  const where = s.kind === 'reply' ? 'Slack · reply in the thread'
+  // #437: a Service's hand-off (slack.service) is drawn by the same row: its
+  // where is the Service and what it names; any https link opens.
+  const where = s.service ? s.service + (s.where ? ' · ' + s.where : '')
+    : s.kind === 'reply' ? 'Slack · reply in the thread'
     : s.kind === 'comment' ? `Slack · comment on the canvas "${s.canvasTitle || 'canvas'}"`
     : 'Slack · ' + (s.channelName ? '#' + s.channelName : 'the channel');
   const link = SLACK_LINK_RE.test(String(s.permalink || ''))
-    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open in Slack ↗</a>` : '';
+    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open in Slack ↗</a>`
+    : s.service && /^https:\/\/\S+$/i.test(String(s.permalink || ''))
+      ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : '';
   const quote = s.kind === 'comment' && s.line ? `<div class="sl-line"><span class="lk">On the line</span>${esc(s.line)}</div>` : '';
   const lk = lines.map(h => (/data-key="([^"]*)"/.exec(h) || [])[1] || '').join('|');
   return `<div class="msg slack${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${lk}" data-from="ensemble">`

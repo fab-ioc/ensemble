@@ -1,0 +1,6 @@
+{
+  "title": "Sample",
+  "description": "A test Service: does what plan.json in its setup says, to prove the frame.",
+  "schedule": {"everyS": 60, "outsideEveryS": 900,
+               "hours": {"days": [1, 2, 3, 4, 5], "from": "09:00", "to": "18:00"}}
+}
