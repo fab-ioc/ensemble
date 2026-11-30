@@ -186,7 +186,8 @@ class OnAndOff(Hub):
         self.switch(True)
         pid = self.service_project()["id"]
         for path, body in (("/api/projects/rename", {"name": "Other"}), ("/api/projects/key", {"key": "ZZ"}),
-                           ("/api/projects/kind", {"kind": "code"}), ("/api/projects/delete", {})):
+                           ("/api/projects/kind", {"kind": "code"}), ("/api/projects/delete", {}),
+                           ("/api/projects/close", {})):
             status, out = self.call("POST", path, {"projectId": pid, **body})
             self.assertEqual((status, out.get("error")), (403, "service"), path)
         p = self.service_project()
@@ -240,6 +241,30 @@ class ExperimentalOff(Hub):
         with mock.patch.object(service_hub, "_run_claude") as run, self.assertRaises(service_hub.ModelError):
             ctx.model("hello")
         run.assert_not_called()
+
+
+class ClaudeOff(Hub):
+    """#445: Claude switched off in Settings › Coding agents: no claude -p run."""
+
+    def test_a_model_run_is_refused_while_claude_is_off(self):
+        self.switch(True)
+        m = service_hub.manifest("sample")
+        ctx = service_hub.Ctx(m, MON_10, m["schedule"])
+        with mock.patch.object(service_hub.agent_switch, "is_on", side_effect=lambda k: k != "claude"), \
+                mock.patch.object(service_hub, "_run_claude") as run, \
+                self.assertRaises(service_hub.ModelError) as cm:
+            ctx.model("hello")
+        run.assert_not_called()
+        self.assertEqual(str(cm.exception), service_hub.CLAUDE_OFF)
+        self.assertEqual(ctx.runs, 0, "a refused run is not its one run")
+
+    def test_the_last_door_starts_no_claude(self):
+        with mock.patch.object(service_hub.agent_switch, "is_on", side_effect=lambda k: k != "claude"), \
+                mock.patch.object(service_hub.subprocess, "Popen",
+                                  side_effect=AssertionError("claude -p started")):
+            res = service_hub._run_claude("hello")
+        self.assertEqual(res["error"], service_hub.CLAUDE_OFF)
+        self.assertEqual((res["text"], res["tokens"]), ("", 0))
 
 
 class Schedule(Hub):

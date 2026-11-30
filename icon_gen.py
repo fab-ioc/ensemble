@@ -935,10 +935,12 @@ def recolour(svg: str, colour: str) -> str:
 
 def which_cli() -> dict | None:
     """The CLI Generate runs: {agent, model, bin}, or None."""
-    claude = _d._claude_bin() if _d is not None else shutil.which("claude")
+    # A kind switched off in Settings (#445) is not run.
+    on = (lambda k: _d.agent_switch.is_on(k)) if _d is not None else (lambda k: True)
+    claude = (_d._claude_bin() if _d is not None else shutil.which("claude")) if on("claude") else None
     if claude:
         return {"agent": "claude", "model": CLAUDE_MODEL, "bin": claude}
-    codex = shutil.which("codex")
+    codex = shutil.which("codex") if on("codex") else None
     if codex:
         return {"agent": "codex", "model": "", "bin": codex}
     return None

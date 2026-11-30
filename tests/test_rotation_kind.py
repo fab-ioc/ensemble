@@ -392,6 +392,33 @@ class RotateOwnerTests(_Base):
             "claude was handed to a fresh Claude session (switching to Codex failed: "
             "its terminal ended as it started)"), line)
 
+    def test_a_switch_that_ends_at_once_with_its_old_kind_off_is_told_as_failed(self):
+        """#445 merge check, fix 3: Claude is switched off in Settings, the
+        owner's Codex terminal ends as it starts. Claude is not started again,
+        and the task's chat and the PO's line say the handover failed."""
+        self.dead = {"pty-1"}
+        po_created = chatroom.create_room(
+            "PO", [{"identity": "claude", "agent": "claude", "role": "ProductOwner"}])
+        room = self.room()
+        room["projectId"] = "p1"
+        chatroom.update_room(room)
+        with mock.patch.object(dashboard, "find_project",
+                               return_value={"id": "p1", "poRoomId": po_created["id"]}), \
+                mock.patch.object(dashboard.agent_switch, "is_on",
+                                  side_effect=lambda k: k != "claude"):
+            self.rotate(self.saved(room), _snap(86, 20))
+        self.assertEqual([l["agent"] for l in self.launcher.launched], ["codex"],
+                         "the off kind is not started again")
+        why = ("its Codex terminal ended as it started, and Claude is off in Settings, "
+               "so it was not started again")
+        saved = self.saved(room)
+        self.assertEqual(chatroom.participant(saved, "claude")["agent"], "codex")
+        self.assertIn(f"**claude's handover failed**: {why}.", saved["messages"][-1]["text"])
+        line = chatroom.get_room(po_created["id"], public=False)["messages"][-1]["text"]
+        self.assertIn(f"claude's handover failed: {why}.", line)
+        self.assertIn("It is not running; its next start tries Codex again", line)
+        self.assertNotIn("was handed to", line)
+
     def test_a_live_switch_is_left_alone(self):
         room = self.room()
         self.rotate(room, _snap(86, 20))

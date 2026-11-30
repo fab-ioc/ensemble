@@ -49,7 +49,7 @@ async function main() {
     const until = async (e, what, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { let v = null; try { v = await ev(e); } catch (x) {} if (v) return v; await sleep(150); } throw new Error('timeout: ' + (what || e)); };
     // 1. The thread, as the CEO has it open: the PO's answer names the plan.
     await c.send('Page.navigate', { url: A.base + '/session?room=' + A.po + '&thread=P1' }, s);
-    out.href = await until(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => a.textContent.includes('plan.md')); return a ? a.getAttribute('href') : ''; })()`, 'the file link in the thread');
+    out.href = await until(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => (a.dataset.written || a.textContent).includes('plan.md')); return a ? a.getAttribute('href') : ''; })()`, 'the file link in the thread');
     // 2. The file opened from it: the tray's place, then Send.
     await c.send('Page.navigate', { url: A.base + out.href }, s);
     await until(`typeof FVC !== 'undefined' && document.readyState === 'complete' && DEST_STATE === 'ok'`, 'the file view');

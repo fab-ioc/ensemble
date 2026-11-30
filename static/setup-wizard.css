@@ -58,3 +58,8 @@
   #setup-wizard :is(input:not([type=checkbox]), select) { min-height: var(--touch-min); font-size: var(--fs-400); }
   #setup-wizard .wz-theme { min-width: 60px; height: 80px; }
 }
+/* Browse… beside the folder, its line and the missing folder's question (GitHub issue 77). */
+#setup-wizard .pick-row { display: flex; gap: var(--s-200); align-items: stretch; }
+#setup-wizard .pick-say { margin: var(--s-100) 0 0; font-size: var(--fs-200); }
+#setup-wizard .pick-ask { margin: var(--s-300) 0 0; }
+#setup-wizard .pick-ask p, #setup-wizard .pick-ask .cfg-hint { margin: 0; }
