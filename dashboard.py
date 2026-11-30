@@ -10390,7 +10390,7 @@ def link_check_content(name: str, args: dict, room_id: str, answer: str = "") ->
         return []
     try:
         text = "\n\n".join(x for x in pick(args) if isinstance(x, str) and x.strip())
-        note = link_check.warning(unlinked_mentions(text, room_id)) if text else ""
+        note = link_check.note(link_review(text, room_id)) if text else ""
     except Exception as e:      # noqa: BLE001 - a check never fails a send
         print(f"[link-check] {room_id}: {e!r}", flush=True)
         return []
@@ -10563,7 +10563,10 @@ def _readable_check():
                 real[x] = None
         return real[x]
 
-    roots = [r for r in (resolved(x) for x in [p["path"] for p in load_projects()]
+    projects = load_projects()
+    # #450: each project's recorded home too, as workspace_access_ok reads it
+    roots = [r for r in (resolved(x) for x in [p["path"] for p in projects]
+                         + [p["home"] for p in projects if p.get("home")]
                          + [str(CS_ROOT), str(PROJECTS_ROOT)]) if r is not None]
 
     def ok(path: str) -> bool:
@@ -10589,6 +10592,92 @@ def file_ref_suggestions(raw: str, room_id: str = "", cwd: str = "") -> dict:
     return out
 
 
+# What the file view shows without its folder rule (#450): a picture or a PDF
+# is drawn from /api/file, which reads any file the hub has.
+_LINK_MEDIA_EXT = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".pdf"})
+# A path the file view reads through /api/ws/file, which takes it as written
+# and refuses what is outside the folders the hub shows (fileview.html's
+# loadText); any other path (relative, ~/...) goes to /api/file, which
+# resolves it in the link's room the way file_refs.resolve does.
+_WS_ROUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
+
+
+def _link_opens(fp: Path) -> bool:
+    """The file view opens this file or folder when a link names it by its
+    full path."""
+    try:
+        if fp.suffix.lower() in _LINK_MEDIA_EXT and fp.is_file():
+            return True
+    except OSError:
+        return False
+    return workspace_access_ok(str(fp))
+
+
+def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tail: bool = True) -> dict:
+    """Whether a link to ``path`` (as the page draws it, in a room whose
+    folders are ``bases``) opens (#450): {"status": "ok"} — it opens;
+    {"status": "fixed", "fix": the full path, "why"} — the file is there
+    under another path (found where it is written in another spelling, or
+    the one file of its name in the room's folders), so the page opens that
+    one; {"status": "broken", "why", "close": files of a close name} — it
+    cannot open. ``tail``: False only looks where the path says (the page's
+    periodic recheck walks no folder). ``ok``: _readable_check()."""
+    try:
+        fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget)
+    except (OSError, ValueError):
+        fp, how = None, ""
+    written = path.strip()
+    if fp is not None:
+        if not _WS_ROUTE.match(written):
+            return {"status": "ok"}
+        if not _link_opens(fp):
+            return {"status": "broken", "why": "outside the folders the hub shows"}
+        same = os.path.normcase(os.path.normpath(str(fp))) == os.path.normcase(os.path.normpath(written.rstrip("/\\") or written))
+        if same and how == "absolute":
+            return {"status": "ok"}
+        return {"status": "fixed", "fix": str(fp), "why": "it is at " + str(fp)}
+    if not tail:
+        return {"status": "broken", "why": "no file or folder at this path"}
+    try:
+        sug = file_refs.suggest(path, search, budget=budget)
+    except (OSError, ValueError):
+        sug = {"same": [], "close": []}
+    same = [x for x in sug.get("same", []) if ok(x) and _link_opens(Path(x))]
+    close = [x for x in sug.get("close", []) if ok(x) and _link_opens(Path(x))]
+    if len(same) == 1:
+        return {"status": "fixed", "fix": same[0], "why": "not at this path; the one file of its name is " + same[0]}
+    if same:
+        return {"status": "broken", "why": f"not at this path; {len(same)} files have its name", "close": same}
+    return {"status": "broken", "why": "no file or folder at this path", "close": close}
+
+
+def link_review(text: str, room_id: str = "", cwd: str = "") -> dict:
+    """The one link check (#450) of a text an agent writes in a room: each
+    file link the page will draw (ok, fixed or broken) and each file named
+    without a link — link_check.check over the room's folders."""
+    bases, search = _file_ref_places(room_id, cwd)
+    ok = _readable_check()
+    budget = file_refs.Budget()
+    search = [x for x in search if ok(x)]
+
+    def resolve(raw: str):
+        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget)[0]
+    return link_check.check(text, resolve, lambda p: link_verdict(p, bases, search, budget, ok))
+
+
+def links_check_answer(body: dict) -> tuple[int, dict]:
+    """POST /api/links/check {text, roomId}: link_review, and the text with
+    its fixed links (the words as written)."""
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        return 400, {"error": "text is required"}
+    room = body.get("roomId") if isinstance(body.get("roomId"), str) else ""
+    r = link_review(text, room.strip())
+    r["text"] = link_check.fixed_text(text, r["links"])
+    r["note"] = link_check.note(r)
+    return 200, r
+
+
 FILES_CHECK_MAX = 200
 
 
@@ -10598,13 +10687,16 @@ def files_check(query: dict) -> dict:
     one batched answer for every file link a page has just drawn. With
     "tail": false (the page's periodic recheck) no folder is walked for a
     file by its name: only what is written is looked at. All the items share
-    one Budget of entries walked."""
+    one Budget of entries walked. "there" is whether the file view opens
+    the link (link_verdict, #450); "fix", per item, the full path the link
+    opens instead when its file is under another path ('' when none)."""
     ctxs = query.get("ctx") if isinstance(query, dict) else None
     items = query.get("items") if isinstance(query, dict) else None
     if not isinstance(ctxs, list) or not isinstance(items, list):
         return {"error": "bad_query"}
     places: dict[int, tuple[list[str], list[str]]] = {}
     out: list[bool] = []
+    fixes: list[str] = []
     ok = _readable_check()
     tail = query.get("tail", True) is not False
     budget = file_refs.Budget()
@@ -10612,6 +10704,7 @@ def files_check(query: dict) -> dict:
         path, ci = (it[0], it[1]) if isinstance(it, list) and len(it) == 2 else ("", -1)
         if not isinstance(path, str) or not path.strip():
             out.append(False)
+            fixes.append("")
             continue
         if not isinstance(ci, int) or not 0 <= ci < len(ctxs):
             ci = -1
@@ -10622,11 +10715,12 @@ def files_check(query: dict) -> dict:
             bases, search = _file_ref_places(room.strip(), cwd.strip())
             places[ci] = (bases, [x for x in search if ok(x)] if tail else [])
         bases, search = places[ci]
-        # there when /api/file would open it: what is written (absolute, or at the relative
-        # path) is served as it is, and the walk for a name only goes through readable folders
-        out.append(file_refs.resolve(path, bases, dirs=True, search=search,
-                                     budget=budget)[0] is not None)
-    return {"there": out}
+        # there when the file view opens it (link_verdict, #450); a link whose file is
+        # under another path gets that path (fix), which the page's link then opens
+        v = link_verdict(path, bases, search, budget, ok, tail)
+        out.append(v["status"] != "broken")
+        fixes.append(v.get("fix") or "")
+    return {"there": out, "fix": fixes}
 
 
 _FILE_AT_DOT = {"", ".", ".."}
@@ -24180,6 +24274,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/mcp":
             self._handle_mcp(data)
+            return
+        if p == "/api/links/check":
+            # #450: every file link in a text, as the page will draw it: ok, fixed or broken.
+            self._send_json(*links_check_answer(data if isinstance(data, dict) else {}))
             return
         if p == "/api/move-check":
             # Run the move check again; {"repair": false} only looks.

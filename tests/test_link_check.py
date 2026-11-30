@@ -155,6 +155,10 @@ class ToolAnswer(unittest.TestCase):
         p = mock.patch.object(dashboard, "_file_ref_places", return_value=([str(self.root)], [str(self.root)]))
         p.start()
         self.addCleanup(p.stop)
+        # the made-up folder is one the file view shows (#450: a link outside them does not open)
+        q = mock.patch.object(dashboard, "workspace_access_ok", lambda path: True)
+        q.start()
+        self.addCleanup(q.stop)
         self.addCleanup(self.tmp.cleanup)
 
     def test_each_posting_tool_is_checked(self):
@@ -192,7 +196,7 @@ class ToolAnswer(unittest.TestCase):
         self.assertEqual(len(dashboard.link_check_content("chat_send", {"message": "see plan.md"}, "", '{"posted": false}')), 1)
 
     def test_a_failing_check_never_fails_the_send(self):
-        with mock.patch.object(dashboard, "unlinked_mentions", side_effect=RuntimeError("x")):
+        with mock.patch.object(dashboard, "link_review", side_effect=RuntimeError("x")):
             self.assertEqual(dashboard.link_check_content("chat_send", {"message": "see plan.md"}, ""), [])
 
 
