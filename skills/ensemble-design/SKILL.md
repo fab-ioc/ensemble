@@ -633,7 +633,7 @@ act on the original tab.
 **Each open file is a panel of the dock** (#150, the CEO's P105). Where the page has the dock (a
 PO screen, an open task's: `pdPanelsOn()`), a file opened from a Workspace's tree is a closable
 panel of its own (`file:<path>`, `wsPanelShow`), as IntelliJ's editor tabs are: its tab is the
-file's name, its tooltip the path (`pdTabTips`), its ⋯ holds *Show in the tree* and *Open in new
+file's readable name (see *Readable file names*), its tooltip the path (`pdTabTips`), its ⋯ holds *Show in the tree* and *Open in new
 window* above Dock's own. The first file opens beside the conversation, at its right, while the row has room for
 one more (`pdFits`: the dock's width less the strip, against what the row's panels need at the
 least, `pdNeedW`; else it is a tab of the conversation's stack, since a row that overflows is
@@ -722,12 +722,15 @@ same thing in two (the CEO's P49). A task's Workspace has no such node.
   (`wsRoadmapPaint`, the one `#rm-panel`, parked by `rmPark` before a Workspace is rebuilt so a
   draft survives).
 - **Then newest first**, by the file's time, in the order the hub sends. A row is a tree file row:
-  the title (the file's name without `#12 ` and `.md`; a page, `.html`, is titled the same way, and
-  two rows of one title, a plan's page and its Markdown, show their extension: `Plan.html`,
-  `Plan.md`), the task's number as a quiet `.wse-tag`
-  (`#12`, or `docs` for the code's), the date where a file's size would be; its folder, task, full
+  the readable name (#447: the hub's `readable`, the Markdown heading or the page's title; else the
+  title an old name gives, without `#12 ` and `.md`), with the file's real name under it in mono
+  when the two differ (`wsNmHtml`, as in the tree); two rows of one title, a plan's page and its
+  Markdown, show their extension (`Plan.html`, `Plan.md`); the task as a quiet `.wse-tag`: its
+  reference (`ED-24`, the hub's `ref`, read only with the project's own key), else `#12`, or `docs`
+  for the code's; the date where a file's size would be; its folder, task, full
   time and size are its tooltip. One click opens it in a tab. No links inside a row.
-- **Empty says what would fill it** (§5.5): where tasks put documents and how they are named. A
+- **Empty says what would fill it** (§5.5): where tasks put documents and how they are named
+  (`ED-12-short-title.html` for a page, `.md` for text, with the project's key). A
   capped list says where the rest are. Loading and unreadable are plain `.wse.none` rows.
 - **Found like any file:** Go to file ranks the documents outside the folder it lists
   (`wsDocsFindPool`, named "Documents/…"), and Text search also searches the Documents folder when
@@ -745,6 +748,25 @@ The project **Changes** tab uses the same idea for code: uncommitted files on to
 are any, then **Landed on main**, a commit at a time (a merge counts as one), newest first: the
 task's `.tno` link, the subject without `Merge #NN: `, when, then its files as the Changes rows
 (the first 8, then "+N more"). A file opens that commit's diff, with line comments of its own.
+
+### Readable file names (#447)
+
+A file is shown as a person reads it (GitHub issue 79): its Markdown's first `# ` heading, its page's
+`<title>`, else a document's name with spaces; code and config keep their names, and so does
+everything inside a git checkout. The hub works it out (`readable_names.py`); the page never guesses.
+The drawing is `Documents/ED-447-readable-file-names/ED-447-readable-names-look.png`.
+
+- **The tree** (`wsNmHtml`): the readable name in the row's type, and under it the real name in mono,
+  `--fs-100`, `--fg-muted` (`--fg-subtle` on hover, since muted on `--hover` is under 4.5:1 in Light;
+  inherited on a selected row). When they are the same, one line, as before. Folders too.
+- **Documents** rows use the same two lines; **Recent** puts the name over the path (see each).
+- **Tabs, file panels, their windows, the file header:** the readable name (`wsReadable`, from the
+  `WS_NAMES` cache that folder listings and `/api/files/names` fill). The tooltip, the path bar, the
+  header's second line (`ED-24-retry.md · Markdown · 5 KB`), comments, drags and links keep the real
+  name and path.
+- **Rules:** tokens only, nothing under `--fs-100`, no opacity for the quiet line. The Files tree is not
+  in the full-names-on-hover helper (§4 *The task list*): a cut name there ends in `…`; widen the
+  column to read it.
 
 ### Changes: the files and the diff
 
@@ -794,7 +816,8 @@ Workspace's first root only: the task's folder in a task, the project's folder i
 - **Go to file:** the letters typed, in order, anywhere in the path (`wsptabs` finds
   `workspace_tabs.py`), best first: the file's own name, word starts and runs of letters count most.
   Each row is the name, then its folder in `--fg-muted`; the matched letters are `mark.match`
-  (`--match-bg`). `name:120` opens at line 120.
+  (`--match-bg`). `name:120` opens at line 120. Go to file still names and matches files by their real
+  path; matching the readable name too is #448's.
 - **Search in files:** a heading per file (name, folder, count), then its lines: line number in the
   gutter's mono, the line from a little before its first match, every match `mark.match`. Leading
   indentation is dropped; a cut line shows `…`.
@@ -827,6 +850,10 @@ one place to go to a file.
 - **Rows are Go to file's rows** (`wsGotoHtml`): the name, then its folder under its root in
   `--fg-muted`, the root's name in front when it is not the Workspace's first root, matched letters
   `mark.match`. **A filter narrows, it never reorders**: most recent stays first.
+- **A file with a readable name reads it first** (#447, `.wsr.two`): the name in the row's type, then
+  under it the path as above, in mono `--fs-100` `--fg-muted` (`--fg-subtle` on hover, inherited when
+  selected), matched letters marked. A file whose readable name is its file name keeps the one-line
+  row. The filter reads the path only until #448.
 - **It opens on the file shown before the one showing**, so the shortcut and Enter go back to it.
 - **A recent file opens as it was left** (view, Wrap, marked line, scroll), through the one tab path
   (`wsOpenTabAt`): its tab if open, else a new tab with the state it last reported. Capped at 30,
