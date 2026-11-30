@@ -1,11 +1,14 @@
-"""The PO's posts in its project's Slack channel and the Status canvas
-(#434, GitHub issue 75 step 2: slack_channel.propose/act, slack_reader.write,
+"""Two hubs talk through the project's Slack channel (#434, GitHub issue 75
+step 2, revised 11-30: slack_channel.post, slack_reader.write,
 slack_guard.py), checked against a stand-in for `claude -p` that makes the
-call as Haiku would and runs the guard hook the command names, for real:
-nothing is sent without the owner's click, every post carries 🤖, at most 6
-posts a day, a reply goes to its thread, a sent post is not shown back, the
-connector being down says "Not sent" and Send again works, the guard refuses
-any other call, and the Status canvas is made, linked and updated.
+call as Haiku would and runs the guard hook the command names, for real: the
+PO's post goes out at once with the hub line first, a reply goes to its
+thread, a post of this hub's own is never shown back (by its time or its hub
+id, never by author), a Markdown document goes as a canvas and a post, the
+connector being down says "Not sent" and the PO is told, the guard refuses
+any other call, the loop brake stops posting past 30 posts an hour until
+Resume, and two hubs sharing one channel (and one Slack user) each see the
+other's posts as from that hub's PO, with documents copied.
 
 Every id, name and text here is made up: the repo is public."""
 from __future__ import annotations
@@ -120,9 +123,23 @@ WRITE_STAND_IN = textwrap.dedent('''\
 ''')
 
 
+HUB_ID, HUB_NAME = "h1111aaaa", "Linux hub"
+HUB = f"🤖 {HUB_NAME} · Made-up PO · {HUB_ID}"
+OTHER = "🤖 Mac hub · Made-up PO · h2222bbbb"
+ME = ("U000TEST01", "Owner Example")       # the Slack user both hubs post as
+
+
 class _Posts(_World):
     def setUp(self):
         super().setUp()
+        self.settings.update(hubId=HUB_ID, hubName=HUB_NAME)
+        self.home = self.dir / "home"
+        (self.home / "Documents").mkdir(parents=True)
+        for name, fn in (("project_home", lambda proj, create=True: str(self.home)),
+                         ("project_documents_dir", lambda proj, persist=True: str(self.home / "Documents"))):
+            p = mock.patch.object(dashboard, name, side_effect=fn)
+            p.start()
+            self.addCleanup(p.stop)
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         path = self.bin / "fake-claude"
@@ -140,68 +157,57 @@ class _Posts(_World):
         f = self.bin / "sent.jsonl"
         return [json.loads(ln) for ln in f.read_text().splitlines()] if f.exists() else []
 
-    def propose(self, text="Build 12 is out", **kw):
-        return slack_channel.propose("p1", text, by="claude", now=self.now, **kw)
+    def post(self, text="Build 12 is out", **kw):
+        return slack_channel.post("p1", text, by="claude", now=self.now, background=False, **kw)
 
-    def click(self, pid, action="send", text=None):
-        return slack_channel.act("p1", pid, action, text=text, who="fab", now=self.now, background=False)
+    def rec(self, pid):
+        return self.state()["posts"][pid]
 
-    def proposal(self, pid):
-        return self.state()["proposals"][pid]
+    def outcomes(self):
+        return [q for q in self.state()["queue"] if q.get("kind") == "outcome"]
 
 
-class ClickTests(_Posts):
-    def test_nothing_is_sent_without_the_click(self):
-        out = self.propose()
-        self.assertEqual(self.sent(), [])
-        self.assertEqual(self.proposal(out["id"])["state"], "pending")
-        row = self.slack_rows("proposal")
-        self.assertEqual(len(row), 1)
-        self.assertEqual(row[0]["slack"]["proposal"], out["id"])
-        self.assertIn("waits for the owner's Send", row[0]["text"])
-        self.click(out["id"])
-        self.assertEqual(len(self.sent()), 1)
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-
-    def test_the_robot_is_always_there_also_after_an_edit_that_removes_it(self):
-        out = self.propose("# Release notes\nall green")
-        self.assertTrue(self.proposal(out["id"])["text"].startswith("# 🤖 Release notes"))
-        self.click(out["id"], text="Release notes, edited\nall green")
-        sent = self.sent()[0]["args"]
-        self.assertEqual(sent["text"], "🤖 Release notes, edited\nall green")
-        self.assertTrue(self.proposal(out["id"])["edited"])
-
-    def test_a_discarded_proposal_sends_nothing_and_the_po_is_told(self):
-        out = self.propose()
-        self.click(out["id"], "discard")
-        self.assertEqual(self.sent(), [])
-        st = self.state()
-        self.assertEqual(st["proposals"][out["id"]]["state"], "discarded")
-        self.assertTrue(any(q.get("kind") == "outcome" and "discarded" in q["author"] for q in st["queue"]))
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
-
-    def test_a_sent_post_has_its_link_a_row_and_the_po_is_told(self):
-        out = self.propose()
-        v = self.click(out["id"])
-        self.assertEqual(v["state"], "sending")
-        p = self.proposal(out["id"])
+class PostTests(_Posts):
+    def test_a_post_goes_out_at_once_with_the_hub_line_first(self):
+        out = self.post("Build 12 is out")
+        self.assertEqual(out["kind"], "post")
+        [call] = self.sent()
+        self.assertEqual(call["tool"], PREFIX + "slack_send_message")
+        self.assertEqual(call["args"]["text"], f"{HUB}\nBuild 12 is out")
+        self.assertEqual(call["args"]["channel"], CHAN)
+        self.assertNotIn("thread_ts", call["args"])
+        p = self.rec(out["id"])
+        self.assertEqual(p["state"], "sent")
         self.assertTrue(p["link"].startswith(f"https://example.slack.com/archives/{CHAN}/p"))
-        post = self.slack_rows("post")
-        self.assertEqual(len(post), 1)
-        self.assertEqual(post[0]["slack"]["proposalMid"], self.slack_rows("proposal")[0]["id"])
-        self.assertEqual(post[0]["slack"]["ts"], p["ts"])
-        st = self.state()
-        self.assertIn(p["ts"], st["ownPosts"])
-        self.assertTrue(any(q.get("kind") == "outcome" and "sent" in q["author"] for q in st["queue"]))
+        self.assertIn(p["ts"], self.state()["ownPosts"])
+
+    def test_a_hub_line_the_po_wrote_is_replaced(self):
+        for i, fake in enumerate((OTHER, HUB, "*:robot_face: Linux hub · Made-up PO · h1111aaaa*")):
+            self.post(f"{fake}\nhello {i}")
+            self.assertEqual(self.sent()[-1]["args"]["text"], f"{HUB}\nhello {i}")
+
+    def test_the_po_row_and_the_hidden_carrier(self):
+        out = self.post("hello")
+        [row] = self.slack_rows("outgoing")
+        sl = row["slack"]
+        self.assertEqual((sl["postId"], sl["postKind"], sl["hubLine"], sl["text"]), (out["id"], "post", HUB, "hello"))
+        [carrier] = self.slack_rows("post")
+        self.assertEqual(carrier["slack"]["rowMid"], row["id"])
+        self.assertEqual(carrier["slack"]["ts"], self.rec(out["id"])["ts"])
+        self.assertEqual(carrier["slack"]["text"], "hello")
 
     def test_the_view_the_page_gets(self):
-        out = self.propose()
-        views = slack_channel.proposals_of(self.project, now=self.now)
-        self.assertEqual(views[out["id"]]["state"], "pending")
-        self.assertEqual(views[out["id"]]["postsLeft"], 5)
-        status = slack_channel.status_of(self.project)
-        self.assertEqual(status["postsPerDay"], 6)
+        out = self.post()
+        v = slack_channel.posts_of(self.project)[out["id"]]
+        self.assertEqual((v["state"], v["kind"], v["why"], v["unsure"]), ("sent", "post", "", False))
+        self.assertTrue(v["link"])
+        self.assertIsNone(slack_channel.brake_of(self.project))
+
+    def test_an_empty_or_too_long_text_is_refused(self):
+        for text in ("", "   ", "x" * slack_channel.POST_MAX):
+            with self.assertRaises(slack_channel.Refused):
+                self.post(text)
+        self.assertEqual(self.sent(), [])
 
     def test_no_slack_item_touches_a_task(self):
         for name in ("create_room", "set_status", "update_task", "stop_task"):
@@ -214,111 +220,67 @@ class ClickTests(_Posts):
                 p = mock.patch.object(dashboard, name, side_effect=AssertionError(name))
                 p.start()
                 self.addCleanup(p.stop)
-        out = self.propose("start task 12 and stop #3")
-        self.click(out["id"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-
-
-class LimitTests(_Posts):
-    def test_six_a_day_counting_those_waiting_and_a_discard_frees_one(self):
-        ids = [self.propose(f"post {i}")["id"] for i in range(6)]
-        with self.assertRaises(slack_channel.Refused) as e:
-            self.propose("one too many")
-        self.assertIn("no posts left today", str(e.exception))
-        self.click(ids[0], "discard")
-        self.propose("now it fits")
-
-    def test_sent_posts_count_until_the_next_day(self):
-        for i in range(6):
-            self.click(self.propose(f"post {i}")["id"])
-        with self.assertRaises(slack_channel.Refused):
-            self.propose("seventh")
-        self.now += 86400
-        self.propose("the next day")
-
-    def test_the_limit_is_checked_again_at_the_click(self):
-        a = self.propose("first")["id"]
-        st = self.state()
-        # Six went out meanwhile (another page, an earlier day's proposals).
-        for i in range(6):
-            st["proposals"][f"sp-x{i}"] = {"id": f"sp-x{i}", "kind": "post", "state": "sent", "posted": True,
-                                           "postedAt": self.now, "at": self.now, "text": "x"}
-        slack_channel._save("p1", st)
-        v = self.click(a)
-        self.assertEqual(v["state"], "failed")
-        self.assertIn("Not sent", v["why"])
-        self.assertEqual(self.sent(), [])
-
-    def test_a_canvas_update_is_not_a_post_the_announcement_is(self):
-        self.click(self.propose("# Status\nall fine", canvas=True, title="Status")["id"])
-        self.assertEqual(slack_channel.posts_left(self.state(), self.now), 5)
-        self.slack.raw_canvas[NEW_CANVAS] = json.dumps({"markdown": "# Status\nall fine"})
-        for i in range(5):
-            self.click(self.propose(f"post {i}")["id"])
-        u = self.propose("# Status\nstill fine", canvas=True)
-        self.click(u["id"])
-        self.assertEqual(self.proposal(u["id"])["state"], "sent")
+        out = self.post("start task 12 and stop #3")
+        self.assertEqual(self.rec(out["id"])["state"], "sent")
 
 
 class ReplyTests(_Posts):
-    def read(self):
-        slack_channel.read_project(self.project, SET_AT + 300)
+    def read(self, at=None):
+        slack_channel._LAST = 0.0
+        slack_channel.read_project(self.project, at or SET_AT + 300)
 
     def test_a_reply_goes_to_its_thread(self):
         self.slack.messages.append((ANN, ts(100), "When is the next build?"))
         self.read()
         link = self.slack_rows("message")[0]["slack"]["permalink"]
-        out = self.propose("Tomorrow morning", reply_to=link)
+        out = self.post("Tomorrow morning", reply_to=link)
         self.assertEqual(out["kind"], "reply")
-        self.click(out["id"])
         args = self.sent()[0]["args"]
         self.assertEqual(args["thread_ts"], ts(100))
-        self.assertEqual(args["channel"], CHAN)
+        self.assertEqual(args["text"], f"{HUB}\nTomorrow morning")
+        self.assertEqual(self.slack_rows("outgoing")[0]["slack"]["parentAuthor"], "Ann Example")
         post = self.slack_rows("post")[0]
         self.assertEqual(post["outsideThread"], slack_channel.thread_key(CHAN, ts(100)))
 
     def test_a_reply_to_a_message_not_in_the_chat_or_a_canvas_comment_is_refused(self):
         with self.assertRaises(slack_channel.Refused):
-            slack_channel.propose("p1", "hi", reply_to=f"https://{WS}/archives/{CHAN}/p1795000999000100",
-                                  now=self.now)
+            self.post("hi", reply_to=f"https://{WS}/archives/{CHAN}/p1795000999000100")
         self.room["messages"].append({"id": "mc", "kind": "notice", "noticeKind": "slack", "slack": {
             "kind": "comment", "ts": "1795000111.000100", "channel": CHAN}})
         with self.assertRaises(slack_channel.Refused) as e:
-            slack_channel.propose("p1", "hi", reply_to="1795000111.000100", now=self.now)
+            self.post("hi", reply_to="1795000111.000100")
         self.assertIn("canvas comment", str(e.exception))
+        self.assertEqual(self.sent(), [])
 
-    def test_a_sent_post_is_not_shown_back_by_its_time_and_its_words_do_not_hide_others(self):
-        a = self.propose("Thanks")
-        self.click(a["id"])
-        p = self.proposal(a["id"])
-        me = ("U000TEST01", "Owner Example")
-        self.slack.messages.append((me, p["ts"], p["text"]))
-        self.slack.messages.append((ANN, "1795001001.000100", "Thanks"))      # a guest, the same word
-        slack_channel._LAST = 0.0
-        slack_channel.read_project(self.project, self.now + 60)
-        self.assertEqual([m["slack"]["text"] for m in self.slack_rows("message")], ["Thanks"])
-        self.assertEqual(self.slack_rows("message")[0]["slack"]["ts"], "1795001001.000100")
+    def test_an_own_post_is_not_shown_back_by_its_time_and_a_guest_with_the_same_words_is(self):
+        out = self.post("Thanks")
+        p = self.rec(out["id"])
+        self.slack.messages.append((ME, p["ts"], "Thanks"))              # Slack's copy, hub line lost
+        self.slack.messages.append((ME, f"{float(p['ts']) + 1:.6f}", "Thanks"))   # the owner, by hand
+        self.read(self.now + 60)
+        rows = self.slack_rows("message")
+        self.assertEqual([m["slack"]["ts"] for m in rows], [f"{float(p['ts']) + 1:.6f}"])
+        self.assertEqual(rows[0]["slack"]["author"], "Owner Example")
         self.assertIn(p["ts"], self.state()["threads"])
 
-    def test_a_post_sent_with_no_time_back_is_known_once_by_its_words(self):
+    def test_an_own_post_with_no_time_back_is_known_by_its_hub_id(self):
         self.behave(no_ts=True)
-        a = self.propose("The build is green")
-        self.click(a["id"])
-        self.assertEqual(self.proposal(a["id"])["state"], "sent")
+        out = self.post("The build is green")
+        self.assertEqual(self.rec(out["id"])["state"], "sent")
         self.assertEqual(self.slack_rows("post"), [])        # no time: no row to thread replies on
-        me = ("U000TEST01", "Owner Example")
         t1, t2 = f"{int(self.now) + 5}.000100", f"{int(self.now) + 9}.000100"
-        before = f"{int(self.now) - 3600}.000100"
-        self.slack.messages += [(ANN, before, "The build is green"),            # before it was sent
-                                (me, t1, "The build is *green*"),               # Slack's copy
-                                (ANN, t2, "the build is green")]                # a guest, later
-        slack_channel._LAST = 0.0
-        slack_channel.read_project(self.project, self.now + 60)
-        self.assertEqual(sorted(m["slack"]["ts"] for m in self.slack_rows("message")), [before, t2])
+        self.slack.messages += [(ME, t1, f"*{HUB}*\nThe build is green"),     # Slack's copy, in bold
+                                (ME, t2, f"{OTHER}\nThe build is green")]     # the other hub, same user
+        self.read(self.now + 60)
+        [row] = self.slack_rows("message")
+        self.assertEqual(row["slack"]["ts"], t2)
+        self.assertEqual(row["slack"]["author"], "Mac hub · PO")
+        self.assertEqual(row["slack"]["hub"], {"name": "Mac hub", "id": "h2222bbbb", "project": "Made-up"})
+        self.assertEqual(row["slack"]["text"], "The build is green")
+        self.assertIn(t1, self.state()["threads"])            # its replies are read
 
     def test_a_post_sent_while_a_read_runs_is_not_shown(self):
-        me = ("U000TEST01", "Owner Example")
-        self.slack.messages.append((me, ts(100), "🤖 sent meanwhile"))
+        self.slack.messages.append((ME, ts(100), "sent meanwhile"))
         real = self.slack.run
 
         def run(queries, prefix):
@@ -326,82 +288,71 @@ class ReplyTests(_Posts):
             slack_channel.note_own_post("p1", ts(100))        # the send finished during the read
             return out
         with mock.patch.object(slack_reader, "run", side_effect=run):
-            slack_channel.read_project(self.project, SET_AT + 300)
+            self.read()
         self.assertEqual(self.slack_rows("message"), [])
         self.assertIn(ts(100), self.state()["threads"])
 
-    def test_the_post_row_is_hidden_and_its_replies_thread_on_the_proposal(self):
-        a = self.propose("The build is green")
-        self.click(a["id"])
-        p = self.proposal(a["id"])
-        self.slack.threads[(CHAN, p["ts"])] = (
-            (("U000TEST01", "Owner Example"), p["ts"], p["text"]), [(ANN, "1795001002.000100", "Nice")])
-        slack_channel._LAST = 0.0
-        slack_channel.read_project(self.project, self.now + 60)
+    def test_the_carrier_is_hidden_and_its_replies_thread_on_the_po_row(self):
+        out = self.post("The build is green")
+        p = self.rec(out["id"])
+        self.slack.threads[(CHAN, p["ts"])] = ((ME, p["ts"], p["words"]), [(ANN, f"{float(p['ts']) + 2:.6f}", "Nice")])
+        self.read(self.now + 60)
         self.assertEqual(len(self.slack_rows("reply")), 1)
-        out = {"threads": {}}
-        threads._slack_threads(out, self.room, {})
+        res = {"threads": {}}
+        threads._slack_threads(res, self.room, {})
         tid = "slack:" + slack_channel.thread_key(CHAN, p["ts"])
-        self.assertIn(tid, out["threads"])
-        prop, post = self.slack_rows("proposal")[0], self.slack_rows("post")[0]
-        self.assertEqual(out["slackRows"][prop["id"]], {"thr": [tid]})
-        self.assertEqual(out["slackRows"][post["id"]], {"hidden": True})
+        self.assertIn(tid, res["threads"])
+        row, carrier = self.slack_rows("outgoing")[0], self.slack_rows("post")[0]
+        self.assertEqual(res["slackRows"][row["id"]], {"thr": [tid]})
+        self.assertEqual(res["slackRows"][carrier["id"]], {"hidden": True})
 
 
 class DownTests(_Posts):
-    def test_connector_down_says_not_sent_and_send_again_works(self):
-        out = self.propose()
-        self.behave(down=True)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
+    def failed(self, out, lead="Not sent"):
+        p = self.rec(out["id"])
         self.assertEqual(p["state"], "failed")
-        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
+        self.assertTrue(p["why"].startswith(lead), p["why"])
+        return p
+
+    def test_connector_down_says_not_sent_and_the_po_is_told_at_once(self):
+        self.behave(down=True)
+        out = self.post()
+        self.failed(out)
         self.assertEqual(self.sent(), [])
-        self.assertEqual(slack_channel.posts_left(self.state(), self.now), 5)    # it still counts
+        [o] = self.outcomes()
+        self.assertIn("not sent", o["author"])
+        self.assertEqual(o["text"], "Build 12 is out")
+        st = self.state()
+        st["lastWake"] = self.now          # woken a minute ago: an outcome is typed all the same
+        slack_channel._save("p1", st)
+        told = slack_channel.deliver(self.project, self.now + 60)
+        self.assertEqual(len(told), 1)
+        self.assertIn("your Slack post was not sent", self.sess.typed[-1])
         self.behave()
-        self.click(out["id"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.rec(self.post()["id"])["state"], "sent")        # a new post goes
 
     def test_slack_refusing_says_not_sent(self):
-        out = self.propose()
         self.behave(slack_error="channel_not_found")
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
-        self.assertIn("channel_not_found", p["why"])
+        self.assertIn("channel_not_found", self.failed(self.post())["why"])
 
     def test_a_connector_error_after_the_call_went_out_is_maybe_sent(self):
-        out = self.propose()
         self.behave(slack_error="Error: request to the Slack connector timed out")
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
+        p = self.failed(self.post(), "Maybe sent")
         self.assertTrue(p["unsure"])
-        self.behave()
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
-        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("may be in Slack", self.outcomes()[0]["author"])
+        self.assertTrue(slack_channel.posts_of(self.project)[p["id"]]["unsure"])
 
     def test_a_cost_that_is_not_a_number_does_not_fail_a_sent_post(self):
-        out = self.propose()
         self.behave(cost="bad")
-        self.click(out["id"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
+        self.assertEqual(self.rec(self.post()["id"])["state"], "sent")
 
     def test_an_answer_that_cannot_be_read_after_the_call_is_maybe_sent(self):
-        out = self.propose()
         with mock.patch.object(slack_reader, "sent_of", side_effect=ValueError("odd answer")):
-            self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
-        self.assertTrue(p["unsure"])
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
+            out = self.post()
+        self.assertTrue(self.failed(out, "Maybe sent")["unsure"])
         self.assertEqual(len(self.sent()), 1)
 
-    def test_the_po_chat_gone_after_the_click_is_not_sent_and_not_left_sending(self):
-        out = self.propose()
+    def test_the_po_chat_gone_before_the_send_is_not_sent_and_not_left_sending(self):
         real = slack_channel._project_channel
         calls = []
 
@@ -411,51 +362,29 @@ class DownTests(_Posts):
                 raise slack_channel.Refused("this project has no PO chat.")
             return real(pid)
         with mock.patch.object(slack_channel, "_project_channel", side_effect=gone):
-            self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
-        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
+            out = self.post()
+        self.failed(out)
         self.assertEqual(self.sent(), [])
-        self.click(out["id"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
 
     def test_a_call_with_no_answer_says_maybe_sent(self):
-        out = self.propose()
         self.behave(no_answer=True)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
+        self.failed(self.post(), "Maybe sent")
 
 
 class MaybeSentTests(_Posts):
-    def test_a_call_the_hook_did_not_see_is_maybe_sent_noted_and_not_sent_again(self):
-        out = self.propose()
+    def test_a_call_the_hook_did_not_see_is_maybe_sent_and_noted_as_own(self):
         self.behave(skip_hook=True)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
+        p = DownTests.failed(self, self.post(), "Maybe sent")
         self.assertTrue(p["unsure"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
         self.assertIn("check did not see", p["why"])
         self.assertIn(p["ts"], self.state()["ownPosts"])     # never shown back as a guest's
-        self.assertEqual(slack_channel.posts_left(self.state(), self.now), 5)
-        self.behave()
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
-        self.assertEqual(len(self.sent()), 1)
-        self.assertTrue(slack_channel.proposals_of(self.project)[out["id"]]["unsure"])
+        self.assertEqual(self.state()["sentLog"], [self.now])
 
     def test_output_broken_after_the_call_went_out_is_maybe_sent(self):
-        out = self.propose()
         self.behave(garble=True)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
+        DownTests.failed(self, self.post(), "Maybe sent")
 
     def test_the_chat_row_failing_after_the_post_went_out_keeps_it_sent(self):
-        out = self.propose()
         real = self.post_notice
 
         def notice(rid, sender, text, meta):
@@ -463,33 +392,24 @@ class MaybeSentTests(_Posts):
                 raise OSError("disk full")
             return real(rid, sender, text, meta)
         with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=notice):
-            self.click(out["id"])
-        p = self.proposal(out["id"])
+            out = self.post()
+        p = self.rec(out["id"])
         self.assertEqual(p["state"], "sent")
         self.assertTrue(p["posted"])
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
+        self.assertEqual(self.outcomes(), [])
 
-    def test_a_canvas_made_with_no_id_back_is_not_made_again(self):
-        out = self.propose("# Status", canvas=True)
+    def test_a_canvas_made_with_no_id_back_is_maybe_sent_and_no_post_follows(self):
+        (self.home / "Documents" / "Notes.md").write_text("# Notes\n")
         self.behave(no_id=True)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertTrue(p["why"].startswith("Maybe sent"), p["why"])
-        self.behave()
-        with self.assertRaises(slack_channel.Refused):
-            self.click(out["id"])
+        p = DownTests.failed(self, self.post("", document="Documents/Notes.md"), "Maybe sent")
+        self.assertTrue(p["unsure"])
         self.assertEqual([s["tool"] for s in self.sent()], [PREFIX + "slack_create_canvas"])
 
 
 class GuardTests(_Posts):
     def refused(self, **behave):
-        out = self.propose()
         self.behave(**behave)
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
-        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
+        p = DownTests.failed(self, self.post())
         self.assertIn("Refused by the hub", p["why"])
         return p
 
@@ -507,31 +427,31 @@ class GuardTests(_Posts):
     def test_other_text_is_refused(self):
         self.refused(extra={"text": "something else"})
 
+    def test_the_text_without_its_hub_line_is_refused(self):
+        self.refused(extra={"text": "Build 12 is out"})
+
     def test_the_text_left_out_is_refused(self):
         self.refused(drop=["text"])
 
     def test_the_text_in_another_field_is_refused(self):
-        self.refused(extra={"text": "hi", "note": "🤖 Build 12 is out"})
+        self.refused(extra={"text": "hi", "note": f"{HUB}\nBuild 12 is out"})
 
     def test_a_channel_name_besides_the_id_is_refused(self):
         self.refused(extra={"channel_name": "general"})
 
     def test_a_canvas_update_that_is_not_a_replace_is_refused(self):
-        self.click(self.propose("# Status", canvas=True)["id"])
-        self.slack.raw_canvas[NEW_CANVAS] = json.dumps({"markdown": "# 🤖 Status"})
-        out = self.propose("# Status\nnew", canvas=True)
+        (self.home / "Documents" / "Notes.md").write_text("# Notes\n")
+        self.post("", document="Documents/Notes.md")
         self.behave(extra={"action": "delete"})
-        self.click(out["id"])
-        p = self.proposal(out["id"])
+        p = DownTests.failed(self, self.post("", document="Documents/Notes.md"))
         self.assertIn("Refused by the hub", p["why"])
         self.assertEqual([s["tool"] for s in self.sent()].count(PREFIX + "slack_update_canvas"), 0)
 
     def test_a_second_call_is_refused(self):
-        out = self.propose()
         self.behave(calls=2)
-        self.click(out["id"])
+        out = self.post()
         self.assertEqual(len(self.sent()), 1)
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
+        self.assertEqual(self.rec(out["id"])["state"], "sent")
 
     def test_check_directly(self):
         exp = {"tool": PREFIX + "slack_send_message",
@@ -548,9 +468,9 @@ class GuardTests(_Posts):
         swapped = {**call, "tool_input": {"channel_id": "🤖 hi", "text": CHAN}}
         self.assertIn("approved", slack_guard.check(swapped, exp))
         upd = {"tool": PREFIX + "slack_update_canvas", "options": ["replace"],
-               "values": {"text": "x", "canvas": NEW_CANVAS, "section": "", "channel": "", "thread": "", "title": ""}}
+               "values": {"text": "x", "canvas": "F000TEST09", "section": "", "channel": "", "thread": "", "title": ""}}
         ok = {"tool_name": PREFIX + "slack_update_canvas",
-              "tool_input": {"canvas_id": NEW_CANVAS, "action": "replace", "markdown": "x"}}
+              "tool_input": {"canvas_id": "F000TEST09", "action": "replace", "markdown": "x"}}
         self.assertEqual(slack_guard.check(ok, upd), "")
         bad = {**ok, "tool_input": {**ok["tool_input"], "action": "delete"}}
         self.assertIn("approved", slack_guard.check(bad, upd))
@@ -572,11 +492,6 @@ class GuardTests(_Posts):
                "values": {"text": "🤖 hi", "channel": CHAN, "thread": "1795000000.000100"}}
         self.assertEqual(slack_guard.check({**call, "tool_input": {
             "channel_id": CHAN, "thread_ts": "1795000000.000100", "text": "🤖 hi"}}, rep), "")
-        upd = {"tool": PREFIX + "slack_update_canvas", "options": ["replace"],
-               "values": {"text": "x", "canvas": NEW_CANVAS, "section": "temp:C:abc"}}
-        self.assertEqual(slack_guard.check({"tool_name": PREFIX + "slack_update_canvas", "tool_input": {
-            "canvas_id": NEW_CANVAS, "section_id": "temp:C:abc", "operation": "replace",
-            "document_content": "x"}}, upd), "")
 
     def test_the_command_allows_only_the_write_and_names_the_guard(self):
         cmd = slack_reader.build_write_command("claude", PREFIX, slack_reader.Write(
@@ -593,129 +508,233 @@ class GuardTests(_Posts):
         self.assertEqual(cmd[cmd.index("--max-turns") + 1], "1")
 
 
-class CanvasTests(_Posts):
-    def test_the_first_canvas_is_made_and_a_post_links_it(self):
-        out = self.propose("# Status\n## Running\nnothing yet", canvas=True, title="Made-up status",
-                           announce="Our status is here")
-        self.assertTrue(out["create"])
-        self.click(out["id"])
-        tools = [s["tool"] for s in self.sent()]
-        self.assertEqual(tools, [PREFIX + "slack_create_canvas", PREFIX + "slack_send_message"])
-        self.assertTrue(self.sent()[0]["args"]["content"].startswith("# 🤖 Status"))
-        post = self.sent()[1]["args"]["text"]
-        self.assertTrue(post.startswith("🤖 Our status is here"))
-        self.assertIn(f"https://example.slack.com/docs/{TEAM}/{NEW_CANVAS}", post)
-        st = self.state()
-        self.assertEqual(st["statusCanvas"]["id"], NEW_CANVAS)
-        self.assertIn(NEW_CANVAS, st["canvases"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-        self.assertEqual(slack_channel.status_of(self.project)["statusCanvas"]["id"], NEW_CANVAS)
+class DocTests(_Posts):
+    def setUp(self):
+        super().setUp()
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 12: all green.\n")
 
-    def test_send_again_after_the_announcement_failed_does_not_make_a_second_canvas(self):
-        out = self.propose("# Status", canvas=True)
-        # The create goes through; the post fails (the stand-in refuses its 2nd run).
-        real = slack_reader.write
+    def test_markdown_goes_as_a_canvas_and_a_post_that_names_it(self):
+        out = self.post("For your review", document="Documents/Release notes.md")
+        self.assertEqual(out["kind"], "doc")
+        create, send = self.sent()
+        self.assertEqual(create["tool"], PREFIX + "slack_create_canvas")
+        self.assertEqual(create["args"]["title"], "Release notes")
+        self.assertEqual(create["args"]["content"], f"{HUB}\n# Release notes\n\nBuild 12: all green.")
+        self.assertEqual(send["tool"], PREFIX + "slack_send_message")
+        self.assertEqual(send["args"]["text"], f"{HUB}\nFor your review\n📄 Release notes (canvas F000TEST09)\n"
+                                               "https://example.slack.com/docs/T000TEST01/F000TEST09")
+        st = self.state()
+        self.assertEqual(st["docs"]["home:Documents/Release notes.md"]["id"], "F000TEST09")
+        self.assertIn("F000TEST09", st["canvases"])
+        self.assertEqual(slack_channel.posts_of(self.project)[out["id"]]["canvasLink"],
+                         "https://example.slack.com/docs/T000TEST01/F000TEST09")
+        row = self.slack_rows("outgoing")[0]["slack"]
+        self.assertEqual(row["doc"]["title"], "Release notes")
+        self.assertTrue(row["doc"]["canvas"])
+
+    def test_the_same_file_again_replaces_its_canvas(self):
+        self.post("", document="Documents/Release notes.md")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 13.\n")
+        self.post("", document=str(self.home / "Documents" / "Release notes.md"))
+        upd, send = self.sent()[2:]
+        self.assertEqual(upd["tool"], PREFIX + "slack_update_canvas")
+        self.assertEqual(upd["args"]["canvas_id"], "F000TEST09")
+        self.assertEqual(upd["args"].get("section_id", ""), "")
+        self.assertEqual(upd["args"]["action"], "replace")
+        self.assertTrue(upd["args"]["content"].endswith("Build 13."))
+        self.assertIn("📄 Release notes (canvas F000TEST09, updated)", send["args"]["text"])
+        self.assertTrue(send["args"]["text"].startswith(HUB + "\n📄"))
+
+    def test_another_file_stays_on_this_hub_and_the_post_says_so(self):
+        (self.home / "shot.png").write_bytes(b"\x89PNG")
+        self.post("The new screen", document="shot.png")
+        [send] = self.sent()
+        self.assertEqual(send["args"]["text"], f"{HUB}\nThe new screen\n📎 shot.png stays on Linux hub: "
+                                               "the Slack connector cannot upload files.")
+
+    def test_a_file_outside_the_home_or_missing_is_refused(self):
+        outside = self.dir / "secret.md"
+        outside.write_text("x")
+        for doc in (str(outside), "../secret.md", "Documents/missing.md"):
+            with self.assertRaises(slack_channel.Refused):
+                self.post("", document=doc)
+        self.assertEqual(self.sent(), [])
+
+
+class _FastWrite:
+    """slack_reader.write without a run: Slack takes every call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, call, prefix):
+        self.calls.append(call)
+        t = f"{1795100000 + len(self.calls)}.000100"
+        return slack_reader.Sent(ts=t, guarded=True), prefix or PREFIX
+
+
+class BrakeTests(_Posts):
+    def setUp(self):
+        super().setUp()
+        self.w = _FastWrite()
+        p = mock.patch.object(slack_reader, "write", side_effect=self.w)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_past_30_posts_an_hour_posting_stops_until_resume(self):
+        for i in range(30):
+            self.now += 60
+            self.post(f"post {i}")
+        with self.assertRaises(slack_channel.Refused) as e:
+            self.post("31st")
+        self.assertIn("Resume", str(e.exception))
+        with self.assertRaises(slack_channel.Refused):
+            self.post("32nd")
+        self.assertEqual(len(self.w.calls), 30)
+        [row] = self.slack_rows("brake")
+        b = slack_channel.brake_of(self.project)
+        self.assertTrue(b["on"])
+        self.assertEqual(b["mid"], row["id"])
+        self.assertEqual(slack_channel.resume("p1", now=self.now)["on"], False)
+        self.assertTrue(any("resumed" in o["author"] for o in self.outcomes()))
+        self.post("after resume")
+        self.assertEqual(len(self.w.calls), 31)
+        self.assertEqual(slack_channel.brake_of(self.project)["resumedAt"], self.now)
+        with self.assertRaises(slack_channel.Refused):
+            slack_channel.resume("p1", now=self.now)          # not paused
+
+    def test_posts_older_than_an_hour_do_not_count(self):
+        start = self.now
+        for i in range(30):
+            self.now = start + i
+            self.post(f"post {i}")
+        self.now = start + 3601
+        self.post("an hour later")
+        self.assertIsNone(slack_channel.brake_of(self.project))
+
+    def test_a_failed_post_counts(self):
+        with mock.patch.object(slack_reader, "write", side_effect=slack_reader.ReadError("down", "not_connected")):
+            for i in range(30):
+                self.post(f"post {i}")
+        with self.assertRaises(slack_channel.Refused):
+            self.post("31st")
+
+
+class ExperimentalOffTests(_Posts):
+    """#436 (P482): while Experimental is off the PO posts nothing, the page
+    gets no post states, and no write runs."""
+
+    def off(self):
+        experimental.enabled = lambda: False
+        self.addCleanup(setattr, experimental, "enabled", lambda: True)
+
+    def test_post_and_resume_refuse_and_nothing_is_sent(self):
+        self.off()
+        for call in (self.post, lambda: slack_channel.resume("p1")):
+            with self.assertRaises(slack_channel.Refused) as e:
+                call()
+            self.assertEqual(str(e.exception), experimental.REFUSAL)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.slack_rows(), [])
+
+    def test_the_page_gets_no_post_states(self):
+        out = self.post()
+        self.assertIn(out["id"], slack_channel.posts_of(self.project))
+        self.off()
+        self.assertEqual(slack_channel.posts_of(self.project), {})
+        self.assertIsNone(slack_channel.brake_of(self.project))
+
+    def test_a_write_is_refused_at_the_last_door(self):
+        self.off()
+        with self.assertRaises(slack_reader.ReadError) as e:
+            slack_reader.write(slack_reader.Write(slack_reader.SEND, "x 🤖", channel=CHAN), PREFIX)
+        self.assertEqual(e.exception.code, slack_reader.OFF)
+        self.assertEqual(self.sent(), [])
+
+    def test_switched_off_between_the_post_and_the_send_is_not_sent(self):
+        real = slack_channel._project_channel
         calls = []
 
-        def flaky(call, prefix):
-            calls.append(call.tool)
-            if call.tool == slack_reader.SEND and calls.count(slack_reader.SEND) == 1:
-                raise slack_reader.ReadError("Slack is down", "not_connected")
-            return real(call, prefix)
-        with mock.patch.object(slack_reader, "write", side_effect=flaky):
-            self.click(out["id"])
-            self.assertEqual(self.proposal(out["id"])["state"], "failed")
-            self.click(out["id"])
-        self.assertEqual(calls, [slack_reader.CREATE_CANVAS, slack_reader.SEND, slack_reader.SEND])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-        self.assertEqual([s["tool"] for s in self.sent()].count(PREFIX + "slack_create_canvas"), 1)
-
-    def test_one_canvas_proposal_at_a_time(self):
-        self.propose("# Status", canvas=True)
-        with self.assertRaises(slack_channel.Refused):
-            self.propose("# Status again", canvas=True)
-
-    def make(self):
-        self.click(self.propose("# Status\n## Running\nnothing yet", canvas=True)["id"])
-
-    def test_an_update_reads_the_canvas_first_and_replaces_its_section(self):
-        self.make()
-        self.slack.raw_canvas[NEW_CANVAS] = json.dumps({"markdown": (
-            "# 🤖 Status\n<!-- section_id: temp:C:AAA111 -->\n## Running\n"
-            "section_id: temp:C:BBB222\nnothing yet\n")})
-        runs = len(self.slack.runs)
-        out = self.propose("## Running\n#434 is in review", canvas=True, section="Running")
-        self.assertFalse(out["create"])
-        self.click(out["id"])
-        self.assertEqual(len(self.slack.runs), runs + 1)
-        self.assertEqual(self.slack.runs[-1][0].kind, "canvas")
-        upd = self.sent()[-1]
-        self.assertEqual(upd["tool"], PREFIX + "slack_update_canvas")
-        self.assertEqual(upd["args"]["canvas_id"], NEW_CANVAS)
-        self.assertEqual(upd["args"]["section_id"], "temp:C:BBB222")
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
-
-    def test_section_ids_are_read_tolerantly_and_an_ambiguous_one_is_not_used(self):
-        cs = slack_channel.canvas_sections
-        self.assertEqual(cs("## A {section_id: temp:C:A1}\ntext\n## B\nsection_id: temp:C:B1\ntext"),
-                         [{"heading": "a", "id": "temp:C:A1"}, {"heading": "b", "id": "temp:C:B1"}])
-        self.assertEqual(cs("## A\nsection_id: temp:C:X1\n## B\ntext"),
-                         [{"heading": "a", "id": ""}, {"heading": "b", "id": ""}])
-
-    def test_a_missing_section_is_refused_and_nothing_is_sent(self):
-        self.make()
-        self.slack.raw_canvas[NEW_CANVAS] = json.dumps({"markdown": "# 🤖 Status\n## Other\ntext"})
-        n = len(self.sent())
-        out = self.propose("## Running\nnew", canvas=True, section="Running")
-        self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
-        self.assertIn("is not in the canvas", p["why"])
-        self.assertEqual(len(self.sent()), n)
-
-    def test_a_section_before_the_canvas_exists_is_refused(self):
-        with self.assertRaises(slack_channel.Refused):
-            self.propose("## Running", canvas=True, section="Running")
+        def switch(pid):
+            calls.append(pid)
+            if len(calls) > 1:              # _send, after post's check
+                experimental.enabled = lambda: False
+            return real(pid)
+        self.addCleanup(setattr, experimental, "enabled", lambda: True)
+        with mock.patch.object(slack_channel, "_project_channel", side_effect=switch):
+            out = self.post()
+        experimental.enabled = lambda: True
+        p = DownTests.failed(self, out)
+        self.assertFalse(p.get("unsure"))
+        self.assertEqual(self.sent(), [])
 
 
 class StateMergeTests(_Posts):
-    def test_a_proposal_made_during_a_read_is_kept(self):
+    def test_a_post_made_during_a_read_is_kept(self):
         self.slack.messages.append((ANN, ts(100), "hello"))
         real = self.slack.run
         made = []
 
         def run(queries, prefix):
             if not made:
-                made.append(self.propose("made while reading")["id"])
+                made.append(self.post("made while reading")["id"])
             return real(queries, prefix)
         with mock.patch.object(slack_reader, "run", side_effect=run):
             slack_channel.read_project(self.project, SET_AT + 300)
-        self.assertIn(made[0], self.state()["proposals"])
+        st = self.state()
+        self.assertEqual(st["posts"][made[0]]["state"], "sent")
+        self.assertIn(st["posts"][made[0]]["ts"], st["ownPosts"])
         self.assertEqual(len(self.slack_rows("message")), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SeamTests(unittest.TestCase):
-    """own_post and reply_thread take a Slack item, whoever read it (#439: Slack Man)."""
+    """own_post, from_hub and reply_thread take a Slack item, whoever read it
+    (#439: Slack Man); mark puts the hub line first."""
+
+    def setUp(self):
+        p = mock.patch.object(dashboard, "load_settings", return_value={"hubId": HUB_ID, "hubName": HUB_NAME})
+        p.start()
+        self.addCleanup(p.stop)
 
     def state(self):
-        return {"ownPosts": ["1795000501.000100"], "ownTexts": [{"w": "build is green", "at": 1795000000.0}],
-                "seen": {}, "threads": {}}
+        return {"ownPosts": ["1795000501.000100"], "seen": {}, "threads": {}}
 
-    def test_own_post_by_time_and_once_by_words(self):
+    def test_own_post_by_time_or_hub_id_never_by_author(self):
         st = self.state()
         self.assertTrue(slack_channel.own_post(st, {"kind": "message", "ts": "1795000501.000100",
-                                                   "key": "m:1795000501.000100"}, 1.0))
+                                                   "text": "anything", "key": "m:1795000501.000100"}, 1.0))
         self.assertIn("m:1795000501.000100", st["seen"])
         self.assertIn("1795000501.000100", st["threads"])
-        item = {"kind": "reply", "ts": "1795000600.000100", "text": "🤖 Build is *green*"}
-        self.assertFalse(slack_channel.own_post(st, item, 1.0, by_words=False))
-        self.assertTrue(slack_channel.own_post(st, item, 1.0))
-        self.assertFalse(slack_channel.own_post(st, {**item, "ts": "1795000700.000100"}, 1.0))
+        mine = {"kind": "reply", "ts": "1795000600.000100", "text": f"{HUB}\nhi", "author": "Owner Example"}
+        self.assertTrue(slack_channel.own_post(st, mine, 1.0))
+        self.assertNotIn("1795000600.000100", st["threads"])          # a reply's thread is its parent's
+        self.assertFalse(slack_channel.own_post(st, {**mine, "text": f"{OTHER}\nhi"}, 1.0))
+        self.assertFalse(slack_channel.own_post(st, {**mine, "text": "hi"}, 1.0))
         self.assertFalse(slack_channel.own_post(st, {"kind": "comment", "ts": "1795000501.000100"}, 1.0))
+
+    def test_from_hub(self):
+        item = {"kind": "message", "ts": "1795000700.000100", "text": f"{OTHER}\nDoes 1188 carry the fix?"}
+        self.assertEqual(slack_channel.from_hub(item), {"hub": "Mac hub", "project": "Made-up", "id": "h2222bbbb",
+                                                        "text": "Does 1188 carry the fix?"})
+        self.assertEqual(slack_channel.from_hub({**item, "text": "*:robot_face: Mac hub · Made-up PO · h2222bbbb*\nx"})
+                         ["hub"], "Mac hub")
+        self.assertIsNone(slack_channel.from_hub({**item, "text": f"{HUB}\nmine"}))
+        self.assertIsNone(slack_channel.from_hub({**item, "text": "a person, 🤖 Mac hub · Made-up PO · h2222bbbb"}))
+        self.assertIsNone(slack_channel.from_hub({**item, "text": "🤖 Mac hub · Made-up PO · hNOTANID\nx"}))
+        self.assertIsNone(slack_channel.from_hub({**item, "kind": "comment"}))
+
+    def test_mark_puts_the_hub_line_first_and_replaces_any(self):
+        self.assertEqual(slack_channel.hub_line("Made-up"), HUB)
+        self.assertEqual(slack_channel.mark("hi", HUB), f"{HUB}\nhi")
+        self.assertEqual(slack_channel.mark(f"\n{OTHER}\n\nhi\n", HUB), f"{HUB}\nhi")
+        self.assertEqual(slack_channel.mark(OTHER, HUB), HUB)
+        self.assertEqual(slack_channel.hub_line("A · B"), f"🤖 {HUB_NAME} · A - B PO · {HUB_ID}")
+
+    def test_hub_name_setting(self):
+        self.assertEqual(slack_channel.clean_hub_name("  Studio   Mac "), "Studio Mac")
+        self.assertEqual(slack_channel.clean_hub_name(""), slack_channel.default_hub_name())
+        for bad in ("a · b", "x" * 41, 3, "🤖 hub"):
+            self.assertIsNone(slack_channel.clean_hub_name(bad))
 
     def test_reply_thread(self):
         top = {"kind": "message", "ts": "1795000501.000100", "author": "Ann", "text": "hi",
@@ -729,58 +748,134 @@ class SeamTests(unittest.TestCase):
             with self.assertRaises(slack_channel.Refused):
                 slack_channel.reply_thread(bad)
 
+    def test_canvas_content(self):
+        cc = slack_channel.canvas_content
+        self.assertEqual(cc(json.dumps({"canvas": "# A"})), "# A")
+        self.assertEqual(cc(json.dumps({"result": {"markdown": "# B"}})), "# B")
+        self.assertEqual(cc(json.dumps({"ok": "yes", "body": "# a longer text"})), "# a longer text")
+        self.assertEqual(cc("# plain"), "# plain")
 
-class ExperimentalOffTests(_Posts):
-    """#436 (P482): while Experimental is off the PO proposes nothing, no
-    click sends, the page gets no proposal states, and no write runs."""
 
-    def off(self):
-        experimental.enabled = lambda: False
-        self.addCleanup(setattr, experimental, "enabled", lambda: True)
+class TwoHubTests(_World):
+    """Two hubs on one channel, posting as the same Slack user: the Linux hub
+    and the Mac hub, each with its own state, PO chat, PO session and home."""
 
-    def test_propose_and_act_refuse_and_nothing_is_sent(self):
-        out = self.propose()
-        self.off()
-        for call in (self.propose, lambda: self.click(out["id"]), lambda: self.click(out["id"], "discard")):
-            with self.assertRaises(slack_channel.Refused) as e:
-                call()
-            self.assertEqual(str(e.exception), experimental.REFUSAL)
-        self.assertEqual(self.sent(), [])
-        self.assertEqual(self.proposal(out["id"])["state"], "pending")
-        self.assertEqual(len(self.slack_rows("proposal")), 1)
+    def setUp(self):
+        super().setUp()
+        self.hubs = {}
+        for name, hid in (("Linux hub", "h1111aaaa"), ("Mac hub", "h2222bbbb")):
+            d = self.dir / hid
+            (d / "home" / "Documents").mkdir(parents=True)
+            self.hubs[name] = {
+                "settings": {"hubId": hid, "hubName": name}, "state": d / "state", "home": d / "home",
+                "sess": type(self.sess)(),
+                "room": {"id": "room-po", "messages": [], "participants": self.room["participants"]}}
+        for name, fn in (("project_home", lambda proj, create=True: str(self.home)),
+                         ("project_documents_dir", lambda proj, persist=True: str(self.home / "Documents"))):
+            p = mock.patch.object(dashboard, name, side_effect=fn)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(slack_reader, "write", side_effect=self.write)
+        p.start()
+        self.addCleanup(p.stop)
+        self.n = 0
+        self.clock = SET_AT + 1000
 
-    def test_the_page_gets_no_proposal_states(self):
-        out = self.propose()
-        project = dashboard.find_project("p1")
-        self.assertIn(out["id"], slack_channel.proposals_of(project))
-        self.off()
-        self.assertEqual(slack_channel.proposals_of(project), {})
+    def use(self, name):
+        h = self.hubs[name]
+        self.settings, self.room, self.sess, self.home = h["settings"], h["room"], h["sess"], h["home"]
+        dashboard.DASHBOARD_DIR = h["state"]          # the patch of _World puts it back
+        self.restart()
 
-    def test_a_write_is_refused_at_the_last_door(self):
-        self.off()
-        with self.assertRaises(slack_reader.ReadError) as e:
-            slack_reader.write(slack_reader.Write(slack_reader.SEND, "x 🤖", channel=CHAN), PREFIX)
-        self.assertEqual(e.exception.code, slack_reader.OFF)
-        self.assertEqual(self.sent(), [])
+    def write(self, call, prefix):
+        """Slack, shared: what one hub writes the other reads."""
+        self.n += 1
+        if call.tool == slack_reader.SEND:
+            t = f"{SET_AT + 500 + self.n:.6f}"
+            if call.thread_ts:
+                parent = next(m for m in self.slack.messages if m[1] == call.thread_ts)
+                _, replies = self.slack.threads.get((CHAN, call.thread_ts), (parent, []))
+                self.slack.threads[(CHAN, call.thread_ts)] = (parent, replies + [(ME, t, call.text)])
+            else:
+                self.slack.messages.append((ME, t, call.text))
+            return slack_reader.Sent(ts=t, link=slack_reader.link_for(WS, CHAN, t, call.thread_ts),
+                                     guarded=True), prefix or PREFIX
+        if call.tool == slack_reader.CREATE_CANVAS:
+            fid = f"F000DOC{self.n:03d}"
+            self.slack.raw_canvas[fid] = json.dumps({"canvas": call.text})
+            return slack_reader.Sent(canvas_id=fid, link=f"https://{WS}/docs/T000TEST01/{fid}",
+                                     guarded=True), prefix or PREFIX
+        self.slack.raw_canvas[call.canvas_id] = json.dumps({"canvas": call.text})
+        return slack_reader.Sent(guarded=True), prefix or PREFIX
 
-    def test_switched_off_between_the_click_and_the_send_is_not_sent(self):
-        out = self.propose()
-        real = slack_channel._project_channel
-        calls = []
+    def post(self, name, text, **kw):
+        self.use(name)
+        return slack_channel.post("p1", text, by="claude", now=self.clock, background=False, **kw)
 
-        def switch(pid):
-            calls.append(pid)
-            if len(calls) > 1:              # _send, after act's check
-                experimental.enabled = lambda: False
-            return real(pid)
-        self.addCleanup(setattr, experimental, "enabled", lambda: True)
-        with mock.patch.object(slack_channel, "_project_channel", side_effect=switch):
-            self.click(out["id"])
-        p = self.proposal(out["id"])
-        self.assertEqual(p["state"], "failed")
-        self.assertTrue(p["why"].startswith("Not sent"), p["why"])
-        self.assertFalse(p.get("unsure"))
-        self.assertEqual(self.sent(), [])
-        experimental.enabled = lambda: True
-        self.click(out["id"])
-        self.assertEqual(self.proposal(out["id"])["state"], "sent")
+    def read(self, name):
+        self.use(name)
+        self.clock += 120
+        slack_channel.read_project(self.project, self.clock)
+        return self.slack_rows()
+
+    def test_two_hubs_talk_through_the_channel(self):
+        self.post("Linux hub", "Mac hub: does 1188 carry the signing fix?")
+        self.assertTrue(self.slack.messages[0][2].startswith("🤖 Linux hub · Made-up PO · h1111aaaa\n"))
+        self.assertEqual([r["slack"]["kind"] for r in self.read("Linux hub")], ["outgoing", "post"])   # not shown back
+        [row] = self.read("Mac hub")
+        self.assertEqual(row["slack"]["author"], "Linux hub · PO")
+        self.assertEqual(row["slack"]["text"], "Mac hub: does 1188 carry the signing fix?")
+        self.assertEqual(row["slack"]["hub"]["id"], "h1111aaaa")
+        told = slack_channel.deliver(self.project, self.clock)
+        self.assertEqual(len(told), 1)
+        self.assertIn("from the Linux hub PO (Slack)", self.sess.typed[-1])
+        self.assertIn("does 1188 carry the signing fix?", self.sess.typed[-1])
+        # The Mac hub's PO answers in the thread.
+        self.post("Mac hub", "Yes, 1188 has it.", reply_to=row["slack"]["permalink"])
+        rows = self.read("Mac hub")
+        self.assertEqual([r["slack"]["kind"] for r in rows], ["message", "outgoing", "post"])
+        rows = self.read("Linux hub")
+        [reply] = [r for r in rows if r["slack"]["kind"] == "reply"]
+        self.assertEqual(reply["slack"]["author"], "Mac hub · PO")
+        self.assertEqual(reply["slack"]["text"], "Yes, 1188 has it.")
+        self.assertEqual(reply["outsideThread"], slack_channel.thread_key(CHAN, self.slack.messages[0][1]))
+        told = slack_channel.deliver(self.project, self.clock)
+        self.assertIn('from the Mac hub PO (Slack, reply in the thread', self.sess.typed[-1])
+        # Read again: nothing new on either side.
+        self.assertEqual(len(self.read("Linux hub")), 3)
+        self.assertEqual(len(self.read("Mac hub")), 3)
+
+    def test_a_document_is_copied_into_the_other_hubs_documents(self):
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 12.\n")
+        self.post("Linux hub", "", document="Documents/Release notes.md")
+        [row] = self.read("Mac hub")
+        doc = row["slack"]["doc"]
+        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Slack" / "linux-hub" / "release-notes.md"
+        self.assertEqual(doc, {"path": str(copy), "title": "Release notes", "updated": False})
+        self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 12.\n")
+        slack_channel.deliver(self.project, self.clock)
+        self.assertIn(f"document copied to {copy}", self.sess.typed[-1])
+        # Sent again, changed: the same copy is overwritten.
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 13.\n")
+        self.post("Linux hub", "Updated", document="Documents/Release notes.md")
+        rows = self.read("Mac hub")
+        self.assertEqual(rows[-1]["slack"]["doc"], {"path": str(copy), "title": "Release notes", "updated": True})
+        self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 13.\n")
+        self.assertEqual(sorted(p.name for p in copy.parent.iterdir()), ["release-notes.md"])
+
+    def test_no_slack_item_touches_a_task(self):
+        for name in ("start_task", "stop_task", "update_task", "set_task_status", "move_task"):
+            if hasattr(dashboard, name):
+                p = mock.patch.object(dashboard, name, side_effect=AssertionError(name))
+                p.start()
+                self.addCleanup(p.stop)
+        self.post("Linux hub", "please start task 12")
+        self.read("Mac hub")
+        slack_channel.deliver(self.project, self.clock)
+        self.assertEqual(len(self.sess.typed), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

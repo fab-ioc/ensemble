@@ -621,11 +621,11 @@ def _slack_threads(out: dict, room: dict | None, side: dict) -> None:
         rows_of[str(root["id"])] = {"thr": [tid]}
         for m in rows[1:]:
             rows_of[str(m["id"])] = {"inThr": tid}
-        # #434: a post the PO sent has its thread line on its proposal row.
+        # #434: a post the PO sent has its thread line on its own row.
         rsl = root.get("slack") or {}
-        if rsl.get("kind") == "post" and rsl.get("proposalMid"):
-            rows_of[str(rsl["proposalMid"])] = {"thr": [tid]}
-    # #434: the row of a sent post is its proposal (Sent, Open in Slack); the
+        if rsl.get("kind") == "post" and rsl.get("rowMid"):
+            rows_of[str(rsl["rowMid"])] = {"thr": [tid]}
+    # #434: the row of a sent post is the PO's own (Sent, Open in Slack); the
     # post's own notice is drawn only in its thread page.
     for rows in room_slack(room).values():
         for m in rows:

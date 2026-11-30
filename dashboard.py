@@ -2369,6 +2369,10 @@ _SETTINGS_DEFAULTS = {
     # A project's Slack channel (#431, slack_channel.py): read this often, in
     # minutes (also when its PO wakes, at most once a minute).
     "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
+    # #434: this hub's name and id in the first line of every post it makes in
+    # a Collaboration channel (Hub Settings › Experimental); the id is made once.
+    "hubName": slack_channel.default_hub_name(),
+    "hubId": "",
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
@@ -3371,6 +3375,14 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         if k == "slackPollMin":
             v = slack_channel.clamp_poll(v)
             if v is None:
+                continue
+        if k == "hubName":
+            v = slack_channel.clean_hub_name(v)
+            if v is None:
+                continue
+        if k == "hubId":
+            # Made once by slack_channel.hub_id(); never changed afterwards.
+            if not isinstance(v, str) or not re.fullmatch(r"h[0-9a-f]{8}", v) or current.get("hubId"):
                 continue
         if k == "digestModel":
             if not isinstance(v, str) or not v.strip() or len(v) > 80:
@@ -21578,15 +21590,17 @@ class Handler(BaseHTTPRequestHandler):
             out["participants"] = [
                 {**p, "rotations": [{k: r[k] for k in ROTATION_SHOWN if k in r} for r in p["rotations"]]}
                 if p.get("rotations") else p for p in out.get("participants", [])]
-            # #434: the state of each Slack post the PO proposed (its rows are
-            # notices, which do not change; the state lives in slack_channel).
+            # #434: the state of each Slack post the PO made (its rows are
+            # notices, which do not change; the state lives in slack_channel),
+            # and the loop brake's row.
             slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
                                and pj.get("slackChannel")), None)
             if slack_proj:
                 try:
-                    out["slackPosts"] = slack_channel.proposals_of(slack_proj)
-                except Exception as e:      # noqa: BLE001 — the rows show as waiting
-                    print(f"[slack] proposals of {rid}: {e!r}", flush=True)
+                    out["slackPosts"] = slack_channel.posts_of(slack_proj)
+                    out["slackBrake"] = slack_channel.brake_of(slack_proj)
+                except Exception as e:      # noqa: BLE001 — the rows show as sending
+                    print(f"[slack] posts of {rid}: {e!r}", flush=True)
             status = {k: v for k, v in out.items() if k != "messages"}
             status_text = json.dumps(status, sort_keys=True)
             status_sig = hashlib.sha1(status_text.encode("utf-8")).hexdigest()[:20]
@@ -25923,10 +25937,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
             return
-        if p == "/api/slack/proposal":
-            # #434: {projectId, id, action: send | discard, text?}: the
-            # owner's click on a post the PO proposed. Only the page clicks:
-            # nothing reaches Slack without a person (rule 1).
+        if p == "/api/slack/resume":
+            # #434: {projectId}: the owner's Resume on the loop brake's row.
+            # Only the page clicks it: the PO cannot lift its own brake.
             why = self._page_refusal()
             if why:
                 self._send_json(403, {"error": "page_only", "message": why})
@@ -25935,14 +25948,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
             try:
-                rec = slack_channel.act(str(data.get("projectId") or ""), str(data.get("id") or ""),
-                                        str(data.get("action") or ""),
-                                        data.get("text") if isinstance(data.get("text"), str) else None,
-                                        who="owner")
+                brake = slack_channel.resume(str(data.get("projectId") or ""))
             except slack_channel.Refused as e:
                 self._send_json(400, {"error": "refused", "message": str(e)})
                 return
-            self._send_json(200, {"ok": True, "proposal": rec})
+            self._send_json(200, {"ok": True, "brake": brake})
             return
         if p == "/api/projects/task-agent-tools":
             # {projectId, value: "ensemble" | "own" | null}. Missing/null

@@ -765,45 +765,35 @@ PO_MESSAGE_TOOLS = [
 ]
 PO_MESSAGE_TOOL_NAMES = frozenset(t["name"] for t in PO_MESSAGE_TOOLS)
 
-# Offered only to a project's PO (#434, GitHub issue 75, step 2): a post in
-# the project's Collaboration channel (a Slack channel), waiting for the owner's click.
+# Offered only to a project's PO (#434, GitHub issue 75, step 2, revised): a
+# post in the project's Collaboration channel, a pipe between hubs, with no click.
 SLACK_TOOLS = [
     {
         "name": "ensemble_slack_post",
         "description": (
-            "Propose a post in your project's Collaboration channel (in Slack): a new message, a reply in a Slack "
-            "thread (replyTo: the Open in Slack link of a message or reply the hub showed you), or "
-            "a change to the channel's Status canvas (canvas: true). Nothing reaches Slack until the "
-            "owner clicks Send on it in your chat; the owner may edit it or discard it, and you are "
-            "told which in a [slack] line. Every post and canvas starts with 🤖 (the hub adds it). "
-            "At most 6 posts a day in a channel, counting those sent today and those still waiting "
-            "(a canvas update is not a post; the post announcing a new canvas is): over that, the "
-            "proposal is refused. Write short, plain posts for people outside the team; never a task "
-            "number alone, never a file path on this machine. The Status canvas, one per channel: "
-            "the first proposal (no section) makes it with your text (Markdown: what is running, "
-            "decisions, documents, how to take part) and posts a line linking it (announce, or the "
-            "hub's line); later proposals replace one section (section: its heading as in the "
-            "canvas, your text starting with that heading) or, without section, the whole canvas. "
-            "The hub reads the canvas just before each update."
+            "Post in your project's Collaboration channel (in Slack), a pipe between hubs: the other "
+            "hub's PO reads it there and answers. A new message, a reply in a Slack thread (replyTo: the "
+            "Open in Slack link of a message the hub showed you), or a document (document: a file in the "
+            "project home; Markdown goes over as a canvas with a post linking it, sent again it replaces "
+            "the canvas; other files cannot be uploaded: the post names them). It goes out at once, with "
+            "no click; your row in the chat shows Sent with its link, or why it was not sent, and you are "
+            "told when it fails. The hub puts its line (🤖 hub · project PO · id) first; do not write one. "
+            "Answer only what needs an answer; never post only to acknowledge or thank. Past 30 posts in "
+            "an hour the hub stops posting until the owner clicks Resume."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string",
-                         "description": "The post, or the canvas content (Markdown). The hub puts 🤖 "
-                                        "in its first line."},
+                         "description": "The post, for the other hub's PO. With document it goes with the "
+                                        "document (may be empty)."},
                 "replyTo": {"type": "string",
                             "description": "A reply: the Slack link (Open in Slack) or the time of the "
                                            "message or reply it answers, as the hub showed it to you."},
-                "canvas": {"type": "boolean", "description": "A Status canvas change, not a post."},
-                "section": {"type": "string",
-                            "description": "With canvas: the heading of the one section to replace."},
-                "title": {"type": "string", "description": "With canvas, the first time: its title."},
-                "announce": {"type": "string",
-                             "description": "With canvas, the first time: the post that links it "
-                                            "(the hub adds the link)."},
+                "document": {"type": "string",
+                             "description": "A file in the project home (its path, absolute or relative "
+                                            "to the home) to send with the post."},
             },
-            "required": ["text"],
         },
     },
 ]
@@ -2439,21 +2429,16 @@ def _message_po(ctx, args, handler):
 
 
 def _slack_post(ctx, args, handler):
-    """#434: the PO proposes; nothing reaches Slack before the owner's click."""
+    """#434: the PO posts in its channel at once; the send runs in the background."""
     sc = _d.slack_channel
-    canvas = args.get("canvas") is True
     try:
-        out = sc.propose(ctx["projectId"], args.get("text") or "", reply_to=str(args.get("replyTo") or ""),
-                         canvas=canvas, section=str(args.get("section") or ""),
-                         title=str(args.get("title") or ""), announce=str(args.get("announce") or ""),
-                         by=ctx["identity"])
+        out = sc.post(ctx["projectId"], args.get("text") or "", reply_to=str(args.get("replyTo") or ""),
+                      document=str(args.get("document") or ""), by=ctx["identity"])
     except sc.Refused as e:
         raise ToolError(str(e)) from None
-    what = ("the Status canvas and the post that links it" if out.get("create") else
-            "the Status canvas update" if canvas else "the post")
-    return {"ok": True, "proposal": out["id"], "postsLeftToday": out["postsLeft"],
-            "next": f"It waits in your chat for the owner's Send; nothing reached Slack. You are told "
-                    f"when {what} is sent or discarded."}
+    return {"ok": True, "post": out["id"], "state": "sending",
+            "next": "It is being posted now; your row in the chat shows Sent with its link, or why not. "
+                    "You are told only if it fails. Do not post it again meanwhile."}
 
 
 def _read_message(ctx, args, handler):
