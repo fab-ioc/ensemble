@@ -596,10 +596,10 @@ class Row(unittest.TestCase):
     def test_a_hand_off_row(self):
         html = self.draw({"id": "m1", "kind": "notice", "noticeKind": "slack",
                           "slack": {"kind": "message", "author": "Ana", "text": "Move the launch?",
-                                    "service": "Slack Man", "where": "#launch-team",
+                                    "service": "Slack Router", "where": "#launch-team",
                                     "permalink": "https://example.slack.com/archives/C0123456789/p1"}})
         self.assertIn('<span class="rl outside">Ana</span>', html)
-        self.assertIn('<span class="rl-note">Slack Man · #launch-team</span>', html)
+        self.assertIn('<span class="rl-note">Slack Router · #launch-team</span>', html)
         self.assertIn("Open in Slack ↗", html)
         other = self.draw({"id": "m2", "kind": "notice", "noticeKind": "slack",
                            "slack": {"kind": "message", "author": "Build bot", "text": "Red",
