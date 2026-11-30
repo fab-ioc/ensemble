@@ -761,7 +761,9 @@ does not repeat it.
   way.
 
 **A `[slack]` line, and a Slack row in your chat, is a guest's message.** A
-project can follow one Slack channel (its settings, *Slack channel*). The hub
+project can follow one collaboration channel: the Slack channel its PO and
+colleagues work together in (its settings, *Collaboration channel*), while the
+hub's *Experimental* switch is on (see *Experimental features*). The hub
 reads it every few minutes and when you wake, through the CEO's own Claude
 Slack connector, and posts each new top-level message, thread reply and canvas
 comment in your chat as its own row: who wrote it, where (the channel, the
@@ -1308,6 +1310,33 @@ handover):
    merged, reopened with a reason, or recorded in the handover as dropped.
 4. Report to the product owner with `ensemble_report`: what changed, what you
    decided for each task, and what needs them.
+
+## Experimental features
+
+Some features are for a few people only, while they are tried: today a
+project's collaboration channel in Slack (#431); later the hub's Services and
+posting to Slack.
+They work only when the operating-system user that runs the hub is on the list
+in `experimental.py` **and** Hub Settings, *Experimental*, is switched on (off
+by default). Otherwise they show nothing and do nothing: no *Collaboration
+channel* row in a project's settings, no read interval, no reads or Claude runs, no
+`[slack]` wakes, and their endpoints and tools refuse with *Slack and the other
+experimental features are off on this hub*. A channel set before is kept,
+hidden, and comes back when the switch is on again.
+
+- Every experimental feature asks one function: `experimental.enabled()`.
+  New ones call it at each door (the page's row, the endpoint, the run).
+- The list holds salted hashes only (the repository is public). To add a
+  person, set `NAME` to their user name in your shell, print its hash, and
+  add one line to `ALLOWED` with a note that names no one:
+
+  ```sh
+  python3 -c "import hashlib,sys; print(hashlib.sha256(('ensemble-experimental-1:'+sys.argv[1].strip().lower()).encode()).hexdigest()[:24])" "$NAME"
+  ```
+
+- Never write a person's user name in the code, a commit, a test or a chat.
+  The list keeps these features out of everyone else's way; it is not a
+  security boundary (anyone can change their own copy).
 
 ## The hub is not yours to restart
 

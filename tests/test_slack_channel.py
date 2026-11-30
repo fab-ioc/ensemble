@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import dashboard
+import experimental
 import rotation
 import slack_channel
 import slack_reader
@@ -28,6 +29,19 @@ WS = "example.slack.com"
 ANN, BOB = ("U000TEST02", "Ann Example"), ("U000TEST03", "Bob Example")
 PREFIX = "mcp__claude_ai_Slack__"
 SET_AT = 1_795_000_000.0
+
+# #436: Slack is experimental. These tests are of a hub where it is on; what
+# it does while off is in test_experimental.py.
+# (Set by hand, not with a patcher: a test here ends with mock.patch.stopall.)
+_ENABLED = experimental.enabled
+
+
+def setUpModule():
+    experimental.enabled = lambda: True
+
+
+def tearDownModule():
+    experimental.enabled = _ENABLED
 
 
 def ts(n: int) -> str:

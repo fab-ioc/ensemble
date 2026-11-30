@@ -5571,20 +5571,6 @@ window.DOC_LISTENERS_PAUSED = false;
              placeholder="20" autocomplete="off"> <span class="pref-label">minutes</span></span>
     </div>
     <p class="cfg-hint" data-noun="A running agent that does nothing this long moves to Waiting and its PO gets one line, at most one an hour per {project}. Repeats back off to every 6 hours. A wait the PO or the owner marked does not count. The smallest value is 5. 0 = off.">A running agent that does nothing this long moves to Waiting and its PO gets one line, at most one an hour per project. Repeats back off to every 6 hours. A wait the PO or the owner marked does not count. The smallest value is 5. 0 = off.</p>
-    <h5 class="sp-sub">Slack</h5>
-    <!-- #431: how often the hub reads each project's Slack channel into its PO chat. -->
-    <div class="pref-row" style="margin-top: 14px;">
-      <label class="pref-label" for="pref-slack-poll">Read Slack channels every</label>
-      <select id="pref-slack-poll" class="pref-select">
-        <option value="1">1 minute</option>
-        <option value="2">2 minutes</option>
-        <option value="5">5 minutes</option>
-        <option value="10">10 minutes</option>
-        <option value="15">15 minutes</option>
-        <option value="30">30 minutes</option>
-      </select>
-    </div>
-    <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute.</p>
     <h5 class="sp-sub">Weekly pacing</h5>
     <!-- ED-164: spread each kind's 7-day allowance over the week. -->
     <div class="pref-row" style="margin-top: 14px;">
@@ -5837,6 +5823,30 @@ window.DOC_LISTENERS_PAUSED = false;
       <select id="pref-prune-auto" class="pref-select"></select>
     </div>
     <p class="cfg-hint" id="prune-auto-hint" role="status"></p>
+  </div>
+  <!-- #436 (P482): features still being tried, only for a person on the hub's
+       list (experimental.py, PREFS.experimentalAllowed); renderPrefs hides the
+       page otherwise. What they set shows only while the switch is on. -->
+  <div class="settings-section" id="settings-experimental" style="display: none;">
+    <h4>Experimental</h4>
+    <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
+    <p class="cfg-hint">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) now, Services later. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
+    <div id="pref-experimental-on" hidden>
+      <h5 class="sp-sub">Collaboration channel</h5>
+      <!-- #431: how often the hub reads each project's collaboration channel into its PO chat. -->
+      <div class="pref-row" style="margin-top: 14px;">
+        <label class="pref-label" for="pref-slack-poll">Read collaboration channels every</label>
+        <select id="pref-slack-poll" class="pref-select">
+          <option value="1">1 minute</option>
+          <option value="2">2 minutes</option>
+          <option value="5">5 minutes</option>
+          <option value="10">10 minutes</option>
+          <option value="15">15 minutes</option>
+          <option value="30">30 minutes</option>
+        </select>
+      </div>
+      <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
+    </div>
   </div>
   <!-- #407 (P437): About, opened by the account menu's About Ensemble. The head line
        names the version (renderRuntimeConfig) and, while an update is available,
@@ -9855,6 +9865,13 @@ function renderPrefs() {
   if (paceMargin && document.activeElement !== paceMargin) {
     paceMargin.value = PREFS.paceMarginPoints ?? 10;
   }
+  // #436: the Experimental page only for a person on the list; its rows only while on.
+  const expPage = document.getElementById('settings-experimental');
+  if (expPage) expPage.style.display = PREFS.experimentalAllowed ? '' : 'none';
+  const expBox = document.getElementById('pref-experimental');
+  if (expBox) expBox.checked = !!PREFS.experimentalOn;
+  const expOn = document.getElementById('pref-experimental-on');
+  if (expOn) expOn.hidden = !PREFS.experimentalOn;
   const slackPoll = document.getElementById('pref-slack-poll');
   if (slackPoll && document.activeElement !== slackPoll) slackPoll.value = String(PREFS.slackPollMin || 5);
   const paceBrake = document.getElementById('pref-pace-brake');
@@ -10405,6 +10422,13 @@ function initSetupSettings() {
   document.getElementById('pref-projects-root-nomake')?.addEventListener('click', () => { ask.hidden = true; root.focus(); });
   root?.addEventListener('input', () => { ask.hidden = true; say(''); });
   document.getElementById('pref-projects-root-browse')?.addEventListener('click', ev => folderBrowse(ev.currentTarget, root, say));
+  // #436: the Experimental switch; the projects follow (a collaboration channel shows only while on).
+  document.getElementById('pref-experimental')?.addEventListener('change', async ev => {
+    await setPref('experimental', ev.target.checked);
+    if (!!PREFS.experimentalOn !== ev.target.checked) ev.target.checked = !!PREFS.experimentalOn;
+    await refreshProjects(); renderRows();
+  });
+  document.getElementById('pref-slack-poll')?.addEventListener('change', ev => setPref('slackPollMin', +ev.target.value));
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
     catch(e) { ev.target.checked = !ev.target.checked; }
@@ -21698,8 +21722,8 @@ function slackChannelDialogHtml(pj, typed, err) {
   const ch = pj.slackChannel || null;
   const val = typed != null ? typed : ch ? (ch.url || [ch.name, ch.id].filter(Boolean).join(' ')) : '';
   const every = +(PREFS && PREFS.slackPollMin) || 5;
-  return `<h3>Slack channel</h3>`
-    + `<div class="im-field sc-field"><label for="slack-channel-in">Channel link, or name and id</label>`
+  return `<h3>Collaboration channel</h3>`
+    + `<div class="im-field sc-field"><label for="slack-channel-in">Slack channel link, or name and id</label>`
     + `<input type="text" id="slack-channel-in" autocomplete="off" spellcheck="false" placeholder="https://….slack.com/archives/C…" value="${esc(val)}"></div>`
     + `<p class="cfg-hint">The hub reads this channel’s messages, thread replies and canvas comments every ${every} minute${every === 1 ? '' : 's'}, and when the PO wakes, through your own Claude Slack connector. It never posts.</p>`
     + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
@@ -21734,7 +21758,7 @@ async function slackChannelChoose(pid) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectId: pid, channel: value }),
       });
-      toast(value ? 'Slack channel saved; the hub reads it from now on' : 'Slack channel removed', 3500, 'ok');
+      toast(value ? 'Collaboration channel saved; the hub reads it from now on' : 'Collaboration channel removed', 3500, 'ok');
       await refreshProjects(); renderRows();
       break;
     } catch (e) {
@@ -21960,8 +21984,9 @@ function psSettingsRowsHtml(pj, phone) {
     const v = phone ? (n ? `Past conversations (${n})` : m.agent || 'claude') : [m.agent || 'claude', shortModel(m.model), past].filter(Boolean).join(' · ');
     rows.push({ k: 'PO', v: esc(v), act: n ? 'past' : '', btn: 'Past conversations…' });
   } else rows.push({ k: 'PO', v: 'none', act: poChooseOffered(pj) ? 'po' : '', btn: 'Set up the PO…' });
-  // #431: the Slack channel the hub reads into the PO chat.
-  rows.push({ k: 'Slack channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
+  // #431: the collaboration channel (in Slack) the hub reads into the PO chat;
+  // #436: only while Experimental is on (the hub sends no channel otherwise).
+  if (PREFS && PREFS.experimentalOn) rows.push({ k: 'Collaboration channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
   return rows.map(r => phone
     ? (r.act ? `<button type="button" class="ps-set ps-set-go" data-ps-act="${r.act}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span><span class="ps-go" aria-hidden="true">›</span></button>`
              : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span></div>`)
@@ -27783,6 +27808,7 @@ const SP_ICONS = {
   runtime: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>',
   projects: '<path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h7l2 2"/>',
   remote: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>',
+  experimental: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>',
 };
 const SP = { tab: '', opener: null };
 const spSections = () => [...document.querySelectorAll('#sp-pages > .settings-section')];
@@ -30180,8 +30206,6 @@ if ('serviceWorker' in navigator) {
       setPref('taskAgentTools', sel.value);
     } else if (sel.id === 'pref-pace-brake') {
       setPref('paceBrake', sel.value).then(refreshUsage);
-    } else if (sel.id === 'pref-slack-poll') {
-      setPref('slackPollMin', +sel.value);
     } else if (sel.dataset.kind) {
       setAgentModel(sel);
     }
