@@ -13,9 +13,10 @@ new files, except copies that kept an older time (a migration): a file whose
 time is before ``since`` is never named. A name is named once, then known.
 
 When: no poller of its own. The file history's thread (history.py, a tick
-every 10 s) asks after a task's turn ends, and right away when the task
-sends a chat message or a report (dashboard._name_notes_tick). Only that
-task's folders are walked then.
+every 10 s) notices a task's turn end, and a chat message or a report asks
+at once; both only queue the task for the hub's name-notes thread
+(dashboard._name_notes_ask), which walks only that task's folders. On the
+very first run a file made since the hub started is new, not known.
 
 Plain file work: the hub hands in the folders, the task reference and the
 names to leave alone; this module imports nothing of the hub.
@@ -35,7 +36,8 @@ import file_names
 STATE_NAME = "name-notes.json"
 PREFIX = "[file name] "            # how the typed line starts (dashboard.HUB_INPUT_KINDS)
 MAX_DEPTH = 6
-MAX_IN_LINE = 5
+MAX_ENTRIES = 20000                # a walk looks at no more entries than this
+MAX_IN_LINE = 20                   # names in one note; the rest wait for the next look
 # Folders in a task folder that are not its documents: checkouts, the agents'
 # own seat folders, tools' caches, and the person's attachments (their names
 # are the person's).
@@ -95,14 +97,22 @@ class Notes:
 
     def baseline(self, folders, skip=(), now: float | None = None) -> int:
         """The first run: every name that breaks the rule in these folders is
-        known, never named. Sets ``since``. Returns how many were found."""
+        known, never named. Sets ``since`` to ``now`` (the hub's start): a file
+        made since then is new, not made known, and the checks name it.
+        Returns how many were made known."""
+        since = time.time() if now is None else now
         with self.lock:
             n = 0
             for base in folders:
                 for p, _name in self._bad(base, skip):
+                    try:
+                        if os.stat(p).st_mtime >= since:
+                            continue
+                    except OSError:
+                        continue
                     self.known.add(_norm(p))
                     n += 1
-            self.since = time.time() if now is None else now
+            self.since = since
             self.fresh = False
             self.save()
             return n
@@ -117,6 +127,7 @@ class Notes:
             return
         skips = {_norm(s) for s in skip if s}
         stack = [(base, 0)]
+        budget = MAX_ENTRIES
         while stack:
             d, depth = stack.pop()
             try:
@@ -124,6 +135,9 @@ class Notes:
             except OSError:
                 continue
             for e in kids:
+                budget -= 1
+                if budget < 0:
+                    return
                 if e.name.startswith("."):
                     continue
                 try:
@@ -143,13 +157,15 @@ class Notes:
                     yield e.path, e.name
 
     def check(self, base: str, *, skip=(), leave=(), task_ref: str = "", key: str = "",
-              mine=None) -> list[dict]:
+              mine=None, room: int = MAX_IN_LINE) -> list[dict]:
         """The new names under ``base`` that break the rule, each made known so
         it is never named again: [{path, name, suggest}]. ``leave``: names the
         hub writes itself (``PO Plan.html``), never named. ``mine(name)``:
         False for a name that is another task's (it starts with that task's
         number); it is left for that task, not made known. A file older than
-        ``since`` is made known without a word: it is a copy of an old one."""
+        ``since`` is made known without a word: it is a copy of an old one.
+        ``room``: how many names the note still has room for; once it is
+        full the rest are left unknown, for the next look."""
         if not base:
             return []
         out = []
@@ -163,6 +179,8 @@ class Notes:
                     continue
                 if mine is not None and not mine(name):
                     continue
+                if len(out) >= room:
+                    break
                 try:
                     old = os.stat(p).st_mtime < self.since
                 except OSError:
@@ -180,10 +198,7 @@ class Notes:
 
 def line(found: list[dict]) -> str:
     """The note typed into the agent's chat, one line."""
-    items = [f"`{f['path']}` should be `{f['suggest']}`" for f in found[:MAX_IN_LINE]]
-    more = len(found) - MAX_IN_LINE
-    if more > 0:
-        items.append(f"and {more} more")
+    items = [f"`{f['path']}` should be `{f['suggest']}`" for f in found]
     one = len(found) == 1
     return (f"{PREFIX}{'A new name' if one else 'New names'} in your documents "
             f"{'needs' if one else 'need'} encoding in a link: " + "; ".join(items) + ". "

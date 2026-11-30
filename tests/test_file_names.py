@@ -43,7 +43,8 @@ class IsSimple(unittest.TestCase):
     def test_not_simple(self):
         for n in ("#24 Plan.md", "Screen layout.png", "100%.md", "why?.md", '"q".md', "it's.md",
                   "Réunion.md", "🚀.png", "a/b.md", "a\\b.md", "", ".", "..", "-x.md", "tab\there.md",
-                  "x&y.md", "x+y.md", "(1).md", "a[1].md", "a,b.md", "a;b.md", "a=b.md", "ß.md", "a~b.md"):
+                  "x&y.md", "x+y.md", "(1).md", "a[1].md", "a,b.md", "a;b.md", "a=b.md", "ß.md", "a~b.md",
+                  "note.md\n", "\nnote.md", "note\r.md"):
             self.assertFalse(file_names.is_simple(n), n)
 
 
@@ -128,13 +129,15 @@ class Notes(unittest.TestCase):
         self.docs, self.task, self.state = b / "Documents", b / "my-task", b / "state" / "name-notes.json"
         self.docs.mkdir()
         self.task.mkdir()
-        _touch(self.docs / "#12 Old plan.md")
-        _touch(self.docs / "#13 Old folder" / "Old picture.png")
-        _touch(self.task / "Old notes.md")
+        old = time.time() - 60
+        _touch(self.docs / "#12 Old plan.md", old)
+        _touch(self.docs / "#13 Old folder" / "Old picture.png", old)
+        os.utime(self.docs / "#13 Old folder", (old, old))
+        _touch(self.task / "Old notes.md", old)
         self.notes = name_notes.Notes(self.state)
         self.assertTrue(self.notes.fresh)
         self.assertEqual(self.notes.check(str(self.docs)), [], "nothing before the baseline")
-        self.assertEqual(self.notes.baseline([str(self.docs), str(self.task)]), 4)
+        self.assertEqual(self.notes.baseline([str(self.docs), str(self.task)], now=time.time() - 30), 4)
 
     def names(self, found):
         return [(Path(f["path"]).name, f["suggest"]) for f in found]
@@ -204,8 +207,30 @@ class Notes(unittest.TestCase):
         self.assertIn("renames nothing", one)
         self.assertNotIn("\n", one)
         many = name_notes.line(found)
-        self.assertIn("and 2 more", many)
+        for i in range(7):
+            self.assertIn(f"`/d/#1 N{i}.md` should be `ED-1-n{i}.md`", many, "every name with its suggestion")
         self.assertEqual(dashboard.hub_input_kind(many)["kind"], "filename")
+
+    def test_a_full_note_leaves_the_rest_for_the_next(self):
+        n = name_notes.MAX_IN_LINE + 5
+        for i in range(n):
+            _touch(self.docs / f"New note {i:02}.md")
+        first = self.notes.check(str(self.docs), task_ref="ED-446")
+        self.assertEqual(len(first), name_notes.MAX_IN_LINE)
+        second = self.notes.check(str(self.docs), task_ref="ED-446")
+        self.assertEqual(len(second), 5)
+        self.assertEqual(len({f["name"] for f in first + second}), n, "each named once, none lost")
+        self.assertEqual(self.notes.check(str(self.docs), task_ref="ED-446"), [])
+
+    def test_a_file_made_while_the_first_look_waits_is_new(self):
+        fresh = name_notes.Notes(Path(self.tmp.name) / "other-state.json")
+        since = time.time() - 30
+        _touch(self.docs / "Made at start.md")             # after the hub started, before the look
+        fresh.baseline([str(self.docs), str(self.task)], now=since)
+        self.assertEqual(fresh.since, since)
+        self.assertEqual(self.names(fresh.check(str(self.docs), task_ref="ED-446")),
+                         [("Made at start.md", "ED-446-made-at-start.md")])
+        self.assertEqual(fresh.check(str(self.docs)), [], "the old ones stay known")
 
 
 class TheHub(Hub):
@@ -216,6 +241,11 @@ class TheHub(Hub):
         dashboard._NAME_NOTES = None
         dashboard._NAME_NOTES_ASKED.clear()
         self.addCleanup(dashboard._NAME_NOTES_ASKED.clear)
+        # The worker runs in the test's thread (self.run_notes), not its own.
+        for name, value in (("_NAME_NOTES_STARTED", True), ("_NAME_NOTES_SINCE", time.time() - 30)):
+            p = mock.patch.object(dashboard, name, value)
+            p.start()
+            self.addCleanup(p.stop)
         self.told = []
         p = mock.patch.object(dashboard, "_name_note_tell", lambda rid, line: self.told.append((rid, line)))
         p.start()
@@ -223,8 +253,8 @@ class TheHub(Hub):
         self.proj = dashboard.find_project(self.pid)
         self.docs = Path(dashboard.project_documents_dir(self.proj))
         self.code = Path(self.tmp.name) / "code"
-        _touch(self.code / "Old Source.py")
-        _touch(self.docs / "#1 Before.md")
+        _touch(self.code / "Old Source.py", time.time() - 60)
+        _touch(self.docs / "#1 Before.md", time.time() - 60)
 
     def task_room(self, title):
         rid = self.room(title)
@@ -239,6 +269,7 @@ class TheHub(Hub):
         for rid in rids:
             dashboard._history_nudge(rid, "turn")
         dashboard._name_notes_tick([])
+        dashboard._name_notes_run()
 
     def test_once_for_a_new_bad_name_in_documents_never_otherwise(self):
         rid, tdir, no = self.task_room("Sort papers")
@@ -259,6 +290,7 @@ class TheHub(Hub):
         self.assertTrue(self.told[0][1].startswith("[file name] "))
         self.tick(rid)
         dashboard._name_notes_tick([rid])
+        dashboard._name_notes_run()
         self.assertEqual(len(self.told), 1, "never twice")
 
     def test_a_turn_end_looks_at_the_task_folder(self):
@@ -271,9 +303,11 @@ class TheHub(Hub):
         sessions = lambda idle: [{"alive": True, "idleSeconds": idle, "meta": {"room": rid}}]  # noqa: E731
         with mock.patch.object(dashboard.ptyrun, "list_sessions", lambda: sessions(0.5)):
             dashboard._history_turn_ends()
+        dashboard._name_notes_run()
         self.assertEqual(self.told, [], "still working")
         with mock.patch.object(dashboard.ptyrun, "list_sessions", lambda: sessions(12)):
             dashboard._history_turn_ends()
+        dashboard._name_notes_run()
         self.assertEqual(len(self.told), 1)
         self.assertIn("Scratch notes.md", self.told[0][1])
         self.assertNotIn("Some Source", self.told[0][1])
@@ -288,12 +322,35 @@ class TheHub(Hub):
         self.tick(b)
         self.assertEqual([r for r, _ in self.told], [b])
 
+    def test_a_numbered_name_in_a_task_folder_is_that_tasks_own(self):
+        a, adir, na = self.task_room("First task")
+        self.tick()
+        _touch(adir / "#45 Foreign name.md")
+        self.tick(a)
+        self.assertEqual([r for r, _ in self.told], [a])
+        self.assertIn("#45 Foreign name.md", self.told[0][1])
+
+    def test_the_history_thread_only_queues(self):
+        rid, _, _ = self.task_room("Sort papers")
+        with mock.patch.object(dashboard, "load_session_projects", side_effect=OSError("unreadable")), \
+                mock.patch.object(dashboard, "_name_notes_baseline", side_effect=OSError("slow disk")):
+            dashboard._name_notes_tick([rid])               # returns: nothing runs on this thread
+        self.assertEqual(dashboard._NAME_NOTES_ASKED, [rid])
+
+    def test_the_worker_survives_an_error(self):
+        def run():
+            raise OSError("a folder that cannot be read")
+        with mock.patch.object(dashboard, "_name_notes_run", run):
+            dashboard._NAME_NOTES_WAKE.set()
+            dashboard._name_notes_worker_once(0)            # printed, not raised
+        self.assertFalse(dashboard._NAME_NOTES_WAKE.is_set())
+
     def test_a_task_working_in_the_project_folder_is_not_walked_as_a_task_folder(self):
         rid = self.room("In place")
         chatroom.patch_room(rid, taskDir=str(self.home))
         room = chatroom.get_room(rid)
         folders = dashboard._name_notes_folders(rid, room, self.proj)
-        self.assertEqual([f for f, _ in folders], [str(self.docs)])
+        self.assertEqual([f for f, _, _ in folders], [str(self.docs)])
 
 
 class TheInstructions(unittest.TestCase):

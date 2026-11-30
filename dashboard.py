@@ -8735,10 +8735,8 @@ def _history_nudge(room_id: str, reason: str) -> None:
     """A task said something (a chat message ends its turn, or a report):
     if it works in a documents project, ask for a snapshot credited to it.
     Only queues it; the history's thread takes the snapshot. Any task's
-    folders are looked at for new file names then too (_name_notes_tick)."""
-    with _NAME_NOTES_LOCK:
-        _NAME_NOTES_ASKED.add(room_id)
-    file_history.wake()
+    folders are looked at for new file names then too (_name_notes_ask)."""
+    _name_notes_ask([room_id])
     try:
         room = chatroom.get_room(room_id)
         proj = find_project(_room_project_id(room_id, room)) if room else None
@@ -8751,10 +8749,17 @@ def _history_nudge(room_id: str, reason: str) -> None:
 
 # The one-time note about a new file's name (issue 79, name_notes.py): the
 # names the hub has seen break the rule, and the rooms that asked for a look
-# (a chat message or a report) since the history's last tick.
+# (a chat message or a report, or a turn's end) and wait for the worker.
+# The work runs on a thread of its own (_name_notes_worker), never on the
+# history's: a slow folder or an error there delays no snapshot.
 _NAME_NOTES: name_notes.Notes | None = None
-_NAME_NOTES_ASKED: set[str] = set()
+_NAME_NOTES_ASKED: list[str] = []
 _NAME_NOTES_LOCK = threading.Lock()
+_NAME_NOTES_WAKE = threading.Event()
+_NAME_NOTES_STARTED = False
+# The hub's start: on the very first run a file made after it is new, so one
+# an agent makes while the first look is still to come is named, not known.
+_NAME_NOTES_SINCE = time.time()
 
 
 def _name_notes() -> name_notes.Notes:
@@ -8766,8 +8771,8 @@ def _name_notes() -> name_notes.Notes:
     return _NAME_NOTES
 
 
-def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tuple[str, list]]:
-    """[(folder, skip)] a room's new files are looked for in: its project's
+def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tuple[str, list, bool]]:
+    """[(folder, skip, is_documents)] a room's new files are looked for in: its project's
     Documents folder, and its task folder unless that is the project's home
     or code folder (a task working in the folder itself). Never the code:
     a checkout, another task's folder and the seats' folders are skipped."""
@@ -8776,7 +8781,7 @@ def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tupl
     home = project_home(project, create=False) if project else ""
     code = (project or {}).get("path") or ""
     if docs:
-        out.append((docs, []))
+        out.append((docs, [], True))
     tdir = (room.get("taskDir") or "").strip()
     # A code folder that is not the home (a code project's checkout) holds no
     # task folder of ours; one that is the home (a project made by name, a
@@ -8787,7 +8792,7 @@ def _name_notes_folders(rid: str, room: dict, project: dict | None) -> list[tupl
                                         for x in (home, code)):
         seats = [os.path.join(tdir, p.get("identity", "")) for p in room.get("participants", [])
                  if p.get("identity")]
-        out.append((tdir, seats + [docs] + ([code] if code and code != home else [])))
+        out.append((tdir, seats + [docs] + ([code] if code and code != home else []), False))
     return out
 
 
@@ -8805,7 +8810,7 @@ def _name_notes_baseline() -> int:
         t = (r.get("taskDir") or "").strip()
         if t:
             folders.append(t)
-    return _name_notes().baseline(dict.fromkeys(folders), skip=skip)
+    return _name_notes().baseline(dict.fromkeys(folders), skip=skip, now=_NAME_NOTES_SINCE)
 
 
 def _name_note_tell(rid: str, line: str) -> None:
@@ -8815,21 +8820,59 @@ def _name_note_tell(rid: str, line: str) -> None:
 
 
 def _name_notes_tick(ended: list[str]) -> None:
-    """On the history's thread: the rooms whose turn just ended, and those
-    that sent a chat message or a report, have their folders looked at for
-    new names that break the rule (name_notes.Notes.check). Each new one is
-    typed once to that room's owner, when it is idle."""
+    """On the history's thread, each tick: the rooms whose turn just ended
+    are handed to the name notes' worker (_name_notes_ask), and the first
+    tick starts the first look. Only queues; never raises."""
+    try:
+        if ended or _NAME_NOTES is None or _NAME_NOTES.fresh:
+            _name_notes_ask(ended)
+    except Exception as e:
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_ask(rids) -> None:
+    """Queue rooms for a look at their folders and wake the worker (started
+    on first use)."""
+    global _NAME_NOTES_STARTED
     with _NAME_NOTES_LOCK:
-        rids = list(dict.fromkeys(list(ended) + sorted(_NAME_NOTES_ASKED)))
+        for r in rids or ():
+            if r and r not in _NAME_NOTES_ASKED:
+                _NAME_NOTES_ASKED.append(r)
+        if not _NAME_NOTES_STARTED:
+            _NAME_NOTES_STARTED = True
+            threading.Thread(target=_name_notes_worker, daemon=True, name="name-notes").start()
+    _NAME_NOTES_WAKE.set()
+
+
+def _name_notes_worker() -> None:
+    """The name notes' own thread: waits to be asked, then looks."""
+    while True:
+        _name_notes_worker_once()
+
+
+def _name_notes_worker_once(timeout: float | None = None) -> None:
+    """One turn of the worker; an error is printed, never raised."""
+    if not _NAME_NOTES_WAKE.wait(timeout):
+        return
+    _NAME_NOTES_WAKE.clear()
+    try:
+        _name_notes_run()
+    except Exception as e:                          # keep the thread alive
+        print(f"name notes: {e}", flush=True)
+
+
+def _name_notes_run() -> None:
+    """The rooms asked for, and the first look when there is no state yet:
+    their folders are looked at for new names that break the rule
+    (name_notes.Notes.check). Each new one is typed once to that room's
+    owner, when it is idle; a note holds at most name_notes.MAX_IN_LINE
+    names, the rest are named after the next turn."""
+    with _NAME_NOTES_LOCK:
+        rids = list(_NAME_NOTES_ASKED)
         _NAME_NOTES_ASKED.clear()
     notes = _name_notes()
-    try:
-        if notes.fresh:
-            _name_notes_baseline()
-            return
-    except Exception as e:
-        print(f"name notes: baseline failed: {e}", flush=True)
-        return
+    if notes.fresh:
+        _name_notes_baseline()
     if not rids:
         return
     links, keys = load_session_projects(), project_keys(load_projects())
@@ -8844,14 +8887,19 @@ def _name_notes_tick(ended: list[str]) -> None:
             no = room.get("no") if isinstance(room.get("no"), int) else None
             is_po = bool(project) and project.get("poRoomId") == rid
             ref = f"{key}-{no}" if key and no and not is_po else ""
-            # A name that starts with another task's number is that task's:
-            # it is left for its own turn. A PO's are those without one.
+            # In Documents a name that starts with another task's number is
+            # that task's: it is left for its own turn. A PO's are those
+            # without one. A task folder's names are all its own.
             mine = ((lambda n: name_notes.task_no_in(n) is None) if is_po or not no
                     else (lambda n, no=no: name_notes.task_no_in(n) in (None, no)))
             found = []
-            for folder, skip in _name_notes_folders(rid, room, project):
+            for folder, skip, is_docs in _name_notes_folders(rid, room, project):
+                room_left = name_notes.MAX_IN_LINE - len(found)
+                if room_left <= 0:
+                    break
                 found += notes.check(folder, skip=skip, leave={plan_picture.FILE_NAME},
-                                     task_ref=ref, key=key, mine=mine)
+                                     task_ref=ref, key=key, mine=mine if is_docs else None,
+                                     room=room_left)
             if found:
                 line = name_notes.line(found)
                 print(f"name notes: {rid}: {len(found)} new name(s) told", flush=True)

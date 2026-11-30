@@ -18,7 +18,7 @@ import unicodedata
 
 # What a simple name is made of. Everything else needs encoding in a URL path
 # (a space, #, %, ?, quotes, non-ASCII) or is unsafe on some file system.
-_SIMPLE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SIMPLE = re.compile(r"[A-Za-z0-9._-]+")
 _BAD_RUN = re.compile(r"[^A-Za-z0-9._]+")
 # A task's reference: a project key and a number (ED-24), or the bare "#24".
 _REF = re.compile(r"^([A-Z][A-Z0-9]{0,5})-(\d+)(?=$|[^0-9A-Za-z])")
@@ -41,7 +41,7 @@ def is_simple(name: str) -> bool:
     """Whether a file or folder name follows the rule: only letters, digits,
     ``-``, ``_`` and ``.``; not empty, not ``.`` or ``..``; no leading ``-``."""
     n = name or ""
-    return bool(_SIMPLE.match(n)) and n not in (".", "..") and not n.startswith("-")
+    return bool(_SIMPLE.fullmatch(n)) and n not in (".", "..") and not n.startswith("-")
 
 
 def task_ref_of(name: str) -> str:
