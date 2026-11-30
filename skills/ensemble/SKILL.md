@@ -318,7 +318,9 @@ code gets it from `readable_names.readable_name(path)` (reads at most 16 KiB
 once per file version); the page gets it as `title` on `/api/dir` entries and
 `/api/file/version`, `readable` and `ref` on Documents items, and in batches
 from `GET /api/files/names?q={"paths":[...]}` (at most 200 absolute paths;
-`null` for one it may not read). Links you write still carry the real path.
+`null` for one it may not read). Go to file finds a file by either name: its
+readable name or its real one (`titles` on `/api/ws/files`). Links you write
+still carry the real path.
 
 **Never send a message that only points at a card you just posted.** The card
 is already in the person's Inbox and Needs you; a second message that links
