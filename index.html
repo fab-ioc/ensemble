@@ -6435,6 +6435,10 @@ const LINK_RE = (() => {
 })();
 // The relative paths, and the bare names, linked before #433.
 const OLD_REL_RE = new RegExp(String.raw`^(?:(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:` + BARE_EXT + String.raw`))(?::\d+(?::\d+)?)?$`);
+// A file link drawn from a path written bare in running text (data-bare):
+// static/filelinks.js shows it as the file's readable name (issue 79 step 4),
+// the path in its title. [text](path) and a code span keep their words.
+const bareLink = h => h && h.replace(/(<a href="[^"]*"[^>]*?) (?=class="file-link)/, '$1 data-bare="1" ');
 const LINK_A = String.fromCharCode(0xE002), LINK_Z = String.fromCharCode(0xE003);
 const LINK_MARK_RE = new RegExp('[' + LINK_A + LINK_Z + ']', 'g');
 function linkify(t, keep) {
@@ -6450,7 +6454,7 @@ function linkify(t, keep) {
     if (url != null) {
       // A hub URL written bare shows the thing's name, not the address (#296).
       const [u, tail] = trimUrlTail(url), nm = hubUrlName(u);
-      return p1 + put(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null)) + tail;
+      return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
@@ -6471,7 +6475,7 @@ function linkify(t, keep) {
     let h = fileRefHtml(s.path, pth, s.line, 'text', '', soft);
     if (rel != null && /^\s$/.test(p4)) alts = withLeads(before + p4, pth, alts);
     if (h && alts.length) h = h.replace(/(<a href="[^"]*")(?=[^>]*class="file-link)/, `$1 data-alts="${esc(JSON.stringify(alts))}"`);
-    return h ? (p2 ?? p3 ?? p4) + put(h) + tail : m;
+    return h ? (p2 ?? p3 ?? p4) + put(bareLink(h)) + tail : m;
   });
 }
 // A folder whose last name has spaces, without a separator after it, may end

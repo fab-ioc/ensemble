@@ -302,6 +302,27 @@ def readable_name(path: str, *, is_dir: bool | None = None,
     return title
 
 
+def link_name(path: str) -> str | None:
+    """The text a chat link shows for a bare path to ``path`` (issue 79, step
+    4): its ``readable_name`` for a folder or a document (Markdown, a page, a
+    picture, text, an office file); None for what keeps the path as written:
+    source code and configuration, anything inside a git checkout, and a
+    path that is not there. The same cached answer the tree shows."""
+    path = os.fspath(path)
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    is_dir = stat.S_ISDIR(st.st_mode)
+    name = os.path.basename(path.rstrip("/\\")) or path
+    if not is_dir and os.path.splitext(name)[1].lower() not in DOCUMENTS:
+        return None
+    if in_checkout(os.path.dirname(os.path.abspath(path))):
+        return None
+    return readable_name(path, is_dir=is_dir, size=st.st_size, mtime_ns=st.st_mtime_ns,
+                         checkout=False, regular=stat.S_ISREG(st.st_mode))
+
+
 def stats() -> dict:
     """How many answers came from the cache and how many read a file."""
     with _LOCK:

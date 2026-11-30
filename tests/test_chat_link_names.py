@@ -7,6 +7,12 @@ Markdown target, a code span), and, in Chrome on a throwaway hub, that each
 such link the hub can reach is found and opens its file. These hold before
 and after step 4: only the words a bare path shows change, never where the
 link goes.
+
+Then step 4 itself: a link drawn from a bare path shows the file's readable
+name (its heading, or its cleaned name; a folder's name with spaces), the
+path it opens in its title; [text](path), a code span, a path with a line,
+a missing file and a code file keep their words. The names come in the same
+one request that asks whether the files are there, and a redraw asks nothing.
 """
 import html
 import json
@@ -100,7 +106,7 @@ async function main() {
     const ASKED = `(performance.setResourceTimingBufferSize(5000), performance.getEntriesByType('resource').map(e => e.name).filter(u => /\\/api\\/files\\//.test(u)))`;
     const links = `[...document.querySelectorAll('#msgs a.file-link')].map(a => ({text:a.textContent, href:a.getAttribute('href'),
       title:a.getAttribute('title') || '', soft:a.classList.contains('file-soft'), found:a.classList.contains('file-found'),
-      missing:a.classList.contains('file-missing'), alts:a.dataset.alts || ''}))`;
+      missing:a.classList.contains('file-missing'), alts:a.dataset.alts || '', written:a.dataset.written || ''}))`;
     await send('Page.navigate', {url:A.base+'/session?room='+A.room});
     await until(`(() => { const l = [...document.querySelectorAll('#msgs a.file-link')];
       return l.length >= ${A.want} && !l.some(a => a.dataset.alts) && ${ASKED}.length > 0; })()`);
@@ -115,7 +121,7 @@ async function main() {
       // The same message drawn again (a chat's redraw): named from what the page knows, nothing asked.
       const before = out.asked.length;
       out.redraw = await ev(`new Promise(res => { const d = document.createElement('div'); d.id = 'again';
-        d.innerHTML = mdIn({headless:true, roomId:${JSON.stringify(A.room)}, cwd:${JSON.stringify(A.cwd)}}, ${JSON.stringify(A.message)});
+        d.innerHTML = mdToHtml(${JSON.stringify(A.message)});
         document.body.appendChild(d);
         requestAnimationFrame(() => res([...d.querySelectorAll('a.file-link')].map(a => a.textContent))); })`);
       await sleep(1500);
@@ -209,6 +215,97 @@ class OldNamesOpenInChrome(ChatHub):
         # what the agent wrote stays readable, word for word, around the links
         for words in ('Relative: ', ' here. Absolute: ', ' here. Bare: ', ' here. Target: the old plan here. Code: '):
             self.assertIn(words, got['text'])
+
+
+NAMED_FILES = {
+    'notes/plan.md': '# The rollout plan\n\nText.\n',
+    'notes/ED-25-no-heading-here.md': 'no heading here\n',
+    'notes/ED-447-readable-file-names/': '',
+    'tools/build.py': '# a comment, not a heading\nprint(1)\n',
+    **OLD_FILES,
+}
+NAMED_MESSAGE = ('Heading: notes/plan.md here. '
+                 'Plain: notes/ED-25-no-heading-here.md here. '
+                 'Kept: [my words](notes/plan.md) here. '
+                 'Missing: notes/not-yet.md here. '
+                 'Folder: notes/ED-447-readable-file-names/ here. '
+                 'Code: tools/build.py here. '
+                 'Line: notes/plan.md:3 here. '
+                 'Span: `notes/plan.md` here. '
+                 'Abs: {work}/notes/plan.md here. '
+                 'Old: Documents/#24 A Slack channel.md here. '
+                 'Bare: #433 Clickable links.md here.')
+
+
+@unittest.skipUnless(NODE and CHROME, 'node and Chrome required')
+class BarePathsShowNames(ChatHub):
+    """Step 4 in Chrome: the words each link shows, where it goes, and what the page asked."""
+
+    def test_bare_paths_show_readable_names(self):
+        got = self.serve(NAMED_FILES, NAMED_MESSAGE, 11, redraw=True)
+        work = got['work']
+        seen = [(l['text'], viewer_path(l['href'])[0]) for l in got['links']]
+        self.assertEqual(seen, [
+            ('The rollout plan', 'notes/plan.md'),
+            ('ED-25 no heading here', 'notes/ED-25-no-heading-here.md'),
+            ('my words', 'notes/plan.md'),
+            ('notes/not-yet.md', 'notes/not-yet.md'),
+            ('ED-447 readable file names', 'notes/ED-447-readable-file-names/'),
+            ('tools/build.py', 'tools/build.py'),
+            ('notes/plan.md:3', 'notes/plan.md'),
+            ('notes/plan.md', 'notes/plan.md'),
+            ('The rollout plan', work + '/notes/plan.md'),
+            ('#24 A Slack channel.md', 'Documents/#24 A Slack channel.md'),
+            ('#433 Clickable links.md', '#433 Clickable links.md'),
+        ], got['links'])
+        by = {i: l for i, l in enumerate(got['links'])}
+        # a named link's title is the path it opens; a kept one has no such title
+        for i in (0, 1, 4, 8, 9, 10):
+            self.assertEqual(by[i]['title'].split(' · ')[0], viewer_path(by[i]['href'])[0], by[i])
+            self.assertEqual(by[i]['written'] != '', True, by[i])
+        for i in (2, 5, 6, 7):
+            self.assertFalse(by[i]['title'].startswith('notes/') or by[i]['title'].startswith('tools/'), by[i])
+            self.assertEqual(by[i]['written'], '', by[i])
+        self.assertTrue(by[3]['missing'], by[3])
+        self.assertEqual(by[3]['title'], 'This file does not exist yet', by[3])
+        # every file opens (a folder is opened by the file view as a folder, not by /api/file)
+        self.assertEqual(got['opens'][:3] + got['opens'][5:], [200] * 9, got)
+        # one request for the facts and the names; none for /api/files/names; nothing on a redraw
+        self.assertEqual([u for u in got['asked'] if '/api/files/names' in u], [], got['asked'])
+        # (a later one with "tail": false is the page's periodic recheck of the missing file)
+        first = [u for u in got['asked'] if '/api/files/check' in u and '%22tail%22%3Afalse' not in u]
+        self.assertEqual(len(first), 1, got['asked'])
+        self.assertIn('%22names%22%3Atrue', first[0])
+        self.assertEqual(got['askedAfterRedraw'], 0, got)
+        self.assertEqual(got['redraw'], [t for t, _ in seen], got)
+        # the words around the links stay as written
+        for words in ('Heading: ', ' here. Plain: ', ' here. Kept: my words here. Missing: ', ' here. Bare: '):
+            self.assertIn(words, got['text'])
+
+
+class FilesCheckNames(Hub):
+    """The hub's half: /api/files/check answers names only when asked for them."""
+
+    def test_names_ride_on_the_check(self):
+        readable_names.forget(); self.addCleanup(readable_names.forget)
+        work = Path(dashboard.find_project(self.ed)['path']) / 'task-folder'
+        (work / 'notes' / 'ED-447-readable-file-names').mkdir(parents=True)
+        (work / 'notes' / 'plan.md').write_text('# The rollout plan\n', encoding='utf-8')
+        (work / 'notes' / 'ED-25-no-heading-here.md').write_text('text\n', encoding='utf-8')
+        (work / 'tools').mkdir()
+        (work / 'tools' / 'build.py').write_text('# not a heading\n', encoding='utf-8')
+        ctx = [['', str(work)]]
+        items = [[p, 0] for p in ('notes/plan.md', 'notes/ED-25-no-heading-here.md', 'notes/ED-447-readable-file-names/',
+                                  'tools/build.py', 'notes/gone.md', '')]
+        plain = dashboard.files_check({'ctx': ctx, 'items': items})
+        self.assertEqual(plain, {'there': [True, True, True, True, False, False]})
+        named = dashboard.files_check({'ctx': ctx, 'items': items, 'names': True})
+        self.assertEqual(named['there'], plain['there'])
+        self.assertEqual(named['names'], ['The rollout plan', 'ED-25 no heading here', 'ED-447 readable file names',
+                                          None, None, None])
+        # a path this person may not read is not named, though it is there
+        with mock.patch.object(dashboard, 'workspace_access_ok', lambda p: False):
+            self.assertEqual(dashboard.files_check({'ctx': ctx, 'items': items, 'names': True})['names'], [None] * 6)
 
 
 if __name__ == '__main__':

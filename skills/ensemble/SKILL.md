@@ -319,6 +319,10 @@ once per file version); the page gets it as `title` on `/api/dir` entries and
 `/api/file/version`, `readable` and `ref` on Documents items, and in batches
 from `GET /api/files/names?q={"paths":[...]}` (at most 200 absolute paths;
 `null` for one it may not read). Links you write still carry the real path.
+In chat, a path you write bare (`Documents/ED-24-plan.md`) shows as the file's
+readable name, the path in its tooltip; `[text](path)`, a code span, a path
+with a `:line`, a missing file and a code file show what you wrote. Pages get
+the names with the `/api/files/check` batch they already send (`"names": true`).
 
 **Never send a message that only points at a card you just posted.** The card
 is already in the person's Inbox and Needs you; a second message that links
