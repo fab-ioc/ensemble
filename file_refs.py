@@ -17,8 +17,10 @@ The order, for a path as an agent wrote it (`Documents\\#3 Plan.md`,
 6. nowhere at that relative path: the file whose path ends with what was
    written (the agent dropped some folders), under the same folders, the
    shallowest and then the newest. One request walks at most MAX_ENTRIES
-   entries over all its folders (``Budget``), and a page's periodic recheck
-   does not search by name at all.
+   entries over all its folders (``Budget``, each folder paid for once a
+   request), a folder that holds another of them is walked after it (the
+   project home after the task's own folders and Documents), and a page's
+   periodic recheck does not search by name at all.
 
 Each way the text may be spelled is tried in that order: as written, then
 with ``%20``/``%23``-style escapes decoded. A path that resolves to nothing is
@@ -117,6 +119,11 @@ class Budget:
 
     def __init__(self, left: int | None = None):
         self.left = MAX_ENTRIES if left is None else left
+        # each folder's index as this request got it (#450): a folder is
+        # paid for once a request, however many names are looked up in it
+        # (each link of a message, each item of a page's batch, paid the
+        # whole folder again, so only the first one was ever searched)
+        self.got: dict[str, dict[str, list[tuple[int, str]]]] = {}
 
 
 def _usable(hit, cap: int, now: float, ttl: float | None = None) -> bool:
@@ -211,10 +218,15 @@ def _indexes(bases: list[str], budget: Budget | None):
     """(root, index) for each folder in turn, while the request's budget lasts."""
     budget = budget or Budget()
     for r in _roots(bases):
+        key = os.path.normcase(os.path.normpath(os.path.expanduser(r)))
+        if key in budget.got:
+            yield r, budget.got[key]
+            continue
         if budget.left <= 0:
             return
         idx, n = name_index(r, budget.left)
         budget.left -= n
+        budget.got[key] = idx
         yield r, idx
 
 
@@ -224,16 +236,26 @@ def forget_indexes() -> None:
 
 
 def _roots(bases: list[str]) -> list[str]:
-    out, seen = [], set()
+    """The folders to walk, in order, each once; a folder that holds others
+    of the list after them (#450): the project home holds every task's
+    checkout and the code folder's sessions root holds every session, so
+    walked first it spent the whole Budget and the task's own folders,
+    Documents and code folder after it went unsearched."""
+    out, keys = [], []
     for b in bases:
         try:
             k = os.path.normcase(os.path.normpath(os.path.expanduser(b)))
         except (ValueError, OSError):
             continue
-        if k not in seen and os.path.isdir(k):
-            seen.add(k)
+        if k not in keys and os.path.isdir(k):
+            keys.append(k)
             out.append(b)
-    return out
+
+    def holds(k: str) -> int:
+        top = k.rstrip("\\/") + os.sep
+        return sum(1 for o in keys if o != k and o.startswith(top))
+    order = sorted(range(len(out)), key=lambda i: holds(keys[i]))
+    return [out[i] for i in order]
 
 
 def find_by_tail(rel: str, bases: list[str], budget: Budget | None = None) -> Path | None:

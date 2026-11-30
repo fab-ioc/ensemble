@@ -27,6 +27,10 @@ class BoardTests(unittest.TestCase):
         for patch in (
             mock.patch.object(chatroom, "ROOMS_DIR", Path(tmp.name) / "rooms"),
             mock.patch.object(d, "DASHBOARD_DIR", Path(tmp.name)),
+            # The plan picture a PO's create_task draws goes in the project's
+            # Documents: never in the person's own projects folder (#450).
+            mock.patch.object(d, "PROJECTS_ROOT", Path(tmp.name) / "EnsembleProjects"),
+            mock.patch.object(d, "SETTINGS_FILE", Path(tmp.name) / "settings.json"),
             mock.patch.object(d, "load_projects", return_value=[self.project]),
             mock.patch.object(d, "load_session_projects", return_value={}),
             mock.patch.object(d, "load_labels", return_value={}),

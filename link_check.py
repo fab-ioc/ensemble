@@ -262,3 +262,531 @@ def warning(found: list[dict]) -> str:
     if len(found) > MAX_LISTED:
         lines.append(f"- and {len(found) - MAX_LISTED} more")
     return "\n".join(lines)
+
+
+# ---- The links the page draws (#450) ----------------------------------------
+# page_links(text) reads a message the way the pages' shared link block does
+# (index.html, session.html, fileview.html: "Links in rendered text"), so the
+# hub checks exactly the links the person will click: a Markdown link, a code
+# span and a path in running text, each with its target as the page opens it.
+# tests/test_link_parity.py runs the page's own code on the same made-up text
+# and fails when the two disagree. A *hard* link is drawn as a link whatever
+# the hub says; a *soft* one (#433) reads as plain text until the hub has its
+# place, so only a hard one can ever look like a link that does not open.
+_JS_ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}
+_esc = lambda s: re.sub(r'[&<>"]', lambda m: _JS_ESC[m.group(0)], s)   # noqa: E731
+
+
+def _unesc(s: str) -> str:
+    return (s or "").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"') \
+        .replace("&#39;", "'").replace("&amp;", "&")
+
+
+_A = re.ASCII
+_ABS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|~/|/)")
+_BARE_EXT = ("md|txt|py|js|ts|tsx|jsx|html|css|json|yaml|yml|toml|csv|pdf|sh|ps1|sql|xml|log|ini|cfg"
+             "|png|jpg|jpeg|gif|webp|svg|bmp|PNG|JPG|JPEG|GIF|WEBP|SVG|BMP")
+_BARE_EXT_SOFT = ("docx|xlsx|pptx|doc|xls|ppt|odt|ods|odp|rtf|tsv|jsonl|ipynb|epub|zip"
+                  "|DOCX|XLSX|PPTX|DOC|XLS|PPT|PDF|ZIP|MD|TXT|HTML|CSV")
+_BARE_RE = re.compile(r"^\w[\w-]*\.(?:" + _BARE_EXT + r")\Z", _A)
+_SOFT_EXT_RE = re.compile(r"\.(?:" + _BARE_EXT + "|" + _BARE_EXT_SOFT + r")\Z", _A)
+_SPACED_NAME_RE = re.compile(r"^[\w#][\w#&(),'. -]*\.(?:" + _BARE_EXT + r")\Z", _A)
+_REL_PATH_SPACED_RE = re.compile(
+    r"^(?:\.\.?[\\/]|…[\\/])?[\w.#&(),'-]+[\\/](?:[\w.#&(),'-]+(?: [\w.#&(),'-]+)*[\\/])*"
+    r"[\w.#&(),'-]+(?: [\w.#&(),'-]+)*\.\w{1,8}\Z", _A)
+_ABBREV_RE = re.compile(r"^(?:\.\.\.|\u2026)[\\/]")
+_EXT8 = re.compile(r"\.\w{1,8}\Z", _A)
+
+
+def split_line(s: str) -> tuple[str, int]:
+    """splitLine: "a.py:12" / "a.java#L12" → (the path, its line)."""
+    s = s or ""
+    m = re.search(r":(\d+)(?:[-:]\d+)?\Z", s, _A) or re.search(r"#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?\Z", s, _A)
+    if m and _EXT8.search(s[:m.start()]):
+        return s[:m.start()], int(m.group(1))
+    return s, 0
+
+
+def _file_ext_ok(t: str) -> bool:
+    return bool(re.search(r"\.\w*[A-Za-z]\w*\Z", t, _A))
+
+
+def _not_one_name(t: str) -> bool:
+    return bool(re.search(r'[*?<>|"]', t)) or bool(re.search(r"\.[A-Za-z]\w{0,7} \S", t, _A))
+
+
+def _soft_place(t: str) -> bool:
+    if not t or len(t) <= 1 or len(t) > 400 or re.search(r'[<>|"*?\n\t]|\s{2}|^[\s-]|\s\Z', t):
+        return False
+    if _not_one_name(t) or (_EXT8.search(t) and not _file_ext_ok(t)):
+        return False
+    if _ABS_PATH_RE.search(t):
+        return True
+    if re.search(r"[\\/]", t):
+        return not re.search(r"\s", re.split(r"[\\/]", t)[0])
+    return bool(_SOFT_EXT_RE.search(t))
+
+
+def _looks_file(s: str, spaced: bool = False) -> bool:
+    t = split_line((s or "").strip())[0]
+    if not _file_ext_ok(t) or _not_one_name(t):
+        return False
+    if _ABS_PATH_RE.search(t):
+        return bool(re.search(r"\S+\.\w{1,8}\Z", t, _A))
+    if spaced:
+        return bool(_REL_PATH_SPACED_RE.search(t) or _BARE_RE.search(t))
+    return bool(re.search(r"^(?:\.\.?[\\/]|…[\\/])?(?:[\w.-]+[\\/])+[\w.-]+\.\w{1,8}\Z", t, _A)
+                or _BARE_RE.search(t))
+
+
+def _looks_dir(s: str) -> bool:
+    t = (s or "").strip()
+    return bool((re.search(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]|~/)", t) and not _EXT8.search(t)
+                 and not re.search(r'[<>|?*"]|\s{2}', t) and not _not_one_name(t))
+                or re.search(r"^/(?:Users|home)/\S*/\Z", t))
+
+
+def _win_path_sure(p: str) -> bool:
+    return all(" " not in s or (re.match(r"[A-Z0-9#]", s) and len(s.split(" ")) <= 4)
+               for s in re.split(r"[\\/]", p))
+
+
+def _place_dir_ok(p: str, relative: bool) -> bool:
+    if _ABBREV_RE.search(p):
+        return True
+    if relative:
+        return bool(re.search(r"#|[\\/]\Z|^[A-Z.]", p))
+    if re.search(r"^~/.", p):
+        return True
+    if re.search(r"^(?:[A-Za-z]:[\\/]|\\\\)", p):
+        return bool(re.search(r"^(?:[A-Za-z]:[\\/]|\\\\)[^\\/]", p))
+    return bool(re.search(r"^/[^/]+/.", p) or re.search(r"^/[^/]+/\Z", p))
+
+
+def _link_re() -> re.Pattern:
+    """The page's LINK_RE, as Python reads it (a lookbehind of one width)."""
+    c, f = r"""(?:[^\s"'<>|?*,;:)\]\\/&]|&amp;)""", r"""(?:[^\s"'<>|?*,;:)\]\\/&.]|&amp;)"""
+    dir_ = c + r"+(?: (?!(?:\.\.\.|\u2026)[\\/])" + c + r"+)*"
+    file = r"(?:" + f + r"+ )*" + c + r"*\.\w{1,8}"
+    line, pre = r"(?::\d+(?::\d+)?)?", r"(^|[\s(*_])"
+    nix_ch = r"""(?:[^\s"'<>|?*,;)\]&]|&amp;)"""
+    not_after_nix = r"""(?<![^\s"'<>|?*,;)\]&])(?<!&amp;)"""
+    w = r"(?:[\w#+@-]|&amp;)"
+    sp = r"[A-Z0-9#]" + w + r"*(?: " + w + r"+){1,3}"
+    sp_last = r"[A-Z0-9#]" + w + r"*(?: " + w + r"+){0,2} " + w + r"+\.\w{1,8}"
+    nix_u = r"""(?:[^\s"'<>|?*,;)\]&\\/]|&amp;)"""
+    rel = r"[\w.#-]"
+    rel_pre = r"(?:\.\.?[\\/]|…[\\/])?"
+    return re.compile("|".join([
+        r"\[([^\[\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)",
+        pre + r"((?:https?|file)://[^\s<*]+)",
+        pre + r"((?:[A-Za-z]:[\\/]|\\\\)(?:" + dir_ + r"[\\/])*" + file + line
+        + r"|(?:[A-Za-z]:[\\/]|\\\\(?=\w))(?:(?:" + sp + "|" + c + r"+)[\\/])*(?:" + sp + "|" + c + r"+)?)(?![\w\\/-])",
+        r"(^|[\s*]|" + not_after_nix + r"[(_])((?:~/|/)(?:(?:" + sp + "|" + nix_u + r"+)/)*(?:" + sp_last + "|"
+        + nix_u + r"*\.\w{1,8})" + line
+        + r"|(?:~/|/)" + nix_ch + r"*\.\w{1,8}" + line
+        + r"|(?:~|/(?:" + sp + "|" + nix_u + r"+))(?:/(?:" + sp + "|" + nix_u + r"+))*/?)(?![\w\\/-])",
+        r"(^|[\s(*]|(?<![\w.#\\/-])_)(" + rel_pre + rel + r"+[\\/](?:(?:" + sp + "|" + rel + r"+)[\\/])*(?:"
+        + sp_last + "|" + rel + r"+\.\w{1,8})" + line
+        + "|" + rel_pre + rel + r"+[\\/](?:(?:" + sp + "|" + rel + r"+)[\\/])*(?:" + sp + "|" + rel + r"+)?"
+        + r"|\w[\w-]*\.(?:" + _BARE_EXT + "|" + _BARE_EXT_SOFT + r")" + line + r")(?=[\s.,;:)\]]|\Z)",
+        r"\b(room-[0-9a-f]{8})\b",
+    ]), _A)
+
+
+_LINK_RE = _link_re()
+_OLD_REL_RE = re.compile(r"^(?:(?:\.\.?[\\/]|…[\\/])?(?:[\w.-]+[\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:"
+                         + _BARE_EXT + r"))(?::\d+(?::\d+)?)?\Z", _A)
+
+
+def _file_of_url(u: str) -> tuple[str, int] | None:
+    """A file:// URL, or a hub file view URL (/fileview?path=), as (path,
+    line); None for any other address."""
+    from urllib.parse import parse_qs, unquote, urlsplit
+    if re.match(r"file:", u, re.I):
+        p = re.sub(r"^file:", "", u, flags=re.I)
+        try:
+            p = unquote(p, errors="strict")
+        except (UnicodeDecodeError, ValueError):
+            pass
+        if re.match(r"^///[A-Za-z]:", p):
+            p = p[3:]
+        elif re.match(r"^//[^/]", p):
+            p = "\\\\" + p[2:].replace("/", "\\")
+        else:
+            p = re.sub(r"^//", "", p)
+        return split_line(p)
+    try:
+        x = urlsplit(u)
+        port = x.port
+    except ValueError:
+        return None
+    if x.path != "/fileview":
+        return None
+    # Only this hub's file view is a file link (the page's hubUrlOf): another
+    # website's or another port's /fileview is a web page (#450 review 1).
+    import hub_links
+    if x.scheme not in ("http", "https") or not hub_links.hub_origin(x.hostname or "", port, x.scheme):
+        return None
+    q = parse_qs(x.query)
+    p = (q.get("path", [""])[0] or "").strip()
+    if not p or re.search(r'[<>*?"|]', p):
+        return None
+    ln = q.get("line", ["0"])[0]
+    return p, int(ln) if ln.isdigit() else 0
+
+
+def _hub_port() -> int:
+    import hub_links
+    return hub_links.hub_port()
+
+
+def _trim_url_tail(u: str) -> str:
+    while True:
+        m = re.search(r"(?:[.,;:!?]|&quot;|&#39;|&gt;)\Z", u)
+        if m:
+            u = u[:m.start()]
+        elif u.endswith(")") and u.count("(") < u.count(")"):
+            u = u[:-1]
+        else:
+            return u
+
+
+def _md_target(target: str) -> tuple[str, int, bool] | None:
+    """mdLinkHtml: what [words](target) opens, as (path, line, hard), or None
+    when it is no file link (a web page, an anchor, a task, a message)."""
+    t = _unesc(re.sub(r"^&lt;([\s\S]*)&gt;\Z", r"\1", target.strip()))
+    if (t.startswith("#") and not re.search(r"[\s\\/]", t) and not _SOFT_EXT_RE.search(t)) \
+            or re.match(r"mailto:", t, re.I):
+        return None
+    if re.match(r"^[\w.-]+:\d+/(?:session|fileview)\?", t, _A):
+        t = "http://" + t
+    if re.match(r"(?:https?|file):", t, re.I):
+        f = _file_of_url(t)
+        return (f[0], f[1], True) if f else None
+    if re.match(r"^/fileview\?", t):
+        f = _file_of_url(f"http://127.0.0.1:{_hub_port()}" + t)
+        return (f[0], f[1], True) if f else None
+    if re.match(r"^/session\?|^(?:/?\?task=)?room-[0-9a-f]{8}\Z|^/(?:fileview|session)?(?:\?|\Z)", t):
+        return None
+    p = t
+    if re.search(r"%[0-9A-Fa-f]{2}", p):
+        from urllib.parse import unquote
+        try:
+            p = unquote(p, errors="strict")
+        except (UnicodeDecodeError, ValueError):
+            pass
+    path, line = split_line(p)
+    # A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+    if re.match(r"(?:/|~/)", p) and re.search(r'[?"]', p) and not re.search(r"[*<>|\n\t]", p) \
+            and (_file_ext_ok(path) or p.endswith("/")):
+        return path, line, True
+    if _looks_file(p) or _looks_dir(p):
+        return path, line, True
+    if _looks_file(p, True) or (_SPACED_NAME_RE.search(path) and not _not_one_name(path)) or _soft_place(path):
+        return path, line, False
+    return None
+
+
+def _code_target(body: str) -> tuple[str, int, bool] | None:
+    """codeSpanHtml: what a `code span` opens, as _md_target says."""
+    t = body.strip()
+    if re.match(r"^room-[0-9a-f]{8}\Z", t):
+        return None
+    if re.match(r"^(?:https?|file)://\S+\Z", t, re.I):
+        f = _file_of_url(t)
+        return (f[0], f[1], True) if f else None
+    path, line = split_line(t)
+    if _looks_file(t, True) or _looks_dir(t):
+        return path, line, True
+    if _soft_place(path):
+        return path, line, False
+    return None
+
+
+_FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})[ \t]*([^`\s]*)[^`\n]*\Z")
+_SPAN_RE = re.compile(r"\\\\|\\([`\[\]!])|(`+)([^`\n]|[^`\n][^\n]*?[^`\n])\2(?!`)"
+                      r"|!\[([^\[\]\n]*)\]\(\s*<?([^()\s<>]+(?:\([^()\s]*\)[^()\s<>]*)*)>?"
+                      r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)")
+_PH = "\ue005"      # where a code span or a fence was: no path runs across it
+
+
+def _msub(rx, repl, s: str, pos: list[int]) -> tuple[str, list[int]]:
+    """re.sub over ``s`` that keeps ``pos``, the offset in the original text
+    of each character of ``s``: kept characters keep theirs, a replacement's
+    take its match's start."""
+    out, opos, last = [], [], 0
+    for m in rx.finditer(s):
+        out.append(s[last:m.start()])
+        opos.extend(pos[last:m.start()])
+        r = repl(m) if callable(repl) else repl
+        out.append(r)
+        if r == m.group(0):
+            opos.extend(pos[m.start():m.end()])
+        else:
+            opos.extend([pos[m.start()] if m.start() < len(pos) else -1] * len(r))
+        last = m.end()
+    out.append(s[last:])
+    opos.extend(pos[last:])
+    return "".join(out), opos
+
+
+def _at(text: str, start: int, end: int, want: str) -> int:
+    """Where ``want`` starts in text[start:end] (the original text of a
+    match), -1 when it is not there as written."""
+    if start < 0 or end <= start:
+        return -1
+    i = text.find(want, start, end)
+    return i
+
+
+def page_links(text: str) -> list[dict]:
+    """The links to a file or folder the page draws in ``text``, in order:
+    [{"text": the words shown, "target": as written, "path": the path the
+    link opens, "line": its line (0), "hard": drawn as a link whatever the
+    hub says, "kind": "md" | "code" | "text", "at": where ``target`` starts
+    in ``text`` (-1 when it cannot be placed)}]. An abbreviation ("…/x.md")
+    and a picture's ![image] are left out: the page fills or shows those
+    itself. Only the first MAX_TEXT characters are read (check says so)."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    s = text[:MAX_TEXT]
+    pos = list(range(len(s)))
+    s, pos = _msub(re.compile(r"\r\n?"), "\n", s, pos)
+    s, pos = _msub(re.compile(r"^---[ \t]*\n[\s\S]*?\n---[ \t]*(?=\n|\Z)"), _PH, s, pos)
+    # fenced blocks: one placeholder each, as the page reads them
+    ls, starts, k = s.split("\n"), [], 0
+    for ln in ls:
+        starts.append(k)
+        k += len(ln) + 1
+    parts: list[tuple[str, list[int]]] = []
+    i = 0
+    while i < len(ls):
+        st = starts[i]
+        m = _FENCE_OPEN.match(ls[i])
+        if not m:
+            parts.append((ls[i], pos[st:st + len(ls[i])]))
+            i += 1
+            continue
+        close = re.compile(r"^[ \t]*" + ("~" if m.group(2)[0] == "~" else "`") + "{" + str(len(m.group(2))) + r",}[ \t]*\Z")
+        j = i + 1
+        while j < len(ls) and not close.match(ls[j]):
+            j += 1
+        g1 = m.group(1)
+        parts.append((g1 + _PH, pos[st:st + len(g1)] + [pos[st + len(g1)] if st + len(g1) < len(pos) else -1]))
+        i = j + 1
+    s, pos = "", []
+    for n, (ps, pp) in enumerate(parts):
+        if n:
+            s += "\n"
+            pos.append(-1)
+        s += ps
+        pos.extend(pp)
+    s, pos = _msub(re.compile(r"<!--[\s\S]*?-->"), "", s, pos)
+    order: list[tuple[int, dict]] = []
+
+    def span(m):
+        if m.group(0) == "\\\\":
+            return m.group(0)
+        if m.group(2) is not None:
+            body = m.group(3).strip() if len(m.group(2)) > 1 else m.group(3)
+            t = _code_target(body)
+            if t:
+                tgt = body.strip()
+                lead = len(m.group(3)) - len(m.group(3).lstrip())
+                o = m.start(3) + lead
+                at = pos[o] if o < len(pos) and text[pos[o]:pos[o] + len(tgt)] == tgt else -1
+                order.append((pos[m.start()], {"text": body, "target": tgt, "path": t[0], "line": t[1],
+                                          "hard": t[2], "kind": "code", "at": at}))
+        return _PH
+    # the spans are found on s and its offsets: ``pos`` is read before the sub
+    s, pos = _msub(_SPAN_RE, span, s, pos)
+    # Each line is read on its own, escaped as the page escapes it; every
+    # escaped character keeps the original offset of the one it stands for.
+    k = 0
+    for ln in s.split("\n"):
+        lp = pos[k:k + len(ln)]
+        e, ep = [], []
+        for c, o in zip(ln, lp):
+            ec = _esc(c)
+            e.append(ec)
+            ep.extend([o] * len(ec))
+        e = "".join(e)
+
+        def orig(g, m=None):
+            return ep[m.start(g)] if m.start(g) < len(ep) else -1
+
+        for m in _LINK_RE.finditer(e):
+            at0 = ep[m.start()] if m.start() < len(ep) else -1
+            md_txt, md_url, url, win, nix, rel = m.group(1), m.group(2), m.group(4), m.group(6), m.group(8), m.group(10)
+            if md_txt is not None:
+                t = _md_target(md_url)
+                if t and not _ABBREV_RE.search(t[0]):
+                    tgt = _unesc(md_url.strip())
+                    bare = re.sub(r"^<([\s\S]*)>\Z", r"\1", tgt)
+                    lo, hi = orig(2, m), (ep[m.end(2) - 1] + 1 if m.end(2) - 1 < len(ep) else -1)
+                    at = _at(text, lo, hi, bare)
+                    order.append((at0, {"text": _unesc(md_txt), "target": bare, "path": t[0],
+                                        "line": t[1], "hard": t[2], "kind": "md", "at": at}))
+                continue
+            if url is not None:
+                u = _unesc(_trim_url_tail(url))
+                f = _file_of_url(u)
+                if f:
+                    o = orig(4, m)
+                    at = o if text[o:o + len(u)] == u else -1
+                    order.append((at0, {"text": u, "target": u, "path": f[0], "line": f[1], "hard": True,
+                                        "kind": "text", "at": at}))
+                continue
+            g = 6 if win is not None else 8 if nix is not None else 10
+            pth = m.group(g)
+            if pth is None:
+                continue
+            path, line = split_line(_unesc(pth))
+            if _EXT8.search(path):
+                if not _file_ext_ok(path) or (win is not None and not _win_path_sure(win)):
+                    continue
+                soft = (bool(re.search(r"(?:^|[\\/])#[^\\/]* ", win)) if win is not None
+                        else " " in nix if nix is not None else not _OLD_REL_RE.search(rel))
+            else:
+                pth = re.sub(r"[.:!]+\Z", "", pth)
+                path, line = _unesc(pth), 0
+                if not _place_dir_ok(path, rel is not None):
+                    continue
+                soft = True
+            if _ABBREV_RE.search(path):
+                continue
+            tgt = _unesc(pth)
+            o = orig(g, m)
+            at = o if text[o:o + len(tgt)] == tgt else -1
+            order.append((at0, {"text": tgt, "target": tgt, "path": path, "line": line,
+                                "hard": not soft, "kind": "text", "at": at}))
+        k += len(ln) + 1
+    # code spans were read before the running text (as the page does); both
+    # are ordered by where they stand in the text
+    order.sort(key=lambda x: x[0])
+    return [d for _, d in order]
+
+
+# At most this many links of one text are checked (each a resolve, a name
+# search at worst).
+MAX_LINKS = 60
+
+
+def check_links(text: str, verdict: Callable[[str], dict]) -> tuple[list[dict], int]:
+    """Each file link the page draws in ``text`` (page_links), with the hub's
+    verdict on it: ``verdict(path) -> {"status": "ok" | "fixed" | "broken" |
+    "unchecked", "fix": the path to write instead (fixed), "why": what is
+    wrong, "close": files of a close name}``. A fixed link carries ``link``,
+    the link to write. One entry per path and line; ``spans`` holds every
+    place it is written ([at, target, kind]). Also how many more links were
+    left unchecked (past MAX_LINKS)."""
+    out: list[dict] = []
+    seen: dict[tuple[str, int], dict] = {}
+    left = 0
+    for lk in page_links(text):
+        key = (lk["path"], lk["line"])
+        if key in seen:
+            seen[key]["spans"].append([lk["at"], lk["target"], lk["kind"]])
+            continue
+        if len(out) >= MAX_LINKS:
+            left += 1
+            seen[key] = {"spans": []}
+            continue
+        try:
+            v = verdict(lk["path"]) or {}
+        except Exception:      # noqa: BLE001 - a check never breaks a send
+            v = {"status": "unchecked", "why": "the check of this link failed"}
+        item = {k: lk[k] for k in ("text", "target", "path", "line", "hard", "kind")}
+        item.update(status=v.get("status") or "broken", why=v.get("why") or "",
+                    spans=[[lk["at"], lk["target"], lk["kind"]]])
+        if v.get("at") or v.get("fix"):
+            # the file the page opens for it (the corpus asserts it is the file written)
+            item["opens"] = v.get("at") or v.get("fix")
+        if v.get("fix"):
+            item["fix"] = v["fix"]
+            words = lk["text"] if lk["kind"] == "md" else (
+                lk["path"].rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or lk["path"])
+            item["link"] = link_for(words, Path(v["fix"]), lk["line"])
+        if v.get("close"):
+            item["close"] = list(v["close"])
+        out.append(item)
+        seen[key] = item
+    return out, left
+
+
+def fixed_text(text: str, links: list[dict]) -> str:
+    """``text`` with each fixed link pointing at its right place, the words
+    as written: only where the page draws that link (its spans), nothing
+    else in the text; what is not fixed stays as it was."""
+    edits: list[tuple[int, int, str]] = []
+    for lk in links:
+        if lk.get("status") != "fixed" or not lk.get("fix"):
+            continue
+        new = lk["fix"] + (f":{lk['line']}" if lk["line"] else "")
+        for at, target, kind in lk.get("spans") or []:
+            if not isinstance(at, int) or at < 0 or text[at:at + len(target)] != target:
+                continue
+            rep = new
+            if kind == "md" and re.search(r"[()]", new) and not text[:at].endswith("<"):
+                rep = f"<{new}>"
+            edits.append((at, at + len(target), rep))
+    last = len(text) + 1
+    for a, b, rep in sorted(edits, reverse=True):
+        if b > last:          # two links over the same characters: the first one wins
+            continue
+        text = text[:a] + rep + text[b:]
+        last = a
+    return text
+
+
+def check(text: str, resolve: Callable[[str], Path | None], verdict: Callable[[str], dict]) -> dict:
+    """The one link check of a text an agent writes (#450, GitHub issue 74):
+    its file links as the page draws them, each ok, fixed, broken or
+    unchecked (check_links), and the files it names without a link
+    (unlinked). ``complete`` is False, and ``ok`` with it, when some of the
+    text or of its links was not checked (``unchecked`` says what): a check
+    never calls clean what it did not read."""
+    links, left = check_links(text, verdict)
+    unchecked = []
+    if isinstance(text, str) and len(text) > MAX_TEXT:
+        unchecked.append(f"the text after its first {MAX_TEXT} characters "
+                         f"({len(text) - MAX_TEXT} more): check it in a second call")
+    if left:
+        unchecked.append(f"{left} more link{'s' if left != 1 else ''} after the first {MAX_LINKS}: "
+                         "check them in a second call")
+    complete = not unchecked
+    return {"links": links, "unlinked": unlinked(text, resolve), "complete": complete,
+            "unchecked": unchecked,
+            "ok": complete and all(x["status"] == "ok" for x in links)}
+
+
+def links_note(links: list[dict]) -> str:
+    """What the writer is told about its links that do not open; '' when
+    every one does."""
+    bad = [x for x in links if x.get("status") != "ok"]
+    if not bad:
+        return ""
+    lines = [f"Link check: {len(bad)} link{'s' if len(bad) != 1 else ''} to a file "
+             f"{'do' if len(bad) != 1 else 'does'} not open as written. Before you write a link, "
+             "call ensemble_check_links and use its fixed links:"]
+    for x in bad[:MAX_LISTED]:
+        if x["status"] == "fixed":
+            lines.append(f"- {x['target']} → {x['link']} ({x['why']})")
+        elif x["status"] == "unchecked":
+            lines.append(f"- {x['target']}: not checked ({x['why']}); check it again alone")
+        else:
+            tail = f"; close: {', '.join(x['close'][:3])}" if x.get("close") else ""
+            lines.append(f"- {x['target']}: {x['why']}{tail}")
+    if len(bad) > MAX_LISTED:
+        lines.append(f"- and {len(bad) - MAX_LISTED} more")
+    return "\n".join(lines)
+
+
+def note(result: dict) -> str:
+    """The note returned with a tool's answer for check(): the links that do
+    not open, then the mentions without a link; '' when all is well."""
+    cut = result.get("unchecked") or []
+    cut_note = ("Link check: not all checked: " + "; ".join(cut) + ".") if cut else ""
+    return "\n\n".join(x for x in (links_note(result.get("links") or []), cut_note,
+                                   warning(result.get("unlinked") or [])) if x)
