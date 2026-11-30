@@ -841,6 +841,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
     """Read one project's channel once and post what is new. Returns the new items."""
     if not experimental.enabled():
         return []          # #436: no read and no model run while Experimental is off
+    if not _d.agent_switch.is_on("claude"):
+        return []          # #445: the read is a Claude run, and Claude is off in Settings
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)

@@ -812,7 +812,11 @@ def _check(s: dict, force: bool, immediate: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 def _installed(kind: str) -> bool:
+    """Installed and on: a kind switched off in Settings (#445) counts as not
+    installed, so no PO switch, failover or handover starts it."""
     try:
+        if not _d.agent_switch.is_on(kind):
+            return False
         ag = _d.agents.get_agent(kind)
         return bool(ag is not None and ag.installed())
     except Exception:
@@ -896,8 +900,8 @@ def choose_owner_kind(room: dict, part: dict, snapshot: dict | None = None,
             out["reason"] = (f"Owner kept on {name(cur)} because a current allowance "
                              f"reading is unavailable.")
         elif code == "other_uninstalled":
-            out["reason"] = (f"Owner kept on {name(cur)} because {name(other)} is not "
-                             f"installed on this machine.")
+            out["reason"] = (f"Owner kept on {name(cur)} because {name(other)} "
+                             f"{_d.agent_switch.unavailable_phrase(other)}.")
         elif decision["chosenKind"] == other and other:
             seat, _ = _preferred_seats(room)
             if code in ("switch_balance", "switch_reset"):
@@ -909,6 +913,8 @@ def choose_owner_kind(room: dict, part: dict, snapshot: dict | None = None,
             elif code == "both_ahead_of_pace":
                 why = (f"both kinds are ahead of pace and {name(other)} less far: "
                        + pace_why.replace(", while ", "; "))
+            elif code == "preferred_uninstalled":
+                why = f"{name(cur)} {_d.agent_switch.unavailable_phrase(cur)}"
             else:
                 why = _d._usage_reason_phrase(cur, mine)
             out.update(agent=other, model=_model_for(seat, other), changed=True, why=why,
@@ -1059,7 +1065,7 @@ def _failover_po(project: dict, item: dict) -> dict:
         return cannot(f"`{HANDOVER_NAME}` is missing or empty.")
     other = _OTHER_KIND[part["agent"]]
     if not _installed(other):
-        return cannot(f"{_d._agent_kind_name(other)} is not installed.")
+        return cannot(f"{_d._agent_kind_name(other)} {_d.agent_switch.unavailable_phrase(other)}.")
     try:
         model = _po_fallback_model(room, other)
         reading, warn, untrusted = _allowance_of(other, model)
@@ -1359,7 +1365,7 @@ def _refusal(project: dict, room, part, why: str, kind: str) -> str:
     if part.get("agent") == kind:
         return f"The PO is already {name(kind)}."
     if not _installed(kind):
-        return f"{name(kind)} is not installed on this machine."
+        return f"{name(kind)} {_d.agent_switch.unavailable_phrase(kind)}."
     key = (rid, part["identity"])
     with GATE:
         if rid in _SWITCHING:
@@ -1609,11 +1615,33 @@ def _switch_died(key: tuple, flags: dict, w: dict) -> bool:
 
 def _fall_back(key: tuple, flags: dict, w: dict) -> dict | None:
     """Undo a switch whose terminal ended as it started (see _watch_switch).
-    Returns the rotation record as it now is, or None if the task went away."""
+    Returns the rotation record as it now is, or None if the task went away.
+    With its old kind off in Settings (#445) nothing is started: the record
+    comes back with ``failed`` (why), so the PO is told the handover failed."""
     rid, ident = key
     old, rec, new_kind = w["old"], w["rec"], w["rec"]["agent"]
     old_kind = old.get("agent", "")
     failed = "its terminal ended as it started"
+    if not _d.agent_switch.is_on(old_kind):
+        # Its old kind is switched off in Settings (#445): not started again;
+        # the seat stays on the new kind and its next start tries that again.
+        _log(f"{rid}/{ident}: its {new_kind} terminal ended as it started — not started "
+             f"as {old_kind}, which is off in Settings")
+        why = (f"its {_d._agent_kind_name(new_kind)} terminal ended as it started, and "
+               f"{_d._agent_kind_name(old_kind)} is off in Settings, so it was not "
+               f"started again")
+        rec = {**rec, "failed": why}
+        try:
+            _d.chatroom.post_notice(
+                rid, SENDER, f"**{ident}'s handover failed**: {why}. {ident} is not "
+                             f"running; its next start tries "
+                             f"{_d._agent_kind_name(new_kind)} again from "
+                             f"`{TASK_HANDOVER_NAME}`.",
+                {"noticeKind": "rotation", "rotation": rec})
+        except Exception as e:
+            _log(f"{rid}/{ident}: the failed handover was not said in its chat: "
+                 f"{str(e)[:200]}")
+        return rec
     _log(f"{rid}/{ident}: its {new_kind} terminal ended as it started — starting it "
          f"as {old_kind}")
     _discard_fresh(w["info"], new_kind, w["started"], w["agentsIn"])
@@ -1759,6 +1787,14 @@ def first_prompt(project: dict, room: dict, old_sid: str, tokens,
                    f"because {_d.operator_name()} switched this PO to {new}. Continue the "
                    f"existing work; do not restart it. The previous conversation is kept on "
                    f"disk (session {old_sid or 'none'}); do not load it.")
+    elif cause == "agent_off":
+        old, new = (_d._agent_kind_name(k) if k else "another agent" for k in kinds)
+        opening = (f"[agent off] You are the product owner (PO) of the project '{name}', "
+                   f"taking over in the same room from the previous PO session ({old}). "
+                   f"{old} is now switched off in Settings, so the hub started you fresh on "
+                   f"{new}. Continue the existing work; do not restart it. The previous "
+                   f"conversation is kept on disk (session {old_sid or 'none'}); do not "
+                   f"load it.")
     elif cause == "usage_limit":
         opening = (f"[rotation] You are the product owner (PO) of the project '{name}', "
                    f"taking over in the same room because the previous provider hit its "
@@ -1863,16 +1899,24 @@ def _open_cards(room: dict) -> str:
 
 def task_first_prompt(room: dict, old_sid: str, tokens, hp: Path, solo: bool,
                       kinds: tuple[str, str] | None = None, forced: bool = False,
-                      written: bool = False, gone: str = "", context: str = "") -> str:
+                      written: bool = False, gone: str = "", context: str = "",
+                      off: tuple[str, str] | None = None) -> str:
     """A rotated owner's first prompt. It never carries the spec: a fresh
     session handed its spec as an instruction does the task again (seen
     2026-09-10). The handover is its state; the spec is only a reference.
     ``kinds`` (old, new) when the fresh session is the other kind; ``forced``
     when the hub ended the old session mid-turn, ``written`` when it had
-    written its handover by then."""
+    written its handover by then. ``off`` (old, new) when a stopped seat of a
+    kind switched off in Settings is started on the other kind (#445)."""
     rid = room["id"]
     title = room.get("title") or rid
     parts = [
+        f"[agent off] You are taking over {_d.task_named(room, title)} from your previous "
+        f"session on it. It ran on {_d._agent_kind_name(off[0])}, which is now switched off "
+        f"in Settings, so the hub started you fresh on {_d._agent_kind_name(off[1])}, under "
+        f"the same name and with the same tools. The old conversation is kept on disk "
+        f"(session {old_sid or 'unknown'}); do not load it."
+        if off else
         f"[recovery] You are taking over {_d.task_named(room, title)} from your previous "
         f"session on it. Its conversation (session {old_sid or 'unknown'}) is no longer "
         f"on disk: {gone}. It cannot be resumed or loaded, so the hub started you fresh."
@@ -1995,7 +2039,13 @@ def _report_to_po(room: dict, ident: str, rec: dict, how: str) -> bool:
     if not po_ident:
         return False
     title = room.get("title") or room["id"]
-    line = (f"{ident} was handed to {_kind_note(rec)} {how} (session "
+    line = (f"{ident}'s handover failed: {rec['failed']}. It was to be handed over {how}. "
+            f"It is not running; its "
+            f"next start tries {_d._agent_kind_name(rec.get('agent', ''))} again from "
+            f"{TASK_HANDOVER_NAME}. The old conversation is kept (session "
+            f"{rec.get('fromSessionId') or 'unknown'})."
+            if rec.get("failed") else
+            f"{ident} was handed to {_kind_note(rec)} {how} (session "
             f"{rec['fromSessionId']}); it continues from {TASK_HANDOVER_NAME}."
             if rec.get("lost") else
             f"{ident} was handed to {_kind_note(rec)} at {_k(rec['tokens'])} tokens "
@@ -2420,15 +2470,20 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
         started = time.time()
         used, old_kind = fpart, fpart.get("agent", "")
         if not owner:
+            # A PO whose kind is switched off in Settings (#445) starts on the
+            # other kind, with that kind's default model.
+            other = _OTHER_KIND.get(old_kind, "")
+            if not _d.agent_switch.is_on(old_kind) and other and _installed(other):
+                used = {**fpart, "agent": other, "model": ""}
             prompt = (first_prompt(s["project"], room_full, old_sid, tokens, cause="gone",
                                    gone=gone,
                                    chat=_d.lost_sessions.chat_lines(room_full, fpart, old_sid))
                       if gone else first_prompt(s["project"], room_full, old_sid, tokens))
             if solo:
-                info = launcher._launch_room_agent_pty(room_full, fpart, "", collab=False,
+                info = launcher._launch_room_agent_pty(room_full, used, "", collab=False,
                                                        prompt=prompt, cwd=cwd)
             else:
-                info = launcher._launch_room_agent_pty(room_full, fpart, prompt, collab=True,
+                info = launcher._launch_room_agent_pty(room_full, used, prompt, collab=True,
                                                        cwd=cwd)
         else:
             # The rotation text goes where the spec would: a team owner gets its
@@ -2471,6 +2526,11 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
                 # the new kind and model, and the kind of each earlier session.
                 fields.update(agent=used["agent"], model=used.get("model", ""),
                               sessionKinds=session_kinds(fpart))
+        elif used.get("agent") != old_kind:
+            rec.update(agent=used["agent"], model=used.get("model", ""), fromAgent=old_kind,
+                       fromModel=fpart.get("model", ""), offInSettings=True)
+            fields.update(agent=used["agent"], model=used.get("model", ""),
+                          sessionKinds=session_kinds(fpart))
         # On the room at once, so a doorbell is held for the fresh terminal and a
         # Stop ends it. The mark is cleared only once the stopped or clean-up path
         # and a Codex session's id are settled: a Delete waiting on it then sees
@@ -2508,6 +2568,8 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
             rec["toSessionId"] = info["sessionId"] = _learn_session(rid, ident,
                                                                     info["ptyId"], sid)
     switched = owner and used.get("agent") != old_kind
+    # Its kind switched off in Settings (#445): the task's chat is told once.
+    _d.agent_switch.note_moved(rid, ident, old_kind, used.get("agent", ""))
     if not flags["stopped"]:
         _carry_unread(key)
     with GATE:

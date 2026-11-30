@@ -244,6 +244,9 @@ def _judge(snapshot, now):
     never out: what is left of it is lost at the reset."""
     cfg = _d.pace_settings(snapshot)
     def installed(kind):
+        # A kind switched off in Settings (#445) is not a usable kind.
+        if not _d.agent_switch.is_on(kind):
+            return False
         agent = _d.agents.get_agent(kind)
         return bool(agent and agent.installed())
     blocked = _d._blocked_kinds()

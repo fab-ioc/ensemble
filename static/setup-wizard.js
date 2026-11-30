@@ -2,7 +2,7 @@
 (function () {
   const ids = ['welcome', 'agents', 'noun', 'plans', 'lineup', 'folder', 'theme', 'notify', 'remote', 'autostart', 'project', 'done'];
   const themes = [['light','Light','#F7F8F9','#FFFFFF'],['dark','Dark','#1D2125','#22272B'],['dim','Dim','#242320','#2B2A27'],['paper','Paper','#F6F3EC','#FFFDF8'],['contrast','High contrast','#FFFFFF','#FFFFFF'],['fjord','Fjord','#2E3440','#3B4252'],['intellij-dark','IntelliJ Dark','#1E1F22','#2B2D30'],['system','Match system','#F7F8F9','#FFFFFF']];
-  const state = { step: 0, settings: null, status: null, agents: null, usage: null, theme: '', noun: null, projectName: '', poAgent: '', busy: false, error: '' };
+  const state = { step: 0, settings: null, status: null, agents: null, usage: null, theme: '', noun: null, projectName: '', poAgent: '', busy: false, error: '', root: null, ask: '', makeFolder: '' };
   const host = () => document.getElementById('setup-wizard');
   const escW = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const word = () => (state.noun || state.settings?.projectNoun || {one:'Project',many:'Projects'}).one;
@@ -40,7 +40,7 @@
     if (step === 'folder') {
       const hasProjects = typeof PROJECTS !== 'undefined' && !!PROJECTS?.projects?.length;
       const article = /^[aeiou]/i.test(word()) ? 'an' : 'a';
-      return `<h2>Where should ${escW(plural().toLowerCase())} live?</h2><p>Ensemble makes one home for your ${escW(plural().toLowerCase())}, task folders and their knowledge.</p>${label(`${escW(plural())} folder`,'wz-root')}<input id="wz-root" value="${escW(pref('projectsRoot') || state.status?.projectsRoot || '')}"${hasProjects ? ' disabled' : ''}><p class="wz-muted">${hasProjects ? `An existing ${escW(plural().toLowerCase())} folder stays where it is.` : `Choose an empty folder before making ${article} ${escW(word().toLowerCase())}.`}</p>${note(`The location is also in Settings › ${escW(plural())} folder.`)}`;
+      return `<h2>Where should ${escW(plural().toLowerCase())} live?</h2><p>Ensemble makes one home for your ${escW(plural().toLowerCase())}, task folders and their knowledge.</p>${label(`${escW(plural())} folder`,'wz-root')}<div class="pick-row"><input id="wz-root" value="${escW(state.root ?? (pref('projectsRoot') || state.status?.projectsRoot || ''))}"${hasProjects ? ' disabled' : ''}>${typeof folderBrowseOn === 'function' && folderBrowseOn() && !hasProjects ? '<button type="button" class="wz-default pick-browse" data-wz-browse>Browse…</button>' : ''}</div><p class="pick-say" id="wz-root-say" role="status"></p>${state.ask ? `<div class="pick-ask" role="alertdialog" aria-labelledby="wz-ask-q"><b id="wz-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint">${escW(state.ask)} is made, and new ${escW(plural().toLowerCase())} are made in it.</span><div class="actions"><button type="button" class="wz-primary" data-wz-action="make">Make it</button><button type="button" class="wz-default" data-wz-action="nomake">Cancel</button></div></div>` : ''}<p class="wz-muted">${hasProjects ? `An existing ${escW(plural().toLowerCase())} folder stays where it is.` : `Choose an empty folder before making ${article} ${escW(word().toLowerCase())}.`}</p>${note(`The location is also in Settings › ${escW(plural())} folder.`)}`;
     }
     if (step === 'theme') return `<h2>How should Ensemble look?</h2><p>Try a theme. The board preview changes at once; Next saves your choice.</p><div class="wz-label">Theme</div><div class="wz-choices">${themes.map(([id,name,bg,surface]) => `<button type="button" class="wz-choice wz-theme" data-wz-theme="${id}" aria-pressed="${state.theme === id}"><i style="--wz-bg:${bg};--wz-surface:${surface}"></i>${escW(name)}</button>`).join('')}</div>${preview(`Ensemble · ${escW(themes.find(x => x[0] === state.theme)?.[1] || 'Light')} preview`)}<p class="wz-muted">Accents and other look choices stay in Settings › Appearance.</p>`;
     if (step === 'notify') {
@@ -89,7 +89,16 @@
     } else if (step === 'plans') await put({claudePlanWeight:box.querySelector('#wz-claude-weight').value, codexPlanWeight:box.querySelector('#wz-codex-weight').value});
     else if (step === 'lineup') await put({preferAgent:box.querySelector('[data-wz-prefer][aria-pressed=true]')?.dataset.wzPrefer || 'balanced', paceWeek:box.querySelector('#wz-pace').checked});
     else if (step === 'folder' && !box.querySelector('#wz-root').disabled) {
-      const want = box.querySelector('#wz-root').value.trim(); const r = await put({projectsRoot:want});
+      const want = box.querySelector('#wz-root').value.trim(); state.root = want;
+      let r;
+      // A folder that is not there is made only after asking (GitHub issue 77).
+      try { r = await put(state.makeFolder === want ? {projectsRoot:want, makeFolder:true} : {projectsRoot:want}); }
+      catch(e) {
+        const miss = typeof folderMissingIn === 'function' ? folderMissingIn(e) : '';
+        if (!miss) throw Error(typeof histErr === 'function' ? histErr(e) : e.message);
+        state.ask = miss; const stay = Error(''); stay.wzAsk = true; throw stay;
+      }
+      state.ask = ''; state.root = null;
       state.status.projectsRoot = r.projectsRoot || state.status.projectsRoot;
     } else if (step === 'theme') {
       const r = await put({theme:state.theme});
@@ -129,8 +138,9 @@
         if (ids[state.step] === 'project') { state.projectName = ''; state.poAgent = ''; }
       }
       if (state.step < ids.length - 1) state.step++;
-    } catch(e) { state.error = e.message || String(e); }
-    state.busy = false; paint(); host()?.querySelector('#wz-title')?.focus();
+    } catch(e) { if (!e.wzAsk) state.error = e.message || String(e); }
+    state.busy = false; paint();
+    if (state.ask) host()?.querySelector('[data-wz-action="make"]')?.focus(); else host()?.querySelector('#wz-title')?.focus();
   }
   async function open(status) {
     const el = host(); if (!el) return;
@@ -139,6 +149,7 @@
     state.theme = state.settings.theme || cdTheme.cached() || 'light';
     state.noun = state.settings.projectNoun;
     state.step = 0; state.error = ''; state.busy = false; state.projectName = ''; state.poAgent = '';
+    state.root = null; state.ask = ''; state.makeFolder = '';
     el.hidden = false; paint(); el.querySelector('#wz-title')?.focus();
     Promise.allSettled([api('/api/app/agents'),api('/api/usage')]).then(([a,u]) => {
       if (a.status === 'fulfilled') { state.agents = a.value; state.poAgent = readyAgents()[0]?.key || ''; }
@@ -159,6 +170,12 @@
       ev.preventDefault(); first.focus();
     }
   });
+  // Another folder typed: the question was about the one before.
+  host()?.addEventListener('input', ev => {
+    if (ev.target.id !== 'wz-root') return;
+    state.root = ev.target.value;
+    if (state.ask) { state.ask = ''; host().querySelector('.pick-ask')?.remove(); }
+  });
   host()?.addEventListener('click', async ev => {
     const b = ev.target.closest('button'); if (!b || state.busy) return;
     if (b.dataset.wzNoun) {
@@ -171,9 +188,15 @@
       return;
     }
     if (b.dataset.wzTheme) { state.theme = b.dataset.wzTheme; cdTheme.preview({theme:state.theme}); paint(); return; }
+    if (b.hasAttribute('data-wz-browse')) {
+      const say = folderSayer(host().querySelector('#wz-root-say'));
+      await folderBrowse(b, host().querySelector('#wz-root'), say); return;
+    }
     if (b.hasAttribute('data-wz-check')) { state.agents = await api('/api/app/agents?refresh=1'); paint(); return; }
     const act = b.dataset.wzAction;
-    if (act === 'back') { rememberInputs(); if (ids[state.step] === 'theme') endPreview(); state.step--; state.error = ''; paint(); host().querySelector('#wz-title')?.focus(); }
+    if (act === 'make') { state.makeFolder = state.root ?? ''; state.ask = ''; advance(false); return; }
+    if (act === 'nomake') { state.ask = ''; paint(); host().querySelector('#wz-root')?.focus(); return; }
+    if (act === 'back') { rememberInputs(); state.ask = ''; if (ids[state.step] === 'theme') endPreview(); state.step--; state.error = ''; paint(); host().querySelector('#wz-title')?.focus(); }
     else if (act === 'next' || act === 'skip') advance(act === 'skip');
     else if (act === 'later' || act === 'board' || act === 'create') {
       state.busy = true; state.error = ''; paint();

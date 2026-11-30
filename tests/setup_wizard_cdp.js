@@ -70,6 +70,14 @@ async function main() {
       if (i === 9) await click('#wz-autostart');
       const oldTitle = s.title;
       await click(i === 1 ? '[data-wz-action="skip"]' : '[data-wz-action="next"]');
+      if (i === 5) {
+        // A folder that is not there is made only after asking (issue 77).
+        await until(`!!document.querySelector('#setup-wizard [data-wz-action="make"]')`);
+        result.rootAsk = await ev(`({ q: document.querySelector('#setup-wizard .pick-ask b')?.textContent || '',
+          title: document.querySelector('#setup-wizard h2')?.textContent || '' })`);
+        result.rootAsk.madeBefore = (await settings()).projectsRoot === A.root;
+        await click('[data-wz-action="make"]');
+      }
       await until(`document.querySelector('#setup-wizard h2')?.textContent !== ${JSON.stringify(oldTitle)}`);
     }
     result.settings = await settings();

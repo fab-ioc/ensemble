@@ -14,6 +14,8 @@ def head(snapshot=None, now=None):
             return "usage unknown"
         parts = []
         for kind, name in (("claude", "Claude"), ("codex", "Codex")):
+            if not usage.kind_on(kind):
+                continue        # switched off in Settings (#445): not named
             source = next((s for s in snap.get("sources", []) if s.get("source") == kind), {})
             windows = []
             for w in source.get("windows", []):

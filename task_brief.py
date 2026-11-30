@@ -224,7 +224,7 @@ def backfill_candidates() -> list[dict]:
 def ask_model(batch: list[dict]) -> dict[str, str] | None:
     """{room id: goal} from one model call over ``batch``, or None when the
     call failed or its answer was not the JSON asked for."""
-    bin_path = _d._claude_bin()
+    bin_path = _d._helper_claude_bin()
     if not bin_path:
         return None
     keys = {f"t{i + 1}": r for i, r in enumerate(batch)}

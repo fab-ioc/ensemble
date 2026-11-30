@@ -91,11 +91,12 @@ class SetupWizardSettings(unittest.TestCase):
                     self.assertEqual(status, 403)
                     self.assertEqual(calls, 0)
                     self.assertEqual(dashboard.load_settings()["theme"], "")
-                    status, saved, _ = put({key: value}, agent=False)
+                    # a projects root that is not there yet is made only when asked (issue 77)
+                    status, saved, _ = put({key: value, **({"makeFolder": True} if key == "projectsRoot" else {})}, agent=False)
                     self.assertEqual(status, 200)
                     self.assertEqual(saved[key], value)
             with mock.patch.object(dashboard, "HOME", Path(self.tmp.name)):
-                status, saved, _ = put({"projectsRoot": "relative-home"}, agent=False)
+                status, saved, _ = put({"projectsRoot": "relative-home", "makeFolder": True}, agent=False)
             self.assertEqual(status, 200)
             self.assertEqual(saved["projectsRoot"], str(Path(self.tmp.name) / "relative-home"))
 

@@ -445,7 +445,8 @@ class TaskTabs(unittest.TestCase):
         self.assertEqual(f["front"], g["planId"])
         self.assertEqual(f["trail"], [], f)
         self.assertFalse(f["grpOn"], f)
-        self.assertTrue(any("PLAN.md" in t for t in f["tabs"]), f)
+        # #447: the tab reads the file by its heading, "Plan", not PLAN.md
+        self.assertIn("Plan", f["tabs"], f)
 
     def test_a_pinned_tab_shows_its_projects_icon_in_an_unassigned_task(self):
         # Row 5: the Unassigned task keeps Motors' dock (PD.pid), yet Motors' pinned file is another's there.
