@@ -229,8 +229,16 @@ def _update_state(name: str, **fields) -> dict:
 
 
 def set_on(name: str, on: bool) -> dict:
-    """Switch a Service on or off. Off stops its checks; its setup, project and chat stay."""
+    """Switch a Service on or off. Off stops its checks; its setup, project and chat stay.
+    It takes _LOCK, and every post and typed line checks live() under _LOCK, so once
+    an off switch has returned nothing more of that Service is posted or typed."""
     return _update_state(name, on=bool(on))
+
+
+def live(name: str) -> bool:
+    """Experimental is on and so is this Service: the test made right before each post and typed line."""
+    with _LOCK:
+        return experimental.enabled() and bool(load_state(name)["on"])
 
 
 def _day(ts: float) -> str:
@@ -535,14 +543,14 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
                  "costUsd": round(ctx.cost, 6), **({"error": error} if error else {}),
                  **({"log": ctx.lines[-20:]} if ctx.lines else {})}
         # Switched off (Experimental or the Service) while it ran: it posts and wakes nothing.
-        live = experimental.enabled() and load_state(name)["on"]
-        if live:
+        on = live(name)
+        if on:
             entry["handoffs"] = _hand_off(m, out.get("handoffs"), now)
             if ok and isinstance(out.get("ask"), str) and out["ask"].strip():
                 entry["ask"] = _queue_ask(m, out["ask"], now)
             _record(m, ok, error, now)
         _append_log(name, entry)
-        if live:
+        if on:
             deliver(name, now)
         return entry
     finally:
@@ -562,8 +570,9 @@ def _record(m: dict, ok: bool, error: str, now: float) -> None:
         st = load_state(name)
         st["lastCheck"] = {"at": now, "ok": ok, **({"error": error} if error else {})}
         room = (project_of(name) or {}).get("poRoomId") or ""
+        on = live(name)
         if ok:
-            if st["down"] and _room_ok(room):
+            if st["down"] and on and _room_ok(room):
                 mins = max(1, round((now - float(st.get("downSince") or now)) / 60))
                 _d.chatroom.post_notice(room, SENDER,
                                         f"{m['title']} works again: the check at {_hhmm(now)} was ok, "
@@ -575,7 +584,7 @@ def _record(m: dict, ok: bool, error: str, now: float) -> None:
             st["failures"] = int(st.get("failures") or 0) + 1
             if st["failures"] >= DOWN_AFTER and not st["down"]:
                 st["down"], st["downSince"] = True, now
-                if _room_ok(room):
+                if on and _room_ok(room):
                     _d.chatroom.post_notice(
                         room, SENDER,
                         f"{m['title']} is down: its last {st['failures']} checks failed. The last one at "
@@ -614,18 +623,20 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         url = url if re.match(r"^https://\S+$", url) and len(url) <= 2000 else ""
         text = str(h["text"]).strip()[:TEXT_MAX]
         label = m["title"] + (f" · {where}" if where else "")
-        if not experimental.enabled():
-            break
-        msg = _d.chatroom.post_notice(room, SENDER, f"**{who}** ({label}): {text}" + (f" — {url}" if url else ""),
-                                      {"noticeKind": NOTICE, **({"serviceKey": key} if key else {}),
-                                       "slack": {"kind": "message", "author": who, "text": text, "permalink": url,
-                                                 "service": m["title"], "serviceName": m["name"],
-                                                 "where": where}})
-        if not msg:
-            continue
-        n += 1
-        part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
-        _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part})
+        with _LOCK:         # an off switch waits for this post, or this post sees it
+            if not live(m["name"]):
+                break
+            msg = _d.chatroom.post_notice(room, SENDER,
+                                          f"**{who}** ({label}): {text}" + (f" — {url}" if url else ""),
+                                          {"noticeKind": NOTICE, **({"serviceKey": key} if key else {}),
+                                           "slack": {"kind": "message", "author": who, "text": text,
+                                                     "permalink": url, "service": m["title"],
+                                                     "serviceName": m["name"], "where": where}})
+            if not msg:
+                continue
+            n += 1
+            part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
+            _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part})
     return n
 
 
@@ -633,7 +644,10 @@ def _queue_ask(m: dict, ask: str, now: float) -> bool:
     room = (project_of(m["name"]) or {}).get("poRoomId") or ""
     if not _room_ok(room):
         return False
-    _queue(m["name"], {"room": room, "at": now, "kind": "ask", "text": str(ask).strip()[:TEXT_MAX]})
+    with _LOCK:
+        if not live(m["name"]):
+            return False
+        _queue(m["name"], {"room": room, "at": now, "kind": "ask", "text": str(ask).strip()[:TEXT_MAX]})
     return True
 
 
@@ -661,8 +675,9 @@ def wake_line(m: dict, items: list[dict]) -> str:
 
 
 def deliver(name: str, now: float | None = None) -> int:
-    """Type what is queued into each idle PO it is for: one line a PO. Returns how many lines."""
-    if not experimental.enabled():
+    """Type what is queued into each idle PO it is for: one line a PO. Returns how many lines.
+    While the Service (or Experimental) is off nothing is typed; the queue waits, and ages out."""
+    if not live(name):
         return 0
     m = manifest(name)
     if not m:
@@ -684,7 +699,7 @@ def deliver(name: str, now: float | None = None) -> int:
                 try:
                     with _d.rotation.GATE:
                         state, sess = _po_state(room)
-                        ok = (state == "idle" and experimental.enabled()
+                        ok = (state == "idle" and live(name)
                               and _d._type_input(sess, wake_line(m, these)))
                 except Exception as e:  # noqa: BLE001
                     _log(f"{name}: not delivered: {str(e)[:200]}")
