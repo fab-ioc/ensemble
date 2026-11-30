@@ -2630,12 +2630,13 @@ def folder_missing(path: str) -> str:
     p = Path(os.path.expanduser(raw))
     if not p.is_absolute():
         return ""
+    p = Path(os.path.normpath(str(p)))     # a/new/.. is a, there already
     try:
         if p.exists():
             return ""
     except OSError:
         return ""
-    return os.path.normpath(str(p))
+    return str(p)
 
 
 def folder_make_error(folder: str, e: OSError) -> str:

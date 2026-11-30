@@ -392,7 +392,7 @@ class Requests(TheHub):
         code = self.base / "code" / "engine"
         code.mkdir(parents=True)
         (code / "main.py").write_text("x")
-        status, out = self.call({"fresh": "codex", "name": "Engine", "kind": "code", "path": str(code)})
+        status, out = self.call({"fresh": "codex", "name": "Engine", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual(status, 200, out)
         proj, rid = out["project"], out["room"]["id"]
         self.assertEqual(proj["poRoomId"], rid)
@@ -423,7 +423,7 @@ class Requests(TheHub):
     def test_a_fresh_po_that_does_not_start_leaves_nothing(self):
         self.start_error = dashboard.StartRoomError("codex could not be started")
         code = self.base / "code" / "engine"
-        status, out = self.call({"fresh": "codex", "name": "Engine", "kind": "code", "path": str(code)})
+        status, out = self.call({"fresh": "codex", "name": "Engine", "kind": "code", "path": str(code), "makeFolder": True})
         self.assertEqual(status, 400, out)
         self.assertIn("could not be started", out["message"])
         self.nothing_left()
@@ -592,6 +592,7 @@ class ThePage(unittest.TestCase):
     JS = r"""
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtAgo = s => Math.round(s / 60) + ' min';
+let RUNTIME_CFG = null;   // the page's /api/config; no folder window here
 %s
 const V = %s;
 const out = { words: V.map(makePoWords) };
@@ -751,7 +752,8 @@ console.log(JSON.stringify(out));
         self.assertIn("show under the project, because they work there", git["text"])
         self.assertFalse(git.get("alert"))
         self.assertTrue(folder["text"].startswith("A folder that is there already."))
-        self.assertIn("made when you confirm, as a new git repository", missing["text"])
+        self.assertTrue(missing["text"].startswith("This folder does not exist."))
+        self.assertIn("asks before making it, as a new git repository", missing["text"])
         for n in (relative, file, project, badName):
             self.assertTrue(n.get("alert"), n)
         self.assertEqual(project["project"], {"id": "p1", "name": "Engine"})

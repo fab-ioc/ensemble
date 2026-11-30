@@ -3761,25 +3761,25 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   dialog .su-list .su-more { margin-top: var(--s-200); }
   dialog #su-folder-note[data-alert], dialog #su-err { color: var(--c-danger-fg); }
   /* Browse… beside a folder field (issue 77): the field takes the room, the button its words. */
-  .folder-row { display: flex; gap: var(--s-150, 6px); align-items: stretch; }
-  .folder-row input { flex: 1; min-width: 0; }
-  .folder-row button { flex: none; white-space: nowrap; }
-  dialog .folder-row button.secondary { padding: 0 var(--s-300, 12px); }
-  button.folder-browse.busy { opacity: .6; cursor: progress; }
-  button.folder-browse.busy::before { content: '⏳ '; }
-  .folder-say { margin: 4px 0 0; font-size: 12px; color: var(--fg-muted); }
-  .folder-say[data-alert] { color: var(--c-danger-fg); }
-  .folder-say:empty { display: none; }
+  .pick-row { display: flex; gap: var(--s-150, 6px); align-items: stretch; }
+  .pick-row input { flex: 1; min-width: 0; }
+  .pick-row button { flex: none; white-space: nowrap; }
+  dialog .pick-row button.secondary { padding: 0 var(--s-300, 12px); }
+  button.pick-browse.busy { opacity: .6; cursor: progress; }
+  button.pick-browse.busy::before { content: '⏳ '; }
+  .pick-say { margin: 4px 0 0; font-size: 12px; color: var(--fg-muted); }
+  .pick-say[data-alert] { color: var(--c-danger-fg); }
+  .pick-say:empty { display: none; }
   /* The missing folder's question, in place of the buttons. */
-  .folder-ask { margin: 10px 0 16px; padding: var(--s-200, 8px) var(--s-250, 10px); border: 1px solid var(--border-strong);
+  .pick-ask { margin: 10px 0 16px; padding: var(--s-200, 8px) var(--s-250, 10px); border: 1px solid var(--border-strong);
     background: var(--c-warning-bg); color: var(--fg); border-radius: var(--r-300, 8px); font-size: 13px; overflow-wrap: anywhere; }
-  .folder-ask[hidden] { display: none; }
-  .folder-ask b { display: block; margin-bottom: 2px; }
-  .folder-ask .cfg-hint { display: block; margin: 0; font-size: 12px; color: var(--fg-subtle); }
-  .folder-ask .actions { display: flex; gap: 8px; margin: 8px 0 0; }
+  .pick-ask[hidden] { display: none; }
+  .pick-ask b { display: block; margin-bottom: 2px; }
+  .pick-ask .cfg-hint { display: block; margin: 0; font-size: 12px; color: var(--fg-subtle); }
+  .pick-ask .actions { display: flex; gap: 8px; margin: 8px 0 0; }
   dialog #su-actions[hidden] { display: none; }
-  #settings-panel .pref-row.folder-row { flex-direction: row; align-items: center; }
-  #settings-panel .folder-ask { max-width: 520px; }
+  #settings-panel .pref-row.pick-row { flex-direction: row; align-items: center; }
+  #settings-panel .pick-ask { max-width: 520px; }
   dialog #su-err:empty, dialog .kind-opt[hidden] { display: none; }
   dialog #su-closed-field:not([hidden]) { display: block; margin: var(--s-200) 0 0; }
   /* A PO's past conversations (pastList): one quiet row each, a button that opens it. */
@@ -5470,9 +5470,9 @@ window.DOC_LISTENERS_PAUSED = false;
   <div class="settings-section" id="settings-projects">
     <h4 data-noun="{Projects} folder">Projects folder</h4>
     <label class="pref-label" for="pref-projects-root" data-noun="Where {projects} live">Where projects live</label>
-    <div class="pref-row folder-row"><input type="text" id="pref-projects-root" autocomplete="off" spellcheck="false"><button type="button" class="po-btn def folder-browse" id="pref-projects-root-browse" data-for="pref-projects-root" hidden>Browse…</button><button type="button" class="po-btn def" id="pref-projects-root-save">Save folder</button></div>
-    <p class="cfg-hint folder-say" id="pref-projects-root-say" role="status"></p>
-    <div class="folder-ask" id="pref-projects-root-ask" role="alertdialog" aria-labelledby="pref-projects-root-ask-q" hidden><b id="pref-projects-root-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint"></span><div class="actions"><button type="button" class="po-btn def" id="pref-projects-root-make">Make it</button><button type="button" class="po-btn" id="pref-projects-root-nomake">Cancel</button></div></div>
+    <div class="pref-row pick-row"><input type="text" id="pref-projects-root" autocomplete="off" spellcheck="false"><button type="button" class="po-btn def pick-browse" id="pref-projects-root-browse" data-for="pref-projects-root" hidden>Browse…</button><button type="button" class="po-btn def" id="pref-projects-root-save">Save folder</button></div>
+    <p class="cfg-hint pick-say" id="pref-projects-root-say" role="status"></p>
+    <div class="pick-ask" id="pref-projects-root-ask" role="alertdialog" aria-labelledby="pref-projects-root-ask-q" hidden><b id="pref-projects-root-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint"></span><div class="actions"><button type="button" class="po-btn def" id="pref-projects-root-make">Make it</button><button type="button" class="po-btn" id="pref-projects-root-nomake">Cancel</button></div></div>
     <p class="cfg-hint" id="pref-projects-root-note" data-noun="Choose an empty folder before creating {a project}. An existing {projects} folder stays where it is.">Choose an empty folder before creating a project. An existing projects folder stays where it is.</p>
   </div>
   <div class="settings-section" id="settings-remote">
@@ -21228,7 +21228,7 @@ function setupFolderNote(st) {
   }
   const unchanged = nounText(' Registering it changes nothing in it. Conversations already started in it show under the {project}, because they work there.');
   if (f.exists) return { text: (f.isGit ? 'A git repository.' : 'A folder that is there already.') + unchanged };
-  return { text: `This folder does not exist. ${nounText('Create {project}')} asks before making it.` };
+  return { text: `This folder does not exist. ${nounText('Create {project}')} asks before making it, as a new git repository.` };
 }
 // The code folder's hint while it is empty: the folder named after the
 // project that confirming uses (the hub's new_project_folders, `st.folder`).
@@ -21326,9 +21326,9 @@ function setupDialogHtml(st) {
       + opt('su-kind', 'documents', nounText('Documents {project}'), nounText('A folder of files in the {projects} folder, named after the {project}. Its tasks work directly in it, and every version of every file is kept.'), st.kind === 'documents')
       + `</div>`
       + `<div class="im-field" id="su-path-field"${st.kind === 'documents' ? ' hidden' : ''}><label for="su-path">Code folder</label>`
-      + `<div class="folder-row"><input type="text" id="su-path" value="${esc(st.path || '')}" placeholder="${esc(setupPathHint(st))}" autocomplete="off" spellcheck="false">`
-      + (folderBrowseOn() ? `<button type="button" class="secondary folder-browse" id="su-browse">Browse…</button>` : '') + `</div>`
-      + `<p class="cfg-hint folder-say" id="su-path-say" role="status"></p>`
+      + `<div class="pick-row"><input type="text" id="su-path" value="${esc(st.path || '')}" placeholder="${esc(setupPathHint(st))}" autocomplete="off" spellcheck="false">`
+      + (folderBrowseOn() ? `<button type="button" class="secondary pick-browse" id="su-browse">Browse…</button>` : '') + `</div>`
+      + `<p class="cfg-hint pick-say" id="su-path-say" role="status"></p>`
       // The line about the folder: under the code folder, or under the name that names a documents one.
       + (st.kind === 'documents' ? '' : noteHtml) + `</div>`
       + `<div class="im-field" id="su-name-field"><label for="su-name">${esc(nounText('{Project} name'))}</label><input type="text" id="su-name" value="${esc(st.name || '')}" autocomplete="off">`
@@ -21337,7 +21337,7 @@ function setupDialogHtml(st) {
     + po
     + `<p class="cfg-hint" id="su-err" role="alert">${esc(st.err || '')}</p>`
     + `<div class="actions" id="su-actions"><button id="su-ok">${isNew ? esc(nounText('Create {project}')) : 'Set up the PO'}</button><button id="su-cancel" class="secondary">Cancel</button></div>`
-    + (isNew ? `<div class="folder-ask" id="su-ask" role="alertdialog" aria-labelledby="su-ask-q" hidden><b id="su-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint" id="su-ask-what"></span>`
+    + (isNew ? `<div class="pick-ask" id="su-ask" role="alertdialog" aria-labelledby="su-ask-q" hidden><b id="su-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint" id="su-ask-what"></span>`
       + `<div class="actions"><button type="button" id="su-make">Make it</button><button type="button" id="su-nomake" class="secondary">Cancel</button></div></div>` : '');
 }
 // The code folder typed that is not there yet: confirming makes it, so the
