@@ -110,6 +110,27 @@ class Close(Hub):
         self.assertEqual(self.live, {self.b_task}, "the other project's task runs on")
         self.assertEqual(self.ids(), {self.b["id"]})
 
+    def test_one_started_after_the_confirm_is_not_stopped_unannounced(self):
+        self.live = {self.a_task}
+        status, out = self.close(self.a["id"], check=True)
+        shown = [r["roomId"] for r in out["running"]]
+        self.live.add(self.a_po)   # the PO started while the confirm was up
+        status, out = self.close(self.a["id"], stopRunning=True, shown=shown)
+        self.assertEqual((status, out["error"]), (409, "running"))
+        self.assertEqual([r["roomId"] for r in out["running"]], [self.a_po, self.a_task], "the confirm gets the new list")
+        self.assertEqual(self.stopped, [], "nothing stopped")
+        status, out = self.close(self.a["id"], stopRunning=True, shown=[r["roomId"] for r in out["running"]])
+        self.assertEqual(status, 200, out)
+        self.assertNotIn(self.a["id"], self.ids())
+
+    def test_a_close_that_cannot_be_saved_changes_nothing(self):
+        def full(_):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(dashboard, "save_closed_projects", full):
+            status, out = self.close(self.a["id"])
+        self.assertEqual((status, out["error"], out["reason"]), (500, "not_saved", "No space left on device"))
+        self.assertIn(self.a["id"], self.ids())
+
     def test_one_that_does_not_stop_keeps_it_open(self):
         self.live = {self.a_task}
         self.stops = False

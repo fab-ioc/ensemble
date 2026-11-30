@@ -10154,11 +10154,14 @@ def project_running_rooms(project_id: str, projects: list[dict] | None = None) -
     return out
 
 
-def close_project(project_id: str, stop_running: bool = False, check: bool = False) -> tuple[int, dict]:
+def close_project(project_id: str, stop_running: bool = False, check: bool = False,
+                  shown: list | None = None) -> tuple[int, dict]:
     """POST /api/projects/close: (status, body). ``check``: what a close would
     stop, nothing done. Running tasks (and the PO) are stopped first when
     ``stop_running`` says so, else refused (409 running); one that does not
-    stop keeps the project open (409 not_stopped). No project file changes."""
+    stop keeps the project open (409 not_stopped). ``shown``: the rooms the
+    confirm named; one running that it did not name refuses the close (409
+    running), so nothing is stopped unannounced. No project file changes."""
     pid = (project_id or "").strip()
     with _CLOSED_LOCK:
         projects = load_projects()
@@ -10173,7 +10176,8 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
                  "home": home, "running": running}
         if check:
             return 200, {"ok": True, **about}
-        if running and not stop_running:
+        named = None if shown is None else {str(x) for x in shown if isinstance(x, str)}
+        if running and (not stop_running or (named is not None and any(r["roomId"] not in named for r in running))):
             return 409, {"error": "running", **about}
         for r in running:
             try:
@@ -10191,7 +10195,8 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
         try:
             save_closed_projects(closed)
         except OSError as e:
-            return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}"}
+            return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
+                         "reason": e.strerror or str(e)}
     # A start already under way when it was read: its terminal is ended now
     # (a start from here on is refused, closed_start_refusal).
     for r in project_running_rooms_closed(proj, projects):
@@ -25002,8 +25007,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 self._send_json(400, {"error": "bad_json"})
                 return
+            shown = data.get("shown")
             code, body = close_project(data.get("projectId") or "", bool(data.get("stopRunning")),
-                                       bool(data.get("check")))
+                                       bool(data.get("check")), shown if isinstance(shown, list) else None)
             self._send_json(code, body)
             return
         if p == "/api/roadmap":

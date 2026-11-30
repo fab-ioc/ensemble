@@ -842,6 +842,8 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     font-size: var(--fs-200); text-align: left; cursor: pointer;
   }
   .me-item:hover, .pm-item:hover { background: var(--hover); }
+  .pm-item.danger { color: var(--c-danger-fg); }
+  .pm-item.danger:hover { background: var(--c-danger-bg); }
   .pm-item.on { background: var(--selected-bg); color: var(--selected-fg); font-weight: 500; }
   .pm-item .pm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pm-item .pm-sw { flex: none; }
@@ -5024,6 +5026,19 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ibx-where .ldp-ico { display: inline-block; vertical-align: -1px; margin-right: 4px; }
   .ibx-where .ptile, .ibx-where .ldp-pic.ldp-ico { --pt: 16px; display: inline-grid; vertical-align: -4px; }
   .pm-head .ptile, .pm-head .ldp-pic.pm-sw { --pt: 16px; }
+  /* #443: Close project's confirm (projClose), as drawn in Documents/#443 Close project. */
+  dialog.cp-dlg { width: 520px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 20px; }
+  dialog.cp-dlg h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+  dialog.cp-dlg p { margin: 0 0 10px; font-size: 13px; line-height: 1.55; color: var(--fg-subtle); }
+  dialog.cp-dlg p b { color: var(--fg); font-weight: 600; }
+  dialog.cp-dlg .cp-path { font-family: var(--font-mono); font-size: var(--fs-200); color: var(--fg); overflow-wrap: anywhere; }
+  dialog.cp-dlg .cp-run { margin: 4px 0 12px; padding: 10px 12px; background: var(--c-warning-bg); color: var(--c-warning-fg); border-radius: var(--r-200); font-size: 13px; line-height: 1.5; }
+  dialog.cp-dlg .cp-run b { font-weight: 600; }
+  dialog.cp-dlg .cp-run ul { margin: 4px 0 0; padding-left: 18px; }
+  dialog.cp-dlg .cp-err { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--c-danger-fg); }
+  dialog.cp-dlg .cp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  dialog.cp-dlg .rm-btn.danger { border-color: var(--c-danger-fg); }
+  dialog.cp-dlg .rm-btn:disabled { cursor: progress; color: var(--fg-muted); border-color: var(--border); }
   /* The settings dialog (projSettings). */
   dialog.ps-dlg { width: 560px; max-width: calc(100vw - 16px); box-sizing: border-box; }
   dialog.ps-dlg h3.ps-h { margin: 0; display: flex; align-items: center; gap: 8px; }
@@ -5141,7 +5156,9 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   }
   @media (max-width: 640px), (max-width: 1024px) and (pointer: coarse) {
     /* The phone's menu offers its settings in one item (phone.html). */
-    #proj-menu .pm-set:not(.proj-settings-btn) { display: none; }
+    #proj-menu .pm-set:not(.proj-settings-btn):not(.proj-close-btn) { display: none; }
+    dialog.cp-dlg { padding: 16px; }
+    dialog.cp-dlg .cp-acts .rm-btn { height: auto; min-height: var(--touch-min); flex: 1 1 auto; }
     /* At the top (the keyboard), the screen's width less 8px gutters, 44px targets, 16px type in the field. */
     dialog.ps-dlg { width: calc(100vw - 16px); max-width: none; max-height: calc(var(--vv-h, 100dvh) - 24px); margin: 12px auto auto; padding: 16px; }
     dialog.ps-dlg h3.ps-h { font-size: 17px; }
@@ -20137,13 +20154,17 @@ function ldpProjMenu(b, pid, rect) {
     + (on ? it('up', 'Move up', at <= 0) + it('down', 'Move down', at >= pins.length - 1) : '')
     + '<div class="dcm-rule" role="separator"></div>'
     + it('rename', nounText('Rename {project}…'))
-    + it('settings', nounText('{Project} settings…')),
+    + it('settings', nounText('{Project} settings…'))
+    // #443: last, after a rule, in danger text (as drawn).
+    + (pj.registered && pid !== UNASSIGNED_ID ? '<div class="dcm-rule" role="separator"></div>'
+      + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="close" aria-haspopup="dialog">${esc(nounText('Close {project}…'))}</button>` : ''),
   '[data-ldp-pmenu]', it => {
     const a = it.dataset.act;
     const kb = document.activeElement === it;
     ldpMenuClose();
     // #390: Open is a switch, not the row's pick: All stays All.
     if (a === 'open') { ldSelSet(pid); projPick(pid); ibxRepaint(); }
+    else if (a === 'close') projClose(pid, document.querySelector(`#ld-projs [data-ldp-pmenu="${CSS.escape(pid)}"]`));
     else if (a === 'pin' || a === 'up' || a === 'down') {
       if (a === 'pin') pinToggle(pid); else pinMove(pid, a === 'up' ? -1 : 1);
       // Back on the row's ⋯, wherever the row went: the next Move is one Enter away.
@@ -21473,6 +21494,8 @@ function openProjectPage(pid) {
 document.addEventListener('click', async (ev) => {
   const choose = ev.target.closest('.po-choose');
   if (choose) { projectSetupFlow({ projectId: choose.dataset.proj }); return; }
+  const pcb = ev.target.closest('.proj-close-btn');
+  if (pcb) { projClose(pcb.dataset.proj, $('#proj-switch')); return; }
   const psb = ev.target.closest('.proj-settings-btn, .proj-rename-btn');
   if (psb) { projSettings(psb.dataset.proj, { rename: psb.classList.contains('proj-rename-btn') }); return; }
   const ttb = ev.target.closest('.task-tools-btn');
@@ -24180,7 +24203,13 @@ async function refresh({ now = false, until = 0 } = {}) {
       const showProjectProgress = !PROJECTS;
       if (showProjectProgress) globalThis.EnsembleProgress?.set(projectProgressKey, {phase: 'Loading projects'});
       // Which attention item is a PO's is known only once the projects are.
-      apiProjects().then(p => { PROJECTS = p; _projFailed = false; renderAttention(); if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); })
+      apiProjects().then(p => {
+        // #443: the open project closed elsewhere (another tab, another computer): the page goes home.
+        const gone = SELECTED_PROJECT && SELECTED_PROJECT !== UNASSIGNED_ID && PROJECTS && (PROJECTS.projects || []).some(x => x.id === SELECTED_PROJECT)
+          && Array.isArray(p.projects) && !p.projects.some(x => x.id === SELECTED_PROJECT) ? SELECTED_PROJECT : '';
+        PROJECTS = p; _projFailed = false; renderAttention();
+        if (gone) projGone(gone);
+        if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); })
         .catch(() => { if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); } })
         .finally(() => { if (showProjectProgress) globalThis.EnsembleProgress?.clear(projectProgressKey); _projInFlight = false; });
     }
@@ -26856,6 +26885,144 @@ document.getElementById('bar-crumbs').addEventListener('click', (e) => {
 });
 // ---- The breadcrumb: end -----------------------------------------------------
 
+// ---- Close a project (#443, GitHub issue 76): begin -------------------------
+// Close project… on a project row's menu in the left list and in the bar's
+// project menu opens one confirm, as drawn (Documents/#443 Close project):
+// the project leaves this hub's list, Board and Inbox; nothing on disk
+// changes; New project on the same folder brings it back. What runs of it
+// (its PO, its tasks) is named and stopped first (/api/projects/close with
+// stopRunning and the rooms it named: one started since is shown, not stopped).
+async function cpPost(body) {
+  const r = await fetch('/api/projects/close', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                  body: JSON.stringify(body) });
+  let out = {};
+  try { out = await r.json(); } catch (e) {}
+  return { status: r.status, body: out || {} };
+}
+function cpRunName(r) {
+  return r.isPo ? 'its PO' : [r.ref, r.title].filter(Boolean).join(' ') || 'a task';
+}
+function cpDialogHtml(s) {
+  const a = s.about, run = a.running || [], n = run.length;
+  const where = a.path || a.home || '';
+  const kept = n ? ' Stopped tasks keep their chats and their work.' : '';
+  const stays = n ? ' Stopped tasks stay stopped until you start them.' : '';
+  const go = s.busy ? (n ? 'Stopping…' : 'Closing…') : s.err ? 'Try again' : n ? `Stop ${n} and close` : nounText('Close {project}');
+  let note = '';
+  if (s.notStopped && s.notStopped.length) {
+    const names = s.notStopped.map(r => r.isPo ? 'Its PO' : r.ref || cpRunName(r));
+    note = `<p class="cp-err" role="alert">${esc(names.join(', '))} could not be stopped. ${esc(nounText('The {project} was not closed.'))}</p>`;
+  } else if (s.more) {
+    note = `<p class="cp-err" role="alert">${esc(nounText('Something of it started meanwhile: it is listed above. The {project} was not closed.'))}</p>`;
+  } else if (s.err) {
+    note = `<p class="cp-err" role="alert">${esc(nounText('The {project} was not closed'))}: the hub could not save the change (${esc(s.err)}). Nothing was changed.</p>`;
+  }
+  return `<h3 id="cp-h">${esc(nounText('Close the {project}'))} ${esc(a.name || '')}?</h3>`
+    + (n ? `<div class="cp-run"><b>${n} ${n === 1 ? 'is' : 'are'} running and will be stopped first:</b>`
+      + `<ul>${run.map(r => `<li>${esc(cpRunName(r))}</li>`).join('')}</ul></div>` : '')
+    + `<p>It leaves this hub's list, the Board and the Inbox. <b>Nothing is deleted:</b> its folders, its code, its Documents, its roadmap and its PO's handover stay on disk as they are.${kept}</p>`
+    + `<p>To bring it back, use <b>${esc(nounText('New {project}'))}</b> on the same folder:<br><span class="cp-path">${esc(where)}</span></p>`
+    + `<p>It comes back as it was: its tasks with their numbers and chats, its PO and the PO's chat, its key, icon and settings.${stays}</p>`
+    + note
+    + `<div class="cp-acts"><button type="button" class="rm-btn" id="cp-cancel"${s.busy ? ' disabled' : ''}>Cancel</button>`
+    + `<button type="button" class="rm-btn danger" id="cp-go"${s.busy ? ' disabled' : ''}>${esc(go)}</button></div>`;
+}
+// The confirm; resolves true once the project is closed.
+async function projClose(pid, from) {
+  const pj = projectById(pid);
+  if (!pj || !pj.registered || pid === UNASSIGNED_ID) return false;
+  let res;
+  try { res = await cpPost({ projectId: pid, check: true }); }
+  catch (e) { toast(nounText('The {project} was not closed: ') + e.message, 6000, 'err'); return false; }
+  if (res.status === 404) { projClosed(pid, null); return true; }
+  if (res.status !== 200) {
+    toast(nounText('The {project} was not closed: ') + (res.body.message || res.body.error || res.status), 6000, 'err');
+    return false;
+  }
+  const dlg = pdModal();
+  const s = { about: res.body, err: '', notStopped: null, more: false, busy: false };
+  return new Promise(resolve => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      dlg.removeEventListener('cancel', onCancel);
+      dlg.removeEventListener('click', onBack);
+      dlg.classList.remove('cp-dlg');
+      dlg.removeAttribute('aria-labelledby');
+      if (dlg.open) dlg.close();
+      if (!v && from && from.isConnected) from.focus();
+      resolve(v);
+    };
+    // Escape, or a click outside the dialog, is Cancel (not while it works).
+    const onCancel = (ev) => { if (ev.target !== dlg) return; ev.preventDefault(); if (!s.busy) finish(false); };
+    const onBack = (ev) => {
+      if (ev.target !== dlg || s.busy) return;
+      const b = dlg.getBoundingClientRect();
+      if (ev.clientX < b.left || ev.clientX > b.right || ev.clientY < b.top || ev.clientY > b.bottom) finish(false);
+    };
+    const paint = () => {
+      dlg.innerHTML = cpDialogHtml(s);
+      dlg.querySelector('#cp-cancel').onclick = () => finish(false);
+      dlg.querySelector('#cp-go').onclick = go;
+      if (!s.busy) dlg.querySelector('#cp-cancel').focus();
+    };
+    const go = async () => {
+      if (s.busy) return;
+      const run = s.about.running || [];
+      s.busy = true; s.err = ''; s.more = false; s.notStopped = null;
+      paint();
+      let r;
+      try { r = await cpPost({ projectId: pid, stopRunning: run.length > 0, shown: run.map(x => x.roomId) }); }
+      catch (e) { r = { status: 0, body: { reason: e.message } }; }
+      s.busy = false;
+      const b = r.body || {};
+      if (r.status === 200 || r.status === 404) { finish(true); projClosed(pid, r.status === 200 ? b : null); return; }
+      if (r.status === 409 && b.error === 'running') { s.about = { ...s.about, running: b.running || [] }; s.more = true; }
+      else if (r.status === 409 && b.error === 'not_stopped') { s.about = { ...s.about, running: b.running || [] }; s.notStopped = b.running || []; }
+      else s.err = b.reason || b.message || b.error || ('the hub answered ' + r.status);
+      if (done) return;
+      paint();
+      // What ran and was stopped meanwhile leaves the list's dots now.
+      refresh({ now: true });
+    };
+    dlg.classList.add('cp-dlg');
+    dlg.setAttribute('aria-labelledby', 'cp-h');
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('click', onBack);
+    paint();
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector('#cp-cancel').focus();
+  });
+}
+// Closed: out of this page now, not at the next poll. A page that showed it
+// goes home (projGone); the list, Board and Inbox follow their polls, asked now.
+function projClosed(pid, body) {
+  const name = (body && body.closed && body.closed.name) || (projectById(pid) || {}).name || '';
+  if (PROJECTS && Array.isArray(PROJECTS.projects)) PROJECTS = { ...PROJECTS, projects: PROJECTS.projects.filter(p => p.id !== pid) };
+  projGone(pid);
+  _projTs = 0;
+  refresh({ now: true });
+  ibxPoll();
+  if (name) toast(nounText('Closed the {project} ') + name + '.', 4000);
+}
+// A project gone from /api/projects (closed here or in another tab): what of
+// it this page showed gives way, as Home does.
+function projGone(pid) {
+  if (!pid) return;
+  if (LD_SEL && LD_SEL.sel === pid) ldSelSet('');
+  const open = SELECTED_SID ? ALL_ROWS.find(r => r.sessionId === SELECTED_SID) : null;
+  const here = SELECTED_PROJECT === pid;
+  if (!here && !(open && open.projectId === pid)) return;
+  midLeave();
+  if (SELECTED_SID) closeDetail();
+  if (PO_PEEK) poClosePeek();
+  if (here) { SELECTED_PROJECT = null; PH_CARDS = phoneNow(); }
+  if (typeof syncProjSwitch === 'function') syncProjSwitch();
+  renderRows();
+}
+// ---- Close a project: end ---------------------------------------------------
+
 // The project's settings, under the projects in its menu: its kind, its key,
 // its PO's past conversations and, for a documents project without one,
 // setting up its PO. They were
@@ -26877,6 +27044,9 @@ function projMenuSettingsHtml(pj) {
       + `<span class="pm-name">Past PO conversations (${pastCount(pj)})…</span></button>` : '',
     poChooseOffered(pj) ? `<button class="pm-item pm-set po-choose" data-proj="${esc(pj.id)}" title="Make a conversation you already had, or a fresh one, its PO: the other tasks report to it, and its conversation joins this page">`
       + `<span class="pm-name">Set up the PO…</span></button>` : '',
+    // #443: last, in danger text; on a phone too (with Project settings…).
+    `<button class="pm-item pm-set proj-close-btn danger" data-proj="${esc(pj.id)}" aria-haspopup="dialog" title="${esc(nounText('It leaves this hub\'s list; nothing on disk is deleted'))}">`
+      + `<span class="pm-name">${esc(nounText('Close {project}…'))}</span></button>`,
   ].filter(Boolean);
   const ico = typeof ldpSwatch === 'function' ? ldpSwatch(pj.id, 'pm-sw') : '';
   return items.length ? `<div class="pm-rule"></div><div class="pm-head">${ico}${esc(pj.name)}</div>` + items.join('') : '';
