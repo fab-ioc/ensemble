@@ -17156,6 +17156,7 @@ def _move_off_seat(room_full: dict, part: dict) -> None:
     that start a recorded seat as it is (a task's later start, a seat added to
     a running task). A resumed conversation is not moved: it is the agent
     running now, and it moves at its next fresh start."""
+    agent_switch.retry_pending(room_full["id"], part, held=room_full)
     kind = part.get("agent", "")
     if agent_switch.is_on(kind):
         return

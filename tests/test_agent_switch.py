@@ -187,6 +187,32 @@ class AllocationTests(_Base):
                 self.assertIn(f"{NAME[kind]} is off in Settings, so this seat runs on {NAME[left]}",
                               notes[0]["text"])
 
+    def _first_start(self, room, allocate=True):
+        """The whole first start (_start_room_now) with a fake PTY launcher
+        that runs the launch guard; returns the (kind, model) launched."""
+        launched = []
+
+        def launch(room_full, part, task, collab=True, prompt=None, cwd=None):
+            dashboard._move_off_seat(room_full, part)
+            launched.append((part["agent"], part.get("model", "")))
+            return {"ptyId": "pty-1", "sessionId": "sid-1", "cwd": self.temp.name}
+
+        h = dashboard.Handler.__new__(dashboard.Handler)
+        h._launch_room_agent_pty = launch
+        patches = [mock.patch.object(dashboard, "reopen_done"),
+                   mock.patch.object(dashboard, "_patch_task_json"),
+                   mock.patch.object(usage, "snapshot", return_value=_snap())]
+        if not allocate:    # only the launch guard moves it
+            patches.append(mock.patch.object(dashboard, "apply_first_launch_allocation"))
+        for pt in patches:
+            pt.start()
+        try:
+            h._start_room_now(room)
+        finally:
+            for pt in patches:
+                pt.stop()
+        return launched
+
     def test_a_first_start_moves_the_seat_and_keeps_the_notice(self):
         """The whole first start (_start_room_now), whose last room write must
         keep the notice posted meanwhile (review 1)."""
@@ -201,27 +227,7 @@ class AllocationTests(_Base):
                                      agentPreference=[{"agent": kind, "model": "m-off",
                                                        "role": "engineer",
                                                        "alt": {"agent": left, "model": "m-left"}}])
-                    launched = []
-
-                    def launch(room_full, part, task, collab=True, prompt=None, cwd=None):
-                        dashboard._move_off_seat(room_full, part)
-                        launched.append((part["agent"], part.get("model", "")))
-                        return {"ptyId": "pty-1", "sessionId": "sid-1", "cwd": self.temp.name}
-
-                    h = dashboard.Handler.__new__(dashboard.Handler)
-                    h._launch_room_agent_pty = launch
-                    patches = [mock.patch.object(dashboard, "reopen_done"),
-                               mock.patch.object(dashboard, "_patch_task_json"),
-                               mock.patch.object(usage, "snapshot", return_value=_snap())]
-                    if not allocate:    # only the launch guard moves it
-                        patches.append(mock.patch.object(dashboard, "apply_first_launch_allocation"))
-                    for pt in patches:
-                        pt.start()
-                    try:
-                        h._start_room_now(room)
-                    finally:
-                        for pt in patches:
-                            pt.stop()
+                    launched = self._first_start(room, allocate)
                     self.assertEqual(launched, [(left, "")])
                     saved = chatroom.get_room(room["id"], public=False)
                     self.assertTrue(saved["launched"])
@@ -240,6 +246,52 @@ class AllocationTests(_Base):
         self.assertTrue(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
         self.assertFalse(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
         self.assertEqual(len(self.notices(room["id"])), 1)
+
+    def test_a_notice_that_failed_at_the_first_start_is_said_at_the_next(self):
+        """Review 2: the seat already names the kind left after a failed post,
+        so the next start says the line from the seat's pending mark."""
+        for kind in OTHER:
+            left = OTHER[kind]
+            for allocate in (True, False):
+                with self.subTest(off=kind, allocate=allocate):
+                    self.off(kind)
+                    room = self.room([{"identity": "eng", "agent": kind, "role": "engineer"}],
+                                     launched=False,
+                                     agentPreference=[{"agent": kind, "role": "engineer"}])
+                    with mock.patch.object(chatroom, "post_notice", side_effect=OSError("disk")):
+                        self.assertEqual(self._first_start(room, allocate), [(left, "")])
+                    saved = chatroom.get_room(room["id"], public=False)
+                    seat = chatroom.agent_participants(saved)[0]
+                    self.assertEqual(seat["agent"], left)
+                    self.assertEqual(seat.get(agent_switch.PENDING),
+                                     {"from": kind, "to": left})
+                    self.assertFalse(seat.get("offNoticed"))
+                    self.assertEqual(self.notices(room["id"]), [])
+                    # The next fresh start of that seat: the launch guard says it.
+                    dashboard._move_off_seat(saved, seat)
+                    self.assertEqual(seat["agent"], left)
+                    chatroom.update_room(saved)           # the held copy keeps the line
+                    saved = chatroom.get_room(room["id"], public=False)
+                    seat = chatroom.agent_participants(saved)[0]
+                    self.assertNotIn(agent_switch.PENDING, seat)
+                    self.assertTrue(seat.get("offNoticed"))
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+                    dashboard._move_off_seat(saved, seat)  # said once
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+
+    def test_a_pending_notice_is_dropped_once_its_kind_is_on_again(self):
+        self.off("codex")
+        room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
+        part = chatroom.agent_participants(room)[0]
+        with mock.patch.object(chatroom, "post_notice", side_effect=OSError("disk")):
+            dashboard._move_off_seat(room, part)
+        self.assertIn(agent_switch.PENDING, part)
+        self.off(None)
+        dashboard._move_off_seat(room, part)
+        self.assertNotIn(agent_switch.PENDING, part)
+        saved = chatroom.participant(chatroom.get_room(room["id"], public=False), "eng")
+        self.assertNotIn(agent_switch.PENDING, saved)
+        self.assertEqual(self.notices(room["id"]), [])
 
     def test_po_switch_and_failover_refuse_the_off_kind(self):
         for kind in OTHER:

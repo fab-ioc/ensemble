@@ -30,6 +30,8 @@ KINDS = ("claude", "codex")
 SETTING = "agentsOff"
 # When agentsOff last changed: a seat's "moved" line is said once per switch-off.
 CHANGED_AT = "agentsOffAt"
+# On a seat: a move notice whose post failed, said at the seat's next start.
+PENDING = "offNoticePending"
 NAMES = {"claude": "Claude Code", "codex": "Codex"}
 SHORT = {"claude": "Claude", "codex": "Codex"}
 
@@ -141,27 +143,73 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
         mark = f"{from_kind}@{(_d.load_settings() or {}).get(CHANGED_AT) or 0}"
         room = _d.chatroom.get_room(room_id, public=False)
         part = _d.chatroom.participant(room or {}, identity)
-        if part is None or part.get("offNoticed") == mark:
+        if part is None:
+            return False
+        if part.get("offNoticed") == mark:                  # said already
+            if PENDING in part:
+                _d.chatroom.patch_participant(room_id, identity, {}, drop=(PENDING,))
+            for seat in _held_seats(held, held_part, identity):
+                seat.pop(PENDING, None)
             return False
         msg = _d.chatroom.post_notice(room_id, _d.rotation.SENDER,
                                       f"**{identity}:** {seat_notice(from_kind, to_kind)}",
                                       {"noticeKind": "agentOff", "identity": identity,
                                        "fromAgent": from_kind, "agent": to_kind})
         if not msg:
-            return False
-        _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark})
+            raise RuntimeError("the chat did not take the line")
+        _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark},
+                                      drop=(PENDING,))
         if held is not None:
             held.setdefault("messages", []).append(msg)
-            seat = _d.chatroom.participant(held, identity)
-            if seat is not None:
-                seat["offNoticed"] = mark
-        if held_part is not None:
-            held_part["offNoticed"] = mark
+        for seat in _held_seats(held, held_part, identity):
+            seat["offNoticed"] = mark
+            seat.pop(PENDING, None)
         return True
     except Exception as e:                                   # noqa: BLE001
         print(f"[agents-off] {room_id}/{identity}: notice not posted: {str(e)[:200]}",
               flush=True)
+        # Kept on the seat, so the next start says it (the seat already names
+        # the kind left, so nothing else would bring the line back).
+        pending = {"from": from_kind, "to": to_kind}
+        try:
+            _d.chatroom.patch_participant(room_id, identity, {PENDING: pending})
+        except Exception as e2:                              # noqa: BLE001
+            print(f"[agents-off] {room_id}/{identity}: notice not kept for later: "
+                  f"{str(e2)[:200]}", flush=True)
+        for seat in _held_seats(held, held_part, identity):
+            seat[PENDING] = dict(pending)
         return False
+
+
+def _held_seats(held: dict | None, held_part: dict | None, identity: str) -> list:
+    seats = []
+    if held is not None:
+        seat = _d.chatroom.participant(held, identity)
+        if seat is not None:
+            seats.append(seat)
+    if held_part is not None and all(held_part is not s for s in seats):
+        seats.append(held_part)
+    return seats
+
+
+def retry_pending(room_id: str, part: dict, held: dict | None = None) -> bool:
+    """At a seat's next start: the move notice whose post failed (``offNotice
+    Pending`` on the seat), posted now while its kind is still off; dropped
+    when that kind is on again. Returns whether it was posted."""
+    pending = part.get(PENDING)
+    if not isinstance(pending, dict):
+        return False
+    identity = part.get("identity", "")
+    if is_on(pending.get("from", "")):
+        try:
+            _d.chatroom.patch_participant(room_id, identity, {}, drop=(PENDING,))
+        except Exception:                                    # noqa: BLE001
+            pass
+        for seat in _held_seats(held, part, identity):
+            seat.pop(PENDING, None)
+        return False
+    return note_moved(room_id, identity, pending.get("from", ""), pending.get("to", ""),
+                      held=held, held_part=part)
 
 
 def decorate(check: dict) -> dict:
