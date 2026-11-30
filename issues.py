@@ -434,8 +434,11 @@ def answer(room_id: str, mid: str, option: str, comment: str = "",
                 part["text"] = (str(part.get("text") or "") + f" The CEO adds: {said}").strip()
             key = f"plan:{n}:{mid}"
             if line and key not in {q["key"] for q in st["queue"]}:
+                # Its own repo and the room it was posted in: after a repo
+                # change it still goes to the PO that showed the card (review 2).
                 st["queue"].append({"key": key, "line": line[:_WAKE_MAX], "number": int(n.rsplit("#", 1)[-1]), "at": now,
-                                    "how": "", **part})
+                                    "how": "", **part, "repo": n.rsplit("#", 1)[0] if "#" in n else st["repo"],
+                                    "room": room_id})
         rec["answer"], rec["answeredAt"] = ("plan" if option == PLAN else "not now"), now
         _save(st, strict=True)
     _log(f"#{n}: the CEO chose " + (PLAN if rec["answer"] == "plan" else NOT_NOW))
@@ -516,10 +519,19 @@ def poll(now: float | None = None) -> list[dict]:
         if st["repo"] != repo:
             # The cards already posted stay theirs (review 1): one still open
             # in the chat is answered as an issue's card, never as an ask.
+            def renamed(k: str) -> str:     # under the old repo's name: a number of the new one is another issue
+                return k if "#" in k else f"{st['repo']}#{k}"
+
+            # A *Plan it* not yet typed is the CEO's choice: kept, for the old repo's PO.
+            plans = []
+            for q in st["queue"]:
+                parts = q["key"].split(":", 2)
+                if parts[0] == "plan" and len(parts) == 3:
+                    plans.append({**q, "key": f"plan:{renamed(parts[1])}:{parts[2]}",
+                                  "repo": q.get("repo") or st["repo"]})
             st = {"repo": repo, "lastPoll": now, "lastGood": now, "commentsAfter": _iso(now), "issues": {},
-                  "comments": {}, "queue": [],
-                  # Under the old repo's name: a number of the new one is another issue.
-                  "cards": {(k if "#" in k else f"{st['repo']}#{k}"): v for k, v in st["cards"].items()}}
+                  "comments": {}, "queue": plans,
+                  "cards": {renamed(k): v for k, v in st["cards"].items()}}
             for i in issues:
                 st["issues"][str(i["number"])] = {"open": True, "seen": now}
             _save(st)
@@ -710,12 +722,9 @@ def deliver(now: float | None = None) -> list[dict]:
         st["queue"] = [q for q in st["queue"]
                        if not (q.get("how") == "chat" and now - float(q.get("chatAt") or 0) > MAX_AGE_S)]
         proj = target_project(st["repo"])
-        if not proj:
-            _save(st)
-            return []
-        room_id = proj["poRoomId"].strip()
+        room_id = proj["poRoomId"].strip() if proj else ""
         out = []
-        for it in [q for q in st["queue"] if _other(q)]:
+        for it in [q for q in st["queue"] if _other(q) and room_id]:
             try:
                 posted = _post_other(room_id, it, st, now)
             except Exception as e:
@@ -728,12 +737,26 @@ def deliver(now: float | None = None) -> list[dict]:
             out.append({"key": it["key"], "line": it["line"], "how": how})
             _log(f"{it['line'][:80]} — " + ("a card for the CEO in the PO's chat" if how == "card"
                                            else "a note in the PO's chat"))
-        typed = [q for q in st["queue"] if not _other(q)]
-        try:
-            done = _deliver_one(room_id, typed, now) if typed else []
-        except Exception as e:
-            _log(f"not delivered: {str(e)[:200]}")
-            done = []
+        # Each line to its own repo's PO: a *Plan it* on an old repo's card
+        # goes to the PO whose chat showed it (review 2).
+        po_rooms = {(p.get("poRoomId") or "").strip() for p in _d.load_projects()} - {""}
+        by_room: dict[str, list[dict]] = {}
+        for q in st["queue"]:
+            if _other(q):
+                continue
+            to = q.get("room") if q.get("room") in po_rooms else ""
+            if not to and q.get("repo") and q["repo"] != st["repo"]:
+                p = target_project(q["repo"])
+                to = p["poRoomId"].strip() if p else ""
+            to = to or room_id
+            if to:
+                by_room.setdefault(to, []).append(q)
+        done = []
+        for to, typed in by_room.items():
+            try:
+                done += _deliver_one(to, typed, now)
+            except Exception as e:
+                _log(f"not delivered: {str(e)[:200]}")
         for it, how in done:
             if how == "typed":
                 st["queue"] = [q for q in st["queue"] if q["key"] != it["key"]]

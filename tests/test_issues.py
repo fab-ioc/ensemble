@@ -287,6 +287,60 @@ class DeliveryTests(_World):
         self.assertEqual(len(self.cards), 1)
         self.assertEqual(issues.undo("room-po", mid), "typed")
 
+    def _switch_to_another_repo_with_its_own_po(self, now):
+        """The feedback repo becomes ``fab-ioc/other``, the code repo of a
+        project whose PO (another room, another terminal) is not this one."""
+        other, self.other_sess = "fab-ioc/other", _FakePty()
+        self.projects.append({"id": "p2", "name": "Other", "poRoomId": "room-po2",
+                              "path": str(self.dir / "other"), "isGit": True})
+        room2 = {"id": "room-po2", "participants": [
+            {"identity": "claude", "kind": "agent", "agent": "claude", "role": "Product owner",
+             "ptyId": "pty-2", "sessionId": "sid-2"}]}
+        rooms = {"room-po": self.room, "room-po2": room2}
+        for p in [mock.patch.object(dashboard, "load_settings", side_effect=lambda: {"feedbackRepo": other}),
+                  mock.patch.object(issues, "_repo_of", side_effect=lambda path: (
+                      other if path.endswith("other") else REPO)),
+                  mock.patch.object(dashboard.chatroom, "get_room", side_effect=lambda rid, public=True: rooms.get(rid)),
+                  mock.patch.object(rotation, "_pty", side_effect=lambda part: (
+                      (self.other_sess if part["ptyId"] == "pty-2" else self.sess) if self.running else None)),
+                  mock.patch.object(issues, "open_issues", return_value=[]),
+                  mock.patch.object(issues, "comments_since", return_value=[])]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.look(now)                                      # first look at the new repo
+        self.assertEqual(issues._load()["repo"], other)
+
+    def test_plan_it_on_an_old_repos_card_goes_to_that_repos_po(self):
+        mid = self._card()
+        self._switch_to_another_repo_with_its_own_po(T0 + 950)
+        self.assertEqual(issues.answer("room-po", mid, issues.PLAN, now=T0 + 1000), "plan")
+        self.assertEqual([o["how"] for o in issues.deliver(T0 + 1060)], ["typed"])
+        [line] = self.sess.typed
+        self.assertTrue(line.startswith("[issue] #7 Run this"), line)
+        self.assertEqual(self.other_sess.typed, [], "never the new repo's PO")
+        self.assertEqual(issues.undo("room-po", mid), "typed")
+
+    def test_a_plan_it_not_yet_typed_survives_a_repo_change(self):
+        mid = self._card()
+        self.idle = False                                   # busy: queued, not typed yet
+        self.assertEqual(issues.answer("room-po", mid, issues.PLAN, now=T0 + 920), "plan")
+        self._switch_to_another_repo_with_its_own_po(T0 + 950)
+        [q] = issues._load()["queue"]
+        self.assertEqual((q["key"], q["repo"]), (f"plan:{REPO}#7:{mid}", REPO))
+        self.idle = True
+        self.assertEqual([o["how"] for o in issues.deliver(T0 + 1060)], ["typed"])
+        self.assertEqual((len(self.sess.typed), self.other_sess.typed), (1, []))
+
+    def test_an_undo_after_a_repo_change_still_drops_the_plan_it(self):
+        mid = self._card()
+        self.idle = False
+        self.assertEqual(issues.answer("room-po", mid, issues.PLAN, now=T0 + 920), "plan")
+        self._switch_to_another_repo_with_its_own_po(T0 + 950)
+        self.assertEqual(issues.undo("room-po", mid), "withdrawn")
+        self.idle = True
+        self.assertEqual(issues.deliver(T0 + 1060), [])
+        self.assertEqual((self.sess.typed, self.other_sess.typed), ([], []))
+
     def test_not_now_types_nothing(self):
         mid = self._card()
         self.assertEqual(issues.answer("room-po", mid, issues.NOT_NOW, now=T0 + 1000), "not now")
@@ -612,7 +666,13 @@ class CardEndpoint(_PointsWorld):
         self.assertEqual(self.queue(), [])
 
     def test_a_failed_save_keeps_the_card_open(self):
-        with mock.patch.object(issues.durable, "write_tmp", side_effect=OSError("disk full")):
+        real = issues.durable.write_tmp
+
+        def full_for_the_issue_state(path, *a, **k):     # only issues.json: the points ledger saves
+            if Path(path).name.startswith("issues.json"):
+                raise OSError("disk full")
+            return real(path, *a, **k)
+        with mock.patch.object(issues.durable, "write_tmp", side_effect=full_for_the_issue_state):
             status, r = http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0, "option": issues.PLAN})
         self.assertEqual((status, r.get("error")), (500, "not_saved"), r)
         self.assertEqual(self.queue(), [])
