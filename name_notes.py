@@ -71,6 +71,7 @@ class Notes:
         self.lock = threading.Lock()
         self.since = 0.0
         self.known: set[str] = set()
+        self.pending: set[str] = set()   # in a note not yet typed (not saved)
         self.fresh = True           # no state yet: the first run makes the baseline
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
@@ -158,8 +159,9 @@ class Notes:
 
     def check(self, base: str, *, skip=(), leave=(), task_ref: str = "", key: str = "",
               mine=None, room: int = MAX_IN_LINE) -> list[dict]:
-        """The new names under ``base`` that break the rule, each made known so
-        it is never named again: [{path, name, suggest}]. ``leave``: names the
+        """The new names under ``base`` that break the rule: [{path, name,
+        suggest}]. Each is pending until ``told``: known once its note was
+        typed, looked for again when it was not. ``leave``: names the
         hub writes itself (``PO Plan.html``), never named. ``mine(name)``:
         False for a name that is another task's (it starts with that task's
         number); it is left for that task, not made known. A file older than
@@ -175,7 +177,7 @@ class Notes:
             changed = False
             for p, name in self._bad(base, skip):
                 k = _norm(p)
-                if k in self.known or name in leave:
+                if k in self.known or k in self.pending or name in leave:
                     continue
                 if mine is not None and not mine(name):
                     continue
@@ -185,15 +187,27 @@ class Notes:
                     old = os.stat(p).st_mtime < self.since
                 except OSError:
                     continue
-                self.known.add(k)
-                changed = True
-                if not old:
+                if old:
+                    self.known.add(k)
+                    changed = True
+                else:
+                    self.pending.add(k)
                     out.append({"path": p, "name": name,
                                 "suggest": file_names.suggest(name, task_ref or None, key or None)})
             if changed:
                 self.save()
         out.sort(key=lambda x: x["path"])
         return out
+
+    def told(self, found: list[dict], ok: bool) -> None:
+        """The note holding ``found`` was typed (``ok``): its names are known,
+        never named again. It was not: they are looked for again."""
+        keys = {_norm(f["path"]) for f in found}
+        with self.lock:
+            self.pending -= keys
+            if ok:
+                self.known |= keys
+                self.save()
 
 
 def line(found: list[dict]) -> str:

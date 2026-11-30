@@ -2992,30 +2992,31 @@ def _checkpoint_told_line(res: dict, rec_at: float) -> str:
             f"files and the branch; your conversation is unchanged. Re-read the files before you go on.")
 
 
-def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> None:
+def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900) -> bool:
     """Type the owner the line once it is idle, through the normal send path
-    (recorded as hub input). Gives up when it is not running or never idles."""
+    (recorded as hub input). Gives up when it is not running or never idles.
+    True when the terminal took the line."""
     end = time.time() + wait_s
     while time.time() < end:
         room = chatroom.get_room(room_id, public=False)
         owners = rotation.task_owners(room) if room else []
         if not owners:
-            return
+            return False
         part = owners[0]
         ready = False
         with rotation.GATE:
             sess = rotation._pty(part)
             if sess is None:
-                return
+                return False
             ident = part.get("identity", "")
             if not (rotation.is_rotating(room_id, ident) or rotation.awaiting_handover(room_id, ident)
                     or restart_drain.holding()):
                 tpath, reader = rotation._transcript_of(part)
                 ready = rotation._idle(part, reader(tpath)) and not rotation._submitted_lately(sess)
         if ready:
-            _type_input(sess, line)
-            return
+            return bool(_type_input(sess, line))
         time.sleep(3)
+    return False
 
 
 def checkpoint_restore(room_id: str, n=None, undo=None) -> tuple[int, dict]:
@@ -8813,10 +8814,19 @@ def _name_notes_baseline() -> int:
     return _name_notes().baseline(dict.fromkeys(folders), skip=skip, now=_NAME_NOTES_SINCE)
 
 
-def _name_note_tell(rid: str, line: str) -> None:
+def _name_note_tell(rid: str, line: str, found: list[dict]) -> None:
     """Type the note to the room's owner once it is idle (_checkpoint_tell),
-    on a thread of its own: the history's thread never waits for an agent."""
-    threading.Thread(target=_checkpoint_tell, args=(rid, line), daemon=True, name="name-note").start()
+    on a thread of its own: the worker never waits for an agent. Its names
+    are known once the line was typed; when it was not (no owner running,
+    never idle), they are looked for again after the task's next turn."""
+    def go():
+        ok = False
+        try:
+            ok = _checkpoint_tell(rid, line)
+        except Exception as e:
+            print(f"name notes: {rid}: {e}", flush=True)
+        _name_notes().told(found, ok)
+    threading.Thread(target=go, daemon=True, name="name-note").start()
 
 
 def _name_notes_tick(ended: list[str]) -> None:
@@ -8831,17 +8841,22 @@ def _name_notes_tick(ended: list[str]) -> None:
 
 
 def _name_notes_ask(rids) -> None:
-    """Queue rooms for a look at their folders and wake the worker (started
-    on first use)."""
-    global _NAME_NOTES_STARTED
+    """Queue rooms for a look at their folders and wake the worker."""
     with _NAME_NOTES_LOCK:
         for r in rids or ():
             if r and r not in _NAME_NOTES_ASKED:
                 _NAME_NOTES_ASKED.append(r)
-        if not _NAME_NOTES_STARTED:
-            _NAME_NOTES_STARTED = True
-            threading.Thread(target=_name_notes_worker, daemon=True, name="name-notes").start()
     _NAME_NOTES_WAKE.set()
+
+
+def start_name_notes() -> None:
+    """The name notes' worker thread, started once with the hub (main)."""
+    global _NAME_NOTES_STARTED
+    with _NAME_NOTES_LOCK:
+        if _NAME_NOTES_STARTED:
+            return
+        _NAME_NOTES_STARTED = True
+    threading.Thread(target=_name_notes_worker, daemon=True, name="name-notes").start()
 
 
 def _name_notes_worker() -> None:
@@ -8903,7 +8918,7 @@ def _name_notes_run() -> None:
             if found:
                 line = name_notes.line(found)
                 print(f"name notes: {rid}: {len(found)} new name(s) told", flush=True)
-                _name_note_tell(rid, line)
+                _name_note_tell(rid, line, found)
         except Exception as e:
             print(f"name notes: {rid}: {e}", flush=True)
 
@@ -26302,6 +26317,7 @@ def main():
     # Documents projects: every version of every file, snapshotted on its own
     # thread (a task's turn or report, a scan every few minutes, Snapshot now).
     file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
+    start_name_notes()
     checkpoint_scheduler()
 
     # Plan allowance: refreshed on its own thread so /api/usage is a cache read.

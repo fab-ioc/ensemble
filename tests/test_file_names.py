@@ -147,10 +147,22 @@ class Notes(unittest.TestCase):
         found = self.notes.check(str(self.docs), task_ref="ED-446", key="ED")
         self.assertEqual(self.names(found), [("#446 New plan.md", "ED-446-new-plan.md")])
         self.assertTrue((self.docs / "#446 New plan.md").exists(), "never renamed")
+        self.assertEqual(self.notes.check(str(self.docs), task_ref="ED-446"), [], "not while its note waits")
+        self.notes.told(found, True)
         self.assertEqual(self.notes.check(str(self.docs), task_ref="ED-446"), [], "never twice")
         again = name_notes.Notes(self.state)
         self.assertFalse(again.fresh)
         self.assertEqual(again.check(str(self.docs), task_ref="ED-446"), [], "not after a restart either")
+
+    def test_a_note_that_was_not_typed_is_tried_again(self):
+        _touch(self.docs / "#446 New plan.md")
+        found = self.notes.check(str(self.docs), task_ref="ED-446")
+        self.notes.told(found, False)
+        again = self.notes.check(str(self.docs), task_ref="ED-446")
+        self.assertEqual(self.names(again), self.names(found))
+        restarted = name_notes.Notes(self.state)
+        self.assertEqual(self.names(restarted.check(str(self.docs), task_ref="ED-446")), self.names(found),
+                         "not typed before a restart: named after it")
 
     def test_good_names_old_files_and_edits_are_never_told(self):
         _touch(self.docs / "ED-446-new-plan.md")
@@ -217,8 +229,10 @@ class Notes(unittest.TestCase):
             _touch(self.docs / f"New note {i:02}.md")
         first = self.notes.check(str(self.docs), task_ref="ED-446")
         self.assertEqual(len(first), name_notes.MAX_IN_LINE)
+        self.notes.told(first, True)
         second = self.notes.check(str(self.docs), task_ref="ED-446")
         self.assertEqual(len(second), 5)
+        self.notes.told(second, True)
         self.assertEqual(len({f["name"] for f in first + second}), n, "each named once, none lost")
         self.assertEqual(self.notes.check(str(self.docs), task_ref="ED-446"), [])
 
@@ -242,12 +256,15 @@ class TheHub(Hub):
         dashboard._NAME_NOTES_ASKED.clear()
         self.addCleanup(dashboard._NAME_NOTES_ASKED.clear)
         # The worker runs in the test's thread (self.run_notes), not its own.
-        for name, value in (("_NAME_NOTES_STARTED", True), ("_NAME_NOTES_SINCE", time.time() - 30)):
+        for name, value in (("_NAME_NOTES_SINCE", time.time() - 30),):
             p = mock.patch.object(dashboard, name, value)
             p.start()
             self.addCleanup(p.stop)
         self.told = []
-        p = mock.patch.object(dashboard, "_name_note_tell", lambda rid, line: self.told.append((rid, line)))
+        def tell(rid, line, found):
+            self.told.append((rid, line))
+            dashboard._name_notes().told(found, True)
+        p = mock.patch.object(dashboard, "_name_note_tell", tell)
         p.start()
         self.addCleanup(p.stop)
         self.proj = dashboard.find_project(self.pid)
@@ -336,6 +353,9 @@ class TheHub(Hub):
                 mock.patch.object(dashboard, "_name_notes_baseline", side_effect=OSError("slow disk")):
             dashboard._name_notes_tick([rid])               # returns: nothing runs on this thread
         self.assertEqual(dashboard._NAME_NOTES_ASKED, [rid])
+        dashboard._history_nudge(rid, "chat")
+        self.assertFalse(any(t.name == "name-notes" for t in __import__("threading").enumerate()),
+                         "the worker starts with the hub (start_name_notes), never from a nudge")
 
     def test_the_worker_survives_an_error(self):
         def run():
