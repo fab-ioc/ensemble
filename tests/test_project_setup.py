@@ -643,6 +643,7 @@ out.dialogRecent = setupDialogHtml(S({ choice: 'conv', sel: 'recent' }));
 out.dialogInline = setupDialogHtml(S({ inline: true }));
 out.dialogExisting = setupDialogHtml(S({ mode: 'existing', project: { id: 'p1', name: 'Motors <x>', kind: 'documents', path: 'C:\\P\\Motors' } }));
 out.dialogNoAgents = setupDialogHtml(S({ installed: [] }));
+RUNTIME_CFG = { folderPicker: 'zenity' }; out.dialogBrowse = setupDialogHtml(base); RUNTIME_CFG = null;
 const docsInfo = { documents: true, offer: true, folder: 'C:\\w\\here', files: 2, bytes: 10 };
 // No code folder: the one the hub derives from the name (po_setup_folder, derived).
 const derived = { kind: 'code', folder: 'C:\\P\\My-Day-Job\\code', exists: false, isFile: false, isGit: false, project: null,
@@ -773,6 +774,9 @@ console.log(JSON.stringify(out));
 
     def test_the_dialog(self):
         d = self.out["dialog"]
+        # Browse… only on a page whose hub has a folder window (not from a phone).
+        self.assertNotIn('id="su-browse"', d)
+        self.assertIn('id="su-browse">Browse…</button>', self.out["dialogBrowse"])
         self.assertIn("<h3>New project</h3>", d)
         self.assertIn("Nothing is registered until you confirm.", d)
         self.assertNotRegex(d, r'name="su-po" value="\w+" checked', "no way to get a PO is chosen for the person")

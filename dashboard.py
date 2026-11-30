@@ -2621,15 +2621,18 @@ FOLDER_MISSING = "This folder does not exist. Make it?"
 
 
 def folder_missing(path: str) -> str:
-    """The folder ``path`` names when it is a full path to nothing yet, a
-    folder the hub would make; "" otherwise (it is there, a file is, it is
-    not a full path, or empty)."""
+    """The folder ``path`` names when it is nothing yet, a folder the hub
+    would make; "" otherwise (it is there, a file is, or empty). A plain name
+    is read as register_project reads it, a folder in the projects root; any
+    other relative path register_project refuses, so it is "" here."""
     raw = (path or "").strip()
     if not raw:
         return ""
     p = Path(os.path.expanduser(raw))
     if not p.is_absolute():
-        return ""
+        if any(sep in raw for sep in ("/", "\\")) or raw in (".", ".."):
+            return ""
+        p = PROJECTS_ROOT / raw
     p = Path(os.path.normpath(str(p)))     # a/new/.. is a, there already
     try:
         if p.exists():
@@ -7709,6 +7712,9 @@ def register_project(path: str, name: str = "", kind: str = "code",
             return False, {}, "use a plain project name, or an absolute path"
         p = PROJECTS_ROOT / raw
     norm = os.path.normpath(str(p))
+    # The folder made is the one checked: /a/ghost/.. is /a, and ghost is
+    # never made on the way (folder_missing reads it the same way).
+    p = Path(norm)
     try:
         existed = p.is_dir()
     except OSError:
@@ -8366,7 +8372,7 @@ def _new_po_project(name: str, kind: str, path: str,
         missing = "" if derived_home or make_folder else folder_missing(raw)
         if missing:
             raise FolderMissingError(missing)
-    target = Path(os.path.expanduser(raw))
+    target = Path(os.path.normpath(os.path.expanduser(raw)))
     if not target.is_absolute():
         target = PROJECTS_ROOT / raw
     existed = target.exists()

@@ -196,8 +196,12 @@ class FolderMissing(unittest.TestCase):
             self.assertEqual(dashboard.folder_missing(str(Path(d) / "a-file")), "")
             self.assertEqual(dashboard.folder_missing(str(Path(d) / "new" / "..")), "")
             self.assertEqual(dashboard.folder_missing(f"  {d}/new/x/  "), os.path.normpath(f"{d}/new/x"))
-        self.assertEqual(dashboard.folder_missing("relative/x"), "")
+        self.assertEqual(dashboard.folder_missing("relative/x"), "", "register_project refuses it")
         self.assertEqual(dashboard.folder_missing(""), "")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(dashboard, "PROJECTS_ROOT", Path(d)):
+            (Path(d) / "there").mkdir()
+            self.assertEqual(dashboard.folder_missing("typo"), str(Path(d) / "typo"), "a plain name is in the projects root")
+            self.assertEqual(dashboard.folder_missing("there"), "")
 
     def test_why_it_could_not_be_made(self):
         self.assertEqual(dashboard.folder_make_error("/x", PermissionError(13, "Permission denied")),
@@ -299,6 +303,30 @@ class TheHub(Hub):
         self.assertEqual(status, 200, out)
         self.assertTrue(code.is_dir())
 
+    def test_a_plain_name_typed_is_asked_about_too(self):
+        # register_project reads a plain name as a folder in the projects root.
+        status, out = self.call_url("/api/projects/new", {"name": "Engine", "kind": "code", "path": "typo"})
+        self.assertEqual((status, out.get("error"), out.get("folder")), (409, "folder_missing", str(self.root / "typo")))
+        self.assertFalse((self.root / "typo").exists())
+        status, out = self.call_url("/api/projects/new", {"name": "Engine", "kind": "code", "path": "typo", "makeFolder": True})
+        self.assertEqual(status, 200, out)
+        self.assertTrue((self.root / "typo" / ".git").is_dir())
+
+    def test_dots_never_make_a_folder_on_the_way(self):
+        # /x/ghost/.. is /x, which is there: no question, and ghost is not made.
+        other = self.base / "other"
+        other.mkdir()
+        status, out = self.call_url("/api/projects/new", {"name": "Engine", "kind": "code", "path": f"{other}/ghost/.."})
+        self.assertEqual(status, 200, out)
+        self.assertFalse((other / "ghost").exists())
+        status, out = self.call({**self.session(), "name": "Gearbox", "kind": "code", "path": f"{self.work}/ghost/.."})
+        self.assertEqual(status, 200, out)
+        self.assertFalse((self.work / "ghost").exists())
+        # A missing folder behind the dots is still asked about, by its real name.
+        status, out = self.call_url("/api/projects/new", {"name": "Axle", "kind": "code", "path": f"{other}/new/ghost/.."})
+        self.assertEqual((status, out.get("folder")), (409, str(other / "new")))
+        self.assertFalse((other / "new").exists())
+
     def test_a_folder_that_cannot_be_made_says_why(self):
         code = self.base / "code" / "engine"
         with mock.patch.object(Path, "mkdir", side_effect=PermissionError(13, "Permission denied")):
@@ -337,3 +365,86 @@ class TheHub(Hub):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NODE = __import__("shutil").which("node")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class ThePage(unittest.TestCase):
+    """The page's Browse… (index.html folderBrowse), run in node on the
+    answers /api/folder/pick gives: only a folder chosen changes the field; a
+    cancel says nothing; a window left open, a busy one or a failure says why
+    and leaves the field. With no picker (a page from elsewhere), no Browse…"""
+
+    JS = r"""
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtAgo = s => Math.round(s / 60) + ' min';
+const histErr = e => e.message;
+let RUNTIME_CFG = null;
+let answer = null; const asked = [];
+const api = async (path, opts) => { asked.push([path, JSON.parse(opts.body)]); if (answer instanceof Error) throw answer; return answer; };
+%s
+const cls = () => { const s = new Set(); return { add: c => s.add(c), remove: c => s.delete(c), contains: c => s.has(c) }; };
+async function browse(ans, typed = '/typed/here') {
+  answer = ans;
+  const events = [];
+  const btn = { classList: cls(), setAttribute() {}, removeAttribute() {} };
+  const input = { value: typed, isConnected: true, dispatchEvent: e => events.push(e.type), focus() {} };
+  const said = [];
+  const say = (t, alert) => said.push([t, !!alert]);
+  await folderBrowse(btn, input, say);
+  return { value: input.value, events, last: said.at(-1), busyAfter: btn.classList.contains('busy') };
+}
+(async () => {
+  const out = {};
+  out.on = [folderBrowseOn()];
+  RUNTIME_CFG = { folderPicker: '' }; out.on.push(folderBrowseOn());
+  RUNTIME_CFG = { folderPicker: 'zenity' }; out.on.push(folderBrowseOn());
+  out.chosen = await browse({ state: 'chosen', path: '/home/me/engine' });
+  out.cancelled = await browse({ state: 'cancelled' });
+  out.timeout = await browse({ state: 'timeout', error: 'The folder window closed after 5 minutes without a choice.' });
+  out.busy = await browse({ state: 'busy', error: 'A folder window is open already: choose there or cancel it first.' });
+  out.thrown = await browse(new Error('403 loopback_only'));
+  out.asked = asked;
+  out.missing = [folderMissingIn(new Error('409 {"error":"folder_missing","folder":"/x/y"}')),
+                 folderMissingIn(new Error('409 {"error":"other"}')), folderMissingIn(new Error('500 boom'))];
+  console.log(JSON.stringify(out));
+})();
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        index = (ROOT / "index.html").read_text(encoding="utf-8")
+
+        def block(name):
+            i = index.index(f"// ---- {name}: begin")
+            return index[i:index.index(f"// ---- {name}: end", i)]
+        noun = (ROOT / "static" / "noun.js").read_text(encoding="utf-8")
+        src = cls.JS % (noun + block("A past session made a PO") + block("Set up a project"))
+        r = subprocess.run([NODE, "-"], input=src, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if r.returncode != 0:
+            raise AssertionError(r.stderr[-3000:])
+        cls.out = json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_browse_shows_only_with_a_picker(self):
+        self.assertEqual(self.out["on"], [False, False, True])
+
+    def test_a_folder_chosen_fills_the_field_as_if_typed(self):
+        self.assertEqual(self.out["chosen"], {"value": "/home/me/engine", "events": ["input"], "last": ["", False],
+                                              "busyAfter": False})
+        self.assertEqual(self.out["asked"][0], ["/api/folder/pick", {"start": "/typed/here"}])
+
+    def test_a_cancel_leaves_the_field_and_says_nothing(self):
+        self.assertEqual(self.out["cancelled"], {"value": "/typed/here", "events": [], "last": ["", False], "busyAfter": False})
+
+    def test_anything_else_leaves_the_field_and_says_why(self):
+        for k, words in (("timeout", "closed after 5 minutes"), ("busy", "open already"), ("thrown", "could not open")):
+            with self.subTest(k):
+                o = self.out[k]
+                self.assertEqual((o["value"], o["events"], o["busyAfter"]), ("/typed/here", [], False))
+                self.assertTrue(o["last"][1], "in red")
+                self.assertIn(words, o["last"][0])
+
+    def test_a_refusal_names_the_missing_folder(self):
+        self.assertEqual(self.out["missing"], ["/x/y", "", ""])
