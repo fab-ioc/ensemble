@@ -219,32 +219,50 @@ LIST_JS = r"""
 %s
 %s
 %s
-let calls = 0, timers = [], painted = [];
-const answers = [
-  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'ED-2 b' }, titlesPartial: true },
-  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'ED-2 b' }, titlesPartial: true },
-  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'Second heading' }, titlesPartial: false },
-];
-const api = async () => answers[Math.min(calls++, answers.length - 1)];
-const wsNorm = p => p, docsFindStale = () => false;
+// A hub that answers `answers` in turn, then the last one for ever; timers
+// kept by id, so a cleared one never fires.
+const sim = (answers, onScreen) => {
+  let calls = 0, id = 0;
+  const timers = new Map(), painted = [], delays = [];
+  globalThis.api = async () => answers[Math.min(calls++, answers.length - 1)];
+  globalThis.setTimeout = (fn, ms) => { timers.set(++id, fn); delays.push(ms); return id; };
+  globalThis.clearTimeout = t => { timers.delete(t); };
+  globalThis.wsfRank = v => { const r = wsFuzzyRank('second heading', v.find.list.files, 10, null, v.find.list.titles); painted.push(r.items.map(x => x.path)); };
+  const v = { find: { mode: 'files', q: 'second heading' }, roots: [{ path: '/r' }], el: { isConnected: onScreen }, ctx: {} };
+  const tick = () => new Promise(r => setImmediate(r));
+  // Every pending timer fires, one after the other, at most n times.
+  const fire = async n => { let k = 0; for (; k < n && timers.size; k++) { const [t, fn] = timers.entries().next().value; timers.delete(t); fn(); await tick(); await tick(); } return k; };
+  return { v, fire, tick, s: () => ({ calls, pending: timers.size, painted: painted.slice(), delays: delays.slice() }) };
+};
+const wsNorm = p => p, docsFindStale = () => false, wsfPaint = () => {};
 const wsfRoot = v => v.roots[0] || null;
-const wsfRank = v => { const r = wsFuzzyRank('second heading', v.find.list.files, 10, null, v.find.list.titles); painted.push(r.items.map(x => x.path)); };
-const wsfPaint = () => {};
-globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
-globalThis.clearTimeout = () => {};
-const v = { find: { mode: 'files', q: 'second heading' }, roots: [{ path: '/r' }], el: { isConnected: true }, ctx: {} };
+const files = ['D/ED-1-a.md', 'D/ED-2-b.md'];
+const partial = { root: '/r', files, titles: { 'D/ED-1-a.md': 'First', 'D/ED-2-b.md': 'ED-2 b' }, titlesPartial: true };
+const full = { root: '/r', files, titles: { 'D/ED-1-a.md': 'First', 'D/ED-2-b.md': 'Second heading' }, titlesPartial: false };
 const log = {};
 (async () => {
-  await wsfList(v);
-  log.first = [calls, timers.length, timers[0] && timers[0][1], painted.slice()];
-  for (let i = 0; i < 5 && timers.length; i++) { const [fn] = timers.shift(); fn(); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); }
-  log.after = [calls, timers.length, painted[painted.length - 1], v.find.list.partial];
-  // Off screen: no list is read; the next use of the box reads it.
-  answers.push(answers[0]); v.find.list.partial = true; v.el.isConnected = false;
-  await wsfList(v); const n = calls, scheduled = timers.length;
-  for (const [fn] of timers.splice(0)) fn();
-  await new Promise(r => setImmediate(r));
-  log.hidden = [n, calls, scheduled];
+  // Partial twice, then all the names: the later heading is found, and reading stops.
+  let h = sim([partial, partial, full], true);
+  await wsfList(h.v);
+  log.first = h.s();
+  // Typing in the box (each change calls wsfList) reads nothing more meanwhile.
+  for (let i = 0; i < 5; i++) { await wsfList(h.v); await h.tick(); }
+  log.typed = h.s();
+  await h.fire(10);
+  log.after = { ...h.s(), partial: h.v.find.list.partial };
+  // A hub that stays partial: read again later and later, then left to the 30 s rule.
+  h = sim([partial], true);
+  await wsfList(h.v);
+  const fired = await h.fire(20);
+  log.stuck = { ...h.s(), fired };
+  // Off screen: the timer reads nothing; the next use of the box, once due, does.
+  h = sim([partial], false);
+  await wsfList(h.v);
+  await h.fire(5);
+  const hid = h.s();
+  await wsfList(h.v); const early = h.s().calls;
+  h.v.find.list.at -= h.v.find.list.wait; await wsfList(h.v);
+  log.hidden = { ...hid, early, due: h.s().calls };
   console.log(JSON.stringify(log));
 })();
 """
@@ -252,26 +270,41 @@ const log = {};
 
 @unittest.skipUnless(NODE, "node is not installed")
 class PartialList(unittest.TestCase):
-    def test_a_partial_list_is_read_again_until_its_names_are_all_there(self):
+    """A list whose readable names are not all read yet (titlesPartial)."""
+
+    @classmethod
+    def setUpClass(cls):
         def fn(name):
             i = INDEX.index(("async function " if name == "wsfList" else "function ") + name + "(")
             return INDEX[i:INDEX.index("\n}\n", i) + 3]
         js = LIST_JS % (find_block(), fn("wsfList"), fn("wsfTitlesLater"))
         out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=60)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        r = json.loads(out.stdout)
-        calls, timers, ms, painted = r["first"]
-        self.assertEqual((calls, timers), (1, 1), "a partial list schedules another read")
-        self.assertGreater(ms, 0)
-        self.assertEqual(painted, [[]], "the later file's heading is not known yet")
-        calls, timers, last, partial = r["after"]
-        self.assertEqual(calls, 3, "read again while partial, then stopped")
-        self.assertEqual(timers, 0)
-        self.assertFalse(partial)
-        self.assertEqual(last, ["D/ED-2-b.md"], "the later heading is found once read")
-        n, after, scheduled = r["hidden"]
-        self.assertEqual((n, scheduled), (4, 1), "the next use reads a partial list again")
-        self.assertEqual(after, n, "nothing is read for a box not on screen")
+        assert out.returncode == 0, out.stderr
+        cls.r = json.loads(out.stdout)
+
+    def test_it_is_read_again_until_its_names_are_all_there(self):
+        first, after = self.r["first"], self.r["after"]
+        self.assertEqual((first["calls"], first["pending"]), (1, 1), "a partial list sets one timer")
+        self.assertEqual(first["painted"], [[]], "the later file's heading is not known yet")
+        self.assertEqual(after["calls"], 3, "read again while partial, then stopped")
+        self.assertEqual(after["pending"], 0)
+        self.assertFalse(after["partial"])
+        self.assertEqual(after["painted"][-1], ["D/ED-2-b.md"], "the later heading is found once read")
+
+    def test_typing_reads_no_list_before_its_time(self):
+        self.assertEqual((self.r["typed"]["calls"], self.r["typed"]["pending"]), (1, 1))
+
+    def test_a_hub_that_stays_partial_is_read_later_and_later_then_left(self):
+        stuck = self.r["stuck"]
+        self.assertEqual(stuck["delays"], [3000, 6000, 12000, 24000], "doubled each time no name came")
+        self.assertEqual((stuck["calls"], stuck["pending"], stuck["fired"]), (5, 0, 4),
+                         "then no timer: the list is read when the box is used, 30 s on")
+
+    def test_a_box_not_on_screen_reads_nothing(self):
+        self.assertEqual(self.r["hidden"]["calls"], 1)
+        self.assertEqual(self.r["hidden"]["pending"], 0)
+        self.assertEqual(self.r["hidden"]["early"], 1, "a use of the box before its wait reads nothing")
+        self.assertEqual(self.r["hidden"]["due"], 2, "a use once it is due reads it")
 
 
 class Page(unittest.TestCase):

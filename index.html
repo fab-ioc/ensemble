@@ -13333,14 +13333,17 @@ function wsfSize(v) {
 // The file list for Go to file, read when the box is used and again once it
 // is WSF_LIST_TTL old. A list that comes back the same repaints nothing.
 // One whose readable names are not all read yet (`titlesPartial`: the hub
-// stopped reading headings at its time budget) is read again WSF_TITLES_RETRY
-// later while Go to file is on screen (`force`), until the hub has them all.
+// stopped reading headings at its time budget) is read again sooner, after
+// `wait`: WSF_TITLES_RETRY, doubled each time a list brings no new name, up to
+// WSF_LIST_TTL. While Go to file is on screen a timer reads it then (`force`);
+// typing in the box never reads it before then.
 async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (!force && f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
-                            && !f.list.partial && !docsFindStale(v, f.list))) return;
+  if (f.listing === key || (!force && f.list && f.list.key === key && !f.list.error
+                            && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL)
+                            && !docsFindStale(v, f.list))) return;
   f.listing = key;
   let list;
   try {
@@ -13361,9 +13364,12 @@ async function wsfList(v, force) {
     if (f.listing === key) f.listing = '';
   }
   const old = f.list;
-  if (old && old.key === key && old.files && list.files && old.files.length === list.files.length
-      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey) {
-    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial;
+  const same = old && old.key === key && old.files && list.files && old.files.length === list.files.length
+      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey;
+  f.titlesTries = list.partial && same ? (f.titlesTries || 0) + 1 : 0;
+  list.wait = list.partial ? Math.min(WSF_TITLES_RETRY * 2 ** f.titlesTries, WSF_LIST_TTL) : WSF_LIST_TTL;
+  if (same) {
+    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial; old.wait = list.wait;
   } else {
     f.list = list;
     f.pool = null;
@@ -13371,18 +13377,19 @@ async function wsfList(v, force) {
   }
   wsfTitlesLater(v, key);
 }
-// A list with names still to read is read again soon, while the box is on
-// screen in Go to file; else the next use of the box reads it.
+// A list with names still to read is read again after its `wait`, while the
+// box is on screen in Go to file; else the next use of the box reads it. One
+// timer per box; none once the wait has grown to WSF_LIST_TTL.
 function wsfTitlesLater(v, key) {
   const f = v.find;
   clearTimeout(f.titlesTimer);
   f.titlesTimer = 0;
-  if (!f.list || f.list.key !== key || !f.list.partial) return;
+  if (!f.list || f.list.key !== key || !f.list.partial || !(f.list.wait < WSF_LIST_TTL)) return;
   f.titlesTimer = setTimeout(() => {
     f.titlesTimer = 0;
     const root = wsfRoot(v);
     if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
-  }, WSF_TITLES_RETRY);
+  }, f.list.wait);
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
