@@ -76,6 +76,7 @@ import time
 import unicodedata
 
 import durable
+import experimental
 import slack_reader
 
 _d = None  # the dashboard module, set by bind()
@@ -462,7 +463,8 @@ def _down(project: dict, ch: dict, st: dict, err: slack_reader.ReadError, now: f
         code, "Slack cannot be read")
     text = (f"{_chan_label(ch, st)} cannot be read: {_clean(str(err))[:400]} "
             f"The hub tries again every {RETRY_DOWN_S // 60} minutes.")
-    if _d.chatroom.post_notice(_po_room(project), SENDER, text, {
+    # #436: asked again right before the line; switched off, it is posted once on again.
+    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
             "noticeKind": NOTICE, "slack": {"kind": "down", "state": code, "label": lozenge,
                                             "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
         st["status"]["downNoticed"] = True
@@ -471,7 +473,9 @@ def _down(project: dict, ch: dict, st: dict, err: slack_reader.ReadError, now: f
 def _up(project: dict, ch: dict, st: dict, now: float) -> None:
     s = st["status"]
     was_down = s.get("state") in ("not_connected", "not_signed_in", "failed")
-    if s.get("downNoticed") and s.get("state") in ("not_connected", "not_signed_in", "failed", "partial"):
+    # #436: asked again right before the line (switched off meanwhile: no line).
+    if s.get("downNoticed") and s.get("state") in ("not_connected", "not_signed_in", "failed", "partial") \
+            and experimental.enabled():
         text = (f"{_chan_label(ch, st)} is read again. Nothing was missed: the read starts where "
                 f"the last one stopped." if was_down else
                 f"{_chan_label(ch, st)} is read in full again.")
@@ -499,7 +503,8 @@ def _partial(project: dict, ch: dict, st: dict, problems: list, now: float) -> N
         return
     text = (f"{_chan_label(ch, st)} was read, but not all of it: {detail} "
             f"The hub tries again at each read.")
-    if _d.chatroom.post_notice(_po_room(project), SENDER, text, {
+    # #436: asked again right before the line; switched off, it is posted once on again.
+    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
             "noticeKind": NOTICE, "slack": {"kind": "down", "state": "partial", "label": "Slack read in part",
                                             "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
         st["status"]["downNoticed"] = True
@@ -751,6 +756,8 @@ def wake_line(items: list[dict], chan: str) -> tuple[str, list[dict]]:
 
 def read_project(project: dict, now: float | None = None) -> list[dict]:
     """Read one project's channel once and post what is new. Returns the new items."""
+    if not experimental.enabled():
+        return []          # #436: no read and no model run while Experimental is off
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
@@ -782,6 +789,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             items += _comments(ch, st, res_b, now)
             items.sort(key=lambda i: float(i["ts"]))
     except slack_reader.ReadError as e:
+        if e.code == slack_reader.OFF:
+            return []      # Experimental was switched off during the read: nothing changes
         # Nothing of a failed read is kept but the tool prefix it saw: the
         # next read starts where this one did, so nothing is missed.
         err, items = e, []
@@ -791,6 +800,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
         if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"]:
             return []      # the channel was removed or changed meanwhile: nothing of this read is posted
+        if not experimental.enabled():
+            return []      # #436: Experimental was switched off during the read: nothing is posted or kept
         cur = _state_for(pid, ch)
         if cur["since"] != st["since"]:
             return []      # the channel was changed meanwhile
@@ -822,7 +833,10 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                               "ts": it["ts"], "parentTs": it.get("parentTs") or it.get("threadTs") or "",
                               "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
                               "line": it.get("line") or "", "permalink": it["link"], "text": it["text"]}}
-            if not _d.chatroom.post_notice(room_id, SENDER, _notice_text(it, chan), meta):
+            # #436: asked again before each row: switched off mid-loop, the rest
+            # waits (the cursor stays) and is read again once it is on.
+            if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
+                                                                         _notice_text(it, chan), meta):
                 failed = True
                 break
             st["seen"][it["key"]] = now
@@ -879,6 +893,8 @@ def _po_state(room_id: str) -> tuple[str, object]:
 
 def deliver(project: dict, now: float | None = None) -> list[dict]:
     """Wake the project's idle PO with what is queued, at most every ``WAKE_MIN_S``."""
+    if not experimental.enabled():
+        return []          # #436: no [slack] wake while Experimental is off (the queue is kept)
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
@@ -899,7 +915,8 @@ def deliver(project: dict, now: float | None = None) -> list[dict]:
                 state, sess = _po_state(room_id)
                 if state == "idle":
                     line, told = wake_line(st["queue"], _chan_label(ch, st))
-                    typed = bool(line) and _d._type_input(sess, line)
+                    # #436: asked again right before typing: it may have been switched off meanwhile.
+                    typed = bool(line) and experimental.enabled() and _d._type_input(sess, line)
         except Exception as e:
             _log(f"not delivered: {str(e)[:200]}")
         if typed:
@@ -980,6 +997,10 @@ def maybe_tick(background: bool = True) -> None:
     if now - _LAST < TICK_S:
         return
     _LAST = now
+    if not experimental.enabled():
+        _WOKE.clear()
+        _PO_BUSY.clear()
+        return             # #436: Slack is experimental: nothing is read, nothing wakes
     projects = _projects()
     if not projects:
         return
