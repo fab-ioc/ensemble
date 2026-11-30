@@ -624,6 +624,120 @@ class Row(unittest.TestCase):
         self.assertNotIn("sl-loz", up)
 
 
+INDEX = (ROOT / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+@unittest.skipUnless(NODE, "node is needed")
+class Page(unittest.TestCase):
+    """The dashboard's look (the drawing #437 Services): SERVICES in the left
+    panel, a Service row's menu, and Settings › Experimental › Services."""
+
+    NOW = 1_800_000_000
+
+    def run_js(self, setup, expr):
+        a = INDEX.index("// ---- #437 (P482 step 2")
+        b = INDEX.index("function ldpPaint() {", a)
+        js = ("const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"
+              ".replace(/\"/g,'&quot;');\n"
+              "function fmtTokens(n) { return n < 1000 ? String(n) : (n / 1000).toFixed(1).replace(/\\.0$/, '') + 'k'; }\n"
+              "function clockOf(ts) { const d = new Date(ts * 1000); return String(d.getUTCHours()).padStart(2,'0') + ':' + String(d.getUTCMinutes()).padStart(2,'0'); }\n"
+              "const document = { hidden: true, getElementById: () => null };\n"
+              "let PREFS = { experimentalOn: true }, PROJECTS = { projects: [] };\n"
+              "const COUNTS = {}; const ldpCount = pid => COUNTS[pid] || 0;\n"
+              "let MENU = null; const ldpMenuOpen = (b, rect, label, html) => { MENU = html; };\n"
+              "const projectById = id => PROJECTS.projects.find(p => p.id === id) || null;\n"
+              "const registeredProjects = () => PROJECTS.projects.filter(p => p.registered);\n"
+              f"Date.now = () => {self.NOW * 1000};\n"
+              "const setInterval = () => 0;\n"
+              + INDEX[a:b] + "\n" + setup + f"\nprocess.stdout.write(JSON.stringify({expr}));")
+        out = subprocess.run([NODE, "-e", js], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def svc(self, **kw):
+        s = {"name": "slack-router", "title": "Slack Router", "description": "Reads Slack.", "icon": "",
+             "scheduleWords": "Every minute.", "on": True, "projectId": "p-sr", "poRoomId": "room-sr",
+             "lastCheck": {"at": self.NOW - 60, "ok": True}, "failures": 0, "down": False,
+             "downSince": None, "lastOkAt": self.NOW - 60, "running": False,
+             "tokensToday": 4200, "costToday": 0, "checksToday": 3, "how": "It **reads** Slack."}
+        s.update(kw)
+        return s
+
+    def section(self, *svcs, on=True, counts=None):
+        setup = (f"SVC.list = {json.dumps(list(svcs))}; PREFS.experimentalOn = {json.dumps(on)};"
+                 f" Object.assign(COUNTS, {json.dumps(counts or {})});")
+        return self.run_js(setup, "svcSectionHtml(true, '')")
+
+    def test_the_section_shows_only_while_experimental_is_on(self):
+        self.assertEqual(self.section(self.svc(), on=False), "")
+        self.assertEqual(self.section(on=True), "", "no section when the hub ships no Service")
+        h = self.section(self.svc())
+        self.assertIn('role="heading" aria-level="3">Services</div>', h)
+        self.assertIn('data-ldp-proj="p-sr" data-ldp-svc="slack-router"', h)
+        self.assertIn('data-ldp-smenu="slack-router"', h)
+
+    def test_none_is_on(self):
+        h = self.section(self.svc(projectId="", on=False))
+        self.assertIn("None is on. Switch one on in Settings › Experimental.", h)
+        self.assertNotIn("data-ldp-svc", h)
+
+    def test_the_second_line_says_what_is_true_now(self):
+        ok = self.section(self.svc(), counts={"p-sr": 1})
+        self.assertIn('Checked <span data-svc-at="%d"></span> · 4.2k tokens today' % (self.NOW - 60), ok)
+        self.assertIn('<span class="ldp-n" title="1 waiting on you">1</span>', ok)
+        self.assertNotIn("loz", ok)
+        self.assertNotIn("svc-warn", ok)
+        failed = self.section(self.svc(lastCheck={"at": self.NOW - 60, "ok": False}, failures=1))
+        self.assertIn('ldp-svc-sub svc-warn">Last check failed', failed)
+        down = self.section(self.svc(lastCheck={"at": self.NOW, "ok": False}, failures=3, down=True,
+                                     lastOkAt=self.NOW - 3600))
+        self.assertIn('ldp-svc-sub svc-down">3 checks failed · last ok', down)
+        self.assertIn('class="loz danger"', down)
+        off = self.section(self.svc(on=False))
+        self.assertIn("No checks · its setup and chat are kept", off)
+        self.assertIn('class="loz neutral"', off)
+        fresh = self.section(self.svc(lastCheck=None, lastOkAt=None))
+        self.assertIn("Not checked yet", fresh)
+        self.assertEqual(self.run_js("", f"svcAgo({self.NOW - 60 * 5})"), "5 min ago")
+
+    def test_the_menu_has_no_rename_move_close_or_delete(self):
+        m = self.run_js(f"SVC.list = [{json.dumps(self.svc())}]; svcMenu({{}}, 'slack-router', {{}});", "MENU")
+        for label in ("Open", "How it works", "Check now", "Switch on or off in Settings…"):
+            self.assertIn(f">{label}</button>", m)
+        self.assertIn("A Service has no Rename, Move, Close or Delete: it ships with the hub.", m)
+        for gone in ("rename", "delete", "move"):
+            self.assertNotIn(f'data-act="{gone}"', m)
+        off = self.run_js(f"SVC.list = [{json.dumps(self.svc(on=False))}]; svcMenu({{}}, 'slack-router', {{}});", "MENU")
+        self.assertRegex(off, r'data-act="check"[^>]*disabled')
+
+    def test_an_icon_carries_no_script(self):
+        icon = '<svg viewBox="0 0 1 1" onload="x()"><script>bad()</script><path d="M0 0"/></svg>'
+        out = self.run_js("", f"svcIcon({{icon: {json.dumps(icon)}}})")
+        self.assertNotIn("onload", out)
+        self.assertNotIn("script", out)
+        self.assertIn('<path d="M0 0"/>', out)
+        self.assertIn("<svg", self.run_js("", "svcIcon({icon: 'not svg'})"))
+
+    def test_a_service_is_not_among_the_projects(self):
+        setup = ("PROJECTS.projects = [{id: 'a', name: 'A', registered: true},"
+                 " {id: 'p-sr', name: 'Slack Router', registered: true, service: 'slack-router'}];")
+        self.assertEqual(self.run_js(setup, "pickableProjects().map(p => p.id)"), ["a"])
+        self.assertEqual(self.run_js(setup, "[svcOfProject('p-sr'), svcOfProject('a')]"), ["slack-router", None])
+        # Where the page lists projects to pick from, a Service is left out.
+        self.assertIn("if (!e.pid || e.pid === UNASSIGNED_ID || seenP.has(e.pid) || svcOfProject(e.pid)) continue;", INDEX)
+        self.assertIn("pid !== UNASSIGNED_ID && !r.service);", INDEX)
+        self.assertIn("swFilterHtml(projects.filter(p => !p.service), chosen)", INDEX)
+        self.assertIn("const list = ((PROJECTS && PROJECTS.projects) || []).filter(p => !p.service);", INDEX)
+        self.assertEqual(INDEX.count("+ pickableProjects().map(p =>"), 2)
+
+    def test_settings_lists_the_services(self):
+        self.assertIn('<h5 class="sp-sub">Services</h5>', INDEX)
+        self.assertIn('<div id="pref-services" class="svc-prefs"></div>', INDEX)
+        self.assertIn("No Services ship with this hub yet.", INDEX)
+        self.assertIn("'/api/services/switch', { name, on }", INDEX)
+        self.assertNotIn("Services later", INDEX)
+
+
 class HubUpdate(Hub):
     def test_a_hub_update_leaves_the_setup_alone(self):
         self.switch(True)
