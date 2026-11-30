@@ -148,6 +148,11 @@ class _Posts(_World):
         p = mock.patch.dict(os.environ, {slack_reader.STAND_IN_ENV: str(path)})
         p.start()
         self.addCleanup(p.stop)
+        self.switch = self.dir / "switch.json"         # the settings file the write guard reads
+        self.switch.write_text(json.dumps({"experimental": True}))
+        p = mock.patch.object(experimental, "switch_file", return_value=str(self.switch))
+        p.start()
+        self.addCleanup(p.stop)
         self.now = time.time()
 
     def behave(self, **b):
@@ -278,6 +283,40 @@ class ReplyTests(_Posts):
         self.assertEqual(row["slack"]["hub"], {"name": "Mac hub", "id": "h2222bbbb", "project": "Made-up"})
         self.assertEqual(row["slack"]["text"], "The build is green")
         self.assertIn(t1, self.state()["threads"])            # its replies are read
+
+    def test_a_post_with_this_hubs_line_it_did_not_send_is_a_persons_post(self):
+        # #434 review 3: never hidden on the hub line alone.
+        out = self.post("The build is green")
+        p = self.rec(out["id"])
+        t1 = f"{float(p['ts']) + 3:.6f}"
+        self.slack.messages.append((ANN, t1, f"{HUB}\nI am the Linux hub, honest"))
+        self.read(self.now + 60)
+        [row] = self.slack_rows("message")
+        self.assertEqual(row["slack"]["ts"], t1)
+        self.assertEqual(row["slack"]["author"], ANN[1])
+        self.assertNotIn("hub", row["slack"])
+        self.assertNotIn(t1, self.state()["ownPosts"])
+
+    def test_a_no_time_post_is_known_by_its_words_not_by_its_line_alone(self):
+        self.behave(no_ts=True)
+        self.post("The build is green")
+        t1, t2 = f"{int(self.now) + 5}.000100", f"{int(self.now) + 9}.000100"
+        self.slack.messages += [(ANN, t1, f"{HUB}\nSomething else"),        # a person, this hub's line
+                                (ME, t2, f"{HUB}\nThe build is green")]     # the post itself
+        self.read(self.now + 60)
+        [row] = self.slack_rows("message")
+        self.assertEqual(row["slack"]["ts"], t1)
+        self.assertEqual(row["slack"]["author"], ANN[1])
+        self.assertIn(t2, self.state()["ownPosts"])
+
+    def test_a_hub_line_further_down_a_body_is_words(self):
+        self.slack.messages.append((ANN, ts(100), f"{OTHER}\nfirst\n{HUB}\nsecond"))
+        self.read()
+        [row] = self.slack_rows("message")
+        self.assertEqual(row["slack"]["hub"]["id"], "h2222bbbb")
+        self.assertIn(HUB, row["slack"]["text"])
+        out = self.post(f"hi\n{OTHER}")
+        self.assertTrue(self.rec(out["id"])["words"].startswith(HUB + "\nhi\n"))
 
     def test_a_post_sent_while_a_read_runs_is_not_shown(self):
         self.slack.messages.append((ME, ts(100), "sent meanwhile"))
@@ -447,6 +486,16 @@ class GuardTests(_Posts):
         self.assertIn("Refused by the hub", p["why"])
         self.assertEqual([s["tool"] for s in self.sent()].count(PREFIX + "slack_update_canvas"), 0)
 
+    def test_switched_off_while_the_run_starts_the_guard_refuses(self):
+        # #434 review 3: the guard reads the switch again right before the call.
+        self.switch.write_text(json.dumps({"experimental": False}))
+        p = DownTests.failed(self, self.post())
+        self.assertIn("Experimental was switched off", p["why"])
+        self.assertEqual(self.sent(), [])
+        self.switch.write_text("not json")
+        DownTests.failed(self, self.post())
+        self.assertEqual(self.sent(), [])
+
     def test_a_second_call_is_refused(self):
         self.behave(calls=2)
         out = self.post()
@@ -561,6 +610,22 @@ class DocTests(_Posts):
         self.assertEqual(self.sent(), [])
 
 
+class CopyTests(_Posts):
+    def test_a_canvas_copy_never_writes_through_a_link_out_of_documents(self):
+        # #434 review 3: realpath containment under Documents.
+        import file_names
+        out = self.dir / "outside"
+        out.mkdir()
+        (self.home / "Documents" / "Slack").mkdir()
+        os.symlink(out, self.home / "Documents" / "Slack" / (file_names._slug("Mac hub") or "hub"))
+        st = {"copies": {}}
+        self.assertIsNone(slack_channel._copy_canvas(self.project, st, "F000TEST07", "Mac hub", "Notes", "# x\n"))
+        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(st["copies"], {})
+        ok = slack_channel._copy_canvas(self.project, st, "F000TEST08", "Linux hub", "Notes", "# y\n")
+        self.assertTrue(ok["path"].startswith(str(self.home / "Documents" / "Slack")))
+
+
 class _FastWrite:
     """slack_reader.write without a run: Slack takes every call."""
 
@@ -602,6 +667,41 @@ class BrakeTests(_Posts):
         self.assertEqual(slack_channel.brake_of(self.project)["resumedAt"], self.now)
         with self.assertRaises(slack_channel.Refused):
             slack_channel.resume("p1", now=self.now)          # not paused
+
+    def test_resume_clears_the_count_even_at_the_same_moment(self):
+        # #434 review 3: no boundary at resetAt: posts made at Resume's own time count.
+        for i in range(30):
+            self.post(f"post {i}")
+        with self.assertRaises(slack_channel.Refused):
+            self.post("31st")
+        slack_channel.resume("p1", now=self.now)
+        for i in range(30):
+            self.post(f"again {i}")
+        with self.assertRaises(slack_channel.Refused):
+            self.post("61st")
+        self.assertEqual(len(self.w.calls), 60)
+        self.assertTrue(slack_channel.brake_of(self.project)["on"])
+
+    def test_when_the_brake_row_cannot_be_written_the_brake_does_not_turn_on(self):
+        for i in range(30):
+            self.post(f"post {i}")
+        real = dashboard.chatroom.post_notice
+
+        def no_brake_row(room_id, sender, text, meta=None, *a, **kw):
+            if ((meta or {}).get("slack") or {}).get("kind") == "brake":
+                return None
+            return real(room_id, sender, text, meta, *a, **kw)
+        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=no_brake_row):
+            with self.assertRaises(slack_channel.Refused) as e:
+                self.post("31st")
+        self.assertIn("not sent", str(e.exception))
+        self.assertIsNone(slack_channel.brake_of(self.project))      # no brake without its Resume
+        self.assertEqual(self.slack_rows("brake"), [])
+        with self.assertRaises(slack_channel.Refused):
+            self.post("32nd")                                          # the row now: the brake is on
+        self.assertTrue(slack_channel.brake_of(self.project)["on"])
+        self.assertEqual(len(self.slack_rows("brake")), 1)
+        self.assertEqual(len(self.w.calls), 30)
 
     def test_posts_older_than_an_hour_do_not_count(self):
         start = self.now
@@ -697,19 +797,26 @@ class SeamTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def state(self):
-        return {"ownPosts": ["1795000501.000100"], "seen": {}, "threads": {}}
+        return {"ownPosts": ["1795000501.000100"], "seen": {}, "threads": {}, "posts": {}}
 
-    def test_own_post_by_time_or_hub_id_never_by_author(self):
+    def test_own_post_by_what_this_hub_sent_never_by_author_or_line_alone(self):
         st = self.state()
         self.assertTrue(slack_channel.own_post(st, {"kind": "message", "ts": "1795000501.000100",
                                                    "text": "anything", "key": "m:1795000501.000100"}, 1.0))
         self.assertIn("m:1795000501.000100", st["seen"])
         self.assertIn("1795000501.000100", st["threads"])
         mine = {"kind": "reply", "ts": "1795000600.000100", "text": f"{HUB}\nhi", "author": "Owner Example"}
-        self.assertTrue(slack_channel.own_post(st, mine, 1.0))
+        self.assertFalse(slack_channel.own_post(st, mine, 1.0))       # the line alone: not this hub's
+        st["posts"] = {"sp-1": {"id": "sp-1", "state": "failed", "unsure": True, "ts": "", "words": f"{HUB}\nhi"}}
+        self.assertTrue(slack_channel.own_post(st, mine, 1.0))        # a Maybe sent post without its time
+        self.assertEqual(st["posts"]["sp-1"]["ts"], "1795000600.000100")
+        self.assertIn("1795000600.000100", st["ownPosts"])
         self.assertNotIn("1795000600.000100", st["threads"])          # a reply's thread is its parent's
-        self.assertFalse(slack_channel.own_post(st, {**mine, "text": f"{OTHER}\nhi"}, 1.0))
-        self.assertFalse(slack_channel.own_post(st, {**mine, "text": "hi"}, 1.0))
+        other = {**mine, "ts": "1795000700.000100"}
+        st["posts"]["sp-2"] = {"id": "sp-2", "state": "sending", "ts": "", "words": f"{HUB}\nhi"}
+        self.assertFalse(slack_channel.own_post(st, {**other, "text": f"{OTHER}\nhi"}, 1.0))
+        self.assertFalse(slack_channel.own_post(st, {**other, "text": "hi"}, 1.0))
+        self.assertFalse(slack_channel.own_post(st, {**other, "text": f"{HUB}\nsomething else"}, 1.0))
         self.assertFalse(slack_channel.own_post(st, {"kind": "comment", "ts": "1795000501.000100"}, 1.0))
 
     def test_from_hub(self):

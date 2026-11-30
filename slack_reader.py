@@ -675,7 +675,9 @@ def _write_once(call: Write, used: str) -> tuple[Sent, str]:
         expect, marker = os.path.join(d, "expect.json"), os.path.join(d, "sent")
         with open(expect, "w", encoding="utf-8") as f:
             json.dump({"tool": used + call.tool, "values": call.values(), "marker": marker,
-                       "options": list(OPTIONS.get(call.tool, ()))}, f)
+                       "options": list(OPTIONS.get(call.tool, ())),
+                       # #434: the guard asks the switch again right before the call.
+                       "switch": {"file": experimental.switch_file(), "key": experimental.SETTING}}, f)
         env = {**run_env(), EXPECT_ENV: expect}
         cmd = build_write_command(find_claude(), used, call)
         try:

@@ -859,8 +859,16 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         if cur["since"] != st["since"]:
             return []      # the channel was changed meanwhile
         # deliver, a send or a click may have changed these meanwhile
+        new_own = [t for t in st["ownPosts"] if t not in base["ownPosts"]]
+        found = {k: p["ts"] for k, p in st["posts"].items()
+                 if p.get("ts") and not (base["posts"].get(k) or {}).get("ts")}
         for k in SHARED:
             st[k] = cur[k]
+        # own posts this read knew by their words (no time back): kept as known
+        st["ownPosts"] = (st["ownPosts"] + [t for t in new_own if t not in st["ownPosts"]])[-200:]
+        for k, t in found.items():
+            if k in st["posts"] and not st["posts"][k].get("ts"):
+                st["posts"][k]["ts"] = t
         for t, at in cur["threads"].items():      # a post sent meanwhile: its thread is watched
             if t not in base["threads"]:
                 st["threads"].setdefault(t, at)
@@ -1023,7 +1031,10 @@ def from_hub(item: dict) -> dict | None:
     """Whether a Slack item is a post of ANOTHER hub's PO (#434): ``{hub,
     project, id, text}`` (``text`` without the hub line), or None for a
     person's post and for this hub's own. ``item``: ``kind``, ``text``,
-    whoever read it: this hub's channel read or, from #439, Slack Man."""
+    whoever read it: this hub's channel read or, from #439, Slack Man.
+    Only the first line counts: a hub line further down is words. Known
+    limit: a person in the channel who writes another hub's line first is
+    shown as that hub's PO (the channel is private, its people invited)."""
     if item.get("kind") not in ("message", "reply"):
         return None
     who, rest = _split_hub_line(item.get("text"))
@@ -1032,12 +1043,41 @@ def from_hub(item: dict) -> dict | None:
     return {**who, "text": rest}
 
 
+def _plain(text) -> str:
+    """A message's words as Slack may give them back: links ``<url|words>`` as
+    their words, ``&amp;`` and the like undone, spaces and ``*``/``_`` aside."""
+    s = re.sub(r"<([^<>|]*)\|([^<>]*)>", r"\2", str(text or ""))
+    s = re.sub(r"<([^<>]*)>", r"\1", s)
+    s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    return " ".join(re.sub(r"[*_~`]", "", s).split())
+
+
+def _unsure_own(st: dict, item: dict) -> dict | None:
+    """The post of this hub's own a Slack item is when Slack never gave its
+    time back (Maybe sent, or sent with no time): one this hub recorded
+    sending, with no time yet, whose words it carries."""
+    who, rest = _split_hub_line(item.get("text"))
+    if not who or who["id"] != hub_id():
+        return None
+    words = _plain(rest)
+    for p in st["posts"].values():
+        if p.get("ts") or not (p.get("wrote") or p.get("unsure") or p.get("state") == "sending"):
+            continue
+        mine = _plain(_split_hub_line(p.get("words"))[1])
+        title = _plain((p.get("doc") or {}).get("title") or "")
+        if (mine and words.startswith(mine)) or (not mine and title and title in words):
+            return p
+    return None
+
+
 def own_post(st: dict, item: dict, now: float) -> bool:
-    """Whether a Slack item is a post of this hub's own (#434): its hub line
-    carries this hub's id, or its time is one Slack gave back for a send.
-    Never by author: two hubs may post as the same Slack user. When it is,
-    it is marked seen and, a top-level one, its thread watched: it is not
-    shown again, replies to it are.
+    """Whether a Slack item is a post of this hub's own (#434): one this hub
+    recorded sending: its time is one Slack gave back for a send, or, when
+    Slack gave none back, it carries this hub's line and the words of a post
+    still without a time. Never by author (two hubs may post as the same Slack
+    user) and never by the hub line alone: a post with this hub's line that it
+    did not send is a person's post. When it is, it is marked seen and, a
+    top-level one, its thread watched: it is not shown again, replies to it are.
 
     ``item``: ``kind`` (message | reply | …), ``ts``, ``text`` and, when
     known, ``key`` (the seen key), whoever read it: this hub's channel read
@@ -1045,9 +1085,12 @@ def own_post(st: dict, item: dict, now: float) -> bool:
     ts = str(item.get("ts") or "")
     if item.get("kind") not in ("message", "reply") or not ts:
         return False
-    who, _ = _split_hub_line(item.get("text"))
-    if ts not in st["ownPosts"] and not (who and who["id"] == hub_id()):
-        return False
+    if ts not in st["ownPosts"]:
+        p = _unsure_own(st, item)
+        if p is None:
+            return False
+        p["ts"] = ts
+        st["ownPosts"] = (st["ownPosts"] + [ts])[-200:]
     if item.get("key"):
         st["seen"][item["key"]] = now
     if item.get("kind") == "message":
@@ -1150,8 +1193,8 @@ def _document(proj: dict, document: str) -> dict:
 
 
 def _brake_count(st: dict, now: float) -> int:
-    since = max(now - BRAKE_WINDOW_S, float(st["brake"].get("resetAt") or 0))
-    return sum(1 for t in st["sentLog"] if float(t) > since)
+    # Resume empties the log: no boundary at its time (#434 review 3).
+    return sum(1 for t in st["sentLog"] if now - float(t) < BRAKE_WINDOW_S)
 
 
 def _brake_why(chan: str) -> str:
@@ -1197,6 +1240,12 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
                                                     "channelName": ch.get("name") or st.get("name") or "",
                                                     "posts": BRAKE_POSTS}}
             msg = _d.chatroom.post_notice(room_id, SENDER, _brake_why(chan), meta)
+            if not msg:
+                # No row, no Resume to click: the brake does not turn on; this
+                # post is refused and the next one tries the row again.
+                _log(f"posting in {chan} refused: {BRAKE_POSTS} posts in an hour, the brake row not written")
+                raise Refused(f"this hub posted {BRAKE_POSTS} times in an hour in {chan}: this post was not "
+                              "sent (the brake row could not be written to your chat).")
             st["brake"] = {"on": True, "at": now, "resetAt": st["brake"].get("resetAt") or 0.0,
                            "mid": str(msg.get("id") or "") if isinstance(msg, dict) else "", "resumedAt": 0.0}
             _save(project_id, st)
@@ -1244,6 +1293,7 @@ def resume(project_id: str, now: float | None = None) -> dict:
         if not st["brake"].get("on"):
             raise Refused("posting is not paused.")
         st["brake"].update(on=False, resetAt=now, resumedAt=now)
+        st["sentLog"] = []      # the count starts afresh: nothing before Resume counts
         _tell(st, {"id": f"resume-{int(now)}", "words": "", "link": ""},
               "the owner resumed Slack posting: you may post again", now)
         _save(project_id, st)
@@ -1552,8 +1602,18 @@ def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, conten
         while path in taken or os.path.exists(path):
             path = os.path.join(base, f"{stem}-{n}.md")
             n += 1
+    root = os.path.realpath(_d.project_documents_dir(project, persist=False))
+
+    def inside() -> None:
+        # #434 review 3: a folder or file on the way that is a link out of
+        # Documents (made there before) is never written through.
+        real = os.path.realpath(path)
+        if os.path.commonpath([root, real]) != root or os.path.realpath(path + ".tmp") != real + ".tmp":
+            raise OSError(f"{path} is not inside the Documents folder")
     try:
+        inside()
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        inside()
         tmp = path + ".tmp"
         durable.write_tmp(tmp, body if body.endswith("\n") else body + "\n")
         os.replace(tmp, path)

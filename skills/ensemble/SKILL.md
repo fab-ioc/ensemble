@@ -848,9 +848,14 @@ was not. Never try to post, react or edit in Slack any other way.
   hub.
 - **The hub line.** Every post and canvas starts with
   `🤖 <hub name> · <project> PO · <hub id>`; the hub adds it (and replaces one
-  you write). It is how the other hub knows the post is a hub's, and how this
-  hub knows its own posts and never shows them back. The hub name is Hub
-  Settings, *Experimental*, *Hub name*.
+  you write). It is how the other hub knows the post is a hub's. This hub
+  knows its own posts by what it sent (Slack's time for each, or the words of
+  one Slack gave no time back), never by the line alone: a post with this
+  hub's line that this hub did not send shows as a person's post. Only the
+  first line counts; a hub line further down is words. Known limit: a person
+  in the channel who starts a message with another hub's line is shown as that
+  hub's PO, so keep the channel private, with invited people only. The hub
+  name is Hub Settings, *Experimental*, *Hub name*.
 - **No loop. Answer only what needs an answer.** Never post just to
   acknowledge, thank or agree: the other PO is a model too, and two POs that
   answer each other never stop. Ask or answer once, with everything in it.

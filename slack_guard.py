@@ -22,6 +22,9 @@ A call is let through only when:
   canvas id in ``canvas_id``; the section id in ``section_id``; the title in
   ``title``. A name that only contains a role's word (``message_preview``,
   ``channel_context``) is not one. No field holds anything else;
+* Hub Settings' *Experimental* switch is still on (``expect["switch"]``:
+  the settings file and its key), read again right before the call is let
+  through: switched off while the run started, the call is refused;
 * each of its other values is empty, ``false`` or ``null``, or one of the
   options the run allows (``expect["options"]``: "replace" for a canvas
   update, nothing else) in an option field (``action``, ``operation``,
@@ -68,6 +71,20 @@ def _same(a: str, b: str) -> bool:
     return a.replace("\r\n", "\n").rstrip() == b.replace("\r\n", "\n").rstrip()
 
 
+def switched_on(expect: dict) -> bool:
+    """Experimental is still on: the settings file's key is ``true`` (#434
+    review 3). No switch named, an unreadable file or any other value: off."""
+    sw = expect.get("switch")
+    if not isinstance(sw, dict) or not sw.get("file") or not sw.get("key"):
+        return False
+    try:
+        with open(sw["file"], encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(saved, dict) and saved.get(sw["key"]) is True
+
+
 def check(call: dict, expect: dict) -> str:
     """"" when the call may go, else why not."""
     name = call.get("tool_name")
@@ -106,6 +123,8 @@ def main() -> int:
             expect = json.load(f)
         call = json.loads(sys.stdin.read())
         why = check(call, expect)
+        if not why and not switched_on(expect):
+            why = "Experimental was switched off"
         if why:
             print(f"Refused by the hub: {why}. Nothing was sent.", file=sys.stderr)
             return 2
