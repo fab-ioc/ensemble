@@ -188,6 +188,60 @@ class Close(Hub):
         self.assertNotIn("launched", got)
         self.assertIn("is closed", got["refused"])
 
+    def test_a_close_racing_a_launch_does_not_wait_on_its_lock(self):
+        # A launcher holds the room's launch lock between two agents; the
+        # close's Stop waits for that lock. The stops run outside _CLOSED_LOCK,
+        # so the launcher's next agent is refused at once (the project is being
+        # closed), it lets go, and the Stop goes on: no 60 s wait. A start in
+        # another project meanwhile does not queue behind the close either.
+        import threading
+        import time
+        import rotation
+        self.live = {self.a_task}
+        room = chatroom.get_room(self.a_task, public=False)
+        other = chatroom.get_room(self.b_task, public=False)
+        stopping, got = threading.Event(), {}
+
+        def launcher():
+            with rotation.launch_lock(self.a_task):
+                stopping.wait(5)
+                try:
+                    with dashboard.closed_launch_gate(room):
+                        got["launched"] = True
+                except dashboard.StartRoomError as e:
+                    got["refused"] = str(e)
+
+        def start_other():
+            with dashboard.closed_launch_gate(other):
+                got["other"] = True
+
+        def stop(rid):
+            o = threading.Thread(target=start_other)
+            o.start()
+            o.join(2)
+            got["other_waited"] = o.is_alive()
+            stopping.set()
+            t0 = time.monotonic()
+            lock = rotation.launch_lock(rid)
+            got["locked"] = lock.acquire(timeout=10)
+            got["waited"] = time.monotonic() - t0
+            if got["locked"]:
+                lock.release()
+            return self.stop(rid)
+        t = threading.Thread(target=launcher)
+        t.start()
+        with mock.patch.object(dashboard, "stop_task", stop):
+            status, out = self.close(self.a["id"], stopRunning=True, shown=[self.a_task])
+        t.join(5)
+        self.assertEqual(status, 200, out)
+        self.assertTrue(got["locked"])
+        self.assertLess(got["waited"], 3, "the Stop did not wait out the launcher")
+        self.assertNotIn("launched", got)
+        self.assertIn("being closed", got["refused"])
+        self.assertFalse(got["other_waited"], "another project's start did not queue behind the close")
+        self.assertTrue(got["other"])
+        self.assertEqual(dashboard._CLOSING, {})
+
     def test_one_that_does_not_stop_keeps_it_open(self):
         self.live = {self.a_task}
         self.stops = False

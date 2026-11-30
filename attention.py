@@ -1038,9 +1038,9 @@ def _room_summaries() -> list[dict]:
             _SUMMARY_CACHE[rid] = (mtime, summary)
         out.append(summary)
     with _CACHE_LOCK:                       # forget deleted rooms
-        for gone in [k for k in _SUMMARY_CACHE if k not in live_ids]:
-            _SUMMARY_CACHE.pop(gone, None)
-            _COLD_HUMAN.pop(gone, None)
+        for old in [k for k in _SUMMARY_CACHE if k not in live_ids]:
+            _SUMMARY_CACHE.pop(old, None)
+            _COLD_HUMAN.pop(old, None)
     return out
 
 

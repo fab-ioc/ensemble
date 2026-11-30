@@ -10380,13 +10380,16 @@ def save_closed_projects(m: dict[str, dict]) -> None:
         _PROJECTS_CACHE.pop("hit", None)
 
 
-def closed_room_filter():
+def closed_room_filter(closed: dict[str, dict] | None = None):
     """A predicate ``(rid, room_or_row) -> bool``: whether a task, its PO or a
-    session row belongs to a closed project; None when no project is closed.
-    It goes by what the rest of the hub goes by: the recorded link, the room's
-    own project, else the project whose folder holds it, among the open and
-    the closed projects (a folder an open project shares stays the open one's)."""
-    closed = load_closed_projects()
+    session row belongs to a closed project (or to one of ``closed``, records
+    of the closed shape); None when there is none. It goes by what the rest of
+    the hub goes by: the recorded link, the room's own project, else the
+    project whose folder holds it, the open and the closed ranked together as
+    _project_for_cwd ranks them: the longest folder, a home over a code folder,
+    then the oldest. So a code folder shared by an open and a closed project
+    goes to the older of the two."""
+    closed = load_closed_projects() if closed is None else closed
     if not closed:
         return None
     ids = set(closed)
@@ -10407,12 +10410,13 @@ def closed_room_filter():
     return gone
 
 
-def room_project_closed(room: dict) -> dict | None:
-    """The closed project a room belongs to, or None (most rooms, cheaply)."""
-    closed = load_closed_projects()
+def room_project_closed(room: dict, closed: dict[str, dict] | None = None) -> dict | None:
+    """The closed project a room belongs to (of ``closed`` when given), or
+    None (most rooms, cheaply)."""
+    closed = load_closed_projects() if closed is None else closed
     if not closed or not room:
         return None
-    gone = closed_room_filter()
+    gone = closed_room_filter(closed)
     if gone is None or not gone(room.get("id") or "", room):
         return None
     rid = room.get("id") or ""
@@ -10427,11 +10431,16 @@ def room_project_closed(room: dict) -> dict | None:
 def closed_start_refusal(room: dict) -> str:
     """Why a room's agents are not started: its project is closed; "" otherwise."""
     r = room_project_closed(room)
-    if r is None:
-        return ""
-    name = (r.get("name") or "").strip()
-    return (f"Its project{' ' + name if name else ''} is closed; add it back with New "
-            f"project on its folder to start it.")
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return (f"Its project{' ' + name if name else ''} is closed; add it back with New "
+                f"project on its folder to start it.")
+    closing = dict(_CLOSING)
+    r = room_project_closed(room, closing) if closing else None
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return f"Its project{' ' + name if name else ''} is being closed; it is not started."
+    return ""
 
 
 # The rooms whose agents are being launched now (#443 review 1): a launch
@@ -10440,6 +10449,11 @@ def closed_start_refusal(room: dict) -> str:
 # it as running. So a start either is refused (the close came first) or is
 # named by the close: never stopped unannounced, never left running after.
 _LAUNCHING: dict[str, int] = {}
+# The projects being closed now, {id: the record a close will save}: a close
+# stops their running work outside _CLOSED_LOCK (stop_task waits for a room's
+# launch lock, which a launcher holds while it takes _CLOSED_LOCK), so while it
+# does, their starts are refused here rather than queued behind the close.
+_CLOSING: dict[str, dict] = {}
 
 
 @contextlib.contextmanager
@@ -10525,6 +10539,14 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
         if running and (not stop_running or named is None or any(r["roomId"] not in named or r.get("starting")
                                                                  for r in running)):
             return 409, {"error": "running", **about}
+        if pid in _CLOSING:
+            return 409, {"error": "closing", "message": "It is being closed already.", **about}
+        # From here its starts are refused (closed_start_refusal), and the
+        # stops below run without _CLOSED_LOCK: no start anywhere waits on them.
+        _CLOSING[pid] = {"id": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
+                         "home": home, "poRoomId": (proj.get("poRoomId") or "").strip(),
+                         "key": proj.get("key") or "", "createdAt": proj.get("createdAt") or 0}
+    try:
         for r in running:
             try:
                 stop_task(r["roomId"])
@@ -10534,22 +10556,23 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
         still = [r for r in running if _room_has_live_pty(r["roomId"])]
         if still:
             return 409, {"error": "not_stopped", **about, "running": still}
-        # The last look, still under the gate: a start that got past its check
-        # before this close is running or starting now; it is named, never
-        # stopped unannounced, and the project stays open.
-        now = project_running_rooms(pid, projects)
-        if now:
-            return 409, {"error": "running", **about, "running": now, "stopped": stopped}
-        closed = load_closed_projects()
-        closed[pid] = {"id": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
-                       "home": home, "poRoomId": (proj.get("poRoomId") or "").strip(),
-                       "key": proj.get("key") or "", "createdAt": proj.get("createdAt") or 0,
-                       "closedAt": int(time.time())}
-        try:
-            save_closed_projects(closed)
-        except OSError as e:
-            return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
-                         "reason": e.strerror or str(e), **about, "running": now, "stopped": stopped}
+        with _CLOSED_LOCK:
+            # The last look, under the gate: a start that got past its check
+            # before this close is running or starting now; it is named, never
+            # stopped unannounced, and the project stays open.
+            now = project_running_rooms(pid, projects)
+            if now:
+                return 409, {"error": "running", **about, "running": now, "stopped": stopped}
+            closed = load_closed_projects()
+            closed[pid] = {**_CLOSING[pid], "closedAt": int(time.time())}
+            try:
+                save_closed_projects(closed)
+            except OSError as e:
+                return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
+                             "reason": e.strerror or str(e), **about, "running": now, "stopped": stopped}
+    finally:
+        with _CLOSED_LOCK:
+            _CLOSING.pop(pid, None)
     # From here a start of its rooms is refused (closed_launch_gate).
     invalidate_session_listing()
     return 200, {"ok": True, "closed": closed[pid], "stopped": stopped}
