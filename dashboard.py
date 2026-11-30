@@ -119,6 +119,8 @@ import issues
 import slack_channel
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
+# An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
+import agent_switch
 # Services (#437, P482 step 2): built-in helpers that check something on a schedule.
 import service_hub
 # A task in a PO project that stopped without saying so: nudge, then tell the PO.
@@ -228,6 +230,8 @@ due.bind(sys.modules[__name__])
 issues.bind(sys.modules[__name__])
 slack_channel.bind(sys.modules[__name__])
 experimental.bind(sys.modules[__name__])
+agent_switch.bind(sys.modules[__name__])
+usage.kind_on = agent_switch.is_on       # a kind switched off is not read (#445)
 service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
@@ -2365,6 +2369,11 @@ _SETTINGS_DEFAULTS = {
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
+    # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
+    # kinds switched off. The hub never starts one and reads none of its usage;
+    # the last kind on cannot be switched off.
+    "agentsOff": [],
+    "agentsOffAt": 0,
     # The PO's rotation (rotation.py): past this many tokens of context per
     # model call, the PO writes its handover and a fresh session takes over
     # from it. 0 = off.
@@ -3244,7 +3253,7 @@ def save_settings(settings: dict) -> dict:
 def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
     global PROJECTS_ROOT
     current = load_settings()
-    projects_root_changed = False
+    projects_root_changed = agents_switched = False
     if pins is not None:
         current["pinnedProjects"] = clean_pinned_projects(pins)
     for change in _agent_model_changes(settings):
@@ -3362,6 +3371,15 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             projects_root_changed = True
         if k == "preferAgent" and v not in PREFER_CHOICES:
             continue
+        if k == agent_switch.SETTING:
+            if not isinstance(v, list) or agent_switch.refusal(v):
+                continue
+            v = agent_switch.clean(v)
+            if v != agent_switch.clean(current.get(k)):
+                current[agent_switch.CHANGED_AT] = time.time()
+                agents_switched = True
+        if k == agent_switch.CHANGED_AT:
+            continue                                     # set by the hub, above
         if k == "paceBrake" and v not in pacing.MODES:
             continue
         if k in ("paceMarginPoints", "balanceHysteresisPercent",
@@ -3420,6 +3438,8 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             tmp.unlink()
     # The pool Codex is judged by follows the model chosen here.
     usage.remark_codex()
+    if agents_switched:
+        usage.wake()            # a kind switched on or off: the bar follows at once (#445)
     if projects_root_changed:
         PROJECTS_ROOT = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
     return current
@@ -4061,7 +4081,9 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         tokens = _codex_cap_tokens(room)
         if tokens:
             briefs.append(CODEX_CAP_BRIEF.format(tokens=tokens))
-    reader = _reader_task(room, role) and (agent_key != "codex" or bool(shutil.which("claude")))
+    # A Codex agent's reader is a Claude run: none while Claude is off (#445).
+    reader = _reader_task(room, role) and (agent_key != "codex" or (
+        bool(shutil.which("claude")) and agent_switch.is_on("claude")))
     if reader:
         briefs.append(READER_BRIEF.get(agent_key, READER_BRIEF["codex"]))
     args: list[str] = []
@@ -8029,6 +8051,8 @@ def make_po_verdict(f: dict, target: dict | None = None, now: float | None = Non
     if agent not in MAKE_PO_AGENTS:
         return {"ok": False, "code": "unsupported", "agent": agent}
     installed = f.get("installed")
+    if not agent_switch.is_on(agent):
+        return {"ok": False, "code": "agent_off", "agent": agent}
     if agent not in (MAKE_PO_AGENTS if installed is None else installed):
         return {"ok": False, "code": "not_installed", "agent": agent}
     proj = f.get("project") or None
@@ -8073,6 +8097,8 @@ def make_po_words(v: dict, *, project_word: str | None = None) -> dict:
                    "Choose a conversation with one agent, or start a fresh PO."),
         "unsupported": (f"It is a {v.get('agent', '')} conversation: only a Claude or a Codex conversation "
                         f"can be made a PO.", "Choose a Claude or a Codex conversation."),
+        "agent_off": (f"{v.get('agent', '').capitalize()} is off in Settings.",
+                      f"Switch it on in Settings › Coding agents, or choose another conversation."),
         "not_installed": (f"{v.get('agent', '').capitalize()} is not installed on this machine.",
                           f"Install {v.get('agent', '')}, or choose another conversation."),
         "other_project": (f"It belongs to the {pn} {q('project')}.",
@@ -8132,7 +8158,9 @@ class _PoFacts:
         self.by_id = {p["id"]: p for p in self.projects}
         self.links = load_session_projects()
         self.po_of = {(p.get("poRoomId") or "").strip(): p for p in self.projects if (p.get("poRoomId") or "").strip()}
-        self.installed = tuple(a for a in MAKE_PO_AGENTS if _agent_installed(a, wait=False))
+        # A kind switched off in Settings (#445) is offered as not installed.
+        self.installed = tuple(a for a in MAKE_PO_AGENTS
+                               if agent_switch.is_on(a) and _agent_installed(a, wait=False))
         self._dirs: dict[str, bool] = {}
 
     def is_dir(self, cwd: str) -> bool:
@@ -8244,7 +8272,8 @@ def make_po_facts(data: dict, wait: bool = True) -> dict:
     """The facts of the conversation a po-from-session request names, read
     from the hub now (a task's room, a session's terminal and transcript).
     ``wait=False``: a page's read (:func:`_agent_installed`)."""
-    installed = tuple(a for a in MAKE_PO_AGENTS if _agent_installed(a, wait))
+    installed = tuple(a for a in MAKE_PO_AGENTS
+                      if agent_switch.is_on(a) and _agent_installed(a, wait))
     rid = (data.get("roomId") or "").strip()
     projects = load_projects()
     po_of = {(p.get("poRoomId") or "").strip(): p for p in projects if (p.get("poRoomId") or "").strip()}
@@ -12529,6 +12558,13 @@ RENAME_PROMPT_PREFIX = "[ensemble-rename] "
 _CLAUDE_BIN: str | None = None
 
 
+def _helper_claude_bin() -> str | None:
+    """``claude`` for a helper run (a title, the progress check, a task's
+    goal), or None while Claude is switched off in Settings (#445): the helper
+    then falls back as it does when the command is not found."""
+    return _claude_bin() if agent_switch.is_on("claude") else None
+
+
 def _claude_bin() -> str | None:
     """Resolve the absolute path to `claude`. Launchd's PATH is minimal and may
     miss ~/.local/bin or homebrew's user-prefix bin, so we look in common spots
@@ -13296,7 +13332,7 @@ def claude_rename(session_id: str, max_turns: int = 12, timeout: int = 60) -> st
     workspace.mkdir(parents=True, exist_ok=True)
     before = set(PROJ_DIR.glob("*/*.jsonl"))
 
-    bin_path = _claude_bin()
+    bin_path = _helper_claude_bin()
     if not bin_path:
         _cleanup_new_jsonls(before)
         return None
@@ -17366,9 +17402,44 @@ class StartRoomError(Exception):
     """A first launch that cannot be satisfied by an installed agent kind."""
 
 
+class AgentOffError(StartRoomError):
+    """A stopped seat of a kind switched off in Settings that cannot be moved
+    to the other kind (#445): refused with a 409, as session-resume and adopt."""
+
+
 class MissingFolderError(StartRoomError):
     """A seat's folder is missing and the hub cannot make it again: the start
     is refused, never moved to another folder (seat_folders.py, ED-344)."""
+
+
+def _move_off_seat(room_full: dict, part: dict) -> None:
+    """The last guard of a fresh start (#445): a seat that still names a kind
+    switched off in Settings starts on the other kind with that kind's default
+    model, recorded on the seat (``part`` too) and said once in the task's
+    chat. Every allocation already avoids an off kind; this catches the paths
+    that start a recorded seat as it is (a task's later start, a seat added to
+    a running task). A resumed conversation is not moved: it is the agent
+    running now, and it moves at its next fresh start."""
+    agent_switch.retry_pending(room_full["id"], part, held=room_full)
+    kind = part.get("agent", "")
+    if agent_switch.is_on(kind):
+        return
+    other = agent_switch.other(kind)
+    if not (other and agent_switch.usable(other)):
+        raise StartRoomError(f"{_agent_kind_name(kind)} is off in Settings and "
+                             f"{_agent_kind_name(other)} is not installed on this machine.")
+    fields = {"agent": other, "model": ""}
+    kinds = rotation.session_kinds(part)
+    if kinds:
+        fields["sessionKinds"] = kinds
+    part.update(fields)
+    try:
+        chatroom.patch_participant(room_full["id"], part["identity"], fields)
+    except Exception as e:                               # noqa: BLE001
+        print(f"[agents-off] {room_full.get('id')}/{part.get('identity')}: seat not "
+              f"recorded as {other}: {str(e)[:200]}", flush=True)
+    agent_switch.note_moved(room_full["id"], part["identity"], kind, other,
+                            held=room_full, held_part=part)
 
 
 def check_signed_in(agent_key: str, env: dict | None = None) -> None:
@@ -17553,7 +17624,13 @@ def _kind_usage(snapshot: dict, kind: str, codex_model: str = "") -> dict:
 
 def hub_preference(settings: dict | None = None) -> str:
     """Settings › Agent models › Prefer: "claude", "codex", or "" (balanced)."""
-    value = (settings if settings is not None else load_settings()).get("preferAgent")
+    settings = settings if settings is not None else load_settings()
+    # A kind switched off (#445) leaves the other as the only choice; the saved
+    # value is kept and counts again once both are on.
+    left = agent_switch.only_on(settings)
+    if left:
+        return left
+    value = settings.get("preferAgent")
     return value if value in ("claude", "codex") else ""
 
 
@@ -17608,7 +17685,7 @@ def _spent_why(kind: str, reading: dict, installed, blocked: dict,
     login problem, which a usage reading says nothing about."""
     name = _agent_kind_name(kind)
     if not installed(kind):
-        return f"{name} is not installed on this machine"
+        return f"{name} {agent_switch.unavailable_phrase(kind)}"
     known = reading.get("state") == "known"
     percent = float(reading["percent"]) if known else None
     if known and percent >= PREFER_SPENT_PERCENT:
@@ -17631,7 +17708,8 @@ def _prefer_reason(decision: dict, who: str) -> str:
     other = "codex" if prefer == "claude" else "claude"
     spent = decision.get("spent") or {}
     action = "switched to" if decision.get("changed") else "kept on"
-    said = f"{_agent_kind_name(prefer)} preferred by Settings"
+    said = (f"{_agent_kind_name(prefer)} the only agent on in Settings" if decision.get("onlyOn")
+            else f"{_agent_kind_name(prefer)} preferred by Settings")
     if decision["decision"] == "prefer_setting":
         reading = (decision.get("figures") or {}).get(prefer, {})
         usage_note = (f" ({_usage_reason_phrase(prefer, reading)})"
@@ -17749,7 +17827,7 @@ def pace_view(snapshot: dict, now: float | None = None) -> dict:
             "planLabels": cfg["labels"], "planSources": cfg["sources"],
             "brake": pacing.view(),
             "kinds": {k: _kind_pace(snapshot, k, "", cfg["margin"], now)
-                      for k in ("claude", "codex")}}
+                      for k in ("claude", "codex") if agent_switch.is_on(k)}}
 
 
 def _pace_reason_phrase(kind: str, reading: dict) -> str:
@@ -17885,10 +17963,14 @@ def _use_before_reset_why(decision: dict, kind: str) -> str:
 
 
 def _seat_for_kind(preference: dict, kind: str) -> dict:
-    """Copy a preferred seat onto ``kind`` without leaking another kind's model."""
+    """Copy a preferred seat onto ``kind`` without leaking another kind's model.
+    A seat that names a kind switched off in Settings runs on ``kind``'s
+    default model, not its ``alt`` model (#445)."""
     model = ""
     if preference.get("agent") == kind:
         model = preference.get("model", "")
+    elif not agent_switch.is_on(preference.get("agent", "")):
+        model = ""
     else:
         alt = preference.get("alt") or {}
         if alt.get("agent") == kind:
@@ -17959,8 +18041,9 @@ def choose_agent_kind_for_seat(preferred_kind: str, snapshot: dict,
     limit = {kind: alarm if near[kind] else warn for kind in ("claude", "codex")}
     preferred_usage = figures.get(preferred_kind, {"state": "unknown"})
     other_usage = figures.get(other_kind, {"state": "unknown"})
-    installed = installed or (lambda kind: bool(
-        agents.get_agent(kind) and agents.get_agent(kind).installed()))
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(installed or (lambda kind: bool(
+        agents.get_agent(kind) and agents.get_agent(kind).installed())))
     current_kind = current_kind or preferred_kind
 
     def result(kind: str, decision: str) -> dict:
@@ -18001,7 +18084,7 @@ def choose_agent_kind_for_seat(preferred_kind: str, snapshot: dict,
         else:
             raise StartRoomError(f"agent_unavailable:{prefer}")
         return {**result(kind, code), "preferredKind": prefer, "prefer": prefer,
-                "spent": spent}
+                "spent": spent, "onlyOn": agent_switch.only_on() == prefer}
 
     if not installed(preferred_kind):
         if other_kind and installed(other_kind):
@@ -18101,8 +18184,9 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
     owner_i = _allocation_owner_index(preferred)
     owner_kind = preferred[owner_i].get("agent", "")
     other_kind = {"claude": "codex", "codex": "claude"}.get(owner_kind, "")
-    installed = installed or (lambda kind: bool(
-        agents.get_agent(kind) and agents.get_agent(kind).installed()))
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(installed or (lambda kind: bool(
+        agents.get_agent(kind) and agents.get_agent(kind).installed())))
     warn = snapshot.get("warnPercent", usage.WARN_PERCENT)
     alarm = snapshot.get("alarmPercent", usage.ALARM_PERCENT)
     # The owner's seat as Codex: its own model, or the one it names for Codex.
@@ -18170,8 +18254,13 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
                 raise StartRoomError(f"agent_unavailable:{old_kind}")
             chosen[i] = _seat_for_kind(preferred[i], new_kind)
             switched.append(f"{_agent_kind_name(old_kind)} to {_agent_kind_name(new_kind)}")
+        off = [i for i in unavailable_seats
+               if not agent_switch.is_on(preferred[i].get("agent", ""))]
         reason = (f"Unavailable agent seat switched from {', '.join(switched)} because its "
-                  f"preferred kind is not installed on this machine.")
+                  f"preferred kind "
+                  + ("is off in Settings." if len(off) == len(unavailable_seats)
+                     else "is not installed on this machine or off in Settings." if off
+                     else "is not installed on this machine."))
         return result(reason, True)
 
     decision = choose_agent_kind_for_seat(owner_kind, snapshot, installed=installed,
@@ -18186,7 +18275,8 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
         reason = "Preferred line-up kept because a current allowance reading is unavailable."
     elif decision["decision"] == "other_uninstalled":
         name = _agent_kind_name(other_kind) if other_kind else "The other agent kind"
-        reason = f"Preferred line-up kept because {name} is not installed on this machine."
+        reason = (f"Preferred line-up kept because {name} "
+                  f"{agent_switch.unavailable_phrase(other_kind)}.")
     elif decision["chosenKind"] == other_kind and other_kind:
         old_owner_kind = owner_kind
         chosen[owner_i] = _seat_for_kind(preferred[owner_i], other_kind)
@@ -18239,7 +18329,9 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
         return None                         # pre-feature room: historical behavior
     if isinstance(room_full.get("allocation"), dict):
         return room_full["allocation"]     # a failed spawn does not re-decide
-    if len(preferred) == 1 and room_full.get("lineupPickedByHuman") is True:
+    if (len(preferred) == 1 and room_full.get("lineupPickedByHuman") is True
+            and agent_switch.is_on(preferred[0].get("agent", ""))):
+        # A kind switched off since (#445) is not kept: the rule below moves it.
         seat = preferred[0]
         agent = agents.get_agent(seat.get("agent", ""))
         if not (agent and agent.installed()):
@@ -18307,6 +18399,10 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
     chatroom.update_room(room_full)
     _patch_task_json(room_full.get("taskDir", ""),
                      agents=allocation["chosen"], allocation=allocation)
+    # A seat that names a kind switched off in Settings (#445): said once.
+    for seat, got in zip(preferred, allocation["chosen"]):
+        agent_switch.note_moved(room_full["id"], got["identity"], seat.get("agent", ""),
+                                got["agent"], held=room_full)
     return allocation
 
 
@@ -18393,11 +18489,11 @@ def _review_allocation_reason(decision: dict, owner: dict) -> str:
     if code.startswith("prefer_"):
         return _prefer_reason(decision, "Reviewer")
     if code == "preferred_uninstalled":
-        return (f"Reviewer {action} {chosen_name} because {preferred_name} is not installed "
-                "on this machine.")
+        return (f"Reviewer {action} {chosen_name} because {preferred_name} "
+                f"{agent_switch.unavailable_phrase(preferred_kind)}.")
     if code == "other_uninstalled":
         return (f"Reviewer {action} {chosen_name}, different from owner {owner_name}, because "
-                f"{owner_name} is not installed on this machine.")
+                f"{owner_name} {agent_switch.unavailable_phrase(owner_kind)}.")
     if code == "unknown":
         return (f"Reviewer {action} {chosen_name} because a current allowance reading is "
                 "unavailable.")
@@ -18516,7 +18612,9 @@ def apply_review_allocation(room_full: dict, identity: str) -> tuple[dict, dict,
         # A task that keeps its agents reviews on the kind its seat names.
         preferred_kind = seat_preference["agent"]
     snapshot = {}
-    installed = lambda kind: bool(agents.get_agent(kind) and agents.get_agent(kind).installed())
+    # A kind switched off in Settings (#445) counts as not installed.
+    installed = agent_switch.gate(
+        lambda kind: bool(agents.get_agent(kind) and agents.get_agent(kind).installed()))
     try:
         snapshot = usage.snapshot()
         # The reviewer as Codex: the model it has now, or the one its seat names.
@@ -18593,6 +18691,10 @@ def apply_review_allocation(room_full: dict, identity: str) -> tuple[dict, dict,
     ]
     _patch_task_json(room_full.get("taskDir", ""), agents=assigned,
                      reviewAllocations=room_full["reviewAllocations"])
+    # A reviewer seat that names a kind switched off in Settings (#445): said once.
+    agent_switch.note_moved(room_full["id"], identity,
+                            seat_preference.get("agent") or current_kind, chosen["agent"],
+                            held=room_full, held_part=part)
     return room_full, part, allocation
 
 
@@ -20429,7 +20531,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, hub_typing.view())
             return
         if p == "/api/agents":
-            self._send_json(200, agents.agents_info())
+            # ``on``: not switched off in Settings › Coding agents (#445); the
+            # pickers do not offer an off kind.
+            off = agent_switch.off_kinds()
+            self._send_json(200, [{**a, "on": a.get("key") not in off}
+                                  for a in agents.agents_info()])
             return
         if p == "/api/projects":
             q = parse_qs(u.query, keep_blank_values=True)
@@ -20914,7 +21020,8 @@ class Handler(BaseHTTPRequestHandler):
             # First run: is claude / codex installed and signed in, as their
             # own CLIs say (never their sign-in files).
             refresh = parse_qs(u.query).get("refresh", [""])[0] == "1"
-            self._send_json(200, app_setup.agents_check(refresh=refresh))
+            # Each with its Use in this hub switch (#445).
+            self._send_json(200, agent_switch.decorate(app_setup.agents_check(refresh=refresh)))
             return
         if p == "/api/claude-retention":
             # How long Claude Code keeps conversations against how old the
@@ -21095,10 +21202,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 self._send_json(400, {"error": "expected_object"})
                 return
-            if "projectsRoot" in data or "remoteAccessEnabled" in data:
+            if "projectsRoot" in data or "remoteAccessEnabled" in data or agent_switch.SETTING in data:
                 refusal = self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
+            if agent_switch.SETTING in data:
+                # #445: the last kind on stays on; say why instead of ignoring it.
+                why = agent_switch.refusal(data[agent_switch.SETTING])
+                if why:
+                    self._send_json(400, {"error": "agents_off_refused", "message": why})
                     return
             if "experimental" in data:
                 # #436: only the person, on the page, and only one on the list.
@@ -21431,6 +21544,10 @@ class Handler(BaseHTTPRequestHandler):
                         threads.drop_send(rid, key)
                     except Exception as e:      # noqa: BLE001 — a record no balloon will pair
                         print(f"[threads] {rid}: reply record kept: {e!r}", flush=True)
+            if isinstance(exc, AgentOffError):
+                # Switched off in Settings (#445): as session-resume and adopt.
+                return (409, {"error": str(exc), "message": str(exc), "kept": kept,
+                              **({"send": sends.get(rid, key)} if kept and key else {})})
             return (400, {"error": str(exc) or exc.__class__.__name__, "kept": kept,
                           **({"send": sends.get(rid, key)} if kept and key else {})})
         return (200, {"ok": True, **result,
@@ -21957,6 +22074,7 @@ class Handler(BaseHTTPRequestHandler):
         bearer token, in its own working dir, seeded with the collaboration
         briefing + task. Returns {sessionId, cwd, launch}."""
         ident = part["identity"]
+        _move_off_seat(room_full, part)
         agent_key = part["agent"]
         token = seat_token(room_full, ident)
         url = self._mcp_url()
@@ -22078,6 +22196,7 @@ class Handler(BaseHTTPRequestHandler):
             # Launching would make its removed folder again, empty (#260).
             raise RuntimeError(pruned_refusal(room_full)["message"])
         ident = part["identity"]
+        _move_off_seat(room_full, part)
         agent_key = part["agent"]
         # The seat's model, else the one Settings chose for its kind.
         model, effort = hub_launch_model(agent_key, part.get("model"))
@@ -22161,6 +22280,8 @@ class Handler(BaseHTTPRequestHandler):
         started with ``seed`` as its first prompt instead."""
         if room_full.get("pruned"):
             raise RuntimeError(pruned_refusal(room_full)["message"])
+        if not agent_switch.is_on(part.get("agent", "")):
+            return self._resume_moved_off(room_full, part, collab=collab, human=human)
         ident = part["identity"]
         agent_key = part["agent"]
         # As at its launch: a resumed conversation carries on on the model
@@ -22225,6 +22346,41 @@ class Handler(BaseHTTPRequestHandler):
         sess = ptyrun.create(cmd, cwd=cwd, env=env, label=label, meta=meta)
         first_run.watch(sess, cwd)     # its CLI's trust screen, if it shows one (ED-340)
         return {"ptyId": sess.id, "cwd": cwd, "sessionId": sid, "prompted": False}
+
+    def _resume_moved_off(self, room_full: dict, part: dict, collab: bool,
+                          human: bool) -> dict:
+        """A stopped seat whose kind is switched off in Settings (#445) is not
+        resumed: like an owner handover, it starts fresh on the other kind from
+        its handover (TASK-HANDOVER.md, a PO's PO-HANDOVER.md), with the one
+        line in its chat. ``part`` gets the new kind and session. A conversation
+        driven by hand, or one brought in from the history, has no handover to
+        start from: refused, in the words of session-resume and adopt."""
+        old_kind = part.get("agent", "")
+        if human or _conversation_as_found(room_full, part):
+            raise AgentOffError(f"{_agent_kind_name(old_kind)} is off in Settings.")
+        old_sid = (part.get("sessionId") or "").strip()
+        _move_off_seat(room_full, part)      # the other kind, its line in the chat
+        new_kind = part["agent"]
+        proj = next((p for p in load_projects()
+                     if (p.get("poRoomId") or "") == room_full["id"]), None)
+        if proj is not None:
+            brief = rotation.first_prompt(proj, room_full, old_sid, 0, cause="agent_off",
+                                          kinds=(old_kind, new_kind))
+        else:
+            brief = rotation.task_first_prompt(
+                room_full, old_sid, 0, rotation.task_handover_path(room_full, part),
+                not collab, off=(old_kind, new_kind))
+        cwd = (part.get("cwd") or "").strip() or None
+        if cwd and not os.path.isdir(cwd):
+            cwd = None
+        part["sessionId"] = ""
+        info = (self._launch_room_agent_pty(room_full, part, brief, collab=True, cwd=cwd)
+                if collab else
+                self._launch_room_agent_pty(room_full, part, "", collab=False,
+                                            prompt=brief, cwd=cwd))
+        part["sessionId"] = info["sessionId"]
+        part["hubStarted"] = True
+        return {**info, "prompted": True}
 
     def _start_room(self, room_full: dict) -> list[dict]:
         """``_start_room_now`` under the room's launch lock (see
@@ -23410,6 +23566,8 @@ class Handler(BaseHTTPRequestHandler):
             # A new conversation, started for the role: nothing to split or take.
             if fresh not in MAKE_PO_AGENTS:
                 raise MakePoError(make_po_refusal({"code": "unsupported", "agent": fresh}))
+            if not agent_switch.is_on(fresh):
+                raise MakePoError(make_po_refusal({"code": "agent_off", "agent": fresh}))
             if not _agent_installed(fresh):
                 raise MakePoError(make_po_refusal({"code": "not_installed", "agent": fresh}))
             target = _make_po_target(project)
@@ -24640,6 +24798,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             label = load_labels().get(sid, "")
             agent_key = (data.get("agent") or "claude").strip() or "claude"
+            if not agent_switch.is_on(agent_key):
+                # Switched off in Settings › Coding agents (#445): not started.
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(agent_key)} is off in Settings."})
+                return
             if agent_key != "claude":
                 # Non-Claude agent: resume via that agent's own CLI (e.g.
                 # `codex resume <id>`), launched verbatim by the OS backend.
@@ -25648,6 +25811,16 @@ class Handler(BaseHTTPRequestHandler):
             # Bring existing (legacy / orphaned) session(s) into the headless
             # model: resume them in PTYs as a room, opened in the window.
             members_in = data.get("members")
+            off = next((k for k in ([m.get("agent", "") for m in members_in
+                                     if isinstance(m, dict)]
+                                    if isinstance(members_in, list) and members_in
+                                    else [(data.get("agent") or "claude").strip().lower()])
+                        if not agent_switch.is_on(k)), "")
+            if off:
+                # Switched off in Settings › Coding agents (#445): not resumed.
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(off)} is off in Settings."})
+                return
             if isinstance(members_in, list) and members_in:
                 # Multi-agent adopt (e.g. re-open an orphaned collaboration).
                 title = (data.get("label") or "session")[:120]
@@ -25773,6 +25946,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user_prompt = (data.get("initialPrompt") or "").strip()
             agent_key = (data.get("agent") or "claude").strip().lower()
+            if not agent_switch.is_on(agent_key):
+                # Switched off in Settings › Coding agents (#445).
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(agent_key)} is off in Settings."})
+                return
             ok, path, msg = create_cs_session(desc)
             if not ok:
                 self._send_json(400, {"error": msg})

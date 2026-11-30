@@ -38,6 +38,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 
+import agent_switch
 import experimental
 
 DEFAULT_PREFIX = "mcp__claude_ai_Slack__"
@@ -337,6 +338,9 @@ def run(queries, prefix: str) -> tuple[Result, str]:
     if not experimental.enabled():
         # #436: the last door: no Claude run reads Slack while Experimental is off.
         raise ReadError(experimental.REFUSAL, OFF, prefix=prefix)
+    if not agent_switch.is_on("claude"):
+        # #445: Claude switched off in Settings: no Claude run, nothing changes.
+        raise ReadError("Claude is off in Settings, so Slack is not read.", OFF, prefix=prefix)
     try:
         return _run_once(queries, prefix or DEFAULT_PREFIX)
     except ReadError as e:
