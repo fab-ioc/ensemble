@@ -144,6 +144,14 @@ def env_for(kind: str, start: str = "", title: str = TITLE) -> dict | None:
     return None
 
 
+# What zenity (GTK 3 or 4) and kdialog (Qt) say when there is no screen to open on.
+_NO_DISPLAY = ("cannot open display", "failed to open display", "unable to open display",
+               "could not connect to display", "could not open display")
+
+# Windows: PowerShell starts with no console window of its own (app_launch.py does the same).
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def read_result(kind: str, code: int, out: str, err: str) -> dict:
     """What the picker said, as {"state": "chosen", "path"} | {"state":
     "cancelled"} | {"state": "failed", "error"}. Every picker exits 1 with
@@ -154,6 +162,13 @@ def read_result(kind: str, code: int, out: str, err: str) -> dict:
             path = path.rstrip("/")         # POSIX path of a folder ends in /
         return {"state": "chosen", "path": path}
     low = (err or "").lower()
+    if kind in ("zenity", "kdialog"):
+        # Exit 1 is Cancel, whatever GTK, Adwaita or Qt warnings come with it
+        # on stderr (zenity 4.2 writes some), unless there was no screen.
+        if any(w in low for w in _NO_DISPLAY):
+            return {"state": "failed", "error": "The folder window could not open on this computer's screen."}
+        if code == 1:
+            return {"state": "cancelled"}
     if code == 0 or "-128" in low or "user canceled" in low or (code == 1 and not low.strip()):
         return {"state": "cancelled"}
     if "not authorized" in low or "-1743" in low or "not allowed" in low:
@@ -183,7 +198,8 @@ def pick(start: str = "", title: str = TITLE, timeout: float = PICK_TIMEOUT,
         try:
             r = run(command(kind, start, title), capture_output=True, text=True,
                     encoding="utf-8", errors="replace", timeout=timeout,
-                    env=env_for(kind, start, title), stdin=subprocess.DEVNULL)
+                    env=env_for(kind, start, title), stdin=subprocess.DEVNULL,
+                    creationflags=_NO_WINDOW if kind == "powershell" else 0)
         except subprocess.TimeoutExpired:
             return {"state": "timeout", "error": f"The folder window was closed after {_minutes(timeout)} without a choice."}
         except OSError as e:

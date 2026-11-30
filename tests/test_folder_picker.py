@@ -120,6 +120,20 @@ class WhatItSaid(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(folder_picker.read_result(kind, code, "", err), {"state": "cancelled"})
 
+    def test_a_cancel_with_desktop_warnings_is_still_a_cancel(self):
+        # zenity 4.2 writes GTK/Adwaita warnings on stderr even when the person
+        # just cancels: no red "could not open" line for that.
+        warn = ("(zenity:4242): Adwaita-WARNING **: 10:00:00.000: Using GtkSettings:gtk-application-prefer-dark-theme "
+                "with libadwaita is unsupported. Please use AdwStyleManager:color-scheme instead.\n"
+                "(zenity:4242): Gtk-WARNING **: 10:00:00.001: Theme parser error: gtk.css:1:0: Failed to import\n")
+        self.assertEqual(folder_picker.read_result("zenity", 1, "", warn), {"state": "cancelled"})
+        self.assertEqual(folder_picker.read_result("kdialog", 1, "", "qt.qpa.wayland: Wayland does not support QWindow::requestActivate()"),
+                         {"state": "cancelled"})
+        for kind, err in (("zenity", "Gtk-WARNING **: cannot open display: :9"), ("zenity", "Failed to open display"),
+                          ("kdialog", "qt.qpa.xcb: could not connect to display :9")):
+            with self.subTest(kind=kind, err=err):
+                self.assertEqual(folder_picker.read_result(kind, 1, "", err)["state"], "failed")
+
     def test_failed(self):
         r = folder_picker.read_result("osascript", 1, "", "Not authorized to send Apple events to Finder. (-1743)")
         self.assertEqual(r["state"], "failed")
@@ -149,6 +163,19 @@ class Pick(unittest.TestCase):
             self.assertEqual(seen["cmd"][-1], d, "a start that is not there opens at its parent")
         self.assertEqual((seen["timeout"], seen["stdin"]), (7, subprocess.DEVNULL))
         self.assertFalse(folder_picker.is_open())
+
+    def test_powershell_opens_no_console_window(self):
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append((cmd[0], kw.get("creationflags")))
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        with mock.patch.object(folder_picker, "_NO_WINDOW", 0x08000000):
+            folder_picker.pick("", kind="powershell", run=run)
+            folder_picker.pick("", kind="zenity", run=run)
+        self.assertEqual([f for _, f in seen], [0x08000000, 0], "CREATE_NO_WINDOW for PowerShell only")
+        self.assertEqual(folder_picker._NO_WINDOW if os.name == "nt" else 0, getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def test_left_open_or_not_there(self):
         def late(cmd, **kw):
