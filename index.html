@@ -11525,6 +11525,7 @@ const WSF_SHOWN = 200;        // files listed for a query; the rest are counted
 const WSF_Q_MAX = 500;        // the hub's own limit on a query
 const WSF_MIN_TEXT = 2;       // characters before a text search runs
 const WSF_LIST_TTL = 30000;   // a file list older than this is read again when the box is used
+const WSF_TITLES_RETRY = 3000;   // a list whose readable names are not all read yet is read again this soon
 // What a letter is worth where it lands: at the start of the file's name, of
 // a word (after / \ _ - . or a space) or of a camelCase hump; inside the
 // file's own name; right after the letter before it. Letters jumped over cost
@@ -11599,19 +11600,34 @@ function wsFuzzy(query, path, lower) {
   if (lp.startsWith(lq, base)) score += WSF_AT_NAME;   // and the name starts with the query
   return { score: score - n * 0.01, hits };            // then the shorter path
 }
-// The files a query finds, best first: the first `max`, how many in all, and
-// every path found (a longer query only ever finds fewer, so the next letter
-// typed searches those alone). `lower` is the paths through wsfLower, in the
-// same order, when the caller keeps them.
-function wsFuzzyRank(query, files, max, lower) {
+// Best first: the higher score, then the shorter path, then the path A to Z.
+const wsfOrder = (a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+// How a query finds one file (issue 79 step 3): by its real path, or by its
+// readable name (`title`, #447) in its folder, "Documents/A Slack channel per
+// shared initiative". The better of the two counts; on a tie the readable
+// name, which is what the row shows first. `at` says which one `hits` count
+// through: 'title' (the folder, then the readable name) or 'path'.
+function wsFuzzyBoth(query, path, lower, title) {
+  const r = wsFuzzy(query, path, lower);
+  if (!title) return r && { score: r.score, hits: r.hits, at: 'path' };
+  const t = wsFuzzy(query, path.slice(0, path.lastIndexOf('/') + 1) + title);
+  if (t && (!r || t.score >= r.score)) return { score: t.score, hits: t.hits, at: 'title' };
+  return r && { score: r.score, hits: r.hits, at: 'path' };
+}
+// The files a query finds, best first (wsfOrder): the first `max`, how many in
+// all, and every path found (a longer query only ever finds fewer, so the next
+// letter typed searches those alone). `lower` is the paths through wsfLower,
+// in the same order, when the caller keeps them; `titles` the readable name of
+// each path that has one ({path: name}), matched as well as the path.
+function wsFuzzyRank(query, files, max, lower, titles) {
   const all = [];
   for (let i = 0; i < files.length; i++) {
-    const p = files[i], lp = lower ? lower[i] : undefined, r = wsFuzzy(query, p, lp);
-    if (r) all.push({ path: p, score: r.score, hits: r.hits, lp });
+    const p = files[i], lp = lower ? lower[i] : undefined, t = titles && titles[p] || '', r = wsFuzzyBoth(query, p, lp, t);
+    if (r) all.push({ path: p, score: r.score, hits: r.hits, at: r.at, title: t, lp });
   }
   const pool = all.map(x => x.path), poolLower = lower ? all.map(x => x.lp) : null;
-  all.sort((a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits })), total: all.length, pool, poolLower };
+  all.sort(wsfOrder);
+  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits, at: x.at, title: x.title })), total: all.length, pool, poolLower };
 }
 // "name.py:120" goes to line 120 of what "name.py" finds.
 function wsGotoQuery(raw) {
@@ -11700,17 +11716,22 @@ function wsFindNote(f) {
   if (r.listTruncated) parts.push(`Only the first ${wsfCount(r.filesListed, 'file', 'files')} were searched.`);
   return parts.join(' ');
 }
-// The rows a query finds, as HTML: name first, then its folder, both marked.
+// The rows a query or Recent finds, as HTML (#447's drawing): the readable
+// name (`title`, else the file's own name), then its path, folder and real
+// name, on a line of its own; the letters found marked where they were found.
+// `at` 'title': in the folder and the readable name (wsFuzzyBoth). Else the
+// hits count through the path: a file whose name is its readable name has
+// them on its name in the first line, one with a readable name of its own on
+// the path line. A readable name that is the file's own name is no name of
+// its own (Recent may pass one).
 function wsGotoHtml(uid, items) {
   return items.map((it, i) => {
-    const b = it.path.lastIndexOf('/') + 1;
-    // A Recent file with a readable name (#447): that name, then its path as
-    // before (folder and real name) on a line of its own.
-    if (it.title) return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
-      + `<span class="wsr-nm">${esc(it.title)}</span><span class="wsr-path">${wsMarkAt(it.path, it.hits, 0)}</span></div>`;
-    return `<div class="wsr" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
-      + `<span class="wsr-nm">${wsMarkAt(it.path.slice(b), it.hits, b)}</span>`
-      + (b ? `<span class="wsr-dir">${wsMarkAt(it.path.slice(0, b - 1), it.hits, 0)}</span>` : '') + '</div>';
+    const b = it.path.lastIndexOf('/') + 1, dir = it.path.slice(0, b), real = it.path.slice(b);
+    const own = it.title && it.title !== real ? it.title : '';
+    const nm = it.at === 'title' ? wsMarkAt(it.title, it.hits, b) : own ? esc(own) : wsMarkAt(real, it.hits, b);
+    const path = own && it.at !== 'title' ? wsMarkAt(it.path, it.hits, 0) : wsMarkAt(dir, it.hits, 0) + esc(real);
+    return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
+      + `<span class="wsr-nm">${nm}</span><span class="wsr-path">${path}</span></div>`;
   }).join('');
 }
 function wsHitsHtml(uid, rows) {
@@ -12959,7 +12980,13 @@ function wsDocsFindPool(v, rootPath) {
   if (!wsDocsProject(v)) return [];
   const d = v.docsList && v.docsList.data, out = [], rp = wsRoadmapPath(v);
   if (!wsUnder(rootPath, rp)) out.push({ abs: rp, path: 'Documents/ROADMAP.md' });
-  for (const it of (d && d.items) || []) if (!wsUnder(rootPath, it.path)) out.push({ abs: it.path, path: 'Documents/' + (it.rel || wsTabName(it.path)) });
+  for (const it of (d && d.items) || []) {
+    if (wsUnder(rootPath, it.path)) continue;
+    const path = 'Documents/' + (it.rel || wsTabName(it.path));
+    // its readable name (#447), matched as well (issue 79 step 3)
+    const title = it.readable && it.readable !== path.slice(path.lastIndexOf('/') + 1) ? it.readable : '';
+    out.push(title ? { abs: it.path, path, title } : { abs: it.path, path });
+  }
   return out;
 }
 // The Documents folder, when Text search has to search it besides its root.
@@ -13305,12 +13332,23 @@ function wsfSize(v) {
 }
 // The file list for Go to file, read when the box is used and again once it
 // is WSF_LIST_TTL old. A list that comes back the same repaints nothing.
-async function wsfList(v) {
+// One whose readable names are not all read yet (`titlesPartial`: the hub
+// stopped reading headings at its time budget) is read again sooner, after
+// `wait`: WSF_TITLES_RETRY, doubled each time a list brings no new name, up to
+// WSF_LIST_TTL. While Go to file is on screen a timer reads it then (`force`);
+// typing in the box never reads it before then.
+async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
-                            && !docsFindStale(v, f.list))) return;
+  if (f.listing === key) return;
+  if (!force && f.list && f.list.key === key && !f.list.error
+      && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL) && !docsFindStale(v, f.list)) {
+    // A partial list used again before its wait, its timer spent off screen
+    // (the box was put back): read it when the wait is over.
+    if (f.list.partial && !f.titlesTimer) wsfTitlesLater(v, key);
+    return;
+  }
   f.listing = key;
   let list;
   try {
@@ -13319,7 +13357,10 @@ async function wsfList(v) {
     // are when the list arrives ("Task folders" may have changed meanwhile).
     const apart = v.ctx.docs ? await docsApartOf(v) : null;
     const files = apart ? (d.files || []).filter(p => !docsApartPath(p, apart)) : d.files || [];
-    list = { key, root: d.root || root.path, files, truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
+    // Each file's readable name, when it has one (issue 79 step 3), matched as well.
+    const titles = d.titles && typeof d.titles === 'object' ? d.titles : {};
+    list = { key, root: d.root || root.path, files, titles, tkey: JSON.stringify(titles), partial: !!d.titlesPartial,
+             truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
              tasks: v.ctx.docs ? docsTasksShown() : undefined };
   } catch (e) {
     list = { key, root: root.path, files: null, truncated: false, max: 0, at: Date.now(), error: e.message || 'failed',
@@ -13328,11 +13369,32 @@ async function wsfList(v) {
     if (f.listing === key) f.listing = '';
   }
   const old = f.list;
-  if (old && old.key === key && old.files && list.files && old.files.length === list.files.length
-      && old.files.join('\n') === list.files.join('\n')) { old.at = list.at; old.tasks = list.tasks; return; }
-  f.list = list;
-  f.pool = null;
-  if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  const same = old && old.key === key && old.files && list.files && old.files.length === list.files.length
+      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey;
+  f.titlesTries = list.partial && same ? (f.titlesTries || 0) + 1 : 0;
+  list.wait = list.partial ? Math.min(WSF_TITLES_RETRY * 2 ** f.titlesTries, WSF_LIST_TTL) : WSF_LIST_TTL;
+  if (same) {
+    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial; old.wait = list.wait;
+  } else {
+    f.list = list;
+    f.pool = null;
+    if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  }
+  wsfTitlesLater(v, key);
+}
+// A list with names still to read is read again after its `wait`, while the
+// box is on screen in Go to file; else the next use of the box reads it. One
+// timer per box; none once the wait has grown to WSF_LIST_TTL.
+function wsfTitlesLater(v, key) {
+  const f = v.find;
+  clearTimeout(f.titlesTimer);
+  f.titlesTimer = 0;
+  if (!f.list || f.list.key !== key || !f.list.partial || !(f.list.wait < WSF_LIST_TTL)) return;
+  f.titlesTimer = setTimeout(() => {
+    f.titlesTimer = 0;
+    const root = wsfRoot(v);
+    if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
+  }, Math.max(0, f.list.at + f.list.wait - Date.now()));
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
@@ -13340,14 +13402,16 @@ function wsfRank(v) {
   const lq = wsfNormQ(q).toLowerCase();
   if (!l.lower) l.lower = l.files.map(wsfLower);
   const narrow = f.pool && f.pool.at === l.at && lq.startsWith(f.pool.q);
-  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower);
+  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower, l.titles);
   f.pool = { at: l.at, q: lq, paths: r.pool, lower: r.poolLower };
   // The project's documents outside the listed folder are found too.
   let items = r.items, total = r.total;
   const extra = wsDocsFindPool(v, l.root);
   if (extra.length) {
-    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN), abs = new Map(extra.map(e => [e.path, e.abs]));
-    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort((a, b) => b.score - a.score).slice(0, WSF_SHOWN);
+    const titles = {};
+    for (const e of extra) if (e.title) titles[e.path] = e.title;
+    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN, null, titles), abs = new Map(extra.map(e => [e.path, e.abs]));
+    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort(wsfOrder).slice(0, WSF_SHOWN);
     total += x.total;
   }
   f.ranked = { items, total, root: l.root };
@@ -13424,7 +13488,7 @@ function wsfEnsure(v) {
   if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);
   if (!root || !wsfOn(f)) return;
   if (f.mode === 'files') {
-    if (!f.list || f.list.key !== wsNorm(root.path)) wsfList(v);
+    if (!f.list || f.list.key !== wsNorm(root.path) || f.list.partial) wsfList(v);
     else if (!f.ranked) wsfRank(v);
   } else if (!f.res && !f.pending && f.q.length >= WSF_MIN_TEXT) wsfSearch(v);
 }

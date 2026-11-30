@@ -496,7 +496,7 @@ class ThePureParts(unittest.TestCase):
         self.assertEqual(self.out["findStale"], [False, True, False, False, True, False])
         self.assertIn("if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);", js_function("wsfEnsure"))
         lst = js_function("wsfList")
-        self.assertIn("&& !docsFindStale(v, f.list))) return;", lst)
+        self.assertIn("&& !docsFindStale(v, f.list)) {", lst)
         self.assertEqual(lst.count("tasks: v.ctx.docs ? docsTasksShown() : undefined"), 2, "an error is kept for its setting too")
         self.assertIn("old.tasks = list.tasks;", lst)
         self.assertIn("if (v.ctx.docs) res.tasks = docsTasksShown();", js_function("wsfSearch"))
