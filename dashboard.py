@@ -10667,7 +10667,7 @@ def files_check(query: dict) -> dict:
         got = file_refs.resolve(path, bases, dirs=True, search=search, budget=budget)[0]
         out.append(got is not None)
         names.append(readable_names.link_name(str(got))
-                     if want_names and got is not None and workspace_access_ok(str(got)) else None)
+                     if want_names and got is not None and ok(str(got)) else None)
     return {"there": out, "names": names} if want_names else {"there": out}
 
 

@@ -127,6 +127,13 @@ async function main() {
       await sleep(1500);
       out.askedAfterRedraw = (await ev(ASKED)).length - before;
     }
+    if (A.fileview) {
+      // A document opened in the file view reads as written: its bare paths keep their words.
+      await send('Page.navigate', {url:A.base + '/fileview?path=' + encodeURIComponent(A.cwd + '/' + A.fileview)});
+      await until(`document.querySelector('.md a.file-link') && ${ASKED}.length > 0`);
+      await sleep(1500);
+      out.docLinks = await ev(`[...document.querySelectorAll('.md a.file-link')].map(a => a.textContent)`);
+    }
     if (A.shot) {
       await ev(`document.querySelector('#msgs').scrollIntoView({block:'end'})`);
       const r = await send('Page.captureScreenshot', {format:'png'});
@@ -222,6 +229,7 @@ NAMED_FILES = {
     'notes/ED-25-no-heading-here.md': 'no heading here\n',
     'notes/ED-447-readable-file-names/': '',
     'tools/build.py': '# a comment, not a heading\nprint(1)\n',
+    'readme.md': '# Read me\n\nSee notes/plan.md and notes/ED-447-readable-file-names/ first.\n',
     **OLD_FILES,
 }
 NAMED_MESSAGE = ('Heading: notes/plan.md here. '
@@ -242,7 +250,7 @@ class BarePathsShowNames(ChatHub):
     """Step 4 in Chrome: the words each link shows, where it goes, and what the page asked."""
 
     def test_bare_paths_show_readable_names(self):
-        got = self.serve(NAMED_FILES, NAMED_MESSAGE, 11, redraw=True)
+        got = self.serve(NAMED_FILES, NAMED_MESSAGE, 11, redraw=True, fileview='readme.md')
         work = got['work']
         seen = [(l['text'], viewer_path(l['href'])[0]) for l in got['links']]
         self.assertEqual(seen, [
@@ -278,6 +286,8 @@ class BarePathsShowNames(ChatHub):
         self.assertIn('%22names%22%3Atrue', first[0])
         self.assertEqual(got['askedAfterRedraw'], 0, got)
         self.assertEqual(got['redraw'], [t for t, _ in seen], got)
+        # a document in the file view keeps its paths as written (only chat is named)
+        self.assertEqual(got['docLinks'], ['notes/plan.md', 'notes/ED-447-readable-file-names/'], got)
         # the words around the links stay as written
         for words in ('Heading: ', ' here. Plain: ', ' here. Kept: my words here. Missing: ', ' here. Bare: '):
             self.assertIn(words, got['text'])
@@ -304,8 +314,27 @@ class FilesCheckNames(Hub):
         self.assertEqual(named['names'], ['The rollout plan', 'ED-25 no heading here', 'ED-447 readable file names',
                                           None, None, None])
         # a path this person may not read is not named, though it is there
-        with mock.patch.object(dashboard, 'workspace_access_ok', lambda p: False):
+        with mock.patch.object(dashboard, 'session_folder_ok', lambda p: False), \
+                mock.patch.object(dashboard, 'PROJECTS_ROOT', Path('/nonexistent-root')), \
+                mock.patch.object(dashboard, 'load_projects', lambda: []):
             self.assertEqual(dashboard.files_check({'ctx': ctx, 'items': items, 'names': True})['names'], [None] * 6)
+
+    def test_names_cost_no_access_reads_per_link(self):
+        # the access roots are read once per batch, names or not (review 1)
+        work = Path(dashboard.find_project(self.ed)['path']) / 'task-folder'
+        (work / 'notes').mkdir(parents=True)
+        for i in range(200):
+            (work / 'notes' / f'n{i}.md').write_text(f'# Note {i}\n', encoding='utf-8')
+        q = {'ctx': [['', str(work)]], 'items': [[f'notes/n{i}.md', 0] for i in range(200)]}
+        calls = []
+        real = dashboard.load_projects
+        with mock.patch.object(dashboard, 'load_projects', lambda: calls.append(1) or real()):
+            dashboard.files_check(q)
+            n0 = len(calls)
+            named = dashboard.files_check({**q, 'names': True})
+        self.assertEqual(len(calls) - n0, n0, 'a named batch reads the projects as often as a plain one')
+        self.assertLessEqual(n0, 2)        # once for the access roots, once for the room's places
+        self.assertEqual(named['names'], [f'Note {i}' for i in range(200)])
 
 
 if __name__ == '__main__':

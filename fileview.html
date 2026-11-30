@@ -3725,6 +3725,8 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
     if (notes.length) main.appendChild(noteEl(notes));
     const div = document.createElement('div');
     div.className = 'md';
+    // a document reads as written: its bare paths keep their words (static/filelinks.js)
+    div.dataset.keepPaths = '1';
     div.innerHTML = mdToHtml(text);
     main.appendChild(div);
     enableComments(div);

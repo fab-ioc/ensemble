@@ -31,7 +31,8 @@
 // or a document's heading, title or cleaned name, or null for code, config,
 // a checkout or a missing file, which keep the path as written. The path the
 // link opens is its title; the words it was drawn with are data-written. A
-// link with a line, or with children (a code span), keeps its words. Names
+// link with a line, or with children (a code span), keeps its words, and so
+// does a path inside a document the file view shows (data-keep-paths). Names
 // are kept for the page's life: a heading edited later shows after a reload.
 const FileLinks = (() => {
   // ?path=&line=&room=&roomName=&cwd=&thread=&threadName=, in that order (tests
@@ -64,6 +65,8 @@ const FileLinks = (() => {
   // A bare link to a file that is there shows its readable name, once the hub has given one.
   function nameOf(a) {
     if (!a.dataset || !a.dataset.bare || a.children.length || !a.parentNode) return;
+    // a document shown in the file view keeps its paths as written: only chat is named
+    if (a.closest && a.closest('[data-keep-paths]')) return;
     const h = a.getAttribute('href') || '', q = new URLSearchParams(h.slice('/fileview?'.length));
     if (q.get('line')) return;
     const k = keyOf(a), nm = names.get(k);
