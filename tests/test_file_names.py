@@ -107,10 +107,33 @@ class Suggest(unittest.TestCase):
 class DocumentsList(unittest.TestCase):
     def test_both_kinds_of_names_name_their_task(self):
         self.assertEqual(project_docs.doc_title("#12 Short title.md"), (12, "Short title"))
-        self.assertEqual(project_docs.doc_title("ED-12-short-title.md"), (12, "short-title"))
-        self.assertEqual(project_docs.doc_title("ED-12-plans"), (12, "plans"))
-        self.assertEqual(project_docs.doc_title("ROADMAP.md"), (None, "ROADMAP"))
-        self.assertEqual(project_docs.doc_title("step-2-plan.md"), (None, "step-2-plan"))
+        self.assertEqual(project_docs.doc_title("ED-12-short-title.md", "ED"), (12, "short-title"))
+        self.assertEqual(project_docs.doc_title("ED-12-plans", "ED"), (12, "plans"))
+        self.assertEqual(project_docs.doc_title("ROADMAP.md", "ED"), (None, "ROADMAP"))
+        self.assertEqual(project_docs.doc_title("step-2-plan.md", "ED"), (None, "step-2-plan"))
+
+    def test_only_the_projects_own_key_names_a_task(self):
+        for name, title in (("PO-2026-11-30-review.md", "PO-2026-11-30-review"),
+                            ("RFC-2616-x.md", "RFC-2616-x"), ("COVID-19-report.md", "COVID-19-report"),
+                            ("OPT-12-plan.md", "OPT-12-plan"), ("ED-12-plan.md", "ED-12-plan")):
+            want_no = 12 if name == "ED-12-plan.md" else None
+            got = project_docs.doc_title(name, "ED")
+            if want_no:
+                self.assertEqual(got, (12, "plan"), name)
+            else:
+                self.assertEqual(got, (None, title), name)
+        self.assertEqual(project_docs.doc_title("ED-12-plan.md"), (None, "ED-12-plan"), "no key: no task")
+
+    def test_the_list_reads_the_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("ED-12-plan.md", "PO-2026-11-30-review.md", "COVID-19-report.md", "ED-13-pics/a.md"):
+                _touch(Path(d) / n)
+            items = project_docs.list_documents(d, "", key="ED")["items"]
+            got = {i["rel"]: (i["no"], i["title"], i["group"]) for i in items}
+            self.assertEqual(got["ED-12-plan.md"], (12, "plan", ""))
+            self.assertEqual(got["PO-2026-11-30-review.md"], (None, "PO-2026-11-30-review", ""))
+            self.assertEqual(got["COVID-19-report.md"], (None, "COVID-19-report", ""))
+            self.assertEqual(got["ED-13-pics/a.md"], (13, "a", "pics"))
 
 
 def _touch(p: Path, t: float | None = None) -> Path:
@@ -356,6 +379,36 @@ class TheHub(Hub):
         dashboard._history_nudge(rid, "chat")
         self.assertFalse(any(t.name == "name-notes" for t in __import__("threading").enumerate()),
                          "the worker starts with the hub (start_name_notes), never from a nudge")
+
+    def test_a_failed_first_look_waits_before_the_next(self):
+        rid, _, _ = self.task_room("Sort papers")
+        walks = []
+
+        def fails():
+            walks.append(1)
+            raise OSError("a folder that cannot be read")
+        p = mock.patch.object(dashboard, "_NAME_NOTES_BASELINE_AFTER", 0.0)
+        p.start()
+        self.addCleanup(p.stop)
+        with mock.patch.object(dashboard, "_name_notes_baseline", fails):
+            dashboard._name_notes_tick([])
+            dashboard._name_notes_run()
+            self.assertEqual(len(walks), 1)
+            self.assertGreater(dashboard._NAME_NOTES_BASELINE_AFTER,
+                               time.time() + dashboard.NAME_NOTES_BASELINE_RETRY_S - 5)
+            dashboard._NAME_NOTES_ASKED.clear()
+            for _ in range(5):                              # the next ticks: no new walk
+                dashboard._name_notes_tick([])
+                dashboard._name_notes_tick([rid])
+                dashboard._name_notes_run()
+            self.assertEqual(len(walks), 1, "not again on every tick")
+            dashboard._NAME_NOTES_BASELINE_AFTER = time.time() - 1   # ten minutes later
+            dashboard._name_notes_tick([])
+            dashboard._name_notes_run()
+            self.assertEqual(len(walks), 2)
+        dashboard._NAME_NOTES_BASELINE_AFTER = 0.0
+        self.tick(rid)
+        self.assertFalse(dashboard._name_notes().fresh, "a look that works then makes the state")
 
     def test_the_worker_survives_an_error(self):
         def run():

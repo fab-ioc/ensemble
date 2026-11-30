@@ -8784,6 +8784,10 @@ _NAME_NOTES_STARTED = False
 # The hub's start: on the very first run a file made after it is new, so one
 # an agent makes while the first look is still to come is named, not known.
 _NAME_NOTES_SINCE = time.time()
+# A first look that failed is tried again only after this long, not on
+# every history tick.
+NAME_NOTES_BASELINE_RETRY_S = 600
+_NAME_NOTES_BASELINE_AFTER = 0.0
 
 
 def _name_notes() -> name_notes.Notes:
@@ -8857,7 +8861,8 @@ def _name_notes_tick(ended: list[str]) -> None:
     are handed to the name notes' worker (_name_notes_ask), and the first
     tick starts the first look. Only queues; never raises."""
     try:
-        if ended or _NAME_NOTES is None or _NAME_NOTES.fresh:
+        first = (_NAME_NOTES is None or _NAME_NOTES.fresh) and time.time() >= _NAME_NOTES_BASELINE_AFTER
+        if ended or first:
             _name_notes_ask(ended)
     except Exception as e:
         print(f"name notes: {e}", flush=True)
@@ -8908,9 +8913,18 @@ def _name_notes_run() -> None:
     with _NAME_NOTES_LOCK:
         rids = list(_NAME_NOTES_ASKED)
         _NAME_NOTES_ASKED.clear()
+    global _NAME_NOTES_BASELINE_AFTER
     notes = _name_notes()
     if notes.fresh:
-        _name_notes_baseline()
+        if time.time() < _NAME_NOTES_BASELINE_AFTER:
+            return                      # no state yet: nothing could be named anyway
+        try:
+            _name_notes_baseline()
+        except Exception as e:
+            _NAME_NOTES_BASELINE_AFTER = time.time() + NAME_NOTES_BASELINE_RETRY_S
+            print(f"name notes: the first look failed, again in {NAME_NOTES_BASELINE_RETRY_S // 60} min: {e}",
+                  flush=True)
+            return
     if not rids:
         return
     links, keys = load_session_projects(), project_keys(load_projects())
@@ -12306,8 +12320,8 @@ def project_documents(project: dict) -> dict:
     code_docs = ""
     if project.get("kind") != "documents" and project.get("path"):
         code_docs = os.path.join(project["path"], "docs")
-    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs)
     key = project_keys(load_projects()).get(project.get("id", ""), "") or project.get("key", "")
+    out = project_docs.list_documents_cached(project_documents_dir(project), code_docs, key=key)
     return {"projectId": project.get("id", ""), "key": key, **out}
 
 
