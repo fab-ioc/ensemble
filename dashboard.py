@@ -139,6 +139,7 @@ import peer_process
 import points
 import asks
 import hub_links
+import folder_picker
 # A PO chat's threads (#210): derived from its transcripts and points ledger.
 import threads
 import inbox
@@ -2612,6 +2613,35 @@ def projects_root_change_allowed(path: str) -> bool:
         return True
     except OSError:
         return False
+
+
+# GitHub issue 77: a folder typed by hand that is not there is made only
+# after the person says yes (the request carries makeFolder: true).
+FOLDER_MISSING = "This folder does not exist. Make it?"
+
+
+def folder_missing(path: str) -> str:
+    """The folder ``path`` names when it is a full path to nothing yet, a
+    folder the hub would make; "" otherwise (it is there, a file is, it is
+    not a full path, or empty)."""
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    p = Path(os.path.expanduser(raw))
+    if not p.is_absolute():
+        return ""
+    try:
+        if p.exists():
+            return ""
+    except OSError:
+        return ""
+    return os.path.normpath(str(p))
+
+
+def folder_make_error(folder: str, e: OSError) -> str:
+    """Why ``folder`` could not be made, in plain words."""
+    why = "no permission" if isinstance(e, PermissionError) else (e.strerror or str(e)).lower()
+    return f"{folder} could not be made: {why}. Choose another folder."
 
 
 PINNED_MAX = 200
@@ -7687,7 +7717,7 @@ def register_project(path: str, name: str = "", kind: str = "code",
     try:
         p.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        return False, {}, f"cannot create/access folder: {e}"
+        return False, {}, folder_make_error(norm, e)
     # Never a folder that was there already: only one this call made.
     made_repo = init_git and not existed and (kind or "code") != "documents" \
         and not _git_init_new(norm)
@@ -7779,6 +7809,15 @@ class MakePoError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+
+
+class FolderMissingError(MakePoError):
+    """The new project's code folder is not there and the person has not
+    said to make it (GitHub issue 77)."""
+
+    def __init__(self, folder: str):
+        super().__init__(FOLDER_MISSING, 409)
+        self.folder = folder
 
 
 def project_po_room(project: dict) -> dict | None:
@@ -8296,9 +8335,12 @@ def po_candidates(project_id: str = "", path: str = "", kind: str = "code", name
             "folder": folder_info, "installed": list(facts.installed), "candidates": out}
 
 
-def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
+def _new_po_project(name: str, kind: str, path: str,
+                    make_folder: bool = False) -> tuple[dict, callable]:
     """Create the project a session becomes the PO of, by the New project
-    path (register_project, set_project_kind). Returns (project, undo)."""
+    path (register_project, set_project_kind). A code folder given that is
+    not there is made only with ``make_folder`` (FolderMissingError).
+    Returns (project, undo)."""
     name = (name or "").strip()
     kind = (kind or "code").strip().lower()
     if not name:
@@ -8320,6 +8362,9 @@ def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
         if not Path(os.path.expanduser(raw)).is_absolute():
             raise MakePoError("Give the code folder as a full path, such as "
                               + (r"C:\work\my-project." if os.name == "nt" else "/home/me/my-project."))
+        missing = "" if derived_home or make_folder else folder_missing(raw)
+        if missing:
+            raise FolderMissingError(missing)
     target = Path(os.path.expanduser(raw))
     if not target.is_absolute():
         target = PROJECTS_ROOT / raw
@@ -20732,6 +20777,9 @@ class Handler(BaseHTTPRequestHandler):
                 "packaged": app_version.packaged(),
                 # What is on disk now; an open tab compares it with what it loaded.
                 "pages": page_stamps(),
+                # The computer's own folder window (issue 77): only for a page
+                # opened on this computer, where the window would show.
+                "folderPicker": folder_picker.tool() if self._is_local() else "",
             })
             return
         if p.startswith("/api/jira-links/"):
@@ -20829,7 +20877,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "projects_root_not_empty", "message":
                                           "Choose an empty folder before making a project."})
                     return
+                # A new one that is not there is made only after asking (issue 77).
+                missing = folder_missing(root) if root and root != str(PROJECTS_ROOT) else ""
+                if missing and data.get("makeFolder") is not True:
+                    self._send_json(409, {"error": "folder_missing", "message": FOLDER_MISSING, "folder": missing})
+                    return
+                if missing:
+                    try:
+                        Path(missing).mkdir(parents=True, exist_ok=True)
+                    except OSError as e:
+                        self._send_json(400, {"error": "cannot_make_folder", "message": folder_make_error(missing, e)})
+                        return
                 data["projectsRoot"] = root
+            data.pop("makeFolder", None)
             if "startAtSignIn" in data:
                 if not app_version.packaged():
                     self._send_json(400, {"error": "autostart_unsupported", "message":
@@ -23117,7 +23177,8 @@ class Handler(BaseHTTPRequestHandler):
             # project, as for the other ways to create one.
             project, undo_project = _new_po_project(
                 data.get("name") or label, data.get("kind") or "code",
-                (data.get("path") or "") if "path" in data else source_cwd)
+                (data.get("path") or "") if "path" in data else source_cwd,
+                make_folder=data.get("makeFolder") is True)
             pid = project["id"]
 
         made_room = False
@@ -24362,6 +24423,25 @@ class Handler(BaseHTTPRequestHandler):
             self._brief_agents(room["id"])
             self._send_json(200, {"ok": True, "room": chatroom.get_room(room["id"])})
             return
+        if p == "/api/folder/pick":
+            # {start}: open the computer's own folder window, wait for it
+            # (folder_picker.pick, at most 5 minutes, in this request's own
+            # thread) and answer {state: chosen, path} | cancelled | timeout |
+            # busy | failed, with error. Only for the page, on this computer.
+            if not self._is_local():
+                self._send_json(403, {"error": "loopback_only", "message":
+                                      "The folder window opens on the hub's computer: type the path here."})
+                return
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            start = data.get("start") if isinstance(data.get("start"), str) else ""
+            start = os.path.expanduser(start.strip()) if start.strip() else str(PROJECTS_ROOT)
+            if not os.path.isabs(start) or any(ch in start for ch in "\n\r\0"):
+                start = str(PROJECTS_ROOT)
+            self._send_json(200, folder_picker.pick(start))
+            return
         if p == "/api/projects/new":
             kind = "documents" if (data.get("kind") or "").strip().lower() == "documents" else "code"
             path, name = (data.get("path") or "").strip(), (data.get("name") or "").strip()
@@ -24369,6 +24449,11 @@ class Handler(BaseHTTPRequestHandler):
             if kind == "code" and not path and name:
                 # A home named after the project, in the projects root, its code in it.
                 home, path = new_project_folders(name)
+            # A code folder typed by hand is made only after asking (issue 77).
+            missing = folder_missing(path) if kind == "code" and not home and data.get("makeFolder") is not True else ""
+            if missing:
+                self._send_json(409, {"error": "folder_missing", "message": FOLDER_MISSING, "folder": missing})
+                return
             ok, proj, msg = register_project(path, name, kind, init_git=kind == "code", home=home)
             if not ok:
                 self._send_json(400, {"error": msg})
@@ -24419,6 +24504,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 made = self._make_po_from_session(data)
+            except FolderMissingError as exc:
+                self._send_json(409, {"error": "folder_missing", "message": str(exc), "folder": exc.folder})
+                return
             except MakePoError as exc:
                 self._send_json(exc.status, {"error": "cannot_make_po", "message": str(exc)})
                 return

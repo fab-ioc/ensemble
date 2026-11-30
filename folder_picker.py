@@ -157,8 +157,8 @@ def read_result(kind: str, code: int, out: str, err: str) -> dict:
     if code == 0 or "-128" in low or "user canceled" in low or (code == 1 and not low.strip()):
         return {"state": "cancelled"}
     if "not authorized" in low or "-1743" in low or "not allowed" in low:
-        return {"state": "failed", "error": "This computer did not let the hub open a folder window. "
-                "On a Mac: System Settings › Privacy & Security › Automation, allow it, then try again."}
+        return {"state": "failed", "error": "The folder window could not open: allow the hub in System Settings › "
+                "Privacy & Security › Automation, then try again. Or type the path."}
     if "display" in low or "cannot open" in low:
         return {"state": "failed", "error": "The folder window could not open on this computer's screen."}
     line = next((l.strip() for l in (err or "").splitlines() if l.strip()), "")
@@ -172,13 +172,12 @@ def pick(start: str = "", title: str = TITLE, timeout: float = PICK_TIMEOUT,
     {"state": "failed", "error"}; anything but "chosen" leaves the field."""
     kind = tool() if kind is None else kind
     if not kind:
-        return {"state": "failed", "error": "This computer has no folder window the hub can open. "
-                "Type the folder's path instead."}
+        return {"state": "failed", "error": "This computer has no folder window the hub can open. Type the path."}
     if start and not os.path.isdir(start):
         start = os.path.dirname(start.rstrip("/\\")) if os.path.isdir(
             os.path.dirname(start.rstrip("/\\"))) else ""
     if not _LOCK.acquire(blocking=False):
-        return {"state": "busy", "error": "A folder window is already open on this computer."}
+        return {"state": "busy", "error": "A folder window is open already: choose there or cancel it first."}
     _OPEN["since"] = time.time()
     try:
         try:
@@ -186,14 +185,18 @@ def pick(start: str = "", title: str = TITLE, timeout: float = PICK_TIMEOUT,
                     encoding="utf-8", errors="replace", timeout=timeout,
                     env=env_for(kind, start, title), stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            return {"state": "timeout", "error": f"The folder window was open for {int(timeout // 60)} minutes "
-                    "and was closed. Nothing was changed."}
+            return {"state": "timeout", "error": f"The folder window was closed after {_minutes(timeout)} without a choice."}
         except OSError as e:
             return {"state": "failed", "error": f"The folder window could not open: {e.strerror or e}"}
         return read_result(kind, r.returncode, r.stdout or "", r.stderr or "")
     finally:
         _OPEN["since"] = 0.0
         _LOCK.release()
+
+
+def _minutes(seconds: float) -> str:
+    m = max(1, round(seconds / 60))
+    return "1 minute" if m == 1 else f"{m} minutes"
 
 
 def is_open() -> bool:
