@@ -11928,8 +11928,55 @@ def ws_files(root: str) -> tuple[int, dict]:
         return bad
     t0 = time.monotonic()
     files, cut = workspace_search.list_files(root, _ws_enclosing_ignores(root))
+    titles, partial = _ws_titles(root, files)
     return 200, {"root": root, "files": files, "truncated": cut, "max": workspace_search.FILES_MAX,
+                 "titles": titles, "titlesPartial": partial,
                  "ms": round((time.monotonic() - t0) * 1000)}
+
+
+WS_TITLES_READ_S = 1.0   # the most time one list spends reading headings not yet kept
+
+
+def _ws_titles(root: str, files: list[str]) -> tuple[dict[str, str], bool]:
+    """The readable name of each listed file whose name differs from it (issue
+    79 step 3: Go to file matches both), by its path relative to ``root``, and
+    whether some were left out. readable_names.readable_name gives each, so a
+    heading is read once per file version and the query itself reads nothing.
+    Only documents can differ; code keeps its name and so does anything in a
+    checkout, which is asked once per folder. A first list of a large folder
+    reads headings for WS_TITLES_READ_S at most; the rest are then answered
+    only from what is kept, and come with a later list."""
+    out: dict[str, str] = {}
+    checkouts: dict[str, bool] = {}
+    partial = False
+    until = time.monotonic() + WS_TITLES_READ_S
+    for rel in files:
+        folder, _, name = rel.rpartition("/")
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in readable_names.DOCUMENTS:
+            continue
+        full = os.path.join(root, *rel.split("/"))
+        co = checkouts.get(folder)
+        if co is None:
+            co = checkouts[folder] = readable_names.in_checkout(os.path.dirname(full))
+        if co:
+            continue
+        if ext in readable_names.MARKDOWN or ext in readable_names.PAGES:
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            read = time.monotonic() < until
+            title = readable_names.readable_name(full, is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns,
+                                                 checkout=False, regular=stat.S_ISREG(st.st_mode), read=read)
+            if title is None:
+                partial = True
+                title = readable_names.from_name(name)
+        else:
+            title = readable_names.from_name(name)
+        if title != name:
+            out[rel] = title
+    return out, partial
 
 
 # tag -> (the highest seq seen, its child while it runs)

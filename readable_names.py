@@ -256,14 +256,17 @@ def in_checkout(folder: str) -> bool:
 
 def readable_name(path: str, *, is_dir: bool | None = None,
                   size: int | None = None, mtime_ns: int | None = None,
-                  checkout: bool | None = None, regular: bool | None = None) -> str:
+                  checkout: bool | None = None, regular: bool | None = None,
+                  read: bool = True) -> str | None:
     """The name a person reads for ``path``: see the module's doc.
 
     ``size`` and ``mtime_ns`` are the file's, when the caller has them from a
     listing; else the file is stat'ed. ``regular`` is whether it is a regular
     file (``S_ISREG`` of that stat): a FIFO, socket or device is never read. ``checkout`` says whether the path is
-    inside a git checkout, when the caller knows (None: looked up). Never
-    raises: a file that cannot be read reads as its name."""
+    inside a git checkout, when the caller knows (None: looked up). ``read``
+    False answers from what is kept only: None when the heading would have to
+    be read (Go to file's list, past its time to read). Never raises: a file
+    that cannot be read reads as its name."""
     path = os.fspath(path)
     name = os.path.basename(path.rstrip("/\\")) or path
     if checkout is None:
@@ -292,6 +295,8 @@ def readable_name(path: str, *, is_dir: bool | None = None,
             _CACHE.move_to_end(path)
             _STATS["hits"] += 1
             return kept[2]
+    if not read:
+        return None
     title = _from_file(path, name, ext) or from_name(name)
     with _LOCK:
         _STATS["reads"] += 1
