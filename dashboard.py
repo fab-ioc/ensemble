@@ -17402,6 +17402,11 @@ class StartRoomError(Exception):
     """A first launch that cannot be satisfied by an installed agent kind."""
 
 
+class AgentOffError(StartRoomError):
+    """A stopped seat of a kind switched off in Settings that cannot be moved
+    to the other kind (#445): refused with a 409, as session-resume and adopt."""
+
+
 class MissingFolderError(StartRoomError):
     """A seat's folder is missing and the hub cannot make it again: the start
     is refused, never moved to another folder (seat_folders.py, ED-344)."""
@@ -21539,6 +21544,10 @@ class Handler(BaseHTTPRequestHandler):
                         threads.drop_send(rid, key)
                     except Exception as e:      # noqa: BLE001 — a record no balloon will pair
                         print(f"[threads] {rid}: reply record kept: {e!r}", flush=True)
+            if isinstance(exc, AgentOffError):
+                # Switched off in Settings (#445): as session-resume and adopt.
+                return (409, {"error": str(exc), "message": str(exc), "kept": kept,
+                              **({"send": sends.get(rid, key)} if kept and key else {})})
             return (400, {"error": str(exc) or exc.__class__.__name__, "kept": kept,
                           **({"send": sends.get(rid, key)} if kept and key else {})})
         return (200, {"ok": True, **result,
@@ -22271,6 +22280,8 @@ class Handler(BaseHTTPRequestHandler):
         started with ``seed`` as its first prompt instead."""
         if room_full.get("pruned"):
             raise RuntimeError(pruned_refusal(room_full)["message"])
+        if not agent_switch.is_on(part.get("agent", "")):
+            return self._resume_moved_off(room_full, part, collab=collab, human=human)
         ident = part["identity"]
         agent_key = part["agent"]
         # As at its launch: a resumed conversation carries on on the model
@@ -22335,6 +22346,41 @@ class Handler(BaseHTTPRequestHandler):
         sess = ptyrun.create(cmd, cwd=cwd, env=env, label=label, meta=meta)
         first_run.watch(sess, cwd)     # its CLI's trust screen, if it shows one (ED-340)
         return {"ptyId": sess.id, "cwd": cwd, "sessionId": sid, "prompted": False}
+
+    def _resume_moved_off(self, room_full: dict, part: dict, collab: bool,
+                          human: bool) -> dict:
+        """A stopped seat whose kind is switched off in Settings (#445) is not
+        resumed: like an owner handover, it starts fresh on the other kind from
+        its handover (TASK-HANDOVER.md, a PO's PO-HANDOVER.md), with the one
+        line in its chat. ``part`` gets the new kind and session. A conversation
+        driven by hand, or one brought in from the history, has no handover to
+        start from: refused, in the words of session-resume and adopt."""
+        old_kind = part.get("agent", "")
+        if human or _conversation_as_found(room_full, part):
+            raise AgentOffError(f"{_agent_kind_name(old_kind)} is off in Settings.")
+        old_sid = (part.get("sessionId") or "").strip()
+        _move_off_seat(room_full, part)      # the other kind, its line in the chat
+        new_kind = part["agent"]
+        proj = next((p for p in load_projects()
+                     if (p.get("poRoomId") or "") == room_full["id"]), None)
+        if proj is not None:
+            brief = rotation.first_prompt(proj, room_full, old_sid, 0, cause="agent_off",
+                                          kinds=(old_kind, new_kind))
+        else:
+            brief = rotation.task_first_prompt(
+                room_full, old_sid, 0, rotation.task_handover_path(room_full, part),
+                not collab, off=(old_kind, new_kind))
+        cwd = (part.get("cwd") or "").strip() or None
+        if cwd and not os.path.isdir(cwd):
+            cwd = None
+        part["sessionId"] = ""
+        info = (self._launch_room_agent_pty(room_full, part, brief, collab=True, cwd=cwd)
+                if collab else
+                self._launch_room_agent_pty(room_full, part, "", collab=False,
+                                            prompt=brief, cwd=cwd))
+        part["sessionId"] = info["sessionId"]
+        part["hubStarted"] = True
+        return {**info, "prompted": True}
 
     def _start_room(self, room_full: dict) -> list[dict]:
         """``_start_room_now`` under the room's launch lock (see

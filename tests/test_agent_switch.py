@@ -375,6 +375,111 @@ class AllocationTests(_Base):
                 dashboard._move_off_seat(room, on)      # on its kind now: nothing changes
                 self.assertEqual(on, part)
 
+    def _resume(self, room):
+        """The whole resume of a stopped task (_start_or_resume_room_now) with
+        a fake PTY launcher; returns each launch as (kind, task, prompt)."""
+        launched = []
+
+        def launch(room_full, part, task, collab=True, prompt=None, cwd=None):
+            dashboard._move_off_seat(room_full, part)
+            launched.append((part["agent"], task, prompt))
+            return {"ptyId": "pty-new", "sessionId": "sid-new", "cwd": self.temp.name}
+
+        h = dashboard.Handler.__new__(dashboard.Handler)
+        h._launch_room_agent_pty = launch
+        h._deliver_after_resume = lambda *a, **k: None
+        with mock.patch.object(dashboard.ptyrun, "create",
+                                  side_effect=AssertionError("resumed the off kind")):
+            h._start_or_resume_room_now(room)
+        return launched
+
+    def test_a_stopped_seat_of_the_off_kind_starts_fresh_on_the_other(self):
+        """Fix 1 of the merge check: resuming a stopped task whose seat is an
+        off kind never starts that kind again; it starts fresh on the other
+        from its handover, with the one line in its chat."""
+        for kind in OTHER:
+            left = OTHER[kind]
+            for solo in (True, False):
+                with self.subTest(off=kind, solo=solo):
+                    self.off(kind)
+                    members = [{"identity": "eng", "agent": kind, "role": "engineer"}]
+                    if not solo:
+                        members.append({"identity": "rev", "agent": left, "role": "designer"})
+                    room = self.room(members, messages=[{"from": "eng", "text": "hi"}])
+                    for part in chatroom.agent_participants(room):
+                        part.update({"sessionId": "old-" + part["identity"],
+                                     "cwd": self.temp.name, "hubStarted": True})
+                    chatroom.update_room(room)
+                    room = chatroom.get_room(room["id"], public=False)
+                    launched = self._resume(room) if solo else None
+                    if not solo:
+                        h_launched = []
+                        orig = dashboard.Handler._resume_room_agent_pty
+
+                        def resume(this, room_full, part, collab=True, seed="", human=False):
+                            if part["identity"] == "rev":     # its kind is on: resumed as it is
+                                h_launched.append(("resumed", part["agent"]))
+                                return {"ptyId": "pty-rev", "cwd": self.temp.name,
+                                        "sessionId": part["sessionId"], "prompted": False}
+                            return orig(this, room_full, part, collab=collab, seed=seed,
+                                        human=human)
+                        with mock.patch.object(dashboard.Handler, "_resume_room_agent_pty", resume):
+                            launched = self._resume(room)
+                        self.assertEqual(h_launched, [("resumed", left)])
+                    self.assertEqual(len(launched), 1)
+                    got_kind, task, prompt = launched[0]
+                    self.assertEqual(got_kind, left)
+                    brief = prompt if solo else task
+                    self.assertIn("[agent off]", brief)
+                    self.assertIn(f"It ran on {NAME[kind]}, which is now switched off", brief)
+                    self.assertIn("TASK-HANDOVER.md", brief)
+                    self.assertIn("old-eng", brief)
+                    seat = chatroom.participant(chatroom.get_room(room["id"], public=False), "eng")
+                    self.assertEqual((seat["agent"], seat["sessionId"]), (left, "sid-new"))
+                    self.assertEqual(seat["sessionKinds"], {"old-eng": kind})
+                    self.assertTrue(seat.get("hubStarted"))
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+
+    def test_a_stopped_po_of_the_off_kind_starts_fresh_on_the_other(self):
+        self.off("codex")
+        room = self.room([{"identity": "po", "agent": "codex", "role": "ProductOwner"}],
+                         messages=[{"from": "po", "text": "hi"}])
+        part = chatroom.agent_participants(room)[0]
+        part.update({"sessionId": "old-po", "cwd": self.temp.name, "hubStarted": True})
+        chatroom.update_room(room)
+        room = chatroom.get_room(room["id"], public=False)
+        proj = {"id": "p1", "name": "Proj", "poRoomId": room["id"], "dir": self.temp.name}
+        with mock.patch.object(dashboard, "load_projects", return_value=[proj]):
+            launched = self._resume(room)
+        self.assertEqual(len(launched), 1)
+        kind, _, prompt = launched[0]
+        self.assertEqual(kind, "claude")
+        self.assertTrue(prompt.startswith("[agent off]"), prompt[:80])
+        self.assertIn("You are the product owner (PO) of the project 'Proj', taking over "
+                      "in the same room from the previous PO session (Codex)", prompt)
+        self.assertIn("Codex is now switched off in Settings", prompt)
+        self.assertEqual(len(self.notices(room["id"])), 1)
+
+    def test_a_stopped_seat_of_the_off_kind_without_a_handover_is_refused(self):
+        """Driven by hand, or a conversation brought in from the history: no
+        handover to start from, so refused in the words of session-resume."""
+        self.off("codex")
+        room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
+        part = chatroom.agent_participants(room)[0]
+        part["sessionId"] = "old"
+        h = dashboard.Handler.__new__(dashboard.Handler)
+        h._launch_room_agent_pty = mock.Mock(side_effect=AssertionError("started"))
+        with mock.patch.object(dashboard.ptyrun, "create",
+                               side_effect=AssertionError("resumed the off kind")):
+            with self.assertRaises(dashboard.AgentOffError) as cm:
+                h._resume_room_agent_pty(room, part, collab=False, human=True)
+            self.assertEqual(str(cm.exception), "Codex is off in Settings.")
+            with mock.patch.object(dashboard, "_conversation_as_found", return_value=True), \
+                    self.assertRaises(dashboard.AgentOffError):
+                h._resume_room_agent_pty(room, part, collab=False)
+        self.assertEqual(part["agent"], "codex")
+        self.assertEqual(self.notices(room["id"]), [])
+
     def test_make_po_does_not_offer_the_off_kind(self):
         self.off("codex")
         v = dashboard.make_po_verdict({"kind": "session", "agents": ["codex"]})
@@ -509,6 +614,15 @@ class EndpointTests(_Base):
                                               "agent": kind})
                 self.assertEqual((status, body["error"]), (409, "agent_off"))
                 open_resume.assert_not_called()
+
+    def test_a_refused_resume_of_the_off_kind_is_a_409(self):
+        self.off("codex")
+        room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
+        with mock.patch.object(dashboard.Handler, "_resume_room",
+                               side_effect=dashboard.AgentOffError("Codex is off in Settings.")):
+            status, body = self.send("POST", "/api/room/resume", {"roomId": room["id"]})
+        self.assertEqual(status, 409)
+        self.assertEqual(body["message"], "Codex is off in Settings.")
 
 if __name__ == "__main__":
     unittest.main()
