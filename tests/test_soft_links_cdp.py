@@ -43,22 +43,22 @@ async function main() {
       if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails)); return r.result.value;
     };
     const until = async (expr, n=160) => { for (let i=0;i<n;i++) { try { if(await ev(expr)) return; } catch (e) {} await sleep(150); } throw Error('timeout '+expr+' '+await ev('document.querySelector("#msgs") && document.querySelector("#msgs").innerHTML.slice(-3000)')); };
-    const links = `[...document.querySelectorAll('#msgs a.file-link')].map(a => ({text:a.textContent, href:a.getAttribute('href'),
+    const links = `[...document.querySelectorAll('#msgs a.file-link')].map(a => ({text:a.dataset.written || a.textContent, shown:a.textContent, href:a.getAttribute('href'),
       soft:a.classList.contains('file-soft'), found:a.classList.contains('file-found'), alts:a.dataset.alts || '',
       tab:a.getAttribute('tabindex'), events:getComputedStyle(a).pointerEvents, after:a.nextSibling ? a.nextSibling.textContent : ''}))`;
     await send('Page.navigate', {url:A.base+'/session?room='+A.room});
     await until(`(() => { const l = [...document.querySelectorAll('#msgs a.file-link')];
-      return l.some(a => a.textContent === 'notes/' && a.classList.contains('file-found'))
-        && l.some(a => a.textContent === 'Documents/#433 Plans' && a.classList.contains('file-found'))
-        && l.some(a => a.textContent === 'My Folder/notes/' && a.classList.contains('file-found'))
-        && l.some(a => a.textContent === '#433 Clickable links.md')
-        && l.some(a => a.textContent === 'Screen layout.png')
-        && l.some(a => a.textContent === 'plan.md' && a.classList.contains('file-missing')); })()`);
+      return l.some(a => (a.dataset.written || a.textContent) === 'notes/' && a.classList.contains('file-found'))
+        && l.some(a => (a.dataset.written || a.textContent) === 'Documents/#433 Plans' && a.classList.contains('file-found'))
+        && l.some(a => (a.dataset.written || a.textContent) === 'My Folder/notes/' && a.classList.contains('file-found'))
+        && l.some(a => (a.dataset.written || a.textContent) === '#433 Clickable links.md')
+        && l.some(a => (a.dataset.written || a.textContent) === 'Screen layout.png')
+        && l.some(a => (a.dataset.written || a.textContent) === 'plan.md' && a.classList.contains('file-missing')); })()`);
     await sleep(600);      // a link still waiting for the hub would change in this time
     out.links = await ev(links);
     out.text = await ev(`document.querySelector('#msgs').innerText`);
     // A ctrl click on the found soft link opens a tab, as on any file link.
-    const at = await ev(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => a.textContent === 'notes/');
+    const at = await ev(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => (a.dataset.written || a.textContent) === 'notes/');
       a.scrollIntoView({block:'center'}); const r = a.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     for (const type of ['mousePressed', 'mouseReleased'])
       await send('Input.dispatchMouseEvent', {type, x:at[0], y:at[1], button:'left', clickCount:1, modifiers:2});
@@ -69,7 +69,7 @@ async function main() {
     }
     out.tabs = tabs;
     // A middle click on a found link opens a tab too.
-    const mid = await ev(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => a.textContent === 'My Folder/notes/');
+    const mid = await ev(`(() => { const a = [...document.querySelectorAll('#msgs a.file-link')].find(a => (a.dataset.written || a.textContent) === 'My Folder/notes/');
       a.scrollIntoView({block:'center'}); const r = a.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     for (const type of ['mousePressed', 'mouseReleased'])
       await send('Input.dispatchMouseEvent', {type, x:mid[0], y:mid[1], button:'middle', buttons:4, clickCount:1});
@@ -154,10 +154,15 @@ class SoftLinksInChrome(Hub):
         # the spaced folder shrank to its found reading; its words stay in the sentence
         self.assertEqual(by['Documents/#433 Plans']['alts'], '')
         self.assertTrue(by['Documents/#433 Plans']['after'].startswith(' are'), by['Documents/#433 Plans'])
-        self.assertIn('Documents/#433 Plans are ready.', got['text'])
+        # a bare path shows the readable name (issue 79 step 4): a folder's name, a file's heading
+        self.assertIn('#433 Plans are ready.', got['text'])
+        self.assertEqual({k: l['shown'] for k, l in by.items()}, {
+            'notes/': 'notes', 'Documents/#433 Plans': '#433 Plans', 'nothing/here/': 'nothing/here/',
+            'My Folder/notes/': 'notes', '#433 Clickable links.md': 'links', 'plan.md': 'plan.md',
+            'Screen layout.png': 'Screen layout.png'}, got['links'])
         # grown to the longest reading the hub has: the words it took are the link's, not the sentence's twice
-        self.assertIn('Then nothing/here/ is empty. See My Folder/notes/ now. '
-                      'Read #433 Clickable links.md and #433 Missing plan.md. Look at Screen layout.png', got['text'])
+        self.assertIn('Then nothing/here/ is empty. See notes now. '
+                      'Read links and #433 Missing plan.md. Look at Screen layout.png', got['text'])
         for name in ('My Folder/notes/', '#433 Clickable links.md', 'Screen layout.png'):
             self.assertEqual(by[name]['alts'], '', by[name])
             self.assertFalse(by[name]['soft'] and not by[name]['found'], by[name])

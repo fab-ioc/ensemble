@@ -10631,13 +10631,19 @@ def files_check(query: dict) -> dict:
     one batched answer for every file link a page has just drawn. With
     "tail": false (the page's periodic recheck) no folder is walked for a
     file by its name: only what is written is looked at. All the items share
-    one Budget of entries walked."""
+    one Budget of entries walked. With "names": true the answer also has
+    "names": for a path that is there, the text a chat link written as that
+    bare path shows (readable_names.link_name: a folder's or a document's
+    readable name; null for code, a checkout, or one this person may not
+    read), so a page gets the names in the same request (issue 79 step 4)."""
     ctxs = query.get("ctx") if isinstance(query, dict) else None
     items = query.get("items") if isinstance(query, dict) else None
     if not isinstance(ctxs, list) or not isinstance(items, list):
         return {"error": "bad_query"}
     places: dict[int, tuple[list[str], list[str]]] = {}
     out: list[bool] = []
+    names: list[str | None] = []
+    want_names = query.get("names") is True
     ok = _readable_check()
     tail = query.get("tail", True) is not False
     budget = file_refs.Budget()
@@ -10645,6 +10651,7 @@ def files_check(query: dict) -> dict:
         path, ci = (it[0], it[1]) if isinstance(it, list) and len(it) == 2 else ("", -1)
         if not isinstance(path, str) or not path.strip():
             out.append(False)
+            names.append(None)
             continue
         if not isinstance(ci, int) or not 0 <= ci < len(ctxs):
             ci = -1
@@ -10657,9 +10664,11 @@ def files_check(query: dict) -> dict:
         bases, search = places[ci]
         # there when /api/file would open it: what is written (absolute, or at the relative
         # path) is served as it is, and the walk for a name only goes through readable folders
-        out.append(file_refs.resolve(path, bases, dirs=True, search=search,
-                                     budget=budget)[0] is not None)
-    return {"there": out}
+        got = file_refs.resolve(path, bases, dirs=True, search=search, budget=budget)[0]
+        out.append(got is not None)
+        names.append(readable_names.link_name(str(got))
+                     if want_names and got is not None and ok(str(got)) else None)
+    return {"there": out, "names": names} if want_names else {"there": out}
 
 
 FILES_NAMES_MAX = 200
