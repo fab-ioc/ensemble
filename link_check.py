@@ -301,7 +301,7 @@ _EXT8 = re.compile(r"\.\w{1,8}\Z", _A)
 def split_line(s: str) -> tuple[str, int]:
     """splitLine: "a.py:12" / "a.java#L12" → (the path, its line)."""
     s = s or ""
-    m = re.search(r":(\d+)(?::\d+)?\Z", s, _A) or re.search(r"#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?\Z", s, _A)
+    m = re.search(r":(\d+)(?:[-:]\d+)?\Z", s, _A) or re.search(r"#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?\Z", s, _A)
     if m and _EXT8.search(s[:m.start()]):
         return s[:m.start()], int(m.group(1))
     return s, 0
@@ -477,6 +477,10 @@ def _md_target(target: str) -> tuple[str, int, bool] | None:
         except (UnicodeDecodeError, ValueError):
             pass
     path, line = split_line(p)
+    # A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+    if re.match(r"(?:/|~/)", p) and re.search(r'[?"]', p) and not re.search(r"[*<>|\n\t]", p) \
+            and (_file_ext_ok(path) or p.endswith("/")):
+        return path, line, True
     if _looks_file(p) or _looks_dir(p):
         return path, line, True
     if _looks_file(p, True) or (_SPACED_NAME_RE.search(path) and not _not_one_name(path)) or _soft_place(path):

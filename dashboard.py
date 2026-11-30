@@ -44,6 +44,7 @@ import subprocess
 import feedback
 import file_refs
 import link_check
+import link_notes
 import file_owner
 import sys
 import tempfile
@@ -6192,6 +6193,7 @@ HUB_INPUT_KINDS = (
     ("[from the PO]", "po"),             # PO/tool ruling typed into a task
     ("[checkpoint] ", "checkpoint"),    # _checkpoint_told_line: the code was put back (ED-197)
     (name_notes.PREFIX, "filename"),    # name_notes.line: a new file's name needs encoding (issue 79)
+    (link_notes.PREFIX, "linkcheck"),   # link_notes.line: a link the agent wrote opens no file (#450)
     ("[review limit] ", "reviewlimit"),  # review_limit_line: no more reviews for the task (#288)
     ("[quiet reports] ", "quiet"),      # quiet_reports.batch_line: reports that did not wake the PO
 )
@@ -8746,6 +8748,7 @@ def _history_turn_ends() -> list[tuple[str, list]]:
         if _HISTORY_BUSY.pop(rid):
             ended.append(rid)
     _name_notes_tick(ended)
+    _link_notes_ask(ended)
     if not ended:
         return []
     docs = {p["id"]: p for p in load_projects() if p.get("kind") == "documents"}
@@ -10393,7 +10396,12 @@ def link_check_content(name: str, args: dict, room_id: str, answer: str = "") ->
         return []
     try:
         text = "\n\n".join(x for x in pick(args) if isinstance(x, str) and x.strip())
-        note = link_check.note(link_review(text, room_id)) if text else ""
+        review = link_review(text, room_id) if text else {}
+        note = link_check.note(review) if text else ""
+        if room_id and link_notes.broken_of(review):
+            # the note names them: the safety net does not again (link_notes)
+            _link_notes().told(room_id, [b.get("path") or b.get("target")
+                                         for b in link_notes.broken_of(review)])
     except Exception as e:      # noqa: BLE001 - a check never fails a send
         print(f"[link-check] {room_id}: {e!r}", flush=True)
         return []
@@ -10672,6 +10680,109 @@ def link_review(text: str, room_id: str = "", cwd: str = "") -> dict:
     return link_check.check(text, resolve, lambda p: link_verdict(p, bases, search, budget, ok))
 
 
+# The safety net (#450 spec item 4, link_notes.py): at a turn's end the
+# owner's new messages and terminal replies are checked, and a link that
+# opens no file is typed to it once. Its own thread, like the name notes'.
+_LINK_NOTES: link_notes.Notes | None = None
+_LINK_NOTES_ASKED: list[str] = []
+_LINK_NOTES_LOCK = threading.Lock()
+_LINK_NOTES_WAKE = threading.Event()
+_LINK_NOTES_STARTED = False
+
+
+def _link_notes() -> link_notes.Notes:
+    """The state, in the hub's state folder (link-notes.json)."""
+    global _LINK_NOTES
+    path = Path(DASHBOARD_DIR) / link_notes.STATE_NAME
+    if _LINK_NOTES is None or _LINK_NOTES.path != path:
+        _LINK_NOTES = link_notes.Notes(path)
+    return _LINK_NOTES
+
+
+def _link_notes_ask(rids) -> None:
+    """Queue the rooms whose turn just ended and wake the worker (started on
+    first use). Only queues; never raises."""
+    global _LINK_NOTES_STARTED
+    if not rids:
+        return
+    try:
+        with _LINK_NOTES_LOCK:
+            for r in rids:
+                if r and r not in _LINK_NOTES_ASKED:
+                    _LINK_NOTES_ASKED.append(r)
+            start = not _LINK_NOTES_STARTED
+            _LINK_NOTES_STARTED = True
+        if start:
+            threading.Thread(target=_link_notes_worker, daemon=True, name="link-notes").start()
+        _LINK_NOTES_WAKE.set()
+    except Exception as e:
+        print(f"link notes: {e}", flush=True)
+
+
+def _link_notes_worker() -> None:
+    while True:
+        _LINK_NOTES_WAKE.wait()
+        _LINK_NOTES_WAKE.clear()
+        with _LINK_NOTES_LOCK:
+            rids = list(_LINK_NOTES_ASKED)
+            _LINK_NOTES_ASKED.clear()
+        for rid in rids:
+            try:
+                _link_notes_room(rid)
+            except Exception as e:                  # keep the thread alive
+                print(f"link notes: {rid}: {e}", flush=True)
+
+
+def _link_notes_texts(room: dict, since: float, until: float) -> list[str]:
+    """What the room's owner wrote in it after ``since`` and up to
+    ``until``: its chat messages and, in a solo chat (a PO's), the
+    terminal replies the page shows as balloons."""
+    owners = rotation.task_owners(room)
+    if not owners:
+        return []
+    part = owners[0]
+    ident = part.get("identity", "")
+    out = [m.get("text") or "" for m in room.get("messages") or []
+           if m.get("from") == ident and since < float(m.get("ts") or 0) <= until]
+    sid = part.get("sessionId") or ""
+    if sid and _solo_owner(room, sid) is not None:
+        for t in read_session_turns(sid) or []:
+            if t.get("role") == "assistant" and since < _turn_epoch(t.get("timestamp")) <= until:
+                out.append(t.get("text") or "")
+    return [x for x in out if x.strip()]
+
+
+def _link_notes_room(rid: str) -> None:
+    """Check what the room's owner wrote since the room's mark; type it once
+    the links that open no file (link_notes.line)."""
+    room = chatroom.get_room(rid, public=False)
+    if not room:
+        return
+    notes = _link_notes()
+    now = time.time()
+    since = notes.take_mark(rid, now)
+    if since is None:
+        return                          # first look: nothing older is checked
+    texts = _link_notes_texts(room, since, now)
+    if not texts:
+        return
+    broken = notes.new(rid, link_notes.broken_of(link_review("\n\n".join(texts), rid)))
+    if not broken:
+        return
+    notes.told(rid, [b.get("path") or b.get("target") for b in broken])
+    line = link_notes.line(broken)
+    print(f"link notes: {rid}: {len(broken)} link(s) that open no file told", flush=True)
+    _link_note_tell(rid, line)
+
+
+def _link_note_tell(rid: str, line: str) -> None:
+    """Type the line to the room's owner once it is idle, on a thread of its
+    own: the worker never waits for an agent. Told at most once: when no
+    owner runs to take it, the paths stay told."""
+    threading.Thread(target=lambda: _checkpoint_tell(rid, line, typed_only=True),
+                     daemon=True, name="link-note").start()
+
+
 def links_check_answer(body: dict) -> tuple[int, dict]:
     """POST /api/links/check {text, roomId}: link_review, and the text with
     its fixed links (the words as written)."""
@@ -10697,14 +10808,15 @@ def files_check(query: dict) -> dict:
     "tail": false (the page's periodic recheck) no folder is walked for a
     file by its name: only what is written is looked at. All the items share
     one Budget of entries walked. "there" is whether the file view opens
-    the link (link_verdict, #450); "fix", per item, the full path the link
+    the link (link_verdict, #450): true, false, or null when the walk was cut
+    short before it was found (not known missing); "fix", per item, the full path the link
     opens instead when its file is under another path ('' when none)."""
     ctxs = query.get("ctx") if isinstance(query, dict) else None
     items = query.get("items") if isinstance(query, dict) else None
     if not isinstance(ctxs, list) or not isinstance(items, list):
         return {"error": "bad_query"}
     places: dict[int, tuple[list[str], list[str]]] = {}
-    out: list[bool] = []
+    out: list[bool | None] = []
     fixes: list[str] = []
     ok = _readable_check()
     tail = query.get("tail", True) is not False
@@ -10727,7 +10839,9 @@ def files_check(query: dict) -> dict:
         # there when the file view opens it (link_verdict, #450); a link whose file is
         # under another path gets that path (fix), which the page's link then opens
         v = link_verdict(path, bases, search, budget, ok, tail)
-        out.append(v["status"] in ("ok", "fixed"))
+        # null when the search was cut short: not known missing, so the page
+        # does not mark it (#450 review 2)
+        out.append(True if v["status"] in ("ok", "fixed") else None if v["status"] == "unchecked" else False)
         fixes.append(v.get("fix") or "")
     return {"there": out, "fix": fixes}
 

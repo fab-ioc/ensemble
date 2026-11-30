@@ -49,5 +49,15 @@
   "[other port](http://127.0.0.1:5173/fileview?path=%2Fhome%2Fsomeone%2Fd.md)",
   "[relative](/fileview?path=%2Fhome%2Fsomeone%2Fe.md&line=2)",
   "see https://example.com/fileview?path=%2Fhome%2Fsomeone%2Ff.md there",
-  "[bad name](/fileview?path=%2Fhome%2Fsomeone%2Fg%7C.md)"
+  "[bad name](/fileview?path=%2Fhome%2Fsomeone%2Fg%7C.md)",
+  "Saved C:\\Users\\someone\\Projects\\Board\\Documents\\#329 Screen\\shot.png today",
+  "`C:/Users/someone/Docs\\mixed/plan.md`",
+  "`src/static/app.js:2886-2893`",
+  "see src/static/app.js:2886-2893 there",
+  "[range](src/App.java#L10-L20)",
+  "Open C:\\Users\\someone\\Docs\\ now",
+  "[dq](/home/someone/Docs/say \"hi\".md)",
+  "[enc](/home/someone/Docs/what%3F.md)",
+  "[enc2](/home/someone/Docs/say%20%22hi%22.md)",
+  "[tq](~/Docs/why?/)"
 ]

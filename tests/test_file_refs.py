@@ -277,6 +277,24 @@ class PageRecheck(unittest.TestCase):
         self.assertEqual(again["tail"], False)
         self.assertEqual(again["items"], [["Documents/later.md", 0]])
 
+    def test_a_cut_short_search_is_not_taken_as_missing(self):
+        # the hub answers null (#450 review 2): the link stays as drawn
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        js = RECHECK_JS.replace("let answer = [false];", "let answer = [null];").replace(
+            "answer.shift() ?? false", "answer.length ? answer.shift() : false")
+        src = (ROOT / "static" / "filelinks.js").read_text(encoding="utf-8") + js
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "null.cjs"
+            f.write_text(src, encoding="utf-8")
+            out = subprocess.run([node, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        asked = __import__("json").loads(out.stdout)
+        self.assertEqual(len(asked), 1, "a recheck asks only about links the hub said were missing")
+
 
 if __name__ == "__main__":
     unittest.main()

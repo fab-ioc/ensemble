@@ -272,5 +272,21 @@ class DirOfRef(unittest.TestCase):
                 self.assertEqual(dashboard.dir_of_ref("/abs/x", "room-00000000"), "/abs/x")
 
 
+class CorpusHardCases(unittest.TestCase):
+    """Forms seen in the live chats' links (#450 corpus), made up here."""
+
+    def test_a_line_range_opens_at_its_first_line(self):
+        self.assertEqual(link_check.split_line("src/app.js:2886-2893"), ("src/app.js", 2886))
+        self.assertEqual(link_check.split_line("src/app.js:12:4"), ("src/app.js", 12))
+        [lk] = link_check.page_links("`src/static/app.js:2886-2893`")
+        self.assertEqual((lk["path"], lk["line"], lk["hard"]), ("src/static/app.js", 2886, True))
+
+    def test_mixed_separators_and_a_trailing_backslash_are_one_link(self):
+        [a] = link_check.page_links("`C:/Users/someone/Docs\\mixed/plan.md`")
+        self.assertEqual(a["path"], "C:/Users/someone/Docs\\mixed/plan.md")
+        [b] = link_check.page_links("Open C:\\Users\\someone\\Docs\\ now")
+        self.assertEqual(b["path"], "C:\\Users\\someone\\Docs\\")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -939,7 +939,7 @@ const unescPath = s => (s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 // A link target's GitHub-style anchor ("x.java#L887", "#L10-L20") is its line too.
 function splitLine(s) {
   s = s || '';
-  const m = s.match(/:(\d+)(?::\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
+  const m = s.match(/:(\d+)(?:[-:]\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
   return m && /\.\w{1,8}$/.test(s.slice(0, m.index))
     ? { path: s.slice(0, m.index), line: +m[1] } : { path: s, line: 0 };
 }
@@ -1231,6 +1231,9 @@ function mdLinkHtml(m, txt, target) {
   if (/%[0-9A-Fa-f]{2}/.test(p)) { try { p = decodeURIComponent(p); } catch (e) {} }
   const s = splitLine(p);
   // A target with spaces ("Documents/#9 Screen layout.md") is a file as much as one without.
+  // A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+  if (/^(?:\/|~\/)/.test(p) && /[?"]/.test(p) && !/[*<>|\n\t]/.test(p) && (fileExtOk(s.path) || /\/$/.test(p)))
+    return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   if (looksFilePath(p) || looksDirPath(p)) return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   // Linked only since #433: a link once the hub has the place, else its text.
   if (looksFilePath(p, true) || (SPACED_NAME_RE.test(s.path) && !notOneName(s.path)) || softPlace(s.path))

@@ -162,6 +162,26 @@ class TheLinkCheck(HomeOutsideTheRoot):
         self.assertFalse(out["ok"])
         self.assertIn("not checked", dashboard.link_check.note(out))
 
+    def test_the_page_is_not_told_a_cut_short_search_is_missing(self):
+        import file_refs
+        gone = str(self.home / "Documents" / "old" / "TT-2-note.md")
+        real = file_refs.Budget
+        with mock.patch.object(dashboard, "_file_ref_places", lambda room, cwd: ([str(self.home)], [str(self.home)])), \
+                mock.patch.object(dashboard.file_refs, "Budget", lambda *a, **k: real(0)):
+            got = dashboard.files_check({"ctx": [["", ""]], "items": [[gone, 0], [str(self.doc), 0]]})
+        self.assertEqual(got["there"], [None, True])
+
+    def test_a_posix_name_with_a_question_mark_or_a_quote_is_checked(self):
+        odd = self.home / "Documents" / 'what? say "hi".md'
+        odd.write_text("x", encoding="utf-8")
+        from urllib.parse import quote
+        for text in (f"[o]({odd})", f"[o]({quote(str(odd))})"):
+            out = self.check(text)
+            self.assertEqual([(x["path"], x["status"]) for x in out["links"]], [(str(odd), "ok")], text)
+        out = self.check(f"[o]({odd.parent / 'gone?.md'})")
+        self.assertEqual([x["status"] for x in out["links"]], ["broken"])
+        self.assertFalse(out["ok"])
+
     def test_the_answer_has_no_spans(self):
         gone = self.home / "Documents" / "old" / "TT-2-note.md"
         out = self.check(f"[a]({gone}) and [b]({gone})")
