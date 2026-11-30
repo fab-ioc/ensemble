@@ -753,7 +753,7 @@ task's `.tno` link, the subject without `Merge #NN: `, when, then its files as t
 
 A file is shown as a person reads it (GitHub issue 79): its Markdown's first `# ` heading, its page's
 `<title>`, else a document's name with spaces; code and config keep their names, and so does
-everything inside a git checkout. The hub works it out (`readable_names.py`); the page never guesses.
+everything inside a git checkout (not the projects folder's own backup repo). The hub works it out (`readable_names.py`); the page never guesses.
 The drawing is `Documents/ED-447-readable-file-names/ED-447-readable-names-look.png`.
 
 - **The tree** (`wsNmHtml`): the readable name in the row's type, and under it the real name in mono,

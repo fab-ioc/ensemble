@@ -1902,6 +1902,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* A readable name over the real one (#447): the file's heading or title,
      then its name in mono, quieter, each cut with an ellipsis. */
   .wse .nm.two { display: flex; flex-direction: column; min-width: 0; line-height: 16px; }
+  .wse.doc .nm { flex: 1 1 auto; }   /* fills its row: Documents' tags line up, before the date */
   .wse .nm.two > span { overflow: hidden; text-overflow: ellipsis; }
   .wse .nm-r { font-family: var(--font-mono); font-size: var(--fs-100); font-weight: 400; color: var(--fg-muted); }
   .wse:hover .nm-r { color: var(--fg-subtle); }       /* muted on --hover is under 4.5:1 in Light */

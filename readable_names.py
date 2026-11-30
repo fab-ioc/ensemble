@@ -37,6 +37,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from typing import Callable, Iterable
 
 HEAD_BYTES = 16 * 1024          # the most of a file ever read
 MAX_LEN = 160                   # a heading longer than this is cut, with "…"
@@ -52,6 +53,12 @@ DOCUMENTS = MARKDOWN | PAGES | {
 }
 
 CHECKOUT_TTL_S = 60.0          # how long "is this folder in a checkout" is kept
+
+# Folders whose `.git` is not a code checkout: the hub's own backup repo
+# (backup.ensure_repo makes the projects folder one), else every document,
+# note and task folder under it would keep its real name. dashboard.py sets it
+# to the projects folder; it is read on each look, so a moved folder follows.
+not_checkouts: Callable[[], Iterable[str]] = lambda: ()
 
 _LOCK = threading.Lock()
 _CHECKOUTS: dict[str, tuple[float, bool]] = {}
@@ -170,17 +177,22 @@ def _from_file(path: str, name: str, ext: str) -> str:
 
 def in_checkout(folder: str) -> bool:
     """Whether ``folder`` is inside a git checkout (it or a folder above it
-    holds ``.git``). Kept CHECKOUT_TTL_S per folder."""
+    holds ``.git``, the hub's backup repo aside: ``not_checkouts``). Kept
+    CHECKOUT_TTL_S per folder."""
     folder = os.path.abspath(folder)
     now = time.monotonic()
     with _LOCK:
         got = _CHECKOUTS.get(folder)
     if got and now - got[0] < CHECKOUT_TTL_S:
         return got[1]
+    try:
+        skip = {os.path.normcase(os.path.abspath(p)) for p in not_checkouts() if p}
+    except Exception:
+        skip = set()
     found, d = False, folder
     while True:
         try:
-            if os.path.exists(os.path.join(d, ".git")):
+            if os.path.exists(os.path.join(d, ".git")) and os.path.normcase(d) not in skip:
                 found = True
                 break
         except OSError:

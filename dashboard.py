@@ -2661,6 +2661,9 @@ def clean_pinned_projects(v) -> list:
 _saved_projects_root = load_settings().get("projectsRoot")
 if isinstance(_saved_projects_root, str) and os.path.isabs(_saved_projects_root):
     PROJECTS_ROOT = Path(_saved_projects_root)
+# The projects folder is the hub's backup repo, not a code checkout (#447):
+# readable names stay on under it. A lambda, so a moved folder follows.
+readable_names.not_checkouts = lambda: (str(PROJECTS_ROOT),)
 
 
 def set_project_pins(data) -> tuple[int, dict]:

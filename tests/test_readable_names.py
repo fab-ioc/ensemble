@@ -173,6 +173,29 @@ class Checkout(Base):
         self.assertEqual(rn.readable_name(str(d)), "my-tools")
         self.assertEqual(rn.readable_name(q, checkout=False), "The plan")
 
+    def test_the_hubs_backup_repo_is_not_a_checkout(self):
+        # #447: backup.ensure_repo makes the projects folder a git repo; its
+        # documents and task folders still read by their names. A code
+        # checkout inside it still keeps its real names.
+        (self.dir / ".git").mkdir()
+        (self.dir / "proj" / "code" / ".git").mkdir(parents=True)
+        p = self.write("proj/Documents/ED-24-retry-policy.md", "# Retry policy\n")
+        q = self.write("proj/code/README.md", "# Ensemble\n")
+        self.assertEqual(rn.readable_name(p), "ED-24-retry-policy.md", "a .git above, no exception: real names")
+        rn.forget()
+        old = rn.not_checkouts
+        rn.not_checkouts = lambda: (str(self.dir) + os.sep,)
+        self.addCleanup(setattr, rn, "not_checkouts", old)
+        self.assertEqual(rn.readable_name(p), "Retry policy")
+        self.assertEqual(rn.readable_name(q), "README.md")
+        rn.forget()
+        rn.not_checkouts = lambda: 1 / 0
+        self.assertEqual(rn.readable_name(p), "ED-24-retry-policy.md", "a failing hook leaves the rule as it was")
+
+    def test_the_hub_names_its_projects_folder(self):
+        import dashboard
+        self.assertEqual(list(rn.not_checkouts()), [str(dashboard.PROJECTS_ROOT)])
+
     def test_worktree_git_file_counts(self):
         (self.dir / "task" / "repo").mkdir(parents=True)
         (self.dir / "task" / "repo" / ".git").write_text("gitdir: /elsewhere\n")
