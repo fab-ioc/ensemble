@@ -4317,6 +4317,35 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     color: var(--fg-muted); font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; text-align: left; }
   .ldp-more:hover { color: var(--fg); text-decoration: underline; }
   .ldp-sep { height: 0; border-top: 1px solid var(--border); margin: 6px 2px; }
+  /* #437 (the drawing "#437 Services"): SERVICES under the projects. A row is the Service's icon in the
+     project tile's column, its name over what is true now, then the count pill or one lozenge (Down, Off).
+     Fine shows no colour; one or two failed checks are amber; Down is the one red. */
+  .ldp-svc-title { margin-top: 8px; }
+  .ldp-svc .ldp-row { align-items: flex-start; padding-right: 28px; }
+  .ldp-svc-ico { flex: none; display: grid; place-items: center; width: 22px; height: 17px; color: var(--fg-subtle); }
+  .ldp-svc-ico svg, .svc-pref-ico svg { display: block; width: 12px; height: 12px; }
+  .ldp-svc-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .ldp-svc-sub { font-size: 11px; line-height: 16px; font-weight: 400; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ldp-svc .ldp-row[aria-current="true"] .ldp-svc-sub:not(.svc-warn):not(.svc-down),
+  .ldp-svc .ldp-row:hover .ldp-svc-sub:not(.svc-warn):not(.svc-down) { color: var(--fg-subtle); }
+  .ldp-svc-sub.svc-warn, .svc-pref-st .svc-warn { color: var(--c-warning-fg); }
+  .ldp-svc-sub.svc-down, .svc-pref-st .svc-down { color: var(--c-danger-fg); }
+  .ldp-svc .ldp-n { margin-top: 1px; }
+  .ldp-svc .loz { flex: none; margin-top: 1px; }
+  .ldp-svc-none { margin: 0 6px 4px; font-size: 11px; line-height: 1.4; color: var(--fg-muted); }
+  .dcm-note { margin: 0; padding: var(--s-100) var(--s-200); max-width: 240px; font-size: var(--fs-200); color: var(--fg-muted); }
+  /* Settings › Experimental › Services: a switch per Service, its description, then its schedule and state. */
+  .svc-prefs { margin-top: 8px; border: 1px solid var(--border); border-radius: var(--r-200); }
+  .svc-prefs:empty { display: none; }
+  .svc-pref { padding: 12px; }
+  .svc-pref + .svc-pref { border-top: 1px solid var(--border); }
+  .svc-pref-head { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+  .svc-pref-ico { display: grid; place-items: center; color: var(--fg-subtle); }
+  .svc-pref-desc { margin: 4px 0 0 28px; font-size: var(--fs-300); }
+  .svc-pref-meta { margin: 4px 0 0 28px; font-size: var(--fs-200); color: var(--fg-muted); }
+  .svc-pref-none { margin: 0; padding: 12px; }
+  .svc-how-link { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
+  .svc-how-link:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); border-radius: var(--r-100); }
   /* #362 (P335, drawing option A): pinned projects. A pin button beside ⋯ on hover or focus (outline: Pin
      to the top; filled: Unpin), a filled pin mark on a pinned row, and on a pinned row the swatch turns into
      a grip: the row drags inside the pinned group. The slot is the one drop target (--selected-bg + --accent). */
@@ -5808,7 +5837,7 @@ window.DOC_LISTENERS_PAUSED = false;
   <div class="settings-section" id="settings-experimental" style="display: none;">
     <h4>Experimental</h4>
     <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
-    <p class="cfg-hint">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) now, Services later. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
+    <p class="cfg-hint">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
     <div id="pref-experimental-on" hidden>
       <h5 class="sp-sub">Collaboration channel</h5>
       <!-- #431: how often the hub reads each project's collaboration channel into its PO chat. -->
@@ -5824,6 +5853,10 @@ window.DOC_LISTENERS_PAUSED = false;
         </select>
       </div>
       <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
+      <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
+      <h5 class="sp-sub">Services</h5>
+      <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
+      <div id="pref-services" class="svc-prefs"></div>
     </div>
   </div>
   <!-- #407 (P437): About, opened by the account menu's About Ensemble. The head line
@@ -9850,6 +9883,7 @@ function renderPrefs() {
   if (expBox) expBox.checked = !!PREFS.experimentalOn;
   const expOn = document.getElementById('pref-experimental-on');
   if (expOn) expOn.hidden = !PREFS.experimentalOn;
+  svcPrefsRender();   // #437: Settings › Experimental › Services
   const slackPoll = document.getElementById('pref-slack-poll');
   if (slackPoll && document.activeElement !== slackPoll) slackPoll.value = String(PREFS.slackPollMin || 5);
   const paceBrake = document.getElementById('pref-pace-brake');
@@ -10389,8 +10423,10 @@ function initSetupSettings() {
   document.getElementById('pref-experimental')?.addEventListener('change', async ev => {
     await setPref('experimental', ev.target.checked);
     if (!!PREFS.experimentalOn !== ev.target.checked) ev.target.checked = !!PREFS.experimentalOn;
-    await refreshProjects(); renderRows();
+    await svcLoad(true);   // #437: the Services show (or go) with it
+    await refreshProjects(); renderRows(); ldpPaint();
   });
+  svcPrefsWire();
   document.getElementById('pref-slack-poll')?.addEventListener('change', ev => setPref('slackPollMin', +ev.target.value));
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
@@ -10873,6 +10909,7 @@ async function refreshProjects() {
   try { PROJECTS = await apiProjects(); _projFailed = false; _projTs = Date.now(); poColourBroadcast(); }
   catch (e) { _projFailed = true; }
   finally { globalThis.EnsembleProgress?.clear(progressKey); }
+  svcLoad();   // #437: the Services, with the projects (at most every 10 s)
 }
 function viewSwitchHtml() {
   const b = (m, label) => `<button data-view="${m}" class="${VIEW_MODE === m ? 'on' : ''}">${label}</button>`;
@@ -10934,7 +10971,7 @@ const SDOT_TIP = { work: 'working', wait: 'waiting for you', danger: 'needs you'
 const sdotTip = (sn, st) => (attnDot(sn) || {}).tip || (st === 'idle' && sn.runState === 'command' ? commandWords(sn) : SDOT_TIP[st]);
 function projectsLandingHtml() {
   if (!PROJECTS) return `<p class="empty">${esc(nounText('Loading {projects}…'))}</p>`;
-  const cards = pinSorted(PROJECTS.projects).map(p => {   // #362: the pinned first
+  const cards = pinSorted(PROJECTS.projects.filter(p => !p.service)).map(p => {   // #437: not a Service   // #362: the pinned first
     const tasks = projectTasks(p);
     const count = tasks.length;
     const rows = tasks.slice(0, 4).map(sn => {
@@ -10999,7 +11036,7 @@ function registerProjectFlow(prefillPath) {
 }
 function pickProjectOptions(allowNone, chosen) {
   return (allowNone ? `<option value="">${esc(nounText('(no {project} — Unassigned)'))}</option>` : '')
-    + registeredProjects().map(p => `<option value="${esc(p.id)}"${p.id === chosen ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    + pickableProjects().map(p => `<option value="${esc(p.id)}"${p.id === chosen ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
     + `<option value="__new__">${esc(nounText('+ New {project}…'))}</option>`;
 }
 // Modal project picker → resolves to a project id ('' = none) or null if cancelled.
@@ -19462,7 +19499,8 @@ function ldpModel() {
   // moves it. Its own count falling while you are in it (ldpInKey) does not either.
   const seenP = new Set(), projs = [], inKey = ldpInKey();
   for (const e of rec.recent.filter(x => x.po || x.proj).concat(rec.quiet)) {
-    if (!e.pid || e.pid === UNASSIGNED_ID || seenP.has(e.pid)) continue;
+    // #437: a Service's project is listed under Services, never here.
+    if (!e.pid || e.pid === UNASSIGNED_ID || seenP.has(e.pid) || svcOfProject(e.pid)) continue;
     seenP.add(e.pid);
     const n = ldpCount(e.pid);
     projs.push({ pid: e.pid, name: e.project || e.pid, n, k: inKey(e.pid, n) });
@@ -19670,6 +19708,7 @@ function ldpHtml(m) {
     const rest = m.projs.length - LDP_N;
     h += `<button type="button" class="ldp-more" data-ldp-more="proj" aria-expanded="${LDP.more}">${esc(LDP.more ? 'Fewer' : `${rest} more ${noun(rest === 1 ? 'one' : 'many')}`)}</button>`;
   }
+  h += svcSectionHtml(selAll, lp);   // #437: SERVICES, under the projects
   if (m.loose.length) {
     h += '<div class="ldp-sep" role="separator"></div>';
     const ls = LDP.moreLoose ? m.loose : m.loose.slice(0, LDP_LOOSE_N);
@@ -19697,6 +19736,230 @@ function ldpHtml(m) {
   }
   return h;
 }
+// ---- #437 (P482 step 2, the drawing "#437 Services"): Services ---------------
+// A Service is a built-in initiative: its project and PO are made the first
+// time it is switched on (Settings › Experimental), and it is listed under
+// SERVICES in the left panel, never among the projects. SVC.list is
+// GET /api/services, read with the projects (at most every 10 s) and only
+// while Experimental is on (the hub answers 404 otherwise).
+var SVC = { list: [], sig: '', at: 0, busy: false, again: false, q: Promise.resolve(), prefSig: '' };
+var SVC_POLL_MS = 10000;
+async function svcLoad(force) {
+  if (!(PREFS && PREFS.experimentalOn)) {
+    if (SVC.sig) { SVC.list = []; SVC.sig = ''; svcChanged(); }
+    return;
+  }
+  if (SVC.busy) { if (force) SVC.again = true; return; }
+  if (!force && Date.now() - SVC.at < SVC_POLL_MS) return;
+  SVC.busy = true; SVC.at = Date.now();
+  let list = null;
+  try { const r = await api('/api/services'); list = Array.isArray(r && r.services) ? r.services : []; }
+  catch (e) { if (/^404\b/.test(String(e && e.message))) list = []; }   // a failed read keeps what is shown
+  finally { SVC.busy = false; }
+  if (list) {
+    const sig = JSON.stringify(list);
+    if (sig !== SVC.sig) { SVC.list = list; SVC.sig = sig; svcChanged(); }
+  }
+  if (SVC.again) { SVC.again = false; return svcLoad(true); }
+}
+function svcChanged() {
+  try { ldpPaint(); } catch (e) {}
+  svcPrefsRender();
+}
+function svcByName(name) { return SVC.list.find(s => s.name === name) || null; }
+// The Service a project is, or null (its project carries `service`).
+function svcOfProject(pid) {
+  const pj = pid ? projectById(pid) : null;
+  return pj && pj.service ? pj.service : null;
+}
+// The projects a person picks among (pickers, the switcher, the cards): never a Service's.
+function pickableProjects() { return registeredProjects().filter(p => !p.service); }
+// Its icon, as shipped with the hub (inline SVG in currentColor), else a plain one.
+function svcIcon(s) {
+  let t = String((s && s.icon) || '').trim();
+  if (!/^<svg[\s>]/i.test(t)) return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  return t.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+// How long ago, for a check's time (patched in place by svcTick: never in a signature).
+function svcAgo(ts) {
+  const m = Math.floor((Date.now() / 1000 - Number(ts)) / 60);
+  if (!(m >= 1)) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  return `${Math.floor(m / 1440)} d ago`;
+}
+function svcTick() {
+  const roots = [];
+  try { roots.push(ldPart('ld-projs')); } catch (e) {}
+  roots.push(document.getElementById('pref-services'));
+  for (const root of roots) {
+    if (!root) continue;
+    for (const sp of root.querySelectorAll('[data-svc-at]')) {
+      const w = svcAgo(sp.getAttribute('data-svc-at'));
+      if (sp.textContent !== w) sp.textContent = w;
+    }
+  }
+}
+setInterval(() => { if (!document.hidden && SVC.list.length) svcTick(); }, 15000);
+// What is true now, as the row's second line says it: { cls, html, loz }.
+// Fine shows no colour; one or two failed checks amber; Down (DOWN_AFTER in
+// a row) the one red; Off a grey lozenge.
+function svcState(s) {
+  const lc = s.lastCheck || null;
+  const tok = esc(`${fmtTokens(+s.tokensToday || 0)} tokens today`);
+  if (!s.on) return { cls: '', html: 'No checks · its setup and chat are kept', loz: 'off' };
+  if (s.down) {
+    const n = +s.failures || 0;
+    return { cls: 'svc-down', loz: 'down',
+      html: `${n} check${n === 1 ? '' : 's'} failed` + (s.lastOkAt ? ` · last ok ${clockOf(s.lastOkAt)}` : '') };
+  }
+  if (!lc || !lc.at) return { cls: '', html: s.running ? 'Checking now…' : 'Not checked yet' };
+  if (!lc.ok) return { cls: 'svc-warn', html: `Last check failed ${clockOf(lc.at)} · ${tok}` };
+  return { cls: '', html: `Checked <span data-svc-at="${+lc.at}"></span> · ${tok}` };
+}
+// The SERVICES section of the left panel (only while Experimental is on and
+// the hub ships a Service): one row per Service that has been on once (it has
+// its project), else a line saying where to switch one on.
+function svcSectionHtml(selAll, lp) {
+  if (!(PREFS && PREFS.experimentalOn) || !SVC.list.length) return '';
+  const rows = SVC.list.filter(s => s.projectId);
+  let h = '<div class="ldp-sep" role="separator"></div><div class="ldp-title ldp-svc-title" role="heading" aria-level="3">Services</div>';
+  if (!rows.length) return h + '<p class="ldp-svc-none">None is on. Switch one on in Settings › Experimental.</p>';
+  for (const s of rows) {
+    const st = svcState(s), pid = s.projectId, n = ldpCount(pid), on = !selAll && lp === pid;
+    const pill = n ? `<span class="ldp-n" title="${n} waiting on you">${n}</span>` : '';
+    const loz = st.loz === 'down' ? '<span class="loz danger" title="Its last checks all failed">Down</span>'
+      : st.loz === 'off' ? '<span class="loz neutral" title="Switched off in Settings › Experimental">Off</span>' : '';
+    h += `<div class="ldp-item ldp-svc" data-svc-row="${esc(s.name)}">`
+      + `<button type="button" class="ldp-row" data-ldp-proj="${esc(pid)}" data-ldp-svc="${esc(s.name)}"${on ? ' aria-current="true" data-cur' : ''} title="${esc(s.title)}">`
+      + `<span class="ldp-svc-ico" aria-hidden="true">${svcIcon(s)}</span>`
+      + `<span class="ldp-svc-txt"><span class="ldp-name">${esc(s.title)}</span><span class="ldp-svc-sub${st.cls ? ' ' + st.cls : ''}">${st.html}</span></span>`
+      + pill + loz + '</button>'
+      + `<button type="button" class="ldp-dots" data-ldp-smenu="${esc(s.name)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc('More for ' + s.title)}" title="More">⋯</button>`
+      + '</div>';
+  }
+  return h;
+}
+// A Service row's menu (its ⋯ or a right click): no Rename, Move, Close or
+// Delete, since it ships with the hub.
+function svcMenu(b, name, rect) {
+  const s = svcByName(name);
+  if (!s) return;
+  const it = (act, label, dis, tip) => `<button type="button" role="menuitem" class="ov-item dcm-item" data-act="${act}"`
+    + (tip ? ` title="${esc(tip)}"` : '') + (dis ? ' disabled aria-disabled="true"' : '') + `>${esc(label)}</button>`;
+  ldpMenuOpen(b, rect, 'Actions for ' + s.title, `<div class="dcm-head">${esc(s.title)}</div>`
+    + it('open', 'Open', !s.projectId, 'Its PO chat')
+    + it('how', 'How it works')
+    + it('check', 'Check now', !s.on || s.running,
+      !s.on ? 'Switched off: switch it on in Settings first' : s.running ? 'A check is running now' : 'Run its check now, outside its schedule')
+    + '<div class="dcm-rule" role="separator"></div>'
+    + it('settings', 'Switch on or off in Settings…')
+    + '<p class="dcm-note">A Service has no Rename, Move, Close or Delete: it ships with the hub.</p>',
+  '[data-ldp-smenu]', el => {
+    const a = el.dataset.act;
+    ldpMenuClose();
+    if (a === 'open') { ldSelSet(s.projectId); projPick(s.projectId); ibxRepaint(); }
+    else if (a === 'how') svcHow(name);
+    else if (a === 'check') svcCheckNow(name);
+    else if (a === 'settings') openSettings('experimental', b);
+    return true;
+  });
+}
+// Its HOW.md, in the page's dialog.
+function svcHow(name) {
+  const s = svcByName(name);
+  if (!s) return;
+  const dlg = pdModal();
+  dlg.innerHTML = `<h3>${esc(s.title)}: how it works</h3>`
+    + `<div class="svc-how">${s.how ? mdToHtml(s.how) : '<p class="cfg-hint">This Service has no notes on how it works.</p>'}</div>`
+    + '<div class="actions"><button type="button" id="svc-how-close" class="secondary">Close</button></div>';
+  if (!dlg.open) dlg.showModal();
+  const c = dlg.querySelector('#svc-how-close');
+  c.onclick = () => dlg.close();
+  c.focus();
+}
+async function svcPost(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let out = {};
+  try { out = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(out.message || out.error || `${r.status} ${r.statusText}`);
+  return out;
+}
+async function svcCheckNow(name) {
+  const s = svcByName(name), title = s ? s.title : name;
+  try {
+    const out = await svcPost('/api/services/check-now', { name });
+    toast(out.started ? `Checking ${title} now: its row says how it went` : `A check of ${title} is running already`, 3500, 'ok');
+  } catch (e) { toast(`${title} not checked: ${e.message}`, 5000, 'err'); }
+  svcLoad(true);
+  setTimeout(() => svcLoad(true), 4000);
+}
+// Settings › Experimental › Services: each Service this hub ships, a switch
+// that is saved as it is clicked. Its rows are drawn again only when the set
+// of Services changes; otherwise each is patched in place (the switch the
+// person is on keeps its focus).
+function svcPrefsRender() {
+  const box = document.getElementById('pref-services');
+  if (!box) return;
+  const shape = JSON.stringify(SVC.list.map(s => [s.name, s.title, s.description, s.icon]));
+  if (shape !== SVC.prefSig) {
+    SVC.prefSig = shape;
+    box.innerHTML = SVC.list.length ? SVC.list.map(s =>
+      `<div class="svc-pref" data-svc="${esc(s.name)}">`
+      + `<label class="svc-pref-head"><input type="checkbox" data-svc-switch="${esc(s.name)}">`
+      + `<span class="svc-pref-ico" aria-hidden="true">${svcIcon(s)}</span><span class="svc-pref-title">${esc(s.title)}</span></label>`
+      + (s.description ? `<p class="svc-pref-desc">${esc(s.description)}</p>` : '')
+      + `<p class="svc-pref-meta"><span class="svc-pref-st"></span> <button type="button" class="svc-how-link" data-svc-how="${esc(s.name)}">How it works</button></p>`
+      + '</div>').join('')
+      : '<p class="cfg-hint svc-pref-none">No Services ship with this hub yet.</p>';
+  }
+  for (const s of SVC.list) {
+    const row = box.querySelector(`.svc-pref[data-svc="${CSS.escape(s.name)}"]`);
+    if (!row) continue;
+    const cb = row.querySelector('[data-svc-switch]');
+    if (cb && !cb.dataset.busy) cb.checked = !!s.on;
+    const st = row.querySelector('.svc-pref-st');
+    const sched = esc(String(s.scheduleWords || '').replace(/\.$/, ''));
+    let words;
+    if (!s.on) words = `<span>Off: no checks.${s.projectId ? ' Its setup and its chat are kept.' : ''}</span>`;
+    else {
+      const x = svcState(s);
+      words = `<span class="${x.cls}">${x.loz === 'down' ? 'Down: ' : ''}${x.html}.</span>`;
+    }
+    const html = `${sched ? sched + '. ' : ''}${words}`;
+    if (st && st.dataset.sig !== html) { st.dataset.sig = html; st.innerHTML = html; }
+  }
+  svcTick();
+}
+function svcPrefsWire() {
+  const box = document.getElementById('pref-services');
+  if (!box || box.dataset.wired) return;
+  box.dataset.wired = '1';
+  box.addEventListener('click', ev => {
+    const h = ev.target.closest('[data-svc-how]');
+    if (h) { ev.preventDefault(); svcHow(h.getAttribute('data-svc-how')); }
+  });
+  box.addEventListener('change', ev => {
+    const cb = ev.target.closest('[data-svc-switch]');
+    if (!cb) return;
+    const name = cb.getAttribute('data-svc-switch'), on = cb.checked;
+    cb.dataset.busy = '1';
+    // Saved in the order they were clicked.
+    SVC.q = SVC.q.then(async () => {
+      const s = svcByName(name), title = s ? s.title : name;
+      try {
+        await svcPost('/api/services/switch', { name, on });
+        toast(on ? `${title} is on: its PO chat is under Services in the left panel` : `${title} is off: no checks; its setup and its chat are kept`, 3500, 'ok');
+      } catch (e) {
+        cb.checked = !on;
+        toast(`${title} not switched ${on ? 'on' : 'off'}: ${e.message}`, 5000, 'err');
+      }
+      delete cb.dataset.busy;
+      await svcLoad(true);
+      try { await refreshProjects(); renderRows(); ldpPaint(); } catch (e) {}
+    });
+  });
+}
 function ldpPaint() {
   if (typeof LDP === 'undefined') return;
   const el = ldPart('ld-projs');
@@ -19709,7 +19972,7 @@ function ldpPaint() {
   rowExpandBeforeChange(el);
   // Keep focus on the same control across the repaint.
   const a = document.activeElement, keep = a && el.contains(a)
-    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
+    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
       + (a.hasAttribute('data-ldp-menu') ? '[data-ldp-menu]' : (a.classList.contains('ldp-row') ? '.ldp-row' : ''))
     : '';
   // #420: a project's thread rows are the same nodes after the repaint (moved
@@ -19721,6 +19984,7 @@ function ldpPaint() {
   if (keepNode && keepNode.isConnected) keepNode.focus({ preventScroll: true });
   else if (keep) { const b = el.querySelector(keep); if (b) b.focus(); }
   ldtTick();
+  svcTick();   // #437: a check's age, patched in place
 }
 // ---- #420 (GitHub issue 68, drawing option A): threads under a project -------
 // An unfolded project row lists its PO chat's threads under it: Main chat, the
@@ -20205,7 +20469,7 @@ function pinList() {
 }
 function pinCan(pid) {
   const r = projectById(pid);
-  return !!(r && r.registered && pid !== UNASSIGNED_ID);
+  return !!(r && r.registered && pid !== UNASSIGNED_ID && !r.service);   // #437: not a Service
 }
 // `list` (projects with .id) with the pinned first, in their order.
 function pinSorted(list) {
@@ -20688,6 +20952,12 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
       ldpPaint();
       return;
     }
+    const sm = b.getAttribute('data-ldp-smenu');   // #437: a Service row's ⋯
+    if (sm) {
+      if (LDP_MENU && LDP_MENU.btn === b) { ldpMenuClose(); return; }
+      svcMenu(b, sm, b.getBoundingClientRect());
+      return;
+    }
     const pm = b.getAttribute('data-ldp-pmenu');
     if (pm) {
       if (LDP_MENU && LDP_MENU.btn === b) { ldpMenuClose(); return; }
@@ -20728,6 +20998,12 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
     if (b.hasAttribute('data-ldp-room')) ldpOpenLoose(b);
   });
   box.addEventListener('contextmenu', (e) => {
+    const sr = e.target.closest('.ldp-item .ldp-row[data-ldp-svc]');
+    if (sr) {   // #437: a Service's menu, never a project's
+      e.preventDefault();
+      svcMenu(sr, sr.getAttribute('data-ldp-svc'), { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY });
+      return;
+    }
     const pr = e.target.closest('.ldp-item .ldp-row[data-ldp-proj]');
     if (pr) {
       const pid = pr.getAttribute('data-ldp-proj'), pj = projectById(pid);
@@ -23858,7 +24134,7 @@ function renderRows() {
   if (!SELECTED_PROJECT && !_projFailed) {
     const html = phoneNow() ? projectsChromeHtml() + projectsLandingHtml() : homeEmptyHtml();
     if (writeSlot($('#view'), html)) wireProjectsChrome();
-    setViewCount(phoneNow() && PROJECTS ? `${PROJECTS.projects.length} ${noun('many')}` : '');
+    setViewCount(phoneNow() && PROJECTS ? `${PROJECTS.projects.filter(p => !p.service).length} ${noun('many')}` : '');
     return;
   }
   if (dockPj) {
@@ -24205,7 +24481,7 @@ async function refresh({ now = false, until = 0 } = {}) {
       const showProjectProgress = !PROJECTS;
       if (showProjectProgress) globalThis.EnsembleProgress?.set(projectProgressKey, {phase: 'Loading projects'});
       // Which attention item is a PO's is known only once the projects are.
-      apiProjects().then(p => { PROJECTS = p; _projFailed = false; renderAttention(); if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); })
+      apiProjects().then(p => { PROJECTS = p; _projFailed = false; renderAttention(); if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); svcLoad(); })
         .catch(() => { if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); } })
         .finally(() => { if (showProjectProgress) globalThis.EnsembleProgress?.clear(projectProgressKey); _projInFlight = false; });
     }
@@ -24690,7 +24966,7 @@ function showNewSessionModal(projectId, opts) {
   const follow = o.followOf || null;
   const followNo = follow ? (taskNoText(follow) || `“${detailTitle(follow)}”`) : '';
   const projOpts = (sel) => `<option value="">${esc(nounText('(no {project} — Unassigned)'))}</option>`
-    + registeredProjects().map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+    + pickableProjects().map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
     + `<option value="__new__">${esc(nounText('+ New {project}…'))}</option>`;
   dlg.innerHTML = `
     <h3>${follow ? `Sub-task of ${esc(followNo)}` : 'New task'}</h3>
@@ -25183,7 +25459,7 @@ function swRender() {
   if (!on) { swExpandHide(); SW_SHOWN = null; TaskCard.refresh(el.ownerDocument); return; }
   const box = $('#sw-list'), pick = $('#sw-proj');
   const projects = registeredProjects(), chosen = swProject(), view = swView();
-  writeSlot(pick, swFilterHtml(projects, chosen));
+  writeSlot(pick, swFilterHtml(projects.filter(p => !p.service), chosen));   // #437: a Service is no filter
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const un = projectById(UNASSIGNED_ID);
   const gOpts = { project: chosen, dayStart: today / 1000, unassigned: (un && un.sessions) || [] };
@@ -26997,7 +27273,7 @@ function projMenuRefresh() {
   if (k) k.focus({ preventScroll: true });
 }
 function projMenuHtml() {
-  const list = (PROJECTS && PROJECTS.projects) || [];
+  const list = ((PROJECTS && PROJECTS.projects) || []).filter(p => !p.service);   // #437: Services are under Services
   const here = projHere();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const un = projectById(UNASSIGNED_ID);
@@ -27135,7 +27411,7 @@ $('#proj-switch').addEventListener('keydown', (ev) => {
 $('#proj-menu').addEventListener('input', (ev) => {
   if (!ev.target.matches('.pm-find')) return;
   const m = $('#proj-menu'), q = ev.target.value;
-  const list = (PROJECTS && PROJECTS.projects) || [];
+  const list = ((PROJECTS && PROJECTS.projects) || []).filter(p => !p.service);
   const box = m.querySelector('.pm-all');
   const cards = q.trim() ? '' : (box.querySelector('.pm-cards') || { outerHTML: '' }).outerHTML;
   const thr = m.querySelector('.pm-thr');   // #420: its rows go under the row found
@@ -27739,6 +28015,7 @@ function openSettings(tab, opener) {
   loadAgentModels();            // what the agents offer may have changed
   loadMoveCheck();
   ntRefresh();                  // this device's notifications (#359)
+  svcLoad(true);                // #437: how each Service stands now
 }
 // The move check's open items (#331): one list in "This instance", only when there is one.
 async function loadMoveCheck() {
