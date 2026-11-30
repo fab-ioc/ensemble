@@ -14213,7 +14213,8 @@ def _hub_row(m: dict) -> bool:
     """A room message a one-agent chat shows among its transcript's turns
     (session.html withHubRows): a restart notice, a PO's message, a card,
     a slash command the person ran and its output (#253), an outside
-    sender's line its agent was not running for (#357), a Slack item (#431)."""
+    sender's line its agent was not running for (#357), a Slack item (#431),
+    a note of an issue's comment (#451)."""
     return ((m.get("kind") == "notice" and m.get("noticeKind") == "restart")
             or (m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
                 and not m.get("typed"))
@@ -14221,6 +14222,8 @@ def _hub_row(m: dict) -> bool:
             # #431: a message, reply or canvas comment from the project's
             # Slack channel, or the line that the channel cannot be read.
             or (m.get("kind") == "notice" and m.get("noticeKind") == slack_channel.NOTICE)
+            # #451: a note of someone else's comment on an issue.
+            or (m.get("kind") == "notice" and m.get("noticeKind") == "issue" and "issueNote" in m)
             or chatroom.is_command_record(m))
 
 
@@ -25417,7 +25420,8 @@ class Handler(BaseHTTPRequestHandler):
                 inbox.forget()
                 q = " ".join(card["question"].split())[:200]
                 text = f'[asks] The CEO closed your question "{q}" without an answer.'
-                stopped_asker = (_hub_task_room(room_full) and
+                # #451: the hub asked an issue's card itself: nobody to tell.
+                stopped_asker = issues.is_card(rid, mid) or (_hub_task_room(room_full) and
                                  normalize_workflow(room_full.get("workflow")) == "done") or not any(
                     _pty_alive(p.get("ptyId")) for p in chatroom.agent_participants(room_full))
                 if stopped_asker:
@@ -25498,6 +25502,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "bad_answer",
                                       "message": "Pick one of its options, or write a comment."})
                 return
+            hub_card = issues.is_card(rid, mid)
+            if hub_card and option not in (issues.PLAN, issues.NOT_NOW):
+                self._send_json(400, {"error": "bad_answer",
+                                      "message": f"Pick {issues.PLAN} or {issues.NOT_NOW}."})
+                return
             to = (data.get("to") or "").strip()
             if to and not chatroom.participant(room_full, to):
                 to = ""
@@ -25514,6 +25523,21 @@ class Handler(BaseHTTPRequestHandler):
                                       "points": _points_view(rid)})
                 return
             asks.forget()
+            if hub_card:
+                # #451: the hub's card for someone else's issue. Nobody asked
+                # it, so nobody is typed the answer: Plan it queues the
+                # issue's line for the PO (issues.deliver), Not now nothing.
+                try:
+                    issues.answer(rid, mid, option, comment)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[issues] {rid}: answer not kept: {e!r}", flush=True)
+                    points.unanswer_ask(rid, mid, n)
+                    asks.forget()
+                    self._send_json(500, {"error": "not_saved", "message": "The hub could not save that. Try again."})
+                    return
+                inbox.forget()
+                self._send_json(200, {"ok": True, "points": _points_view(rid)})
+                return
             code, reply = self._room_resume({"roomId": rid, "to": to, "key": f"ask:{mid}:{n}",
                                              "text": asks.answer_text(ask, option, comment)})
             if code != 200 and not reply.get("kept"):
@@ -25546,6 +25570,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if got.get("undone"):
                 self._send_json(200, {"ok": True, "duplicate": True, "points": _points_view(rid)})
+                return
+            if issues.is_card(rid, mid):
+                # #451: an issue card's answer was never sent to anyone. Not
+                # yet typed to the PO, it is taken back; typed, it stands.
+                if issues.undo(rid, mid) == "typed":
+                    self._send_json(409, {"error": "undo_expired",
+                                          "message": "The PO was already told about the issue."})
+                    return
+                points.unanswer_ask(rid, mid, n)
+                asks.forget()
+                inbox.forget()
+                self._send_json(200, {"ok": True, "withdrawn": True, "points": _points_view(rid)})
                 return
             # A message typed in the box as the card's answer (P409) is its
             # own send, under its own key; withdrawn, its words go back to the box.

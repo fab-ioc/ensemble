@@ -685,9 +685,9 @@ def _post_other(room_id: str, item: dict, st: dict, now: float) -> bool:
     card = st["cards"].get(str(n))
     text = f"**Note**: {_md(note['head'])}" + (f": {_md(note['text'])}" if note.get("text") else "")
     text += f" — [on GitHub]({note['url']})" if note.get("url") else ""
-    meta = {"noticeKind": "issue"}
+    meta = {"noticeKind": "issue", "issueNote": n}
     if isinstance(card, dict) and card.get("room") == room_id and card.get("mid"):
-        meta.update(_d.threads.under_card(card["mid"]))
+        meta["issueOf"] = card["mid"]       # shown in the card's thread (threads.thread_view)
     return bool(cr.post_notice(room_id, SENDER, text, meta))
 
 

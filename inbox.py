@@ -374,8 +374,10 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
                 if hit:
                     R.fold(hit, "ask:decision", pts)
                     continue
-                row(s, "answer", "ask:decision", c["mid"], part, _ask_title(c["question"], "the PO"),
-                    c["ts"], pts, reason="The PO asks", taskRef=c.get("task") or "",
+                # #451: a card the hub asks itself (someone else's issue).
+                asker = "the hub" if c.get("who") == "ensemble" else "the PO"
+                row(s, "answer", "ask:decision", c["mid"], part, _ask_title(c["question"], asker),
+                    c["ts"], pts, reason=f"{_cap(asker)} asks", taskRef=c.get("task") or "",
                     **({"multi": True} if c.get("multi") else {}))
         except Exception as e:      # noqa: BLE001
             failed("decisions", e, rid)

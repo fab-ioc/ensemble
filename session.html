@@ -3623,7 +3623,7 @@ const FOLD_MIN = 10, FOLD_MAX = 25;
 // A line across the chat, not a balloon: a rotation, or the hub's row that it
 // was restarted (posted to a PO that was idle then: nothing was typed into it),
 // or that it closed a menu left open on an agent's screen (#253).
-const isHubRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'restart' || m.noticeKind === 'menuClosed');
+const isHubRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'restart' || m.noticeKind === 'menuClosed' || (m.noticeKind === 'issue' && m.issueNote != null));
 // A slash command the person ran from the chat, and what it printed (#253):
 // rows of the room a one-agent chat shows among its turns.
 const isCmdRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'command' || m.noticeKind === 'commandOutput');
@@ -3728,6 +3728,9 @@ const isPoMsg = m => !!m && m.kind === 'pomsg';
 // person, never theirs), or the line that the channel cannot be read or is
 // read again. The one line that wakes the PO is a hub input (kind slack).
 const isSlackRow = m => !!m && m.kind === 'notice' && m.noticeKind === 'slack';
+// #451: the hub's card for someone else's GitHub issue (Plan it / Not now), and a note of a comment on one.
+const isIssueCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.issueCard && Array.isArray(m.asks);
+const isIssueNote = m => !!m && m.kind === 'notice' && m.noticeKind === 'issue' && m.issueNote != null;
 const foldShort = t => { t = String(t || '').trim(); return t.length > 40 ? t.slice(0, 39) + '…' : t; };
 // ---- Who writes to whom ----------------------------------------------------
 // A header names the task, the PO and the person as the reader knows them:
@@ -4279,6 +4282,7 @@ function askShown(m) {
 const ASK_CACHE = new Map();
 function asksOf(m) {
   m = askShown(m);
+  if (isIssueCard(m) && m.id) return m.asks;
   if (!m || !m.id || m.from === 'user' || m.from === 'ensemble' || m.divider || m.kind === 'pomsg' || m.kind === 'notice' || m.askAudience === 'po') return [];
   if (typeof ROOM_OBJ !== 'undefined' && ROOM_OBJ && Array.isArray(ROOM_OBJ.participants)) {
     const sender = ROOM_OBJ.participants.find(p => p.identity === m.from);
@@ -4773,6 +4777,7 @@ function forCeo(m, N = CHAT_NAMES) {
   if (isPersons(m)) return true;
   if (m.cp || m.cpr) return true;     // a checkpoint: the person's way back (#197)
   if (isSlackRow(m)) return true;     // #431: a guest wrote to the project's channel
+  if (isIssueCard(m) || isIssueNote(m)) return true;     // #451: someone else's issue, for the CEO
   if (isHubInput(m) || isLandmark(m) || m.from === 'ensemble') return false;
   if (isPoMsg(m)) return namesCeo(m.text, N);
   if (isDecision(m)) return true;

@@ -797,7 +797,8 @@ def message_asks(room: dict, has_po: bool | None = None) -> list[tuple]:
     for n, m in enumerate(room.get("messages") or []):
         if n % 50 == 0:
             _d.yield_to_pages()         # read behind a page: it stands aside (#247)
-        if m.get("from") in agents and (not has_po or m.get("askAudience") == "user") \
+        if (m.get("from") in agents or _d.chatroom.is_hub_card(m)) \
+                and (not has_po or m.get("askAudience") == "user") \
                 and m.get("kind") not in ("report", "notice") \
                 and m.get("askAudience") != "po" and not m.get("rang") \
                 and (m.get("to") or "").lower() in ("", "all", "user"):
@@ -1530,7 +1531,8 @@ def balloon_asks(room_id: str, mid: str, room: dict | None = None) -> list[dict]
         if message.get("id") == mid:
             agents = {p.get("identity") for p in room.get("participants", [])
                       if p.get("kind") == "agent" and not str(p.get("role") or "").lower().startswith("reviewer")}
-            if message.get("from") not in agents or message.get("kind") in ("notice",) \
+            if (message.get("from") not in agents and not _d.chatroom.is_hub_card(message)) \
+                    or message.get("kind") in ("notice",) \
                     or message.get("rang") or (message.get("to") or "").lower() not in ("", "all", "user") \
                     or message.get("askAudience") == "po" or (has_po and message.get("askAudience") != "user"):
                 return []

@@ -2356,7 +2356,9 @@ def thread_view(room_id: str, room: dict, tid: str = "", mid: str = "", n: int =
     # balloons by their time, as the channel does with its own.
     mine = set(th.get("cards") or ()) | set(th.get("slack") or ())     # #431: its Slack items
     if mine:
-        out["hubRows"] = [m for m in room.get("messages") or [] if m.get("id") in mine]
+        # #451: the notes under an issue's card (issues.py) are in its thread.
+        out["hubRows"] = [m for m in room.get("messages") or []
+                          if m.get("id") in mine or (m.get("issueOf") in mine and m.get("kind") == "notice")]
     return out
 
 
