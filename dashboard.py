@@ -3524,6 +3524,9 @@ LINK_NOTE = (
     "reference). Every file or folder you name, in any text the user can read, is "
     "[its name](its absolute path): find the absolute path before you write it; a bare "
     "name, a relative path or a path in a code span is not a link. "
+    "Before you send a reply, report, card or document text that names a file, "
+    "pass it to ensemble_check_links and send the text it gives back: it fixes a "
+    "link to a moved file and names any that will not open. "
     "A reference a tool returns is for building such a link; never show it "
     "bare, and never type or edit one by hand. Never send a message that only points "
     "at a card you just posted: the card is already in the Inbox.")
