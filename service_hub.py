@@ -48,6 +48,15 @@ its PO.
 Known limits: a check that hangs holds that Service's next checks until it
 returns (the model run has its own timeout and is killed with its process
 group). Wakes for a PO that is stopped wait in the queue for ``MAX_AGE_S``.
+A switch-off (of the Service or of Experimental) at the very moment a held
+``[service]`` line is being written can let that one line through: the last
+check is made just before the terminal write, which takes no Services lock
+(the same limit as #436's Slack lines).
+
+**Held lines.** A ``[service]`` line is registered with its Service's name
+(``_lines.json``, keyed by the line's hash) before it is typed. The terminal
+write asks ``line_ok``: a line held while a menu was open, or for an agent
+being handed over, is dropped once its Service is off or gone.
 
 Bound to the dashboard module like ``slack_channel``: nothing here reads
 ``_d`` at import time.
@@ -241,19 +250,46 @@ def live(name: str) -> bool:
         return experimental.enabled() and bool(load_state(name)["on"])
 
 
+LINES_KEEP = 500
+
+
+def _lines_file() -> Path:
+    return Path(_d.DASHBOARD_DIR) / "services" / "_lines.json"     # "_" is never a Service's name
+
+
+def _line_key(text: str) -> str:
+    import hashlib                                  # noqa: PLC0415
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _register_line(name: str, text: str, now: float) -> None:
+    """Remember which Service a line about to be typed is from: a held line
+    carries its Service's name, not its title (two titles may share a start)."""
+    with _LOCK:
+        reg = _read_json(_lines_file(), {})
+        reg = reg if isinstance(reg, dict) else {}
+        reg[_line_key(text)] = {"name": name, "at": now}
+        keep = sorted(reg.items(), key=lambda kv: float((kv[1] or {}).get("at") or 0))[-LINES_KEEP:]
+        _write_json(_lines_file(), dict(keep))
+
+
+def line_of(text: str) -> str:
+    """The name of the Service a registered [service] line is from, or ""."""
+    with _LOCK:
+        reg = _read_json(_lines_file(), {})
+    ent = reg.get(_line_key(text)) if isinstance(reg, dict) else None
+    return str((ent or {}).get("name") or "")
+
+
 def line_ok(text: str) -> bool:
-    """A [service] line may still be typed: the Service it is from (named by
-    its title after the prefix) is live. The terminal write asks it, so a
-    line held while a menu was open, or for an agent being handed over, is
-    not typed once its Service is off."""
+    """A [service] line may still be typed: the Service it was registered
+    for still exists and is live. The terminal write asks it, so a line held
+    while a menu was open, or for an agent being handed over, is dropped once
+    its Service is off or gone. One the hub did not register is dropped too."""
     if not text.startswith(PREFIX):
         return True
-    body = text[len(PREFIX):]
-    found = [m for m in manifests().values() if body.startswith(m["title"])]
-    if not found:
-        return experimental.enabled()
-    m = max(found, key=lambda x: len(x["title"]))
-    return live(m["name"])
+    name = line_of(text)
+    return bool(name) and manifest(name) is not None and live(name)
 
 
 def _day(ts: float) -> str:
@@ -714,8 +750,12 @@ def deliver(name: str, now: float | None = None) -> int:
                 try:
                     with _d.rotation.GATE:
                         state, sess = _po_state(room)
-                        ok = (state == "idle" and live(name)
-                              and _d._type_input(sess, wake_line(m, these)))
+                        line = wake_line(m, these)
+                        if state == "idle" and live(name):
+                            _register_line(name, line, now)
+                            ok = _d._type_input(sess, line)
+                        else:
+                            ok = False
                 except Exception as e:  # noqa: BLE001
                     _log(f"{name}: not delivered: {str(e)[:200]}")
                     ok = False

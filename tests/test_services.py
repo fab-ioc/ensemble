@@ -457,12 +457,21 @@ class HandOff(Hub):
         self.exp = True
         self.assertEqual(service_hub.deliver("sample", MON_10 + 3), 1, "on again, it is told")
 
+    def typed_line(self):
+        """A [service] hand-off line as deliver types (and registers) it."""
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "hi"}])
+        service_hub.run_check("sample", MON_10)
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
     def test_a_line_held_by_a_menu_is_dropped_once_switched_off(self):
         # _type_input says True while a slash-command menu holds the line; the
         # menu's drain (or a fresh session) types it later through _type_input_now.
         self.switch(True)
-        m = service_hub.manifest("sample")
-        line = service_hub.wake_line(m, [{"kind": "handoff", "text": "Ana (Sample): hi"}])
+        line = self.typed_line()
+        self.assertEqual(service_hub.line_of(line), "sample")
         self.assertTrue(service_hub.line_ok(line))
         self.switch(False)
         self.assertFalse(service_hub.line_ok(line))
@@ -473,7 +482,29 @@ class HandOff(Hub):
         self.switch(True)
         self.exp = False
         self.assertFalse(service_hub.line_ok(line), "nor while Experimental is off")
+        self.exp = True
+        self.assertTrue(service_hub.line_ok(line))
+        with mock.patch.object(service_hub, "SERVICE_DIRS", []):
+            self.assertFalse(service_hub.line_ok(line), "nor once its Service is gone")
+        self.assertFalse(service_hub.line_ok("[service] Sample has 1 message for you: not the hub's"),
+                         "a line the hub did not register is dropped")
         self.assertTrue(service_hub.line_ok("[slack] not a service line"))
+
+    def test_a_held_line_is_its_services_even_when_another_title_starts_the_same(self):
+        more = self.base / "more"
+        shutil.copytree(SAMPLES / "sample", more / "sample-has")
+        (more / "sample-has" / "service.json").write_text(json.dumps(
+            {**json.loads((SAMPLES / "sample" / "service.json").read_text()), "title": "Sample has"}))
+        with mock.patch.object(service_hub, "SERVICE_DIRS", [SAMPLES, more]):
+            self.switch(True)
+            line = self.typed_line()
+            self.assertTrue(line.startswith("[service] Sample has 1 message"), "the titles collide")
+            self.assertEqual(self.call("POST", "/api/services/switch", {"name": "sample-has", "on": True})[0], 200)
+            self.switch(False)
+            self.assertFalse(service_hub.line_ok(line), "Sample is off; Sample has being on does not let it through")
+            self.switch(True)
+            self.call("POST", "/api/services/switch", {"name": "sample-has", "on": False})
+            self.assertTrue(service_hub.line_ok(line), "Sample is on; Sample has being off does not drop it")
 
     def test_the_hub_input_kind_is_registered(self):
         self.assertIn(("[service] ", "service"), dashboard.HUB_INPUT_KINDS)
