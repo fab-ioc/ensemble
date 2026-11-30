@@ -44,5 +44,10 @@
   "ratio 0.45/0.53 and and/or",
   "(/home/someone/Docs/in-parens.md)",
   "*/home/someone/Docs/bold.md*",
-  "_docs/em.md_"
+  "_docs/em.md_",
+  "[web](https://example.com/fileview?path=%2Fhome%2Fsomeone%2Fc.md)",
+  "[other port](http://127.0.0.1:5173/fileview?path=%2Fhome%2Fsomeone%2Fd.md)",
+  "[relative](/fileview?path=%2Fhome%2Fsomeone%2Fe.md&line=2)",
+  "see https://example.com/fileview?path=%2Fhome%2Fsomeone%2Ff.md there",
+  "[bad name](/fileview?path=%2Fhome%2Fsomeone%2Fg%7C.md)"
 ]

@@ -10567,9 +10567,9 @@ def _readable_check():
         return real[x]
 
     projects = load_projects()
-    # #450: each project's recorded home too, as workspace_access_ok reads it
+    # #450: each project's own home too, as workspace_access_ok reads it
     roots = [r for r in (resolved(x) for x in [p["path"] for p in projects]
-                         + [p["home"] for p in projects if p.get("home")]
+                         + _project_homes(projects)
                          + [str(CS_ROOT), str(PROJECTS_ROOT)]) if r is not None]
 
     def ok(path: str) -> bool:
@@ -10651,6 +10651,10 @@ def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tai
         return {"status": "fixed", "fix": same[0], "why": "not at this path; the one file of its name is " + same[0]}
     if same:
         return {"status": "broken", "why": f"not at this path; {len(same)} files have its name", "close": same}
+    if getattr(budget, "left", 1) <= 0:
+        # The walk stopped before every folder was looked at: not found is
+        # not the same as not there (#450 review 1).
+        return {"status": "unchecked", "why": "the search for it was cut short"}
     return {"status": "broken", "why": "no file or folder at this path", "close": close}
 
 
@@ -10678,6 +10682,8 @@ def links_check_answer(body: dict) -> tuple[int, dict]:
     r = link_review(text, room.strip())
     r["text"] = link_check.fixed_text(text, r["links"])
     r["note"] = link_check.note(r)
+    for lk in r["links"]:
+        lk.pop("spans", None)     # where fixed_text writes: not for the writer
     return 200, r
 
 
@@ -10721,7 +10727,7 @@ def files_check(query: dict) -> dict:
         # there when the file view opens it (link_verdict, #450); a link whose file is
         # under another path gets that path (fix), which the page's link then opens
         v = link_verdict(path, bases, search, budget, ok, tail)
-        out.append(v["status"] != "broken")
+        out.append(v["status"] in ("ok", "fixed"))
         fixes.append(v.get("fix") or "")
     return {"there": out, "fix": fixes}
 
@@ -11215,6 +11221,30 @@ def _within(child: str, parent: str) -> bool:
     return c == pr or c.startswith(pr + os.sep)
 
 
+def _home_is_own(project: dict) -> bool:
+    """Whether a project's recorded home may widen what the file APIs read
+    (#450): it holds the project.json _make_home writes, with this project's
+    id, and it is not a whole drive, the person's home folder or a folder
+    above it. A home recorded as /home/fab would otherwise open ~/.ssh."""
+    home = project.get("home") or ""
+    if not home or not os.path.isabs(home):
+        return False
+    try:
+        h = os.path.normcase(os.path.realpath(home))
+        user = os.path.normcase(os.path.realpath(str(Path.home())))
+        if os.path.dirname(h) == h or user == h or user.startswith(h.rstrip(os.sep) + os.sep):
+            return False
+        pj = Path(home) / "project.json"
+        return pj.is_file() and json.loads(pj.read_text(encoding="utf-8")).get("id") == project.get("id")
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _project_homes(projects: list[dict]) -> list[str]:
+    """The projects' homes that the file APIs read: _home_is_own."""
+    return [p["home"] for p in projects if _home_is_own(p)]
+
+
 def workspace_access_ok(path: str) -> bool:
     """A path is browsable only if it lives inside a registered project, under
     the collaboration-session root (~/cs), or in the folder of a session the
@@ -11225,10 +11255,10 @@ def workspace_access_ok(path: str) -> bool:
         return False
     projects = load_projects()
     roots = [p["path"] for p in projects]
-    # #450: each project's own recorded home too (its Documents and task
-    # folders are in it), so a projects root changed or wrong in the settings
-    # never refuses a file the chat links to.
-    roots += [p["home"] for p in projects if p.get("home")]
+    # #450: each project's own home too (its Documents and task folders are
+    # in it), so a projects root changed or wrong in the settings never
+    # refuses a file the chat links to.
+    roots += _project_homes(projects)
     roots.append(str(CS_ROOT))
     roots.append(str(PROJECTS_ROOT))   # every project home and task folder
     return any(_within(path, r) for r in roots) or session_folder_ok(path)

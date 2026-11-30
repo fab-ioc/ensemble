@@ -17,6 +17,7 @@ The linkify checks run the shared block in Node and are skipped without it.
 from __future__ import annotations
 
 import html
+import os
 import json
 import re
 import shutil
@@ -697,11 +698,12 @@ class PoRoomFileBase(unittest.TestCase):
             bases, search = dashboard._file_ref_places(room_id="room-po1", cwd=room["cwd"])
         # the order file_refs documents: the room's folders, the project home, its Documents; not
         # the other tasks' folders (the home holds them), neither tried nor walked
-        self.assertEqual(search, [r"C:\code\Ensemble", r"C:\home\Ensemble", r"C:\home\Ensemble\Documents"])
+        # Documents is joined with this system's separator (os.path.join)
+        self.assertEqual(search, [r"C:\code\Ensemble", r"C:\home\Ensemble", os.path.join(r"C:\home\Ensemble", "Documents")])
         # P261 (d353ba6): the folder holding the projects and the user's home come
         # after them, tried for a path as written but never walked
         self.assertEqual(bases[:len(search)], search)
-        self.assertEqual(bases[len(search):], [r"C:\home", str(Path.home())])
+        self.assertEqual(bases[len(search):], [str(Path(r"C:\home\Ensemble").parent), str(Path.home())])
 
     def test_resolves_a_documents_path_under_the_project_home(self):
         import tempfile
@@ -917,6 +919,7 @@ HUB_ACTION_FUNCTIONS = ("actionState", "actionEnv", "actionsCell", "ideAction", 
 HUB_ACTIONS_JS = r"""
 globalThis.location = new URL(process.argv[1]);
 const log = [];
+const pdTabFor = () => false;   // no task opens as a tab of its own here (the dock is not loaded)
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const PLATFORM = { terminalName: 'Windows Terminal', fileManagerName: 'Explorer',
                    features: { focus: true, themes: 'launch-only', send: true } };
@@ -1235,6 +1238,7 @@ let ALL_ROWS = [], DISPLAYED_ORDER = [], DISPLAYED_WORKFLOW = new Map(), SELECTE
 let _projTs = Date.now() + 1e9, PROJECTS = [], _projFailed = false, SELECTED_PROJECT = null;
 const selectInteracting = () => false, workflowOf = () => '', renderRows = () => {}, renderDetail = () => {};
 const pdSyncTitles = () => {};   // the panels' titles (#154) are not here
+const attFillSizes = () => {};   // a balloon's file chips' sizes are not here
 const toast = () => {}, esc = s => String(s);
 const VIEW = { matches: () => false, innerHTML: '' };
 const $ = () => VIEW;

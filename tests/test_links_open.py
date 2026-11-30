@@ -37,6 +37,9 @@ class HomeOutsideTheRoot(unittest.TestCase):
         self.stray = base / "elsewhere" / "secret.md"
         self.stray.parent.mkdir()
         self.stray.write_text("no\n", encoding="utf-8")
+        # the project.json _make_home writes: what makes the home its own
+        (self.home / "project.json").write_text(json.dumps({"id": "tasse"}), encoding="utf-8")
+        self.base = base
         (state / "projects.json").write_text(json.dumps([{
             "id": "tasse", "name": "Tasse", "path": str(self.code), "home": str(self.home),
             "isGit": False, "createdAt": 1}]), encoding="utf-8")
@@ -60,6 +63,38 @@ class HomeOutsideTheRoot(unittest.TestCase):
         self.assertFalse(dashboard.workspace_access_ok(str(self.stray)))
         self.assertFalse(dashboard.workspace_access_ok(str(self.home.parent / "Other" / "x.md")))
 
+
+
+class BroadHome(HomeOutsideTheRoot):
+    """Review 1: a home recorded too wide never widens what the file APIs read."""
+
+    def set_home(self, home: Path, pid: str = "tasse") -> None:
+        (Path(dashboard.PROJECTS_FILE)).write_text(json.dumps([{
+            "id": pid, "name": "Tasse", "path": str(self.code), "home": str(home),
+            "isGit": False, "createdAt": 1}]), encoding="utf-8")
+
+    def test_a_home_without_its_project_json_is_not_read(self):
+        self.set_home(self.base)          # holds elsewhere/secret.md, no project.json
+        self.assertFalse(dashboard.workspace_access_ok(str(self.stray)))
+        self.assertFalse(dashboard._readable_check()(str(self.stray)))
+
+    def test_another_projects_home_is_not_read(self):
+        self.set_home(self.home, pid="someone-else")
+        self.assertFalse(dashboard.workspace_access_ok(str(self.doc)))
+
+    def test_the_users_home_folder_is_never_a_home(self):
+        user = self.base / "user-home"
+        (user / ".ssh").mkdir(parents=True)
+        (user / ".ssh" / "id").write_text("k", encoding="utf-8")
+        (user / "project.json").write_text(json.dumps({"id": "tasse"}), encoding="utf-8")
+        self.set_home(user)
+        self.assertFalse(dashboard.workspace_access_ok(str(user / ".ssh" / "id")))
+        self.set_home(self.base)          # above the user's home
+        (self.base / "project.json").write_text(json.dumps({"id": "tasse"}), encoding="utf-8")
+        self.assertFalse(dashboard.workspace_access_ok(str(self.stray)))
+
+    def test_a_drive_root_is_never_a_home(self):
+        self.assertFalse(dashboard._home_is_own({"id": "tasse", "home": "/"}))
 
 
 class TheLinkCheck(HomeOutsideTheRoot):
@@ -114,6 +149,23 @@ class TheLinkCheck(HomeOutsideTheRoot):
             again = dashboard.files_check({"ctx": [["", ""]], "items": [[gone, 0]], "tail": False})
         self.assertEqual(got, {"there": [True, True, False], "fix": [str(self.doc), "", ""]})
         self.assertEqual(again, {"there": [False], "fix": [""]})
+
+    def test_a_search_cut_short_is_unchecked_not_broken(self):
+        import file_refs
+        gone = str(self.home / "Documents" / "old" / "TT-2-note.md")
+        v = dashboard.link_verdict(gone, [str(self.home)], [str(self.home)],
+                                   file_refs.Budget(0), dashboard._readable_check())
+        self.assertEqual(v["status"], "unchecked")
+        out = dashboard.link_check.check(f"[n]({gone})", lambda raw: None,
+                                         lambda p: dashboard.link_verdict(p, [str(self.home)], [str(self.home)],
+                                                                          file_refs.Budget(0), dashboard._readable_check()))
+        self.assertFalse(out["ok"])
+        self.assertIn("not checked", dashboard.link_check.note(out))
+
+    def test_the_answer_has_no_spans(self):
+        gone = self.home / "Documents" / "old" / "TT-2-note.md"
+        out = self.check(f"[a]({gone}) and [b]({gone})")
+        self.assertTrue(all("spans" not in x for x in out["links"]))
 
     def test_every_agent_has_the_tool(self):
         import ensemble_tools

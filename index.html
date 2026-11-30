@@ -6326,6 +6326,12 @@ function mdLinkHtml(m, txt, target) {
   if (/^\/session\?/.test(t)) { const r = msgLinkOf(new URL(t, 'http://hub')); if (r) return msgLinkHtml(r, txt); }
   const task = t.match(/^(?:\/?\?task=)?(room-[0-9a-f]{8})$/);
   if (task) return taskLinkHtml(task[1], txt);
+  // "/fileview?path=" written without its host is this hub's file (#450): a
+  // file link like any other, so the hub's check and fix reach it too.
+  if (/^\/fileview\?/.test(t)) {
+    const h = hubUrlOf(location.origin + t);
+    if (h && h.file != null) return hubFileOk(h.file) ? (fileRefHtml(h.file, txt, h.line, 'text') ?? m) : txt;
+  }
   if (/^\/(?:fileview|session)?(?:\?|$)/.test(t)) return `<a href="${esc(t)}"${A_NEW}>${txt}</a>`;
   // A Markdown link target is a URL: %23 is #, %20 a space.
   let p = t;

@@ -147,6 +147,65 @@ class Linear(unittest.TestCase):
         self.assertNotIn("docs/late.md", seen)
 
 
+class Review1(unittest.TestCase):
+    """#450 review 1: a check never calls clean what it did not read, and a
+    fix is written only where the page draws the link."""
+
+    OK = staticmethod(lambda p: {"status": "ok"})
+
+    def test_links_past_the_cap_make_it_incomplete(self):
+        text = " ".join(f"[f{i}](/home/someone/Docs/f{i}.md)" for i in range(link_check.MAX_LINKS + 1))
+        out = link_check.check(text, lambda raw: None, self.OK)
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(out["links"]), link_check.MAX_LINKS)
+        self.assertIn("1 more link after", link_check.note(out))
+
+    def test_a_text_past_the_cap_is_incomplete(self):
+        text = "[a](/home/someone/Docs/a.md) " + "x" * link_check.MAX_TEXT
+        out = link_check.check(text, lambda raw: None, self.OK)
+        self.assertFalse(out["complete"])
+        self.assertFalse(out["ok"])
+        self.assertIn("not all checked", link_check.note(out))
+
+    def test_all_read_and_open_is_ok(self):
+        out = link_check.check("[a](/home/someone/Docs/a.md)", lambda raw: None, self.OK)
+        self.assertEqual((out["complete"], out["ok"], out["unchecked"]), (True, True, []))
+
+    def fixed(self, text: str) -> str:
+        def verdict(p):
+            if p == "/old/a.md":
+                return {"status": "fixed", "fix": "/new/a.md", "why": "moved"}
+            return {"status": "ok"}
+        return link_check.fixed_text(text, link_check.check_links(text, verdict)[0])
+
+    def test_only_the_links_are_rewritten(self):
+        text = ("[a](/old/a.md) and /old/a.md\n"
+                "```\n[a](/old/a.md)\n```\n"
+                "also /old/a.md.bak and `/old/a.md` stays code\n")
+        got = self.fixed(text)
+        # the link, the bare path and the code span are drawn as links: fixed;
+        # the fenced copy and the longer name are not: untouched
+        self.assertEqual(got, ("[a](/new/a.md) and /new/a.md\n"
+                               "```\n[a](/old/a.md)\n```\n"
+                               "also /old/a.md.bak and `/new/a.md` stays code\n"))
+        self.assertIn("```\n[a](/old/a.md)\n```", got)
+        self.assertIn("/old/a.md.bak", got)
+
+    def test_a_fix_with_parens_is_wrapped(self):
+        def verdict(p):
+            return {"status": "fixed", "fix": "/new/a (1).md", "why": "moved"}
+        text = "[a](/old/a.md)"
+        self.assertEqual(link_check.fixed_text(text, link_check.check_links(text, verdict)[0]),
+                         "[a](</new/a (1).md>)")
+
+    def test_external_and_other_port_fileview_links_are_not_files(self):
+        for t in ("[web](https://example.com/fileview?path=%2Fhome%2Fs%2Fc.md)",
+                  "[p](http://127.0.0.1:5173/fileview?path=%2Fhome%2Fs%2Fd.md)"):
+            with self.subTest(t=t):
+                self.assertEqual(link_check.page_links(t), [])
+
+
 class ToolAnswer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -418,9 +418,15 @@ def _file_of_url(u: str) -> tuple[str, int] | None:
         return split_line(p)
     try:
         x = urlsplit(u)
+        port = x.port
     except ValueError:
         return None
     if x.path != "/fileview":
+        return None
+    # Only this hub's file view is a file link (the page's hubUrlOf): another
+    # website's or another port's /fileview is a web page (#450 review 1).
+    import hub_links
+    if x.scheme not in ("http", "https") or not hub_links.hub_origin(x.hostname or "", port, x.scheme):
         return None
     q = parse_qs(x.query)
     p = (q.get("path", [""])[0] or "").strip()
@@ -428,6 +434,11 @@ def _file_of_url(u: str) -> tuple[str, int] | None:
         return None
     ln = q.get("line", ["0"])[0]
     return p, int(ln) if ln.isdigit() else 0
+
+
+def _hub_port() -> int:
+    import hub_links
+    return hub_links.hub_port()
 
 
 def _trim_url_tail(u: str) -> str:
@@ -454,7 +465,7 @@ def _md_target(target: str) -> tuple[str, int, bool] | None:
         f = _file_of_url(t)
         return (f[0], f[1], True) if f else None
     if re.match(r"^/fileview\?", t):
-        f = _file_of_url("http://hub" + t)
+        f = _file_of_url(f"http://127.0.0.1:{_hub_port()}" + t)
         return (f[0], f[1], True) if f else None
     if re.match(r"^/session\?|^(?:/?\?task=)?room-[0-9a-f]{8}\Z|^/(?:fileview|session)?(?:\?|\Z)", t):
         return None
@@ -496,32 +507,78 @@ _SPAN_RE = re.compile(r"\\\\|\\([`\[\]!])|(`+)([^`\n]|[^`\n][^\n]*?[^`\n])\2(?!`
 _PH = "\ue005"      # where a code span or a fence was: no path runs across it
 
 
+def _msub(rx, repl, s: str, pos: list[int]) -> tuple[str, list[int]]:
+    """re.sub over ``s`` that keeps ``pos``, the offset in the original text
+    of each character of ``s``: kept characters keep theirs, a replacement's
+    take its match's start."""
+    out, opos, last = [], [], 0
+    for m in rx.finditer(s):
+        out.append(s[last:m.start()])
+        opos.extend(pos[last:m.start()])
+        r = repl(m) if callable(repl) else repl
+        out.append(r)
+        if r == m.group(0):
+            opos.extend(pos[m.start():m.end()])
+        else:
+            opos.extend([pos[m.start()] if m.start() < len(pos) else -1] * len(r))
+        last = m.end()
+    out.append(s[last:])
+    opos.extend(pos[last:])
+    return "".join(out), opos
+
+
+def _at(text: str, start: int, end: int, want: str) -> int:
+    """Where ``want`` starts in text[start:end] (the original text of a
+    match), -1 when it is not there as written."""
+    if start < 0 or end <= start:
+        return -1
+    i = text.find(want, start, end)
+    return i
+
+
 def page_links(text: str) -> list[dict]:
     """The links to a file or folder the page draws in ``text``, in order:
     [{"text": the words shown, "target": as written, "path": the path the
     link opens, "line": its line (0), "hard": drawn as a link whatever the
-    hub says, "kind": "md" | "code" | "text"}]. An abbreviation ("…/x.md")
+    hub says, "kind": "md" | "code" | "text", "at": where ``target`` starts
+    in ``text`` (-1 when it cannot be placed)}]. An abbreviation ("…/x.md")
     and a picture's ![image] are left out: the page fills or shows those
-    itself."""
+    itself. Only the first MAX_TEXT characters are read (check says so)."""
     if not isinstance(text, str) or not text.strip():
         return []
-    s = text[:MAX_TEXT].replace("\r\n", "\n").replace("\r", "\n")
-    s = re.sub(r"^---[ \t]*\n[\s\S]*?\n---[ \t]*(?=\n|\Z)", _PH, s)
-    ls, kept, i = s.split("\n"), [], 0
+    s = text[:MAX_TEXT]
+    pos = list(range(len(s)))
+    s, pos = _msub(re.compile(r"\r\n?"), "\n", s, pos)
+    s, pos = _msub(re.compile(r"^---[ \t]*\n[\s\S]*?\n---[ \t]*(?=\n|\Z)"), _PH, s, pos)
+    # fenced blocks: one placeholder each, as the page reads them
+    ls, starts, k = s.split("\n"), [], 0
+    for ln in ls:
+        starts.append(k)
+        k += len(ln) + 1
+    parts: list[tuple[str, list[int]]] = []
+    i = 0
     while i < len(ls):
+        st = starts[i]
         m = _FENCE_OPEN.match(ls[i])
         if not m:
-            kept.append(ls[i])
+            parts.append((ls[i], pos[st:st + len(ls[i])]))
             i += 1
             continue
         close = re.compile(r"^[ \t]*" + ("~" if m.group(2)[0] == "~" else "`") + "{" + str(len(m.group(2))) + r",}[ \t]*\Z")
         j = i + 1
         while j < len(ls) and not close.match(ls[j]):
             j += 1
-        kept.append(m.group(1) + _PH)
+        g1 = m.group(1)
+        parts.append((g1 + _PH, pos[st:st + len(g1)] + [pos[st + len(g1)] if st + len(g1) < len(pos) else -1]))
         i = j + 1
-    s = re.sub(r"<!--[\s\S]*?-->", "", "\n".join(kept))
-    out: list[dict] = []
+    s, pos = "", []
+    for n, (ps, pp) in enumerate(parts):
+        if n:
+            s += "\n"
+            pos.append(-1)
+        s += ps
+        pos.extend(pp)
+    s, pos = _msub(re.compile(r"<!--[\s\S]*?-->"), "", s, pos)
     order: list[tuple[int, dict]] = []
 
     def span(m):
@@ -531,30 +588,54 @@ def page_links(text: str) -> list[dict]:
             body = m.group(3).strip() if len(m.group(2)) > 1 else m.group(3)
             t = _code_target(body)
             if t:
-                order.append((m.start(), {"text": body, "target": body.strip(), "path": t[0], "line": t[1],
-                                          "hard": t[2], "kind": "code"}))
+                tgt = body.strip()
+                lead = len(m.group(3)) - len(m.group(3).lstrip())
+                o = m.start(3) + lead
+                at = pos[o] if o < len(pos) and text[pos[o]:pos[o] + len(tgt)] == tgt else -1
+                order.append((pos[m.start()], {"text": body, "target": tgt, "path": t[0], "line": t[1],
+                                          "hard": t[2], "kind": "code", "at": at}))
         return _PH
-    s = _SPAN_RE.sub(span, s)
-    # Each line is read on its own, escaped as the page escapes it; the
-    # offsets only order the links.
-    base = 0
-    for ln in _esc(s).split("\n"):
-        for m in _LINK_RE.finditer(ln):
-            at = base + m.start()
+    # the spans are found on s and its offsets: ``pos`` is read before the sub
+    s, pos = _msub(_SPAN_RE, span, s, pos)
+    # Each line is read on its own, escaped as the page escapes it; every
+    # escaped character keeps the original offset of the one it stands for.
+    k = 0
+    for ln in s.split("\n"):
+        lp = pos[k:k + len(ln)]
+        e, ep = [], []
+        for c, o in zip(ln, lp):
+            ec = _esc(c)
+            e.append(ec)
+            ep.extend([o] * len(ec))
+        e = "".join(e)
+
+        def orig(g, m=None):
+            return ep[m.start(g)] if m.start(g) < len(ep) else -1
+
+        for m in _LINK_RE.finditer(e):
+            at0 = ep[m.start()] if m.start() < len(ep) else -1
             md_txt, md_url, url, win, nix, rel = m.group(1), m.group(2), m.group(4), m.group(6), m.group(8), m.group(10)
             if md_txt is not None:
                 t = _md_target(md_url)
                 if t and not _ABBREV_RE.search(t[0]):
-                    order.append((at, {"text": _unesc(md_txt), "target": _unesc(md_url.strip()), "path": t[0],
-                                       "line": t[1], "hard": t[2], "kind": "md"}))
+                    tgt = _unesc(md_url.strip())
+                    bare = re.sub(r"^<([\s\S]*)>\Z", r"\1", tgt)
+                    lo, hi = orig(2, m), (ep[m.end(2) - 1] + 1 if m.end(2) - 1 < len(ep) else -1)
+                    at = _at(text, lo, hi, bare)
+                    order.append((at0, {"text": _unesc(md_txt), "target": bare, "path": t[0],
+                                        "line": t[1], "hard": t[2], "kind": "md", "at": at}))
                 continue
             if url is not None:
                 u = _unesc(_trim_url_tail(url))
                 f = _file_of_url(u)
                 if f:
-                    order.append((at, {"text": u, "target": u, "path": f[0], "line": f[1], "hard": True, "kind": "text"}))
+                    o = orig(4, m)
+                    at = o if text[o:o + len(u)] == u else -1
+                    order.append((at0, {"text": u, "target": u, "path": f[0], "line": f[1], "hard": True,
+                                        "kind": "text", "at": at}))
                 continue
-            pth = win if win is not None else nix if nix is not None else rel
+            g = 6 if win is not None else 8 if nix is not None else 10
+            pth = m.group(g)
             if pth is None:
                 continue
             path, line = split_line(_unesc(pth))
@@ -571,15 +652,16 @@ def page_links(text: str) -> list[dict]:
                 soft = True
             if _ABBREV_RE.search(path):
                 continue
-            order.append((at, {"text": _unesc(pth), "target": _unesc(pth), "path": path, "line": line,
-                               "hard": not soft, "kind": "text"}))
-        base += len(ln) + 1
-    # code spans were read before the running text (as the page does); the
-    # offsets of both are of the same text but for the escaping, close enough
-    # to order them
+            tgt = _unesc(pth)
+            o = orig(g, m)
+            at = o if text[o:o + len(tgt)] == tgt else -1
+            order.append((at0, {"text": tgt, "target": tgt, "path": path, "line": line,
+                                "hard": not soft, "kind": "text", "at": at}))
+        k += len(ln) + 1
+    # code spans were read before the running text (as the page does); both
+    # are ordered by where they stand in the text
     order.sort(key=lambda x: x[0])
-    out = [d for _, d in order]
-    return out
+    return [d for _, d in order]
 
 
 # At most this many links of one text are checked (each a resolve, a name
@@ -587,26 +669,33 @@ def page_links(text: str) -> list[dict]:
 MAX_LINKS = 60
 
 
-def check_links(text: str, verdict: Callable[[str], dict]) -> list[dict]:
+def check_links(text: str, verdict: Callable[[str], dict]) -> tuple[list[dict], int]:
     """Each file link the page draws in ``text`` (page_links), with the hub's
-    verdict on it: ``verdict(path) -> {"status": "ok" | "fixed" | "broken",
-    "fix": the path to write instead (fixed), "why": what is wrong, "close":
-    files of a close name}``. A fixed link carries ``link``, the link to
-    write. One entry per path and line."""
+    verdict on it: ``verdict(path) -> {"status": "ok" | "fixed" | "broken" |
+    "unchecked", "fix": the path to write instead (fixed), "why": what is
+    wrong, "close": files of a close name}``. A fixed link carries ``link``,
+    the link to write. One entry per path and line; ``spans`` holds every
+    place it is written ([at, target, kind]). Also how many more links were
+    left unchecked (past MAX_LINKS)."""
     out: list[dict] = []
-    seen: set[tuple[str, int]] = set()
+    seen: dict[tuple[str, int], dict] = {}
+    left = 0
     for lk in page_links(text):
         key = (lk["path"], lk["line"])
         if key in seen:
+            seen[key]["spans"].append([lk["at"], lk["target"], lk["kind"]])
             continue
-        seen.add(key)
         if len(out) >= MAX_LINKS:
-            break
+            left += 1
+            seen[key] = {"spans": []}
+            continue
         try:
             v = verdict(lk["path"]) or {}
         except Exception:      # noqa: BLE001 - a check never breaks a send
-            continue
-        item = dict(lk, status=v.get("status") or "broken", why=v.get("why") or "")
+            v = {"status": "unchecked", "why": "the check of this link failed"}
+        item = {k: lk[k] for k in ("text", "target", "path", "line", "hard", "kind")}
+        item.update(status=v.get("status") or "broken", why=v.get("why") or "",
+                    spans=[[lk["at"], lk["target"], lk["kind"]]])
         if v.get("fix"):
             item["fix"] = v["fix"]
             words = lk["text"] if lk["kind"] == "md" else (
@@ -615,34 +704,54 @@ def check_links(text: str, verdict: Callable[[str], dict]) -> list[dict]:
         if v.get("close"):
             item["close"] = list(v["close"])
         out.append(item)
-    return out
+        seen[key] = item
+    return out, left
 
 
 def fixed_text(text: str, links: list[dict]) -> str:
     """``text`` with each fixed link pointing at its right place, the words
-    as written; what is not fixed stays as it was."""
+    as written: only where the page draws that link (its spans), nothing
+    else in the text; what is not fixed stays as it was."""
+    edits: list[tuple[int, int, str]] = []
     for lk in links:
         if lk.get("status") != "fixed" or not lk.get("fix"):
             continue
         new = lk["fix"] + (f":{lk['line']}" if lk["line"] else "")
-        if lk["kind"] == "md":
-            tgt = f"<{new}>" if re.search(r"[()]", new) else new
-            for old in (f"]({lk['target']})", f"](<{lk['target']}>)"):
-                if old in text:
-                    text = text.replace(old, f"]({tgt})")
-                    break
-        else:
-            text = text.replace(lk["target"], new)
+        for at, target, kind in lk.get("spans") or []:
+            if not isinstance(at, int) or at < 0 or text[at:at + len(target)] != target:
+                continue
+            rep = new
+            if kind == "md" and re.search(r"[()]", new) and not text[:at].endswith("<"):
+                rep = f"<{new}>"
+            edits.append((at, at + len(target), rep))
+    last = len(text) + 1
+    for a, b, rep in sorted(edits, reverse=True):
+        if b > last:          # two links over the same characters: the first one wins
+            continue
+        text = text[:a] + rep + text[b:]
+        last = a
     return text
 
 
 def check(text: str, resolve: Callable[[str], Path | None], verdict: Callable[[str], dict]) -> dict:
     """The one link check of a text an agent writes (#450, GitHub issue 74):
-    its file links as the page draws them, each ok, fixed or broken
-    (check_links), and the files it names without a link (unlinked)."""
-    links = check_links(text, verdict)
-    return {"links": links, "unlinked": unlinked(text, resolve),
-            "ok": all(x["status"] == "ok" for x in links)}
+    its file links as the page draws them, each ok, fixed, broken or
+    unchecked (check_links), and the files it names without a link
+    (unlinked). ``complete`` is False, and ``ok`` with it, when some of the
+    text or of its links was not checked (``unchecked`` says what): a check
+    never calls clean what it did not read."""
+    links, left = check_links(text, verdict)
+    unchecked = []
+    if isinstance(text, str) and len(text) > MAX_TEXT:
+        unchecked.append(f"the text after its first {MAX_TEXT} characters "
+                         f"({len(text) - MAX_TEXT} more): check it in a second call")
+    if left:
+        unchecked.append(f"{left} more link{'s' if left != 1 else ''} after the first {MAX_LINKS}: "
+                         "check them in a second call")
+    complete = not unchecked
+    return {"links": links, "unlinked": unlinked(text, resolve), "complete": complete,
+            "unchecked": unchecked,
+            "ok": complete and all(x["status"] == "ok" for x in links)}
 
 
 def links_note(links: list[dict]) -> str:
@@ -657,6 +766,8 @@ def links_note(links: list[dict]) -> str:
     for x in bad[:MAX_LISTED]:
         if x["status"] == "fixed":
             lines.append(f"- {x['target']} → {x['link']} ({x['why']})")
+        elif x["status"] == "unchecked":
+            lines.append(f"- {x['target']}: not checked ({x['why']}); check it again alone")
         else:
             tail = f"; close: {', '.join(x['close'][:3])}" if x.get("close") else ""
             lines.append(f"- {x['target']}: {x['why']}{tail}")
@@ -668,5 +779,7 @@ def links_note(links: list[dict]) -> str:
 def note(result: dict) -> str:
     """The note returned with a tool's answer for check(): the links that do
     not open, then the mentions without a link; '' when all is well."""
-    return "\n\n".join(x for x in (links_note(result.get("links") or []),
+    cut = result.get("unchecked") or []
+    cut_note = ("Link check: not all checked: " + "; ".join(cut) + ".") if cut else ""
+    return "\n\n".join(x for x in (links_note(result.get("links") or []), cut_note,
                                    warning(result.get("unlinked") or [])) if x)

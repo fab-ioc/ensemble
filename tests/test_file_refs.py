@@ -196,6 +196,33 @@ class WhatAWalkCosts(unittest.TestCase):
             self.assertEqual(file_refs.resolve("only-here.md", [str(two)], budget=b)[0], hit,
                              "what is written is still found without a walk")
 
+    def test_a_folder_is_paid_once_a_request(self):
+        # #450: each link of a message paid the whole folder again, so with a
+        # big folder only the first name of a message was ever searched
+        from unittest import mock
+        for i in range(15):
+            write(self.t / "big" / f"f{i}.md")
+        with mock.patch.object(file_refs, "MAX_ENTRIES", 20):
+            b = file_refs.Budget()
+            for i in (1, 7, 14):
+                self.assertEqual(file_refs.find_by_tail(f"f{i}.md", [str(self.t / "big")], b),
+                                 self.t / "big" / f"f{i}.md")
+            self.assertEqual(b.left, 20 - 15)
+
+    def test_a_folder_that_holds_others_is_walked_last(self):
+        # #450: the project home (every task's checkout) walked before the
+        # code folder spent the budget, and the code folder went unsearched
+        from unittest import mock
+        home, code = self.t / "home", self.t / "code"
+        for i in range(30):
+            write(home / "other-task" / "repo" / f"f{i}.md")
+        docs = home / "Documents"
+        write(docs / "plan.md")
+        hit = write(code / "src" / "grid.js")
+        self.assertEqual(file_refs._roots([str(home), str(docs), str(code)]), [str(docs), str(code), str(home)])
+        with mock.patch.object(file_refs, "MAX_ENTRIES", 20):
+            self.assertEqual(file_refs.find_by_tail("grid.js", [str(home), str(docs), str(code)]), hit)
+
     def test_the_oldest_folder_goes_first(self):
         from unittest import mock
         dirs = []
