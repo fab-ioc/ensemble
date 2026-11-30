@@ -1327,11 +1327,11 @@ hidden, and comes back when the switch is on again.
 - Every experimental feature asks one function: `experimental.enabled()`.
   New ones call it at each door (the page's row, the endpoint, the run).
 - The list holds salted hashes only (the repository is public). To add a
-  person, print their user name's hash and add one line to `ALLOWED` with a
-  note that names no one:
+  person, set `NAME` to their user name in your shell, print its hash, and
+  add one line to `ALLOWED` with a note that names no one:
 
   ```sh
-  python3 -c "import hashlib,sys; print(hashlib.sha256(('ensemble-experimental-1:'+sys.argv[1].strip().lower()).encode()).hexdigest()[:24])" <user name>
+  python3 -c "import hashlib,sys; print(hashlib.sha256(('ensemble-experimental-1:'+sys.argv[1].strip().lower()).encode()).hexdigest()[:24])" "$NAME"
   ```
 
 - Never write a person's user name in the code, a commit, a test or a chat.

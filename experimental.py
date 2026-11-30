@@ -12,9 +12,10 @@ come behind it too.
 system names it (``pwd`` on macOS and Linux, ``GetUserNameW`` on Windows;
 never an environment variable such as ``USER``), lower-cased, salted and
 hashed. The repository is public, so ``ALLOWED`` holds only hashes. To add a
-person, print their user name's hash::
+person, print their user name's hash (set ``NAME`` to
+it first, in the shell only)::
 
-    python3 -c "import hashlib,sys; print(hashlib.sha256(('ensemble-experimental-1:'+sys.argv[1].strip().lower()).encode()).hexdigest()[:24])" <user name>
+    python3 -c "import hashlib,sys; print(hashlib.sha256(('ensemble-experimental-1:'+sys.argv[1].strip().lower()).encode()).hexdigest()[:24])" "$NAME"
 
 and add one line to ``ALLOWED`` with the hash and a note that names no one.
 
@@ -24,7 +25,9 @@ variable, no setting. Tests patch ``allowed`` or ``enabled``.
 Known limit: a salted hash of a short user name hides it from a casual
 reader only (a list of common names finds it in seconds), and anyone can
 change their own copy of the code. The list keeps experimental features out of
-everyone's way; it is not a security boundary.
+everyone's way; it is not a security boundary. While off, the queued
+[slack] wakes are kept, but ``slack_channel.MAX_AGE_S`` (24 h) still drops an
+item older than that, as for a stopped PO; the rows stay in the PO's chat.
 
 Bound to the dashboard module like ``slack_channel``: nothing here reads
 ``_d`` at import time.
