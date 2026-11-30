@@ -126,10 +126,15 @@ def only_on(settings: dict | None = None) -> str:
     return left[0] if off and len(left) == 1 else ""
 
 
-def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str) -> bool:
+def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
+               held: dict | None = None, held_part: dict | None = None) -> bool:
     """Post :func:`seat_notice` in the task's chat when a seat that names an
     off kind starts on the other one, once per seat and per switch-off (the
-    participant keeps ``offNoticed``). Returns whether it was posted."""
+    participant keeps ``offNoticed``, set only once the line is posted).
+    ``held``: the caller's copy of the room, which it writes back whole later:
+    the line and the mark are put in it too, so that write keeps them (a room
+    write refuses to lose a message); ``held_part`` likewise for a seat copy
+    outside it. Returns whether it was posted."""
     if is_on(from_kind) or from_kind == to_kind or not from_kind or not to_kind:
         return False
     try:
@@ -138,13 +143,24 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str) -> boo
         part = _d.chatroom.participant(room or {}, identity)
         if part is None or part.get("offNoticed") == mark:
             return False
+        msg = _d.chatroom.post_notice(room_id, _d.rotation.SENDER,
+                                      f"**{identity}:** {seat_notice(from_kind, to_kind)}",
+                                      {"noticeKind": "agentOff", "identity": identity,
+                                       "fromAgent": from_kind, "agent": to_kind})
+        if not msg:
+            return False
         _d.chatroom.patch_participant(room_id, identity, {"offNoticed": mark})
-        _d.chatroom.post_notice(room_id, _d.rotation.SENDER,
-                                f"**{identity}:** {seat_notice(from_kind, to_kind)}",
-                                {"noticeKind": "agentOff", "identity": identity,
-                                 "fromAgent": from_kind, "agent": to_kind})
+        if held is not None:
+            held.setdefault("messages", []).append(msg)
+            seat = _d.chatroom.participant(held, identity)
+            if seat is not None:
+                seat["offNoticed"] = mark
+        if held_part is not None:
+            held_part["offNoticed"] = mark
         return True
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[agents-off] {room_id}/{identity}: notice not posted: {str(e)[:200]}",
+              flush=True)
         return False
 
 

@@ -2433,10 +2433,10 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
         used, old_kind = fpart, fpart.get("agent", "")
         if not owner:
             # A PO whose kind is switched off in Settings (#445) starts on the
-            # other kind, with the model its project names for it.
+            # other kind, with that kind's default model.
             other = _OTHER_KIND.get(old_kind, "")
             if not _d.agent_switch.is_on(old_kind) and other and _installed(other):
-                used = {**fpart, "agent": other, "model": _po_fallback_model(room_full, other)}
+                used = {**fpart, "agent": other, "model": ""}
             prompt = (first_prompt(s["project"], room_full, old_sid, tokens, cause="gone",
                                    gone=gone,
                                    chat=_d.lost_sessions.chat_lines(room_full, fpart, old_sid))

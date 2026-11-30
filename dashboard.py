@@ -17173,7 +17173,8 @@ def _move_off_seat(room_full: dict, part: dict) -> None:
     except Exception as e:                               # noqa: BLE001
         print(f"[agents-off] {room_full.get('id')}/{part.get('identity')}: seat not "
               f"recorded as {other}: {str(e)[:200]}", flush=True)
-    agent_switch.note_moved(room_full["id"], part["identity"], kind, other)
+    agent_switch.note_moved(room_full["id"], part["identity"], kind, other,
+                            held=room_full, held_part=part)
 
 
 def check_signed_in(agent_key: str, env: dict | None = None) -> None:
@@ -17697,10 +17698,14 @@ def _use_before_reset_why(decision: dict, kind: str) -> str:
 
 
 def _seat_for_kind(preference: dict, kind: str) -> dict:
-    """Copy a preferred seat onto ``kind`` without leaking another kind's model."""
+    """Copy a preferred seat onto ``kind`` without leaking another kind's model.
+    A seat that names a kind switched off in Settings runs on ``kind``'s
+    default model, not its ``alt`` model (#445)."""
     model = ""
     if preference.get("agent") == kind:
         model = preference.get("model", "")
+    elif not agent_switch.is_on(preference.get("agent", "")):
+        model = ""
     else:
         alt = preference.get("alt") or {}
         if alt.get("agent") == kind:
@@ -18132,7 +18137,7 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
     # A seat that names a kind switched off in Settings (#445): said once.
     for seat, got in zip(preferred, allocation["chosen"]):
         agent_switch.note_moved(room_full["id"], got["identity"], seat.get("agent", ""),
-                                got["agent"])
+                                got["agent"], held=room_full)
     return allocation
 
 
@@ -18423,7 +18428,8 @@ def apply_review_allocation(room_full: dict, identity: str) -> tuple[dict, dict,
                      reviewAllocations=room_full["reviewAllocations"])
     # A reviewer seat that names a kind switched off in Settings (#445): said once.
     agent_switch.note_moved(room_full["id"], identity,
-                            seat_preference.get("agent") or current_kind, chosen["agent"])
+                            seat_preference.get("agent") or current_kind, chosen["agent"],
+                            held=room_full, held_part=part)
     return room_full, part, allocation
 
 
@@ -24443,6 +24449,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             label = load_labels().get(sid, "")
             agent_key = (data.get("agent") or "claude").strip() or "claude"
+            if not agent_switch.is_on(agent_key):
+                # Switched off in Settings › Coding agents (#445): not started.
+                self._send_json(409, {"error": "agent_off", "message":
+                                      f"{_agent_kind_name(agent_key)} is off in Settings."})
+                return
             if agent_key != "claude":
                 # Non-Claude agent: resume via that agent's own CLI (e.g.
                 # `codex resume <id>`), launched verbatim by the OS backend.

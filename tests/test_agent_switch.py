@@ -142,7 +142,8 @@ class AllocationTests(_Base):
                         chosen, alloc = dashboard.choose_first_launch_allocation(
                             preferred, snap, keep_agents=keep)
                         self.assertEqual({s["agent"] for s in chosen}, {left}, alloc["reason"])
-                        self.assertEqual(chosen[0]["model"], "m-left")
+                        # Its kind's default model, not the alt's (#445 spec).
+                        self.assertEqual(chosen[0]["model"], "")
 
     def test_seat_rule_never_returns_the_off_kind(self):
         for kind in OTHER:
@@ -185,6 +186,60 @@ class AllocationTests(_Base):
                 self.assertEqual(len(notes), 1)
                 self.assertIn(f"{NAME[kind]} is off in Settings, so this seat runs on {NAME[left]}",
                               notes[0]["text"])
+
+    def test_a_first_start_moves_the_seat_and_keeps_the_notice(self):
+        """The whole first start (_start_room_now), whose last room write must
+        keep the notice posted meanwhile (review 1)."""
+        for kind in OTHER:
+            left = OTHER[kind]
+            for allocate in (True, False):
+                with self.subTest(off=kind, allocate=allocate):
+                    self.off(kind)
+                    room = self.room([{"identity": "eng", "agent": kind, "model": "m-off",
+                                       "role": "engineer"}],
+                                     launched=False,
+                                     agentPreference=[{"agent": kind, "model": "m-off",
+                                                       "role": "engineer",
+                                                       "alt": {"agent": left, "model": "m-left"}}])
+                    launched = []
+
+                    def launch(room_full, part, task, collab=True, prompt=None, cwd=None):
+                        dashboard._move_off_seat(room_full, part)
+                        launched.append((part["agent"], part.get("model", "")))
+                        return {"ptyId": "pty-1", "sessionId": "sid-1", "cwd": self.temp.name}
+
+                    h = dashboard.Handler.__new__(dashboard.Handler)
+                    h._launch_room_agent_pty = launch
+                    patches = [mock.patch.object(dashboard, "reopen_done"),
+                               mock.patch.object(dashboard, "_patch_task_json"),
+                               mock.patch.object(usage, "snapshot", return_value=_snap())]
+                    if not allocate:    # only the launch guard moves it
+                        patches.append(mock.patch.object(dashboard, "apply_first_launch_allocation"))
+                    for pt in patches:
+                        pt.start()
+                    try:
+                        h._start_room_now(room)
+                    finally:
+                        for pt in patches:
+                            pt.stop()
+                    self.assertEqual(launched, [(left, "")])
+                    saved = chatroom.get_room(room["id"], public=False)
+                    self.assertTrue(saved["launched"])
+                    seat = chatroom.agent_participants(saved)[0]
+                    self.assertEqual((seat["agent"], seat["model"]), (left, ""))
+                    self.assertEqual(len(self.notices(room["id"])), 1)
+                    self.assertTrue(seat.get("offNoticed"))
+
+    def test_a_failed_notice_is_tried_again(self):
+        self.off("codex")
+        room = self.room([{"identity": "eng", "agent": "codex", "role": "engineer"}])
+        with mock.patch.object(chatroom, "post_notice", side_effect=OSError("disk")):
+            self.assertFalse(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertFalse(chatroom.participant(chatroom.get_room(room["id"], public=False),
+                                              "eng").get("offNoticed"))
+        self.assertTrue(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertFalse(agent_switch.note_moved(room["id"], "eng", "codex", "claude"))
+        self.assertEqual(len(self.notices(room["id"])), 1)
 
     def test_po_switch_and_failover_refuse_the_off_kind(self):
         for kind in OTHER:
@@ -247,16 +302,15 @@ class AllocationTests(_Base):
                 mock.patch.object(dashboard.ptyrun, "kill"), \
                 mock.patch.object(rotation, "_await_death"), \
                 mock.patch.object(rotation, "_await_codex_session", return_value="codex-new"), \
-                mock.patch.object(rotation, "_po_fallback_model", return_value="gpt-po"), \
                 mock.patch.object(dashboard, "roadmap_path",
                                   return_value=Path(self.temp.name) / "ROADMAP.md"), \
                 mock.patch.object(dashboard.usage, "snapshot", return_value={"checkedAt": 0}):
             out = rotation._rotate_marked(
                 s, {"tokens": 300_000}, lambda r, quiet=False, **x: {"result": r, **x},
                 True, True, (room["id"], "claude"), {"stopped": False})
-        self.assertEqual([(l["agent"], l["model"]) for l in launcher.launched], [("codex", "gpt-po")])
+        self.assertEqual([(l["agent"], l["model"]) for l in launcher.launched], [("codex", "")])
         part = chatroom.participant(chatroom.get_room(room["id"], public=False), "claude")
-        self.assertEqual((part["agent"], part["model"]), ("codex", "gpt-po"))
+        self.assertEqual((part["agent"], part["model"]), ("codex", ""))
         self.assertEqual(part["sessionKinds"].get("old-sid"), "claude")
         rec = out["rotation"]
         self.assertEqual((rec["fromAgent"], rec["agent"], rec["offInSettings"]),
@@ -338,6 +392,17 @@ class EndpointTests(_Base):
         self.assertEqual((status, body["error"]), (409, "agent_off"))
         self.assertEqual(body["message"], "Codex is off in Settings.")
         create.assert_not_called()
+
+    def test_opening_a_session_of_the_off_kind_is_refused(self):
+        for kind in OTHER:
+            with self.subTest(off=kind):
+                self.off(kind)
+                with mock.patch.object(dashboard.BACKEND, "open_resume") as open_resume:
+                    status, body = self.send("POST", "/api/open",
+                                             {"sessionId": "s1", "cwd": self.temp.name,
+                                              "agent": kind})
+                self.assertEqual((status, body["error"]), (409, "agent_off"))
+                open_resume.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
