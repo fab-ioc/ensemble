@@ -1874,6 +1874,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wsr-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-family: var(--font-mono); }
   .wsr.on .wsr-dir, .wsr.on .wsr-ln { color: inherit; }
   .wsr mark.match { padding: 0; border-radius: var(--r-100); font-weight: inherit; }
+  /* A Recent file with a readable name (#447): the name, then its path on a line of its own. */
+  .wsr.two { flex-direction: column; align-items: stretch; gap: 0; }
+  .wsr-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: var(--fs-100); line-height: 16px; color: var(--fg-muted); }
+  .wsr:hover .wsr-path { color: var(--fg-subtle); }   /* muted on --hover is under 4.5:1 in Light */
+  .wsr.on .wsr-path { color: inherit; }
   .scopebar { display: flex; align-items: center; gap: 8px; padding: 8px 0 4px; font-size: 12px; color: var(--fg-subtle); min-width: 0; }
   .scopebar .lbl { font-weight: 600; white-space: nowrap; }
   .scopebar select, .chp-repo { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--fg); max-width: 44ch; }
@@ -1894,6 +1899,14 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wse .tw { width: 12px; flex: 0 0 auto; color: var(--fg-muted); font-size: 10px; }
   .wse .nm { overflow: hidden; text-overflow: ellipsis; }
   .wse.dir .nm { font-weight: 600; }
+  /* A readable name over the real one (#447): the file's heading or title,
+     then its name in mono, quieter, each cut with an ellipsis. */
+  .wse .nm.two { display: flex; flex-direction: column; min-width: 0; line-height: 16px; }
+  .wse.doc .nm { flex: 1 1 auto; }   /* fills its row: Documents' tags line up, before the date */
+  .wse .nm.two > span { overflow: hidden; text-overflow: ellipsis; }
+  .wse .nm-r { font-family: var(--font-mono); font-size: var(--fs-100); font-weight: 400; color: var(--fg-muted); }
+  .wse:hover .nm-r { color: var(--fg-subtle); }       /* muted on --hover is under 4.5:1 in Light */
+  .wse.on .nm-r { color: inherit; }
   .wse .sz { margin-left: auto; padding-left: 8px; color: var(--fg-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .wse.none { color: var(--fg-muted); cursor: default; white-space: normal; }   /* a sentence: it wraps in a narrow tree */
   .wse.none:hover { background: transparent; }
@@ -11691,6 +11704,10 @@ function wsFindNote(f) {
 function wsGotoHtml(uid, items) {
   return items.map((it, i) => {
     const b = it.path.lastIndexOf('/') + 1;
+    // A Recent file with a readable name (#447): that name, then its path as
+    // before (folder and real name) on a line of its own.
+    if (it.title) return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
+      + `<span class="wsr-nm">${esc(it.title)}</span><span class="wsr-path">${wsMarkAt(it.path, it.hits, 0)}</span></div>`;
     return `<div class="wsr" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
       + `<span class="wsr-nm">${wsMarkAt(it.path.slice(b), it.hits, b)}</span>`
       + (b ? `<span class="wsr-dir">${wsMarkAt(it.path.slice(0, b - 1), it.hits, 0)}</span>` : '') + '</div>';
@@ -11835,14 +11852,16 @@ function wsRevealTidy(open, tmp, dirs, roots) {
 // The recent files a filter finds, most recent first (a filter narrows the
 // list, it never reorders it). Each is shown as its path under its root, with
 // the root's name in front when that is not the Workspace's first root.
-function wsRecentItems(recent, roots, q) {
+// `named(path)`: the file's readable name when it differs from its file name
+// (#447), shown first on its row; the filter still reads the path.
+function wsRecentItems(recent, roots, q, named) {
   const out = [];
   for (const r of recent) {
     const root = wsRootOf(roots, r.path);
     const rel = root ? wsNamesUnder(root.path, r.path).join('/') : r.path.replace(/\\/g, '/');
     const shown = root && roots[0] && root !== roots[0] ? root.label + '/' + rel : rel;
     const m = wsFuzzy(q, shown);
-    if (m) out.push({ abs: r.path, path: shown, hits: m.hits });
+    if (m) out.push({ abs: r.path, path: shown, hits: m.hits, title: (named && named(r.path)) || '' });
   }
   return out;
 }
@@ -11942,6 +11961,13 @@ function wsPanelHtml(o) {
     </div>
   </div>`;
 }
+// A tree row's name (#447): the readable name, and under it the real one in
+// mono when they differ (a code file, anything in a checkout: one line).
+function wsNmHtml(name, title) {
+  return title && title !== name
+    ? `<span class="nm two"><span class="nm-t">${esc(title)}</span><span class="nm-r">${esc(name)}</span></span>`
+    : `<span class="nm">${esc(name)}</span>`;
+}
 // The tree's HTML is a pure function of the view's state, so expanded folders
 // and the selection are preserved by construction. It is written to the DOM
 // only when it actually differs — the refresh tick normally touches nothing.
@@ -11987,10 +12013,10 @@ function wsRowsHtml(v, dir) {
     }
     if (e.type === 'dir') {
       const open = v.open.has(p);
-      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span><span class="nm">${esc(e.name)}</span>${more(e.name, t)}</div>`
+      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span>${wsNmHtml(e.name, e.title)}${more(e.name, t)}</div>`
         + `<div class="wsk" data-dir="${esc(p)}"${open ? '' : ' hidden'}>${open ? wsRowsHtml(v, p) : ''}</div>`;
     }
-    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span><span class="nm">${esc(e.name)}</span><span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
+    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span>${wsNmHtml(e.name, e.title)}<span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
   }).join('');
   // The server stops at 2000 entries. Say so rather than quietly showing a
   // folder that looks complete and isn't.
@@ -12094,6 +12120,94 @@ function wsDragMark(v, el, path, kind, title) {
   return el;
 }
 const wsTabName = p => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+// ---- Readable names: begin ---------------------------------------------------
+// The name a person reads for a file (#447, GitHub issue 79): its Markdown
+// heading, its page's title, else its name with spaces; the hub works it out
+// (readable_names.py). Kept per path: a folder's listing (/api/dir's `title`)
+// fills it, and a path no listing showed (a tab put back after a reload, a
+// Recent file) is asked of /api/files/names, 200 at a time. A path the hub
+// would not name is kept as its file name, so it is not asked again until it
+// is WS_NAMES_TTL old: a file shown outside the listed folders (a tab, a
+// Recent file) may have a new heading since. The tab, the file panel and its
+// window, and Recent show it; the path bar, the tooltips and every link keep
+// the real path.
+const WS_NAMES = new Map();               // wsNameKey(path) -> {t: the name shown, at: when it was known}
+const WS_NAMES_ASK = new Map();           // wsNameKey(path) -> path, waiting to be asked
+const WS_NAMES_MAX = 200, WS_NAMES_TTL = 30000;
+let WS_NAMES_T = 0, WS_NAMES_BUSY = false;
+// A path's key: case kept, except on a hub whose files ignore case (Windows,
+// macOS), so Foo.md and foo.md on Linux keep a name each.
+const wsNameKey = p => {
+  const k = (p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return typeof PLATFORM !== 'undefined' && !/^(win32|darwin)$/.test(PLATFORM.os) ? k : k.toLowerCase();
+};
+const wsReadable = p => { const e = WS_NAMES.get(wsNameKey(p)); return (e && e.t) || wsTabName(p); };
+// Keep a name; true when what a tab would show changed.
+function wsNameSet(p, title) {
+  const k = wsNameKey(p), was = wsReadable(p);
+  WS_NAMES.delete(k);                     // kept newest last, so the oldest goes first
+  WS_NAMES.set(k, { t: title || wsTabName(p), at: Date.now() });
+  WS_NAMES_ASK.delete(k);
+  if (WS_NAMES.size > 50000) WS_NAMES.delete(WS_NAMES.keys().next().value);
+  return was !== wsReadable(p);
+}
+// The names a folder's listing gave (an entry with no `title` reads as its name).
+function wsNamesFromDir(dir, entries) {
+  let changed = false;
+  for (const e of entries || []) if (!e.link && wsNameSet(wsJoin(dir, e.name), e.title)) changed = true;
+  if (changed) wsNamesChanged();
+}
+// Ask for the paths whose name is not known yet, together, a moment later.
+function wsNamesWant(paths) {
+  const old = Date.now() - WS_NAMES_TTL;
+  for (const p of paths) {
+    const k = p && wsNameKey(p), e = k && WS_NAMES.get(k);
+    if (k && (!e || e.at < old)) WS_NAMES_ASK.set(k, p);
+  }
+  if (WS_NAMES_ASK.size && !WS_NAMES_T && !WS_NAMES_BUSY) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+async function wsNamesAsk() {
+  WS_NAMES_T = 0;
+  if (WS_NAMES_BUSY || !WS_NAMES_ASK.size) return;
+  WS_NAMES_BUSY = true;
+  const paths = [...WS_NAMES_ASK.values()].slice(0, WS_NAMES_MAX), sent = Date.now();
+  let changed = false;
+  try {
+    const d = await api('/api/files/names?q=' + encodeURIComponent(JSON.stringify({ paths })));
+    const names = (d && d.names) || [];
+    paths.forEach((p, i) => {
+      // A listing read while this was on its way is as new: it wins.
+      const e = WS_NAMES.get(wsNameKey(p));
+      if (e && e.at >= sent) { WS_NAMES_ASK.delete(wsNameKey(p)); return; }
+      if (wsNameSet(p, typeof names[i] === 'string' ? names[i] : '')) changed = true;
+    });
+  } catch (e) {
+    paths.forEach(p => WS_NAMES_ASK.delete(wsNameKey(p)));   // shown by their file names; not asked in a loop
+  } finally { WS_NAMES_BUSY = false; }
+  if (changed) wsNamesChanged();
+  if (WS_NAMES_ASK.size) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+// A name shown changed: the tab rows, the file panels' titles and frames, and
+// an open Recent list say it now. Each paints only what differs.
+function wsNamesChanged() {
+  WS_VIEWS.forEach(v => {
+    wsPaintTabs(v);
+    if (v.find && v.find.recent) wsfPaint(v);
+    v.frames.forEach((f, k) => { const t = v.tabs.find(x => wsNorm(x.path) === k); if (t && f.title !== wsReadable(t.path)) f.title = wsReadable(t.path); });
+  });
+  pdFileTitles();
+}
+// Each file panel's title is its readable name (Dock's tab, title bar and window).
+function pdFileTitles() {
+  const d = typeof PD !== 'undefined' && PD.dock;
+  if (!d || !PD.rt.size) return;
+  for (const [id, e] of PD.rt) {
+    if (e.kind !== 'file') continue;
+    const t = wsReadable(e.path);
+    try { if (d.title(id) !== t) d.setTitle(id, t); } catch (err) {}
+  }
+}
+// ---- Readable names: end -----------------------------------------------------
 const wsTabEl = (strip, path) => [...strip.querySelectorAll('.wst-tab')].find(e => wsSame(e.dataset.path, path));
 // The tab row, rewritten only when a tab opens, closes, switches or goes
 // missing, so a refresh never replaces a tab under the pointer. Keyboard focus
@@ -12103,9 +12217,11 @@ function wsPaintTabs(v) {
   if (!strip) return;
   // Files as panels: no tab is the pane's (files are panels, the roadmap the Roadmap tool's, #389).
   const tabs = wsPanelsMode() ? [] : v.tabs;
+  wsNamesWant(tabs.map(t => t.path));
   const html = tabs.map((t, i) => {
     // The roadmap's tab is its own view, which says so when it is not written yet.
-    const on = wsSame(t.path, v.sel), name = wsTabName(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
+    // A tab reads the file's readable name (#447); its tooltip keeps the path.
+    const on = wsSame(t.path, v.sel), name = wsReadable(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
     return `<div class="wst-tab${on ? ' on' : ''}${gone ? ' gone' : ''}" role="tab" id="${v.uid}-${i}" aria-selected="${on}" tabindex="${on ? 0 : -1}"`
       + ` data-path="${esc(t.path)}" title="${esc(tildeify(t.path) + (gone ? ' (no longer exists)' : ''))}" aria-label="${esc(name + (gone ? ', no longer exists' : ''))}">`
       + `<span class="wst-nm">${esc(name)}</span>`
@@ -12204,7 +12320,7 @@ function wsPaintViewNow(v, box) {
   if (key && !v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12493,7 +12609,8 @@ function wsPanelAdd(v, t, where) {
   v.panels.set(k, { id, el, path: t.path, at: Date.now() });
   PD.rt.set(id, { kind: 'file', v, path: t.path, el });
   let res = null;
-  try { res = PD.dock.addPanel({ id, title: wsTabName(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
+  wsNamesWant([t.path]);   // named by its readable name once known (pdFileTitles)
+  try { res = PD.dock.addPanel({ id, title: wsReadable(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
   if (res !== 'added') { v.panels.delete(k); PD.rt.delete(id); return false; }
   wsPanelPaint(v, t);
   wsPanelsRemember();
@@ -12520,7 +12637,7 @@ function wsPanelPaint(v, t) {
   } else if (!v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame on';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12802,8 +12919,9 @@ function wsDocsNodeHtml(v, st, rm) {
   const head = `<div class="wse dir wsroot documents" data-docs="1" title="${esc(nounText('The roadmap, then the reports and design notes of the {project}’s tasks, newest first'))}">`
     + `<span class="tw">${open ? '▾' : '▸'}</span><span class="nm">Documents</span><span class="wsroot-kind">documents</span></div>`;
   if (!open) return head + '<div class="wsk" data-docs="1" hidden></div>';
-  const row = (path, name, tag, tip, when, attr) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
-    + `<span class="tw"></span><span class="nm">${esc(name)}</span>${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
+  // real: the file's name under the readable one (#447), when the hub sent one.
+  const row = (path, name, tag, tip, when, attr, real) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
+    + `<span class="tw"></span>${wsNmHtml(real || name, real ? name : '')}${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
   const rmWhen = rm && rm.exists && rm.mtime ? wsDocsDate(rm.mtime) : rm && !rm.exists ? 'not written yet' : '';
   let body = row(wsRoadmapPath(v), 'Roadmap', '', nounText('ROADMAP.md, always first: the {project}’s roadmap, which you and the PO both edit')
     + (rm && rm.exists && rm.mtime ? ' · saved ' + wsDocsWhen(rm.mtime) : ''), rmWhen,
@@ -12812,13 +12930,18 @@ function wsDocsNodeHtml(v, st, rm) {
   if (!s.data) return head + `<div class="wsk" data-docs="1">${body}<div class="wse none">${s.err ? 'The documents could not be read: ' + esc(s.err) : 'Loading the documents…'}</div></div>`;
   const d = s.data, items = d.items || [];
   const dir = d.dir ? tildeify(d.dir) : nounText('the {project}’s Documents folder');
-  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, named after the task (“#12 Title.html” for a page, “#12 Title.md” for text).</div>`;
+  // #446's simple names: the task's reference, then the title in lower case.
+  const ex = ((wsDocsProject(v) || {}).key || 'ED') + '-12-short-title';
+  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, each starting with its task’s reference (“${esc(ex)}.html” for a page, “${esc(ex)}.md” for text).</div>`;
   // A plan's page and its Markdown share a title (P371): those rows say which is which.
-  const named = it => it.title || wsTabName(it.path), seen = new Map();
+  // Its readable name (#447: heading, page title, name with spaces), else the
+  // title an old "#12 Title.md" gives; its task's reference (ED-24), else #12.
+  const named = it => it.readable || it.title || wsTabName(it.path), seen = new Map();
   for (const it of items) seen.set(named(it), (seen.get(named(it)) || 0) + 1);
   const label = it => { const n = named(it), ext = /\.[^./\\]+$/.exec(wsTabName(it.path));
     return seen.get(n) > 1 && ext ? n + ext[0].toLowerCase() : n; };
-  body += items.map(it => row(it.path, label(it), it.inCode ? 'docs' : it.no ? '#' + it.no : '', wsDocsTip(it), wsDocsDate(it.mtime), '')).join('');
+  body += items.map(it => row(it.path, label(it), it.ref || (it.inCode ? 'docs' : it.no ? '#' + it.no : ''), wsDocsTip(it), wsDocsDate(it.mtime), '',
+                             it.readable ? wsTabName(it.path) : '')).join('');
   if (d.truncated) body += `<div class="wse none">The ${items.length.toLocaleString('en-US')} newest only; the rest are in ${esc(dir)}.</div>`;
   return head + `<div class="wsk" data-docs="1">${body}</div>`;
 }
@@ -12942,6 +13065,7 @@ async function wsFetchDir(v, dir) {
   try {
     const d = await api('/api/dir?path=' + encodeURIComponent(dir));
     v.dirs.set(dir, { entries: d.entries || [], error: '', gen: ++WS_DIR_GEN });
+    wsNamesFromDir(dir, d.entries);
   } catch (e) {
     v.dirs.set(dir, { entries: [], error: e.message || 'failed', gen: ++WS_DIR_GEN });
   } finally { globalThis.EnsembleProgress?.clear('workspace:' + dir); }
@@ -13306,7 +13430,7 @@ function wsfEnsure(v) {
 }
 // Recent files in the box: the list takes the tree's place with its own
 // filter, so a Go to file or text query waits, untouched, for it to close.
-function wsRecentRank(v) { v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq); }
+function wsRecentRank(v) { wsNamesWant(v.recent.map(r => r.path)); v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable); }
 // Recent on or off. It opens on the file shown before the one showing, so
 // Enter goes back to it. `focus` puts the typing in the filter (the shortcut,
 // a click with a mouse); a tap leaves the phone's keyboard down.
@@ -16646,7 +16770,7 @@ function pdPanelName(k) {
   if (PD_TITLES[k]) return PD_TITLES[k];
   const e = PD.rt.get(k);
   if (!e) return k;
-  if (e.kind === 'file') return wsTabName(e.path);
+  if (e.kind === 'file') return wsReadable(e.path);
   if (e.kind === 'thread') return e.title || 'Thread';
   const r = ALL_ROWS.find(x => x.roomId === e.room);
   return r ? pdRowTitle(r) : 'Chat';
@@ -18591,7 +18715,7 @@ function pdProjectName() { return (projectById(PD.pid) || {}).name || ''; }
 // its tab, title bar, the Panels menu and its window's name at once): the
 // conversation's task, or the PO's chat; a chat panel's task, renamed. Here
 // when the middle changes (pdPlaceChat) and after each refresh of the rows. A
-// file panel is named by its path, which is also its id: nothing to follow.
+// file panel is named by its readable name (#447, pdFileTitles), its id the path.
 // On a phone (the narrow dock, tabs that scroll sideways) a task's
 // conversation tab keeps reading "Chat"; the PO's is its project's name too,
 // cut short (.pd-tab-name) so the row grows by little.
@@ -18605,6 +18729,7 @@ function pdSyncTitles() {
     const r = ALL_ROWS.find(x => x.roomId === e.room);
     if (r) { try { d.setTitle(id, pdRowTitle(r)); } catch (err) {} }
   }
+  pdFileTitles();
   pdTabExtrasSync();
   pdRoadmapSync();
 }

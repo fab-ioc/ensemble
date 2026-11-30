@@ -124,6 +124,11 @@ log.items = wsRecentItems(rec, roots, '').map(x => [x.abs, x.path]);
 log.filtered = wsRecentItems(rec, roots, 'i').map(x => x.path);
 log.filteredHits = wsRecentItems(rec, roots, 'tlinks').map(x => [x.path, x.hits]);
 log.html = wsGotoHtml('u', wsRecentItems(rec, roots, 'plan'));
+// #447: a file with a readable name reads it first, its path as before under it.
+const named = p => /plan\.md$/.test(p) ? 'The <plan>' : p.split(/[\\/]/).pop();   // as wsReadable: a name always
+log.namedItems = wsRecentItems(rec, roots, 'plan', named).map(x => [x.path, x.title]);
+log.namedHtml = wsGotoHtml('u', wsRecentItems(rec, roots, 'plan', named));
+log.namedPlain = wsGotoHtml('u', wsRecentItems(rec, roots, 'index', named));
 log.notes = [wsRecentNoteText(0, 0, '', 'in this task'), wsRecentNoteText(4, 4, '  ', 'in this task'),
              wsRecentNoteText(4, 2, 'i', 'in this task'), wsRecentNoteText(1, 0, ' zz ', 'in this project'),
              wsRecentNoteText(1, 1, '', 'in this task')];
@@ -234,6 +239,20 @@ class RecentAndWhere(unittest.TestCase):
         html = self.r["html"]
         self.assertIn('<span class="wsr-nm"><mark class="match">plan</mark>.md</span>', html, "the go-to-file list's look")
         self.assertIn('<span class="wsr-dir">Proj/docs</span>', html)
+
+    def test_a_readable_name_leads_the_row(self):
+        # #447 (issue 79 step 2), as drawn: every row is the readable name, else the
+        # file's name, over its path in mono, matched on the path.
+        self.assertEqual(self.r["namedItems"], [["Proj/docs/plan.md", "The <plan>"]])
+        html = self.r["namedHtml"]
+        self.assertIn('class="wsr two"', html)
+        self.assertIn('<span class="wsr-nm">The &lt;plan&gt;</span>', html)
+        self.assertIn('<span class="wsr-path">Proj/docs/<mark class="match">plan</mark>.md</span>', html)
+        self.assertIn('title="Proj/docs/plan.md"', html, "the tooltip keeps the path")
+        plain = self.r["namedPlain"]
+        self.assertIn('class="wsr two"', plain, "a code file too")
+        self.assertIn('<span class="wsr-nm">index.html</span><span class="wsr-path">', plain)
+        self.assertIn("wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable)", INDEX, "Recent names every row")
 
     def test_the_line_under_the_box(self):
         self.assertEqual(self.r["notes"], [
@@ -405,6 +424,7 @@ class RecentAndWhereInTime(unittest.TestCase):
         src = "\n".join([line(r"^const esc = .*$"), line(r"^const wsNorm = .*$"), line(r"^const wsSame = .*$"),
                          line(r"^function wsJoin\(.*$"), block("Workspace tabs"), block("Workspace find"),
                          block("Workspace recent and where"),
+                         line(r"^const wsTabName = .*$"), block("Readable names"),
                          line(r"^const WSF_PAGE = .*$"), line(r"^const wsfRoot = .*$"), line(r"^const wsfAbs = .*$"),
                          line(r"^const wsfOn = .*$"), line(r"^const wsfSel = .*$"), line(r"^function wsRecentRank\(.*$"),
                          fn(INDEX, "function wsPersist("),

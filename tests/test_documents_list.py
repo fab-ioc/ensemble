@@ -63,6 +63,7 @@ const out = {};
 
 // The Documents node.
 const pv = { ctx: { kind: 'project', projectId: 'p1' }, docsOpen: true, mark: '', sel: '' };
+const tv0 = () => ({ ctx: { kind: 'project', projectId: 'p1' }, open: new Set(), dirs: new Map(), roots: [], mark: '', sel: '' });
 const dir = 'C:\\home\\Documents';
 out.loading = wsDocsNodeHtml(pv, null, null);
 out.failed = wsDocsNodeHtml(pv, { data: null, err: '500 boom' }, { exists: false, mtime: 0 });
@@ -80,6 +81,19 @@ const pair = [
   { path: 'C:\\home\\Documents\\#372 Roadmap view.HTML', rel: '#372 Roadmap view.HTML', title: 'Roadmap view', no: 372, group: '', mtime: 1780000000, size: 9, inCode: false },
 ];
 out.pair = wsDocsNodeHtml(pv, { data: { dir, items: pair, key: 'ED', truncated: false } }, null);
+// #447: a readable name over the real one in mono, and the task's reference as the tag.
+const named = [
+  { path: 'C:\\home\\Documents\\ED-24-retry-policy.md', rel: 'ED-24-retry-policy.md', title: 'ED-24-retry-policy', readable: 'Retry policy <v2>', ref: 'ED-24', no: 24, group: '', mtime: 1790000000, size: 9, inCode: false },
+  { path: 'C:\\home\\Documents\\notes.md', rel: 'notes.md', title: 'notes', no: null, group: '', mtime: 1780000000, size: 9, inCode: false },
+];
+out.named = wsDocsNodeHtml(pv, { data: { dir, items: named, key: 'ED', truncated: false } }, null);
+// The tree: a title under which the real name shows; none, or the same, is one line.
+const tt = { ...tv0(), dirs: new Map([['C:\\code', { entries: [
+  { name: 'design-notes', type: 'dir', title: 'design notes' },
+  { name: 'ED-24-plan.md', type: 'file', size: 3, title: 'The <plan>' },
+  { name: 'app.py', type: 'file', size: 3 },
+  { name: 'same.md', type: 'file', size: 3, title: 'same.md' }] }]]) };
+out.titled = wsRowsHtml(tt, 'C:\\code');
 out.capped = wsDocsNodeHtml(pv, { data: { dir, items: items.slice(0, 1), key: '', truncated: true } }, null);
 out.closed = wsDocsNodeHtml({ ...pv, docsOpen: false }, { data: { dir, items } }, null);
 out.task = wsDocsNodeHtml({ ctx: { kind: 'task', sid: 's' }, docsOpen: true }, { data: { dir, items } }, null);
@@ -132,7 +146,7 @@ class ThePureParts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         deps = NOUN + "\n".join(js_function(n) for n in (
-            "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsTabName", "docsApart", "wsHidden", "wsRowsHtml", "wsTreeHtml"))
+            "wsNorm", "wsSame", "wsJoin", "wsFmtSize", "wsTabName", "docsApart", "wsHidden", "wsNmHtml", "wsRowsHtml", "wsTreeHtml"))
         src = JS % {
             "deps": deps,
             "find": block("// ---- Workspace find: begin", "// ---- Workspace find: end"),
@@ -166,7 +180,7 @@ class ThePureParts(unittest.TestCase):
         self.assertIn("The documents could not be read: 500 boom", o["failed"])
         self.assertIn("No documents yet", o["empty"])
         self.assertIn("C:\\home\\Documents", o["empty"], "says where they go")
-        self.assertIn("“#12 Title.html” for a page, “#12 Title.md” for text", o["empty"], "and how they are named")
+        self.assertIn("(“ED-12-short-title.html” for a page, “ED-12-short-title.md” for text)", o["empty"], "and how they are named (#446)")
 
     def test_a_page_is_listed_like_a_markdown_document(self):
         # P371: a page and its Markdown with one title are told apart by their
@@ -188,6 +202,21 @@ class ThePureParts(unittest.TestCase):
         self.assertIn('<span class="wse-tag">docs</span>', h, "a code document says where it is")
         self.assertIn("Loose &lt;b&gt;", h, "titles are escaped")
         self.assertNotIn("<a ", h, "a tree row is one thing to click")
+
+    def test_a_readable_name_shows_over_the_real_one(self):
+        # #447: the heading or page title, then the file's name in mono; the tag is the task's reference.
+        h = self.o["named"]
+        self.assertIn('<span class="nm two"><span class="nm-t">Retry policy &lt;v2&gt;</span>'
+                      '<span class="nm-r">ED-24-retry-policy.md</span></span><span class="wse-tag">ED-24</span>', h)
+        self.assertIn('<span class="nm">notes</span><span class="sz">', h, "no readable name: one line, as before")
+
+    def test_a_tree_row_shows_its_title_over_its_name(self):
+        h = self.o["titled"]
+        self.assertIn('<span class="tw">▸</span><span class="nm two"><span class="nm-t">design notes</span><span class="nm-r">design-notes</span></span>', h)
+        self.assertIn('<span class="nm two"><span class="nm-t">The &lt;plan&gt;</span><span class="nm-r">ED-24-plan.md</span></span><span class="sz">', h)
+        self.assertIn('<span class="nm">app.py</span>', h, "code keeps one line")
+        self.assertIn('<span class="nm">same.md</span>', h, "a title equal to the name is one line")
+        self.assertNotIn("nm-r", re.sub(r'<span class="nm two">.*?</span></span>', '', h))
 
     def test_a_capped_list_says_so(self):
         self.assertIn("The 1 newest only; the rest are in C:\\home\\Documents.", self.o["capped"])
