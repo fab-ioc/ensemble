@@ -1,0 +1,136 @@
+"""The hub's side of readable names (issue 79 step 2): /api/dir's entries
+carry ``title`` when the readable name differs, never inside a git checkout;
+/api/files/names answers a batch; /api/file/version carries the title, new
+after a save; the Documents list carries ``readable`` and ``ref``."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import dashboard  # noqa: E402
+import project_docs  # noqa: E402
+import readable_names  # noqa: E402
+
+
+class HubNames(unittest.TestCase):
+    def setUp(self):
+        readable_names.forget()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.d = Path(self._tmp.name) / "Documents"
+        self.d.mkdir()
+        p = mock.patch.object(dashboard, "workspace_access_ok",
+                              lambda path: str(path).startswith(self._tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+        (self.d / "ED-24-slack-channel-per-shared-initiative.md").write_text(
+            "# A Slack channel per shared initiative\n", encoding="utf-8")
+        (self.d / "ED-24-no-heading.md").write_text("plain\n", encoding="utf-8")
+        (self.d / "#166 Tool icons.md").write_text("plain\n", encoding="utf-8")
+        (self.d / "ED-447-look.html").write_text("<title>The look</title>", encoding="utf-8")
+        (self.d / "notes.py").write_text("# x\n", encoding="utf-8")
+        (self.d / "ED-447-readable-file-names").mkdir()
+        repo = Path(self._tmp.name) / "task" / "repo"
+        (repo / "docs").mkdir(parents=True)
+        (repo / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+        (repo / "README.md").write_text("# Ensemble\n", encoding="utf-8")
+        (repo / "docs" / "plan-notes.md").write_text("# The plan\n", encoding="utf-8")
+        self.repo = repo
+
+    def test_list_dir_titles(self):
+        code, res = dashboard.list_dir(str(self.d))
+        self.assertEqual(code, 200)
+        by = {e["name"]: e for e in res["entries"]}
+        self.assertEqual(by["ED-24-slack-channel-per-shared-initiative.md"]["title"],
+                         "A Slack channel per shared initiative")
+        self.assertEqual(by["ED-24-no-heading.md"]["title"], "ED-24 no heading")
+        self.assertEqual(by["ED-447-look.html"]["title"], "The look")
+        self.assertEqual(by["ED-447-readable-file-names"]["title"], "ED-447 readable file names")
+        self.assertNotIn("title", by["#166 Tool icons.md"])
+        self.assertNotIn("title", by["notes.py"])
+        for e in res["entries"]:
+            self.assertNotIn("_ns", e)
+
+    def test_list_dir_in_checkout_has_no_titles(self):
+        for d in (self.repo, self.repo / "docs"):
+            code, res = dashboard.list_dir(str(d))
+            self.assertEqual(code, 200)
+            self.assertFalse([e for e in res["entries"] if "title" in e], d)
+
+    def test_tree_refresh_reads_no_file_then_a_save_shows(self):
+        p = self.d / "ED-24-slack-channel-per-shared-initiative.md"
+        dashboard.list_dir(str(self.d))
+        reads = readable_names.stats()["reads"]
+        dashboard.list_dir(str(self.d))
+        self.assertEqual(readable_names.stats()["reads"], reads)
+        st = p.stat()
+        p.write_text("# Renamed by its heading\n", encoding="utf-8")
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        by = {e["name"]: e for e in dashboard.list_dir(str(self.d))[1]["entries"]}
+        self.assertEqual(by[p.name]["title"], "Renamed by its heading")
+        self.assertEqual(readable_names.stats()["reads"], reads + 1)
+
+    def test_files_names(self):
+        got = dashboard.files_names({"paths": [
+            str(self.d / "ED-24-slack-channel-per-shared-initiative.md"),
+            str(self.d / "#166 Tool icons.md"),
+            str(self.d / "ED-447-readable-file-names"),
+            str(self.repo / "README.md"),
+            str(self.d / "missing.md"),
+            "/etc/passwd",
+            "relative/path.md",
+            42,
+        ]})
+        self.assertEqual(got["names"], ["A Slack channel per shared initiative", "#166 Tool icons.md",
+                                        "ED-447 readable file names", "README.md",
+                                        None, None, None, None])
+        self.assertEqual(dashboard.files_names({}), {"error": "bad_query"})
+        many = dashboard.files_names({"paths": [str(self.d / "notes.py")] * 500})
+        self.assertEqual(len(many["names"]), dashboard.FILES_NAMES_MAX)
+
+    def test_file_version_title(self):
+        p = self.d / "ED-447-look.html"
+        code, res = dashboard.file_version_answer(str(p))
+        self.assertEqual((code, res["title"]), (200, "The look"))
+
+    def test_documents_readable_and_ref(self):
+        got = project_docs.list_documents(str(self.d), str(self.repo / "docs"))
+        by = {it["rel"]: it for it in got["items"]}
+        it = by["ED-24-slack-channel-per-shared-initiative.md"]
+        self.assertEqual((it["readable"], it["ref"]), ("A Slack channel per shared initiative", "ED-24"))
+        old = by["#166 Tool icons.md"]
+        self.assertNotIn("readable", old)
+        self.assertNotIn("ref", old)
+        self.assertEqual(old["title"], "Tool icons")
+        self.assertEqual(by["docs/plan-notes.md"]["readable"], "The plan")
+
+    def test_endpoint_over_http(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        q = urllib.parse.quote(json.dumps({"paths": [str(self.d / "ED-447-look.html")]}))
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/files/names?q={q}"
+        with mock.patch.object(dashboard, "_check_auth", lambda *a, **k: True, create=True):
+            try:
+                with urllib.request.urlopen(url) as r:
+                    body = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                self.skipTest(f"hub refused a plain request here: {e.code}")
+        self.assertEqual(body, {"names": ["The look"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

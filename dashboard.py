@@ -100,6 +100,7 @@ import attention
 import first_run
 # What the task list read from each transcript, kept across hub starts (ED-200).
 import filefacts
+import readable_names
 import filetable
 # Multi-agent chat rooms (pairing live sessions into a collaborating "duo").
 import backup
@@ -10394,6 +10395,39 @@ def files_check(query: dict) -> dict:
     return {"there": out}
 
 
+FILES_NAMES_MAX = 200
+
+
+def files_names(query: dict) -> dict:
+    """GET /api/files/names?q={"paths": [absolute path, ...]}: the name a
+    person reads for each (readable_names.readable_name: a Markdown heading,
+    an HTML title, else the name with spaces; real names inside a git
+    checkout), in order; null for a path the hub may not read or that is not
+    there. At most FILES_NAMES_MAX paths; each answer is kept per file
+    version, so asking again reads nothing. What a tab, Recent, Go to file
+    (issue 79 step 3) and a chat link's text (step 4) show."""
+    paths = query.get("paths") if isinstance(query, dict) else None
+    if not isinstance(paths, list):
+        return {"error": "bad_query"}
+    out: list[str | None] = []
+    for raw in paths[:FILES_NAMES_MAX]:
+        if not isinstance(raw, str) or not raw.strip():
+            out.append(None)
+            continue
+        path = os.path.expanduser(raw.strip())
+        if not os.path.isabs(path) or not workspace_access_ok(path):
+            out.append(None)
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            out.append(None)
+            continue
+        out.append(readable_names.readable_name(path, is_dir=stat.S_ISDIR(st.st_mode),
+                                                size=st.st_size, mtime_ns=st.st_mtime_ns))
+    return {"names": out}
+
+
 _FILE_AT_DOT = {"", ".", ".."}
 
 
@@ -10524,8 +10558,11 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
         return 404, {"error": "not_found"}
     if not stat.S_ISREG(st.st_mode):
         return 404, {"error": "not_found"}
-    # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel)
-    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size, "path": str(fp)}
+    # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel);
+    # title: the name a person reads (issue 79), new after a save that changed the heading
+    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
+                 "path": str(fp), "title": readable_names.readable_name(
+                     str(fp), is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns)}
 
 
 def file_download_mime(path: Path) -> str:
@@ -11068,12 +11105,28 @@ def list_dir(path: str) -> tuple[int, dict]:
                 continue
             entries.append({"name": child.name, "type": "dir" if is_dir else "file",
                             "size": 0 if is_dir else st.st_size,
-                            "mtime": int(st.st_mtime), **({"task": True} if task else {})})
+                            "mtime": int(st.st_mtime), **({"task": True} if task else {}),
+                            "_ns": st.st_mtime_ns})
     except OSError as e:
         return 500, {"error": f"read_failed: {e}"}
     entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+    entries = entries[:2000]
+    # The name a person reads (issue 79): a heading, a page's title, or the
+    # name with spaces; only when it differs, and never inside a checkout.
+    # One read per file version (readable_names keeps it), so a tree's
+    # refresh reads no file again.
+    base = str(d)
+    checkout = readable_names.in_checkout(base)
+    for e in entries:
+        ns = e.pop("_ns", None)
+        if checkout or e.get("link"):
+            continue
+        title = readable_names.readable_name(os.path.join(base, e["name"]), is_dir=e["type"] == "dir",
+                                             size=e["size"], mtime_ns=ns, checkout=False)
+        if title != e["name"]:
+            e["title"] = title
     parent = str(d.parent) if workspace_access_ok(str(d.parent)) else ""
-    return 200, {"path": str(d), "parent": parent, "entries": entries[:2000]}
+    return 200, {"path": str(d), "parent": parent, "entries": entries}
 
 
 def read_workspace_file(path: str, line: int = 0) -> tuple[int, dict]:
@@ -20137,6 +20190,15 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, RecursionError):
                 query = None
             got = files_check(query if isinstance(query, dict) else {})
+            self._send_json(400 if got.get("error") else 200, got)
+            return
+        if p == "/api/files/names":
+            # The names a person reads for these files (issue 79).
+            try:
+                query = json.loads((parse_qs(u.query).get("q", [""])[0]) or "{}")
+            except (ValueError, RecursionError):
+                query = None
+            got = files_names(query if isinstance(query, dict) else {})
             self._send_json(400 if got.get("error") else 200, got)
             return
         if p == "/api/file/owner":

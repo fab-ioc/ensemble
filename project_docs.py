@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import fslinks
+import readable_names
 
 DEFAULT_NAME = "Documents"
 # For a documents project the folder is the CEO's own: a name already there is
@@ -135,7 +136,8 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) ->
             if "/" in rel:
                 no, group = doc_title(top)
             items.append({"path": e.path, "rel": rel, "title": title, "no": no, "group": group,
-                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False})
+                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False,
+                          **_readable(e.path, e.name, st)})
     cbase = Path(code_docs) if code_docs else None
     if cbase and cbase.is_dir():
         for e in _walk(cbase, 6):
@@ -147,11 +149,32 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX) ->
                 continue
             rel = _rel(e.path, cbase)
             items.append({"path": e.path, "rel": "docs/" + rel, "title": doc_title(e.name)[1], "no": None,
-                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True})
+                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True,
+                          **_readable(e.path, e.name, st, checkout=False)})
     items.sort(key=lambda x: (-x["mtime"], x["rel"].lower()))
     return {"dir": docs_dir, "exists": bool(base and base.is_dir()),
             "codeDocs": code_docs if cbase and cbase.is_dir() else "",
             "items": items[:limit], "truncated": len(items) > limit}
+
+
+_REF_RE = re.compile(r"^([A-Z][A-Z0-9]*-\d+)(?=[-_ .]|$)")
+
+
+def _readable(path: str, name: str, st, checkout: bool | None = None) -> dict:
+    """``readable``: the name a person reads for the file (issue 79: its
+    heading or title, else its name with spaces), only when it differs from
+    the file's name; ``ref``: the task reference a simple name starts with
+    (``ED-24-…``). The page shows ``readable`` over ``title`` when there is
+    one, so an older ``#12 Title.md`` with no heading reads as before."""
+    out: dict = {}
+    m = _REF_RE.match(name)
+    if m:
+        out["ref"] = m.group(1)
+    got = readable_names.readable_name(path, is_dir=False, size=st.st_size,
+                                       mtime_ns=st.st_mtime_ns, checkout=checkout)
+    if got != name:
+        out["readable"] = got
+    return out
 
 
 def _rel(path: str, base: Path) -> str:

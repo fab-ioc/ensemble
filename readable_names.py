@@ -1,0 +1,242 @@
+"""The name a person reads for a file (GitHub issue 79, step 2).
+
+New files get simple names (``ED-24-slack-channel-per-shared-initiative.md``,
+step 1), and a person still reads a title. ``readable_name(path)`` is that
+title, the one function every page asks through the hub:
+
+- a Markdown file: its first ``# `` heading (outside front matter and fenced
+  code);
+- an HTML page: its ``<title>``;
+- otherwise, for a document (Markdown, a page, text, a picture, a PDF, an
+  office file): its name with ``-`` and ``_`` shown as spaces and the
+  extension dropped, keeping a task reference's own ``-`` (``ED-24``) and a
+  date's (``2026-11-30``);
+- a folder: its name with ``-`` and ``_`` shown as spaces;
+- anything else (source code, configuration, a file of no known kind): its
+  name, unchanged;
+- anything inside a git checkout (a code repository, a task's ``repo/``): its
+  name, unchanged, since code is found by its file name (the PO's ruling on
+  #447). The Documents list passes ``checkout=False`` for a checkout's
+  ``docs/`` Markdown, which it lists by heading.
+
+A name that already reads (an older file such as ``#24 A Slack channel.md``,
+no ``-`` or ``_`` to turn into spaces) and has no heading is shown exactly as
+before: its whole name, extension and all.
+
+Only the start of a file is read (``HEAD_BYTES``), and each answer is kept
+under the file's path, size and modification time, so painting a tree never
+reads a file twice: a save changes the size or the time, and the next paint
+reads the new heading.
+"""
+from __future__ import annotations
+
+import functools
+import html
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+
+HEAD_BYTES = 16 * 1024          # the most of a file ever read
+MAX_LEN = 160                   # a heading longer than this is cut, with "…"
+CACHE_MAX = 50_000              # files remembered; the oldest go first
+
+MARKDOWN = {".md", ".markdown", ".mdown", ".mkd"}
+PAGES = {".html", ".htm"}
+# Kinds whose name is a title anyway: shown with spaces, without extension.
+DOCUMENTS = MARKDOWN | PAGES | {
+    ".txt", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+    ".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".csv",
+    ".pptx", ".ppt", ".odp",
+}
+
+CHECKOUT_TTL_S = 60.0          # how long "is this folder in a checkout" is kept
+
+_LOCK = threading.Lock()
+_CHECKOUTS: dict[str, tuple[float, bool]] = {}
+_CACHE: "OrderedDict[str, tuple[int, int, str]]" = OrderedDict()
+_STATS = {"hits": 0, "reads": 0}
+
+# A task reference (ED-24, S-3) or a date (2026-11-30) keeps its own "-".
+_KEEP = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]*-\d+|\d{4}-\d{2}-\d{2})(?![A-Za-z0-9])")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_H1 = re.compile(r"^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_TITLE = re.compile(rb"<title\b[^>]*>(.*?)</title\s*>", re.I | re.S)
+_WS = re.compile(r"\s+")
+_SEP = re.compile(r"[-_]")
+
+
+def spaced(name: str) -> str:
+    """``name`` with ``-`` and ``_`` shown as spaces, a task reference's and a
+    date's own ``-`` kept: ``ED-24-slack-channel`` -> ``ED-24 slack channel``."""
+    if "-" not in name and "_" not in name:
+        return name.strip() or name
+    out, at = [], 0
+    for m in _KEEP.finditer(name):
+        out.append(_SEP.sub(" ", name[at:m.start()]))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(_SEP.sub(" ", name[at:]))
+    return _WS.sub(" ", "".join(out)).strip() or name
+
+
+@functools.lru_cache(maxsize=65536)
+def from_name(name: str, is_dir: bool = False) -> str:
+    """The readable name a file's name alone gives (no heading read)."""
+    if is_dir:
+        return spaced(name)
+    stem, ext = os.path.splitext(name)
+    if ext.lower() not in DOCUMENTS or not stem:
+        return name
+    if "-" not in stem and "_" not in stem:
+        return name                 # already reads: shown exactly as before
+    return spaced(stem)
+
+
+def _clean(text: str) -> str:
+    text = _LINK.sub(r"\1", text)
+    text = text.replace("**", "").replace("__", "").replace("`", "")
+    text = _WS.sub(" ", text).strip()
+    if len(text) > MAX_LEN:
+        text = text[: MAX_LEN - 1].rstrip() + "…"
+    return text
+
+
+def markdown_heading(head: bytes) -> str:
+    """The first ``# `` heading in the start of a Markdown file, '' if none."""
+    text = head.decode("utf-8", errors="replace").lstrip("﻿")
+    lines = text.splitlines()
+    if len(head) >= HEAD_BYTES and lines:
+        lines.pop()                 # the last line may be cut in two
+    i = 0
+    if lines and lines[0].strip() == "---":           # front matter
+        for j in range(1, len(lines)):
+            if lines[j].strip() in ("---", "..."):
+                i = j + 1
+                break
+        else:
+            return ""
+    fence = ""
+    for line in lines[i:]:
+        m = _FENCE.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = ""
+            continue
+        if m:
+            fence = m.group(1)
+            continue
+        m = _H1.match(line)
+        if m:
+            title = _clean(m.group(1).strip().rstrip("#").strip())
+            if title:
+                return title
+    return ""
+
+
+def html_title(head: bytes) -> str:
+    """An HTML page's ``<title>`` from its start, '' if none."""
+    m = _TITLE.search(head)
+    if not m:
+        return ""
+    return _clean(html.unescape(m.group(1).decode("utf-8", errors="replace")))
+
+
+def _from_file(path: str, name: str, ext: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(HEAD_BYTES)
+    except OSError:
+        return ""
+    if not head or b"\x00" in head:
+        return ""                   # empty, or not text
+    return markdown_heading(head) if ext in MARKDOWN else html_title(head)
+
+
+def in_checkout(folder: str) -> bool:
+    """Whether ``folder`` is inside a git checkout (it or a folder above it
+    holds ``.git``). Kept CHECKOUT_TTL_S per folder."""
+    folder = os.path.abspath(folder)
+    now = time.monotonic()
+    with _LOCK:
+        got = _CHECKOUTS.get(folder)
+    if got and now - got[0] < CHECKOUT_TTL_S:
+        return got[1]
+    found, d = False, folder
+    while True:
+        try:
+            if os.path.exists(os.path.join(d, ".git")):
+                found = True
+                break
+        except OSError:
+            pass
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    with _LOCK:
+        if len(_CHECKOUTS) > 5000:
+            _CHECKOUTS.clear()
+        _CHECKOUTS[folder] = (now, found)
+    return found
+
+
+def readable_name(path: str, *, is_dir: bool | None = None,
+                  size: int | None = None, mtime_ns: int | None = None,
+                  checkout: bool | None = None) -> str:
+    """The name a person reads for ``path``: see the module's doc.
+
+    ``size`` and ``mtime_ns`` are the file's, when the caller has them from a
+    listing; else the file is stat'ed. ``checkout`` says whether the path is
+    inside a git checkout, when the caller knows (None: looked up). Never
+    raises: a file that cannot be read reads as its name."""
+    path = os.fspath(path)
+    name = os.path.basename(path.rstrip("/\\")) or path
+    if checkout is None:
+        checkout = in_checkout(os.path.dirname(os.path.abspath(path)))
+    if checkout:
+        return name
+    if is_dir:
+        return from_name(name, True)
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in MARKDOWN and ext not in PAGES:
+        return from_name(name, bool(is_dir) if is_dir is not None
+                         else os.path.isdir(path))
+    if size is None or mtime_ns is None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return from_name(name)
+        if os.path.isdir(path):
+            return from_name(name, True)
+        size, mtime_ns = st.st_size, st.st_mtime_ns
+    with _LOCK:
+        kept = _CACHE.get(path)
+        if kept and kept[0] == size and kept[1] == mtime_ns:
+            _CACHE.move_to_end(path)
+            _STATS["hits"] += 1
+            return kept[2]
+    title = _from_file(path, name, ext) or from_name(name)
+    with _LOCK:
+        _STATS["reads"] += 1
+        _CACHE[path] = (size, mtime_ns, title)
+        _CACHE.move_to_end(path)
+        while len(_CACHE) > CACHE_MAX:
+            _CACHE.popitem(last=False)
+    return title
+
+
+def stats() -> dict:
+    """How many answers came from the cache and how many read a file."""
+    with _LOCK:
+        return dict(_STATS, kept=len(_CACHE))
+
+
+def forget() -> None:
+    """Drop every kept answer (tests)."""
+    with _LOCK:
+        _CACHE.clear()
+        _CHECKOUTS.clear()
+        _STATS.update(hits=0, reads=0)
