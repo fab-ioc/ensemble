@@ -49,6 +49,7 @@ HASH_LEN = 24
 ALLOWED = frozenset({
     "b9639e62308693e31a4303b3",     # the product owner's hub user (Linux)
     "1769e97a0924dd5437c8d902",     # the product owner's Mac user
+    "d082ed2d7ee1430cc13a0264",     # a colleague's Mac user
     # "0123456789abcdef01234567",   # a colleague's user (example: print the hash, paste it here)
 })
 
