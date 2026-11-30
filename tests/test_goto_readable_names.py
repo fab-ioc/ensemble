@@ -47,6 +47,7 @@ TITLES = {
 JS = r"""
 %s
 const files = %s, titles = %s, log = {};
+const wsRecentLike = (q, path, title) => { const m = wsFuzzy(q, path); return [{ path, hits: m.hits, title }]; };
 const rank = (q, n) => wsFuzzyRank(q, files, n || 10, files.map(wsfLower), titles).items;
 const brief = q => rank(q).map(x => [x.path, x.at]);
 for (const q of ['slack channel', 'ED-24-slack', 'ED-24', 'queue should', '#24 slack', 'zzqx', 'meeting notes', 'notes'])
@@ -54,6 +55,8 @@ for (const q of ['slack channel', 'ED-24-slack', 'ED-24', 'queue should', '#24 s
 log.both = wsFuzzyBoth('ab', 'x/ab.md', undefined, 'ab.md');
 log.html = wsGotoHtml('u', [...rank('slack channel', 2), ...rank('ED-24-slack', 1)]);
 log.noTitle = wsGotoHtml('u', rank('dash', 1));
+// Recent passes a readable name even when it is the file's own name.
+log.recentSame = wsGotoHtml('u', wsRecentLike('index', 'repo/index.html', 'index.html'));
 // A longer query searches what the shorter one found, titles included.
 const wide = wsFuzzyRank('q', files, 50, files.map(wsfLower), titles);
 log.narrow = [wsFuzzyRank('queue', wide.pool, 50, wide.poolLower, titles).items.map(x => x.path),
@@ -128,6 +131,10 @@ class Matching(unittest.TestCase):
         self.assertEqual(html.count('class="wsr two"'), 3)
         self.assertIn('<span class="wsr-nm"><mark class="match">dash</mark>board.py</span><span class="wsr-path">repo/dashboard.py</span>',
                       self.r["noTitle"], "a code file: its name, then its path")
+
+    def test_a_recent_row_whose_name_is_its_file_name_marks_the_name(self):
+        self.assertIn('<span class="wsr-nm"><mark class="match">index</mark>.html</span><span class="wsr-path">repo/index.html</span>',
+                      self.r["recentSame"])
 
     def test_a_longer_query_narrows_with_titles(self):
         narrowed, full = self.r["narrow"]
@@ -204,6 +211,67 @@ class HubList(unittest.TestCase):
         self.assertFalse(d["titlesPartial"])
         self.assertEqual(d["titles"]["Documents/ED-24-slack-channel-per-shared-initiative.md"],
                          "A Slack channel per shared initiative")
+
+
+# The page's list (wsfList) over a hub that answers partial names first:
+# while Go to file is on screen it reads the list again until all are there.
+LIST_JS = r"""
+%s
+%s
+%s
+let calls = 0, timers = [], painted = [];
+const answers = [
+  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'ED-2 b' }, titlesPartial: true },
+  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'ED-2 b' }, titlesPartial: true },
+  { root: '/r', files: ['D/ED-1-a.md', 'D/ED-2-b.md'], titles: { 'D/ED-1-a.md': 'First' , 'D/ED-2-b.md': 'Second heading' }, titlesPartial: false },
+];
+const api = async () => answers[Math.min(calls++, answers.length - 1)];
+const wsNorm = p => p, docsFindStale = () => false;
+const wsfRoot = v => v.roots[0] || null;
+const wsfRank = v => { const r = wsFuzzyRank('second heading', v.find.list.files, 10, null, v.find.list.titles); painted.push(r.items.map(x => x.path)); };
+const wsfPaint = () => {};
+globalThis.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+globalThis.clearTimeout = () => {};
+const v = { find: { mode: 'files', q: 'second heading' }, roots: [{ path: '/r' }], el: { isConnected: true }, ctx: {} };
+const log = {};
+(async () => {
+  await wsfList(v);
+  log.first = [calls, timers.length, timers[0] && timers[0][1], painted.slice()];
+  for (let i = 0; i < 5 && timers.length; i++) { const [fn] = timers.shift(); fn(); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); }
+  log.after = [calls, timers.length, painted[painted.length - 1], v.find.list.partial];
+  // Off screen: no list is read; the next use of the box reads it.
+  answers.push(answers[0]); v.find.list.partial = true; v.el.isConnected = false;
+  await wsfList(v); const n = calls, scheduled = timers.length;
+  for (const [fn] of timers.splice(0)) fn();
+  await new Promise(r => setImmediate(r));
+  log.hidden = [n, calls, scheduled];
+  console.log(JSON.stringify(log));
+})();
+"""
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class PartialList(unittest.TestCase):
+    def test_a_partial_list_is_read_again_until_its_names_are_all_there(self):
+        def fn(name):
+            i = INDEX.index(("async function " if name == "wsfList" else "function ") + name + "(")
+            return INDEX[i:INDEX.index("\n}\n", i) + 3]
+        js = LIST_JS % (find_block(), fn("wsfList"), fn("wsfTitlesLater"))
+        out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = json.loads(out.stdout)
+        calls, timers, ms, painted = r["first"]
+        self.assertEqual((calls, timers), (1, 1), "a partial list schedules another read")
+        self.assertGreater(ms, 0)
+        self.assertEqual(painted, [[]], "the later file's heading is not known yet")
+        calls, timers, last, partial = r["after"]
+        self.assertEqual(calls, 3, "read again while partial, then stopped")
+        self.assertEqual(timers, 0)
+        self.assertFalse(partial)
+        self.assertEqual(last, ["D/ED-2-b.md"], "the later heading is found once read")
+        n, after, scheduled = r["hidden"]
+        self.assertEqual((n, scheduled), (4, 1), "the next use reads a partial list again")
+        self.assertEqual(after, n, "nothing is read for a box not on screen")
 
 
 class Page(unittest.TestCase):

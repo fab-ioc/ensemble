@@ -251,7 +251,9 @@ class RecentAndWhere(unittest.TestCase):
         self.assertIn('title="Proj/docs/plan.md"', html, "the tooltip keeps the path")
         plain = self.r["namedPlain"]
         self.assertIn('class="wsr two"', plain, "a code file too")
-        self.assertIn('<span class="wsr-nm">index.html</span><span class="wsr-path">', plain)
+        # Its readable name is its file name: no name of its own, so the letters
+        # found are marked in that name, not on the path (review 1 of #448).
+        self.assertIn('<span class="wsr-nm"><mark class="match">index</mark>.html</span><span class="wsr-path">repo/index.html</span>', plain)
         self.assertIn("wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable)", INDEX, "Recent names every row")
 
     def test_the_line_under_the_box(self):
@@ -428,7 +430,7 @@ class RecentAndWhereInTime(unittest.TestCase):
                          line(r"^const WSF_PAGE = .*$"), line(r"^const wsfRoot = .*$"), line(r"^const wsfAbs = .*$"),
                          line(r"^const wsfOn = .*$"), line(r"^const wsfSel = .*$"), line(r"^function wsRecentRank\(.*$"),
                          fn(INDEX, "function wsPersist("),
-                         fn(INDEX, "async function wsReveal("), fn(INDEX, "function wsPaintPane("), fn(INDEX, "async function wsfList("),
+                         fn(INDEX, "async function wsReveal("), fn(INDEX, "function wsPaintPane("), fn(INDEX, "async function wsfList("), fn(INDEX, "function wsfTitlesLater("),
                          fn(INDEX, "function wsfRank("), fn(INDEX, "async function wsfSearch("),
                          fn(INDEX, "function wsRecentToggle("), fn(INDEX, "function wsfOpen("),
                          fv_fn("function fvOnKey(").replace("hostPage()", "globalThis.hostPage()")])

@@ -11525,6 +11525,7 @@ const WSF_SHOWN = 200;        // files listed for a query; the rest are counted
 const WSF_Q_MAX = 500;        // the hub's own limit on a query
 const WSF_MIN_TEXT = 2;       // characters before a text search runs
 const WSF_LIST_TTL = 30000;   // a file list older than this is read again when the box is used
+const WSF_TITLES_RETRY = 3000;   // a list whose readable names are not all read yet is read again this soon
 // What a letter is worth where it lands: at the start of the file's name, of
 // a word (after / \ _ - . or a space) or of a camelCase hump; inside the
 // file's own name; right after the letter before it. Letters jumped over cost
@@ -11721,12 +11722,14 @@ function wsFindNote(f) {
 // `at` 'title': in the folder and the readable name (wsFuzzyBoth). Else the
 // hits count through the path: a file whose name is its readable name has
 // them on its name in the first line, one with a readable name of its own on
-// the path line.
+// the path line. A readable name that is the file's own name is no name of
+// its own (Recent may pass one).
 function wsGotoHtml(uid, items) {
   return items.map((it, i) => {
     const b = it.path.lastIndexOf('/') + 1, dir = it.path.slice(0, b), real = it.path.slice(b);
-    const nm = it.at === 'title' ? wsMarkAt(it.title, it.hits, b) : it.title ? esc(it.title) : wsMarkAt(real, it.hits, b);
-    const path = it.title && it.at !== 'title' ? wsMarkAt(it.path, it.hits, 0) : wsMarkAt(dir, it.hits, 0) + esc(real);
+    const own = it.title && it.title !== real ? it.title : '';
+    const nm = it.at === 'title' ? wsMarkAt(it.title, it.hits, b) : own ? esc(own) : wsMarkAt(real, it.hits, b);
+    const path = own && it.at !== 'title' ? wsMarkAt(it.path, it.hits, 0) : wsMarkAt(dir, it.hits, 0) + esc(real);
     return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
       + `<span class="wsr-nm">${nm}</span><span class="wsr-path">${path}</span></div>`;
   }).join('');
@@ -13329,12 +13332,15 @@ function wsfSize(v) {
 }
 // The file list for Go to file, read when the box is used and again once it
 // is WSF_LIST_TTL old. A list that comes back the same repaints nothing.
-async function wsfList(v) {
+// One whose readable names are not all read yet (`titlesPartial`: the hub
+// stopped reading headings at its time budget) is read again WSF_TITLES_RETRY
+// later while Go to file is on screen (`force`), until the hub has them all.
+async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
-                            && !docsFindStale(v, f.list))) return;
+  if (f.listing === key || (!force && f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
+                            && !f.list.partial && !docsFindStale(v, f.list))) return;
   f.listing = key;
   let list;
   try {
@@ -13345,7 +13351,8 @@ async function wsfList(v) {
     const files = apart ? (d.files || []).filter(p => !docsApartPath(p, apart)) : d.files || [];
     // Each file's readable name, when it has one (issue 79 step 3), matched as well.
     const titles = d.titles && typeof d.titles === 'object' ? d.titles : {};
-    list = { key, root: d.root || root.path, files, titles, tkey: JSON.stringify(titles), truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
+    list = { key, root: d.root || root.path, files, titles, tkey: JSON.stringify(titles), partial: !!d.titlesPartial,
+             truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
              tasks: v.ctx.docs ? docsTasksShown() : undefined };
   } catch (e) {
     list = { key, root: root.path, files: null, truncated: false, max: 0, at: Date.now(), error: e.message || 'failed',
@@ -13355,10 +13362,27 @@ async function wsfList(v) {
   }
   const old = f.list;
   if (old && old.key === key && old.files && list.files && old.files.length === list.files.length
-      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey) { old.at = list.at; old.tasks = list.tasks; return; }
-  f.list = list;
-  f.pool = null;
-  if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey) {
+    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial;
+  } else {
+    f.list = list;
+    f.pool = null;
+    if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  }
+  wsfTitlesLater(v, key);
+}
+// A list with names still to read is read again soon, while the box is on
+// screen in Go to file; else the next use of the box reads it.
+function wsfTitlesLater(v, key) {
+  const f = v.find;
+  clearTimeout(f.titlesTimer);
+  f.titlesTimer = 0;
+  if (!f.list || f.list.key !== key || !f.list.partial) return;
+  f.titlesTimer = setTimeout(() => {
+    f.titlesTimer = 0;
+    const root = wsfRoot(v);
+    if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
+  }, WSF_TITLES_RETRY);
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
