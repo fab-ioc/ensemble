@@ -11091,15 +11091,18 @@ _LINK_NOTES_ASKED: list[str] = []
 _LINK_NOTES_LOCK = threading.Lock()
 _LINK_NOTES_WAKE = threading.Event()
 _LINK_NOTES_STARTED = False
+_LINK_NOTES_MAKE = threading.Lock()
+_LINK_NOTES_TELLING: set[tuple[str, str]] = set()   # (room, writer) with a note on its way
 
 
 def _link_notes() -> link_notes.Notes:
     """The state, in the hub's state folder (link-notes.json)."""
     global _LINK_NOTES
     path = Path(DASHBOARD_DIR) / link_notes.STATE_NAME
-    if _LINK_NOTES is None or _LINK_NOTES.path != path:
-        _LINK_NOTES = link_notes.Notes(path)
-    return _LINK_NOTES
+    with _LINK_NOTES_MAKE:              # the worker, the tick and the tools ask at once: one Notes
+        if _LINK_NOTES is None or _LINK_NOTES.path != path:
+            _LINK_NOTES = link_notes.Notes(path)
+        return _LINK_NOTES
 
 
 def _link_notes_ask(rids) -> None:
@@ -11164,7 +11167,10 @@ def _link_notes_texts(room: dict, since: float, until: float) -> list[tuple[floa
     idents = {p.get("identity") for p in agents if p.get("identity")}
     out = []
     for m in room.get("messages") or []:
-        ts = float(m.get("ts") or 0)
+        try:
+            ts = float(m.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue                    # a message with a bad time is skipped, never the room
         if m.get("from") in idents and since < ts <= until:
             out.append((ts, m["from"], m.get("text") or ""))
     for part in agents:
@@ -11217,8 +11223,10 @@ def _link_notes_review(chunk: str, rid: str, depth: int = 0) -> tuple[list[dict]
 def _link_notes_room(rid: str) -> None:
     """Check what the room's agents wrote since the room's mark; tell each
     writer once the links that open no file (link_notes.line). The mark
-    moves only past the texts read whole; with more to read the room is
-    queued again."""
+    moves only past the texts read whole, and every pass moves it (a group
+    of texts with the same time is read whole); with more to read the room
+    is queued again. The note goes out when the reading is done: one per
+    writer per turn, and none while that writer's last one is on its way."""
     room = chatroom.get_room(rid, public=False)
     if not room:
         return
@@ -11234,17 +11242,27 @@ def _link_notes_room(rid: str) -> None:
         left, done_to = _LINK_NOTES_CHECKS, now
         for i, (ts, who, text) in enumerate(texts):
             chunks = _link_chunks(text)
-            if i and left < len(chunks):
-                # the rest waits for the next pass: the mark stops before this text
-                done_to, more = min(texts[i - 1][0], ts - 1e-6), True
+            # stop only between two times, so the mark lands past every text read
+            if i and left < len(chunks) and texts[i - 1][0] < ts:
+                done_to, more = texts[i - 1][0], True
                 break
             for c in chunks:
                 broken, n = _link_notes_review(c, rid)
                 left -= n
                 found.setdefault(who, []).extend(broken)
+        if done_to <= since:
+            more = False                # never queued again without moving
         notes.set_mark(rid, done_to)
+    here = {p.get("identity") for p in chatroom.agent_participants(room) if p.get("identity")}
+    for who in notes.writers_pending(rid):
+        if who not in here:
+            notes.drop(rid, who)        # it left the room: no one to tell
     for who in list(dict.fromkeys(list(found) + notes.writers_pending(rid))):
-        tell = notes.take(rid, who, notes.new(rid, who, found.get(who, [])))
+        fresh = notes.new(rid, who, found.get(who, []))
+        if more or (rid, who) in _LINK_NOTES_TELLING:
+            notes.hold(rid, who, fresh)   # told when the reading is done / the last note is through
+            continue
+        tell = notes.take(rid, who, fresh)
         if tell:
             print(f"link notes: {rid}: {len(tell)} link(s) that open no file told to {who}", flush=True)
             _link_note_tell(rid, who, tell)
@@ -11257,6 +11275,7 @@ def _link_note_tell(rid: str, who: str, items: list[dict]) -> None:
     the worker never waits for an agent. When the writer is not running to
     take it, the links wait for the room's next pass (link_notes.hold)."""
     line = link_notes.line(items)
+    _LINK_NOTES_TELLING.add((rid, who))
 
     def run():
         ok = False
@@ -11264,8 +11283,10 @@ def _link_note_tell(rid: str, who: str, items: list[dict]) -> None:
             ok = _checkpoint_tell(rid, line, typed_only=True, identity=who)
         except Exception as e:
             print(f"link notes: {rid}: {e}", flush=True)
-        if not ok:
-            _link_notes().hold(rid, who, items, front=True)
+        finally:
+            if not ok:
+                _link_notes().hold(rid, who, items, front=True)
+            _LINK_NOTES_TELLING.discard((rid, who))
     threading.Thread(target=run, daemon=True, name="link-note").start()
 
 

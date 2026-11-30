@@ -175,6 +175,13 @@ class Notes:
         self.told(room_id, writer, [b.get("path") or b.get("target") for b in now])
         return now
 
+    def drop(self, room_id: str, writer: str) -> None:
+        """Forget the links waiting for a writer that left the room."""
+        with self.lock:
+            r = self.rooms.get(room_id)
+            if r and r["pending"].pop(writer, None) is not None:
+                self.save()
+
     def writers_pending(self, room_id: str) -> list[str]:
         with self.lock:
             return [w for w, lst in ((self.rooms.get(room_id) or {}).get("pending") or {}).items() if lst]

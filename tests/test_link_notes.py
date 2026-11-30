@@ -235,12 +235,101 @@ class TheNet(HomeOutsideTheRoot):
         self.say(f"[y]({later})")
         with mock.patch.object(dashboard, "_LINK_NOTES_CHECKS", 1):
             dashboard._link_notes_room("r1")
-            self.assertEqual(len(self.told), 1)
-            self.assertNotIn(str(later), self.told[0][2])
+            self.assertEqual(self.told, [], "the note goes out when the reading is done")
             self.assertEqual(self.asked, [["r1"]], "the rest is queued for the next pass")
             dashboard._link_notes_room("r1")
-        self.assertEqual(len(self.told), 2)
-        self.assertIn(str(later), self.told[1][2])
+        [(_, _, line)] = self.told
+        self.assertIn(str(later), line)
+        self.assertIn(str(self.gone), line)
+
+    def test_texts_of_the_same_time_never_loop(self):
+        # PO merge check 1: a pass that would stop inside a group of texts of
+        # the same time moved the mark below the group and queued itself forever
+        self.first_turn()
+        t = time.time()
+        later = self.home / "Documents" / "never-later.md"
+        self.messages.append({"from": "claude", "text": f"[x]({self.gone})", "ts": t})
+        self.messages.append({"from": "claude", "text": f"[y]({later})", "ts": t})
+        since = dashboard._link_notes().mark("r1")
+        with mock.patch.object(dashboard, "_LINK_NOTES_CHECKS", 1):
+            for _ in range(5):
+                self.asked.clear()
+                dashboard._link_notes_room("r1")
+                if not self.asked:
+                    break
+        self.assertEqual(self.asked, [], "the passes end")
+        self.assertGreaterEqual(dashboard._link_notes().mark("r1"), t)
+        self.assertGreater(dashboard._link_notes().mark("r1"), since)
+        said = "".join(line for _, _, line in self.told)
+        self.assertIn(str(self.gone), said)
+        self.assertIn(str(later), said)
+
+    def test_one_note_at_a_time_per_writer(self):
+        # PO merge check 2: back-to-back passes started a note thread each
+        import threading
+        self.first_turn()
+        self.tell.stop()
+        calls, go = [], threading.Event()
+
+        def tell(rid, line, wait_s=900, *, typed_only=False, identity=""):
+            calls.append(line)
+            go.wait(5)
+            return True
+        later = self.home / "Documents" / "never-later.md"
+        with mock.patch.object(dashboard, "_checkpoint_tell", tell):
+            self.say(f"[x]({self.gone})")
+            dashboard._link_notes_room("r1")
+            time.sleep(0.2)
+            self.say(f"[y]({later})")
+            dashboard._link_notes_room("r1")
+            time.sleep(0.2)
+            self.assertEqual(len(calls), 1, "no second note while the first is on its way")
+            go.set()
+            for _ in range(50):
+                if not dashboard._LINK_NOTES_TELLING:
+                    break
+                time.sleep(0.05)
+            dashboard._link_notes_room("r1")
+            time.sleep(0.2)
+        self.tell.start()
+        self.assertEqual(len(calls), 2)
+        self.assertIn(str(later), calls[1])
+        self.assertNotIn(str(self.gone), calls[1])
+
+    def test_a_message_with_a_bad_time_is_skipped_not_the_room(self):
+        # PO merge check 4
+        self.first_turn()
+        self.messages.append({"from": "claude", "text": "[z](/nowhere/z.md)", "ts": "not a time"})
+        self.say(f"[x]({self.gone})")
+        dashboard._link_notes_room("r1")
+        [(_, _, line)] = self.told
+        self.assertIn(str(self.gone), line)
+
+    def test_a_writer_that_left_loses_its_waiting_links(self):
+        self.first_turn()
+        dashboard._link_notes().hold("r1", "gone-agent", [{"path": str(self.gone), "target": str(self.gone)}])
+        dashboard._link_notes_room("r1")
+        self.assertEqual(self.told, [])
+        self.assertEqual(dashboard._link_notes().writers_pending("r1"), [])
+
+    def test_one_notes_for_every_thread(self):
+        # PO merge check 3: made lazily by several threads at once
+        import threading
+        dashboard._LINK_NOTES = None
+        real = link_notes.Notes
+
+        class Slow(real):
+            def __init__(self, *a, **k):
+                time.sleep(0.05)
+                super().__init__(*a, **k)
+        got = []
+        with mock.patch.object(dashboard.link_notes, "Notes", Slow):
+            ts = [threading.Thread(target=lambda: got.append(dashboard._link_notes())) for _ in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual(len({id(x) for x in got}), 1)
 
     def test_a_writer_not_running_is_told_at_a_later_pass(self):
         self.first_turn()
