@@ -285,6 +285,18 @@ a hub URL yourself, and never copy a URL template with a placeholder such as
 `<URL-encoded path>` into a message. The link's text is always the thing's
 name, never a URL and never "here".
 
+**Readable names.** The hub shows a file by a readable name where it can: a
+Markdown file by its first `# ` heading, an HTML page by its `<title>`, any
+other document (pictures, PDFs, office files, text) by its name with `-` and
+`_` as spaces. Code and config files, and everything inside a git checkout,
+keep their real names. So name a document by what it says: its heading is what
+people see, and the real file name stays in the path bar and tooltips. Hub
+code gets it from `readable_names.readable_name(path)` (reads at most 16 KiB
+once per file version); the page gets it as `title` on `/api/dir` entries and
+`/api/file/version`, `readable` and `ref` on Documents items, and in batches
+from `GET /api/files/names?q={"paths":[...]}` (at most 200 absolute paths;
+`null` for one it may not read). Links you write still carry the real path.
+
 **Never send a message that only points at a card you just posted.** The card
 is already in the person's Inbox and Needs you; a second message that links
 it is duplication.
