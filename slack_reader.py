@@ -38,6 +38,8 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 
+import experimental
+
 DEFAULT_PREFIX = "mcp__claude_ai_Slack__"
 READ_CHANNEL = "slack_read_channel"
 READ_THREAD = "slack_read_thread"
@@ -81,12 +83,14 @@ RUN_ENV = {
     "DISABLE_AUTOUPDATER": "1",
 }
 STAND_IN_ENV = "ENSEMBLE_SLACK_READER"
+OFF = "experimental_off"     # ReadError code: Experimental is off (#436)
 TIMEOUT_S = 150
 
 
 class ReadError(Exception):
     """A read failed. ``code``: not_connected | not_signed_in | new_prefix |
-    write_tool | unplanned_call | slack_error | unreadable | timeout | error.
+    write_tool | unplanned_call | slack_error | unreadable | timeout | error
+    | experimental_off (#436).
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
     did (the caller keeps it, so the next run names the right tools)."""
 
@@ -330,6 +334,9 @@ def run(queries, prefix: str) -> tuple[Result, str]:
     once, with that prefix, so its write tools are refused by their names."""
     if not queries:
         return Result(), prefix
+    if not experimental.enabled():
+        # #436: the last door: no Claude run reads Slack while Experimental is off.
+        raise ReadError(experimental.REFUSAL, OFF, prefix=prefix)
     try:
         return _run_once(queries, prefix or DEFAULT_PREFIX)
     except ReadError as e:

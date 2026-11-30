@@ -117,6 +117,8 @@ import po_usage
 import due
 import issues
 import slack_channel
+# Experimental features, for the people on a short list (#436): experimental.enabled().
+import experimental
 # A task in a PO project that stopped without saying so: nudge, then tell the PO.
 import stall
 import idle
@@ -222,6 +224,7 @@ pacing.bind(sys.modules[__name__])
 due.bind(sys.modules[__name__])
 issues.bind(sys.modules[__name__])
 slack_channel.bind(sys.modules[__name__])
+experimental.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
@@ -2355,6 +2358,9 @@ _SETTINGS_DEFAULTS = {
     # A project's Slack channel (#431, slack_channel.py): read this often, in
     # minutes (also when its PO wakes, at most once a minute).
     "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
+    # Hub Settings' Experimental switch (#436, experimental.py): counts only
+    # for a person on the list; Slack and Services stay off and hidden without it.
+    "experimental": False,
     # The PO's rotation (rotation.py): past this many tokens of context per
     # model call, the PO writes its handover and a fresh session takes over
     # from it. 0 = off.
@@ -2582,6 +2588,20 @@ def load_settings() -> dict:
                                                 legacy_claude=saved.get("defaultModel"))
     out["defaultModel"] = out["agentModels"]["claude"]["model"]
     out["pinnedProjects"] = clean_pinned_projects(saved.get("pinnedProjects"))
+    return out
+
+
+def settings_for_page() -> dict:
+    """Hub Settings as the page reads them (#436): whether the person may see
+    Experimental and whether it is on; a person not on the list gets neither
+    the switch nor the Slack interval."""
+    out = load_settings()
+    allowed = experimental.allowed()
+    out["experimentalAllowed"] = allowed
+    out["experimentalOn"] = allowed and out.get(experimental.SETTING) is True
+    if not allowed:
+        out.pop(experimental.SETTING, None)
+        out.pop("slackPollMin", None)
     return out
 
 
@@ -3316,7 +3336,8 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                 continue
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
-                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn"):
+                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn",
+                 "experimental"):
             v = bool(v)
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -10730,6 +10751,8 @@ def build_projects() -> dict:
     # What chats call each project (task_numbers.aliases): the page reads a
     # spec's "Dock #27" in Dock with it (TaskCard.refsIn).
     aliases = {r["id"]: r["aliases"] for r in ref_context("", projects_reg)["projects"]}
+    # #436: a Slack channel is shown only while Experimental is on (kept meanwhile).
+    slack_on = experimental.enabled()
     for p in projects_reg:
         groups[p["id"]] = {"id": p["id"], "name": p["name"], "path": p["path"], "key": keys.get(p["id"], ""),
                            "aliases": aliases.get(p["id"], []),
@@ -10742,7 +10765,7 @@ def build_projects() -> dict:
                               if p.get("taskAgentTools") in TASK_AGENT_TOOLS_VALUES else {}),
                            # Its Slack channel and whether it can be read (#431).
                            **({"slackChannel": {**p["slackChannel"], "status": slack_channel.status_of(p)}}
-                              if p.get("slackChannel") else {}),
+                              if slack_on and p.get("slackChannel") else {}),
                            # Its own icon (#329): the page shows it in place of the square.
                            **({"icon": _icon_meta(p.get("icon"))} if _icon_meta(p.get("icon")) else {}),
                            # P366: the colour its uploaded icon gave it, as the PO label paints it
@@ -20684,7 +20707,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/settings":
             # Include the *resolved* operator display name so the UI can show the
             # human by name (nickname, else git user.name) instead of "user".
-            self._send_json(200, {**load_settings(), "operatorName": operator_name(),
+            self._send_json(200, {**settings_for_page(), "operatorName": operator_name(),
                                   "bindOverride": _BIND_OVERRIDE})
             return
         if p == "/api/setup/status":
@@ -20811,6 +20834,12 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "experimental" in data:
+                # #436: only the person, on the page, and only one on the list.
+                refusal = self._page_refusal() or (None if experimental.allowed() else experimental.REFUSAL)
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
             if "startAtSignIn" in data:
                 # The PO may manage hub restart policy through its bearer token;
                 # page callers must also pass the peer-process check.
@@ -20849,7 +20878,8 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
-            self._send_json(200, {**save_settings(data), "bindOverride": _BIND_OVERRIDE})
+            save_settings(data)
+            self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
             sid = p[len("/api/jira-links/"):]
@@ -24438,6 +24468,9 @@ class Handler(BaseHTTPRequestHandler):
             why = self._page_refusal()
             if why:
                 self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
             ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),

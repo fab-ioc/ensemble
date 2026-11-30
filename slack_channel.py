@@ -76,6 +76,7 @@ import time
 import unicodedata
 
 import durable
+import experimental
 import slack_reader
 
 _d = None  # the dashboard module, set by bind()
@@ -751,6 +752,8 @@ def wake_line(items: list[dict], chan: str) -> tuple[str, list[dict]]:
 
 def read_project(project: dict, now: float | None = None) -> list[dict]:
     """Read one project's channel once and post what is new. Returns the new items."""
+    if not experimental.enabled():
+        return []          # #436: no read and no model run while Experimental is off
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
@@ -782,6 +785,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             items += _comments(ch, st, res_b, now)
             items.sort(key=lambda i: float(i["ts"]))
     except slack_reader.ReadError as e:
+        if e.code == slack_reader.OFF:
+            return []      # Experimental was switched off during the read: nothing changes
         # Nothing of a failed read is kept but the tool prefix it saw: the
         # next read starts where this one did, so nothing is missed.
         err, items = e, []
@@ -879,6 +884,8 @@ def _po_state(room_id: str) -> tuple[str, object]:
 
 def deliver(project: dict, now: float | None = None) -> list[dict]:
     """Wake the project's idle PO with what is queued, at most every ``WAKE_MIN_S``."""
+    if not experimental.enabled():
+        return []          # #436: no [slack] wake while Experimental is off (the queue is kept)
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
@@ -980,6 +987,10 @@ def maybe_tick(background: bool = True) -> None:
     if now - _LAST < TICK_S:
         return
     _LAST = now
+    if not experimental.enabled():
+        _WOKE.clear()
+        _PO_BUSY.clear()
+        return             # #436: Slack is experimental: nothing is read, nothing wakes
     projects = _projects()
     if not projects:
         return
