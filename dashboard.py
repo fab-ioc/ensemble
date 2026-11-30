@@ -10856,7 +10856,7 @@ def build_projects() -> dict:
     # most-recently-active first; Unassigned always last.
     projects.sort(key=lambda x: (x["id"] == UNASSIGNED, -(x["updatedAt"] or 0),
                                  x["name"].lower()))
-    registered_ids = {p["id"] for p in projects_reg}
+    registered_ids = {p["id"] for p in projects_reg} - hidden
     return {"projects": projects,
             "summary": {"needsYou": needs_you, "agentsLive": agents_live,
                         "changed": total_changed,

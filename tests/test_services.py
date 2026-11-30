@@ -221,6 +221,17 @@ class ExperimentalOff(Hub):
         self.exp = True
         self.assertEqual(service_hub.tick(MON_10, background=False), ["sample"], "on again, it runs again")
 
+    def test_a_pinned_service_is_not_named_while_off(self):
+        self.switch(True)
+        pid = self.service_project()["id"]
+        orig = dashboard.load_settings
+        with mock.patch.object(dashboard, "load_settings", lambda: {**orig(), "pinnedProjects": [pid]}):
+            self.assertEqual(dashboard.build_projects()["summary"]["pinned"], [pid])
+            self.exp = False
+            self.assertEqual(dashboard.build_projects()["summary"]["pinned"], [])
+            self.exp = True
+            self.assertEqual(dashboard.build_projects()["summary"]["pinned"], [pid], "the pin comes back")
+
     def test_a_model_run_is_refused_while_off(self):
         self.switch(True)
         m = service_hub.manifest("sample")
@@ -394,6 +405,57 @@ class HandOff(Hub):
         service_hub.tick(MON_10 + 1, background=False)
         self.assertEqual(len(self.typed), 1)
         self.assertEqual(service_hub.queued("sample"), [])
+
+    def test_a_check_still_running_when_switched_off_posts_and_types_nothing(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(sleep=0.6, handoffs=[{"to": "Option Trading", "text": "late"}], ask="late?")
+        box = {}
+        t = threading.Thread(target=lambda: box.update(e=service_hub.run_check("sample", MON_10)))
+        t.start()
+        time.sleep(0.2)
+        self.assertTrue(service_hub.running("sample"))
+        self.assertEqual(self.switch(False)[0], 200)
+        t.join(5)
+        self.assertNotIn("handoffs", box["e"])
+        self.assertEqual(self.notices(orid), [])
+        self.assertEqual(self.typed, [])
+        self.assertEqual(service_hub.queued("sample"), [])
+
+    def test_switched_off_right_as_it_posts_posts_and_types_nothing(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "late"}], ask="late?")
+        real = service_hub._target
+
+        def off_then_target(to):          # the off switch lands after the check ended, before its post
+            self.assertEqual(self.switch(False)[0], 200)
+            return real(to)
+
+        with mock.patch.object(service_hub, "_target", off_then_target):
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(entry["handoffs"], 0)
+        self.assertEqual(self.notices(orid), [])
+        self.assertEqual(self.typed, [])
+        self.assertEqual(service_hub.queued("sample"), [])
+
+    def test_what_waits_for_a_busy_po_is_not_typed_once_switched_off(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.po[orid] = "busy"
+        self.plan(handoffs=[{"to": "Option Trading", "text": "hi"}])
+        service_hub.run_check("sample", MON_10)
+        self.assertEqual(len(service_hub.queued("sample")), 1)
+        self.switch(False)
+        self.po[orid] = "idle"
+        self.assertEqual(service_hub.deliver("sample", MON_10 + 1), 0)
+        service_hub.tick(MON_10 + 1, background=False)
+        self.assertEqual(self.typed, [])
+        self.switch(True)
+        self.exp = False
+        self.assertEqual(service_hub.deliver("sample", MON_10 + 2), 0, "nor while Experimental is off")
+        self.exp = True
+        self.assertEqual(service_hub.deliver("sample", MON_10 + 3), 1, "on again, it is told")
 
     def test_the_hub_input_kind_is_registered(self):
         self.assertIn(("[service] ", "service"), dashboard.HUB_INPUT_KINDS)
