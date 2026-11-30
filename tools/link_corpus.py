@@ -34,7 +34,7 @@ import dashboard  # noqa: E402
 
 
 def wrong_file(links: list[dict]) -> list[dict]:
-    """The links whose written path is there on disk (absolute, or ~/) but
+    """The links whose written path is a file or folder on disk (absolute, or ~/) but
     that the page does not open as that file: not ok or fixed, or opening
     another file. A path outside the folders the hub shows is left out
     (that one is refused on purpose), and so is a soft link not found (the
@@ -42,8 +42,8 @@ def wrong_file(links: list[dict]) -> list[dict]:
     out = []
     for lk in links:
         p = os.path.expanduser(lk.get("path") or "")
-        if not os.path.isabs(p) or not os.path.exists(p):
-            continue
+        if not os.path.isabs(p) or not (os.path.isfile(p) or os.path.isdir(p)):
+            continue          # not there, or a socket or device: nothing the file view opens
         if lk.get("status") == "broken" and "outside the folders" in (lk.get("why") or ""):
             continue
         if not lk.get("hard") and lk.get("status") not in ("ok", "fixed"):

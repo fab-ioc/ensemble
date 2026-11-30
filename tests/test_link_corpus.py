@@ -80,6 +80,13 @@ class AnExistingFileOpensItself(HomeOutsideTheRoot):
                                                        "hard": True}])), 1)
         self.assertEqual(len(link_corpus.wrong_file([{"path": f, "status": "ok", "why": "", "hard": False}])), 1)
         self.assertEqual(link_corpus.wrong_file([{"path": f + ".gone", "status": "broken", "why": ""}]), [])
+        import socket
+        sock = Path(self.tmp.name) / "s.sock"
+        srv = socket.socket(socket.AF_UNIX)
+        self.addCleanup(srv.close)
+        srv.bind(str(sock))
+        self.assertEqual(link_corpus.wrong_file([{"path": str(sock), "status": "unchecked", "why": "",
+                                                  "hard": True}]), [], "a socket is no file to open")
         hard = {"path": f, "status": "broken", "why": "x", "hard": True}
         self.assertEqual(len(link_corpus.wrong_file([hard])), 1)
 
