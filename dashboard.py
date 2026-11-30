@@ -11126,7 +11126,12 @@ def workspace_access_ok(path: str) -> bool:
     even though the hub is single-user + token-gated."""
     if not path:
         return False
-    roots = [p["path"] for p in load_projects()]
+    projects = load_projects()
+    roots = [p["path"] for p in projects]
+    # #450: each project's own recorded home too (its Documents and task
+    # folders are in it), so a projects root changed or wrong in the settings
+    # never refuses a file the chat links to.
+    roots += [p["home"] for p in projects if p.get("home")]
     roots.append(str(CS_ROOT))
     roots.append(str(PROJECTS_ROOT))   # every project home and task folder
     return any(_within(path, r) for r in roots) or session_folder_ok(path)
