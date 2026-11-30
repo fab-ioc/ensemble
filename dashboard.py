@@ -7471,7 +7471,7 @@ def _projects_files_sig(dirs: list[str]) -> tuple:
     """The files load_projects read, by stat: the root, its folders'
     project.json and projects.json. Looked at on every call."""
     return (str(PROJECTS_ROOT), _stat_sig(PROJECTS_ROOT), str(PROJECTS_FILE),
-            _stat_sig(PROJECTS_FILE),
+            _stat_sig(PROJECTS_FILE), _stat_sig(_closed_file()),
             tuple(_stat_sig(os.path.join(d, "project.json")) for d in dirs))
 
 
@@ -7636,7 +7636,10 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                     _add(p)
     except (FileNotFoundError, json.JSONDecodeError):
         pass
-    return out
+    # A project closed on this hub (#443) is not on its list; its files are
+    # all there, and New project on its folder brings it back.
+    closed = load_closed_projects()
+    return [p for p in out if p["id"] not in closed] if closed else out
 
 
 def save_projects(projects: list[dict]) -> None:
@@ -7707,6 +7710,11 @@ def new_project_folders(name: str, projects: list[dict] | None = None) -> tuple[
         with contextlib.suppress(OSError):
             taken.add(_folder_key(project_home(p, create=False)))
     base = str(PROJECTS_ROOT / project_folder_name(name))
+    was = closed_project_on_folder(base)
+    if was is not None and _same_folder(was.get("home") or was.get("path") or "", base):
+        # The home of a project closed on this hub (#443): New project on it
+        # brings that project back (register_project), its code where it was.
+        return os.path.normpath(base), os.path.normpath(was.get("path") or os.path.join(base, NEW_CODE_SUBFOLDER))
     home, n = base, 2
 
     def free(h: str) -> bool:
@@ -7757,7 +7765,7 @@ def _git_init_new(folder: str) -> str:
 
 def register_project(path: str, name: str = "", kind: str = "code",
                      make_home: bool = True, init_git: bool = False,
-                     home: str = "") -> tuple[bool, dict, str]:
+                     home: str = "", reopen: bool = True) -> tuple[bool, dict, str]:
     """Register a folder as a project (idempotent by normalized path). The folder
     is created if missing. A code folder that was already in the projects root
     (empty or not) is used in place and never written to: the project's own
@@ -7768,6 +7776,8 @@ def register_project(path: str, name: str = "", kind: str = "code",
     apart from the project's home like one that was there already, so its
     tasks can be worktrees of it. ``home`` (New project given no folder,
     new_project_folders): the code project's home, the folder ``path`` is in.
+    A folder (or ``home``) of a project closed on this hub (#443) brings that
+    project back, as it was ("reopened"); with ``reopen`` False it is refused.
     Returns (ok, project, message)."""
     raw = (path or "").strip()
     if not raw:
@@ -7785,6 +7795,20 @@ def register_project(path: str, name: str = "", kind: str = "code",
     except OSError:
         existed = False
     home = os.path.normpath(home) if home and (kind or "code") != "documents" else ""
+    sharing_now = projects_on_folder(norm, load_projects())
+    # The open project of that name on the folder is the one meant, before
+    # any closed one (#443 review 1).
+    meant_open = bool(name.strip()) and any(_same_project_name(e.get("name") or "", name)
+                                             for e in sharing_now)
+    was = None if meant_open else closed_project_on_folder(norm, name, home, shared=bool(sharing_now))
+    if was is not None:
+        if not reopen:
+            return False, {}, (f"the folder is the closed project {was.get('name') or was['id']}; "
+                               f"add it back with New project")
+        back = reopen_closed_project(was["id"])
+        if back is not None:
+            return True, back, "reopened"
+        # Its files are no longer there: a project is made on the folder as for any other.
     home_was = bool(home) and os.path.isdir(home)     # before the code folder in it is made
     try:
         p.mkdir(parents=True, exist_ok=True)
@@ -8447,7 +8471,8 @@ def _new_po_project(name: str, kind: str, path: str) -> tuple[dict, callable]:
     except OSError:
         pass
     home_was = bool(derived_home) and os.path.isdir(derived_home)
-    ok, proj, msg = register_project(raw, name, kind, make_home=False, init_git=True, home=derived_home)
+    ok, proj, msg = register_project(raw, name, kind, make_home=False, init_git=True, home=derived_home,
+                                     reopen=False)
     if not ok:
         raise MakePoError(f"The project could not be created: {msg}.")
     if proj["id"] in before or msg == "already registered":
@@ -10305,6 +10330,291 @@ def unregister_project(project_id: str) -> bool:
         return False
     save_projects(kept)
     return True
+
+
+# ---- A project closed (#443, GitHub issue 76) -------------------------------
+# Close project takes a project off this hub's list, Board and Inbox and never
+# touches a file of it: its folders, code, Documents, roadmap, project.json and
+# its projects.json entry stay as they are. The hub keeps what it closed in its
+# own closed_projects.json, {id: {id, name, path, home, poRoomId, createdAt,
+# closedAt}}: load_projects leaves those ids out, and their tasks and PO are
+# left out of the task list, the left list and the Inbox (closed_room_filter).
+# New project on the same folder (its code folder or its home) brings it back
+# under its id: tasks, numbers, chats, PO, key, icon and settings as they were.
+
+_CLOSED_CACHE: dict = {}
+_CLOSED_LOCK = threading.RLock()
+
+
+def _closed_file() -> Path:
+    return DASHBOARD_DIR / "closed_projects.json"
+
+
+def load_closed_projects() -> dict[str, dict]:
+    """The projects closed on this hub, by id; parsed again only when the file changed."""
+    f = _closed_file()
+    sig = (str(f), _stat_sig(f))
+    hit = _CLOSED_CACHE.get("hit")
+    if hit and hit[0] == sig:
+        return copy.deepcopy(hit[1])
+    out: dict[str, dict] = {}
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            out = {k: v for k, v in d.items()
+                   if isinstance(k, str) and k and isinstance(v, dict) and (v.get("path") or v.get("home"))}
+    except (OSError, json.JSONDecodeError):
+        pass
+    _CLOSED_CACHE["hit"] = (sig, copy.deepcopy(out)) if _settled(sig) else None
+    return out
+
+
+def save_closed_projects(m: dict[str, dict]) -> None:
+    DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+    f = _closed_file()
+    tmp = f.with_suffix(".json.tmp")
+    durable.write_tmp(tmp, json.dumps(m, indent=2, sort_keys=True))
+    tmp.replace(f)
+    _CLOSED_CACHE.pop("hit", None)
+    with _PROJECTS_CACHE_LOCK:
+        _PROJECTS_CACHE.pop("hit", None)
+
+
+def closed_room_filter(closed: dict[str, dict] | None = None):
+    """A predicate ``(rid, room_or_row) -> bool``: whether a task, its PO or a
+    session row belongs to a closed project (or to one of ``closed``, records
+    of the closed shape); None when there is none. It goes by what the rest of
+    the hub goes by: the recorded link, the room's own project, else the
+    project whose folder holds it, the open and the closed ranked together as
+    _project_for_cwd ranks them: the longest folder, a home over a code folder,
+    then the oldest. So a code folder shared by an open and a closed project
+    goes to the older of the two."""
+    closed = load_closed_projects() if closed is None else closed
+    if not closed:
+        return None
+    ids = set(closed)
+    pos = {(r.get("poRoomId") or "").strip() for r in closed.values()} - {""}
+    links = load_session_projects()
+    every = load_projects() + [{"id": k, "path": r.get("path") or r.get("home") or "",
+                                "home": r.get("home") or "", "createdAt": r.get("createdAt") or 0}
+                               for k, r in closed.items()]
+
+    def gone(rid: str, room: dict | None = None) -> bool:
+        room = room or {}
+        rid = rid or room.get("roomId") or room.get("id") or ""
+        if rid and rid in pos:
+            return True
+        pid = (links.get(rid) or links.get(room.get("sessionId") or "")
+               or room.get("projectId") or _project_for_cwd(room.get("cwd") or "", every))
+        return pid in ids
+    return gone
+
+
+def room_project_closed(room: dict, closed: dict[str, dict] | None = None) -> dict | None:
+    """The closed project a room belongs to (of ``closed`` when given), or
+    None (most rooms, cheaply)."""
+    closed = load_closed_projects() if closed is None else closed
+    if not closed or not room:
+        return None
+    gone = closed_room_filter(closed)
+    if gone is None or not gone(room.get("id") or "", room):
+        return None
+    rid = room.get("id") or ""
+    for r in closed.values():
+        if rid and (r.get("poRoomId") or "") == rid:
+            return r
+    links = load_session_projects()
+    pid = links.get(rid) or room.get("projectId") or ""
+    return closed.get(pid) or next(iter(closed.values()))
+
+
+def closed_start_refusal(room: dict) -> str:
+    """Why a room's agents are not started: its project is closed; "" otherwise."""
+    r = room_project_closed(room)
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return (f"Its project{' ' + name if name else ''} is closed; add it back with New "
+                f"project on its folder to start it.")
+    closing = dict(_CLOSING)
+    r = room_project_closed(room, closing) if closing else None
+    if r is not None:
+        name = (r.get("name") or "").strip()
+        return f"Its project{' ' + name if name else ''} is being closed; it is not started."
+    return ""
+
+
+# The rooms whose agents are being launched now (#443 review 1): a launch
+# checks that its project is open and is counted here in one step under
+# _CLOSED_LOCK, until its terminal is up; a close, under the same lock, sees
+# it as running. So a start either is refused (the close came first) or is
+# named by the close: never stopped unannounced, never left running after.
+_LAUNCHING: dict[str, int] = {}
+# The projects being closed now, {id: the record a close will save}: a close
+# stops their running work outside _CLOSED_LOCK (stop_task waits for a room's
+# launch lock, which a launcher holds while it takes _CLOSED_LOCK), so while it
+# does, their starts are refused here rather than queued behind the close.
+_CLOSING: dict[str, dict] = {}
+
+
+@contextlib.contextmanager
+def closed_launch_gate(room: dict):
+    """Around the launch of one of a room's agents: refused (StartRoomError)
+    when its project is closed; else the room counts as starting until the
+    launch returns or fails."""
+    rid = room.get("id") or ""
+    with _CLOSED_LOCK:
+        why = closed_start_refusal(room)
+        if why:
+            raise StartRoomError(why)
+        _LAUNCHING[rid] = _LAUNCHING.get(rid, 0) + 1
+    try:
+        yield
+    finally:
+        with _CLOSED_LOCK:
+            n = _LAUNCHING.get(rid, 0) - 1
+            if n > 0:
+                _LAUNCHING[rid] = n
+            else:
+                _LAUNCHING.pop(rid, None)
+
+
+def project_running_rooms(project_id: str, projects: list[dict] | None = None) -> list[dict]:
+    """The PO and the tasks of a project with a live terminal: [{roomId, no,
+    ref, title, isPo}], the PO first, then by number."""
+    projects = load_projects() if projects is None else projects
+    proj = next((p for p in projects if p["id"] == project_id), None)
+    if proj is None:
+        return []
+    live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
+    with _CLOSED_LOCK:
+        starting = set(_LAUNCHING)
+    live |= starting
+    if not live:
+        return []
+    links = load_session_projects()
+    po = (proj.get("poRoomId") or "").strip()
+    key = (proj.get("key") or "").strip()
+    out = []
+    for rid in sorted(live):
+        room = chatroom.get_room(rid)
+        if room is None:
+            continue
+        is_po = rid == po
+        if not is_po and _task_project(room, links, projects) != project_id:
+            continue
+        no = room.get("no") if isinstance(room.get("no"), int) else None
+        out.append({"roomId": rid, "no": no, "isPo": is_po,
+                    "ref": "PO" if is_po else (f"#{no}" if no else ""),
+                    "key": key, "title": (room.get("title") or "")[:120],
+                    **({"starting": True} if rid in starting else {})})
+    out.sort(key=lambda x: (not x["isPo"], x["no"] if x["no"] is not None else 10 ** 9, x["roomId"]))
+    return out
+
+
+def close_project(project_id: str, stop_running: bool = False, check: bool = False,
+                  shown: list | None = None) -> tuple[int, dict]:
+    """POST /api/projects/close: (status, body). ``check``: what a close would
+    stop, nothing done. Running tasks (and the PO) are stopped first when
+    ``stop_running`` says so, else refused (409 running); one that does not
+    stop keeps the project open (409 not_stopped). ``shown``: the rooms the
+    confirm named; one running that it did not name refuses the close (409
+    running), so nothing is stopped unannounced. No project file changes."""
+    pid = (project_id or "").strip()
+    with _CLOSED_LOCK:
+        projects = load_projects()
+        proj = next((p for p in projects if p["id"] == pid), None)
+        if proj is None:
+            return 404, {"error": "no_such_project"}
+        home = ""
+        with contextlib.suppress(OSError):
+            home = project_home(proj, create=False) or ""
+        running = project_running_rooms(pid, projects)
+        about = {"projectId": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
+                 "home": home, "running": running}
+        if check:
+            return 200, {"ok": True, **about}
+        named = {str(x) for x in shown if isinstance(x, str)} if isinstance(shown, list) else None
+        # Only what the confirm named is stopped: no list, or one running that
+        # it did not name (or one still starting), and nothing is stopped.
+        if running and (not stop_running or named is None or any(r["roomId"] not in named or r.get("starting")
+                                                                 for r in running)):
+            return 409, {"error": "running", **about}
+        if pid in _CLOSING:
+            return 409, {"error": "closing", "message": "It is being closed already.", **about}
+        # From here its starts are refused (closed_start_refusal), and the
+        # stops below run without _CLOSED_LOCK: no start anywhere waits on them.
+        _CLOSING[pid] = {"id": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
+                         "home": home, "poRoomId": (proj.get("poRoomId") or "").strip(),
+                         "key": proj.get("key") or "", "createdAt": proj.get("createdAt") or 0}
+    try:
+        for r in running:
+            try:
+                stop_task(r["roomId"])
+            except Exception as e:      # noqa: BLE001 — named below as not stopped
+                print(f"[close] {pid}: {r['roomId']} not stopped: {e!r}", flush=True)
+        stopped = [r["roomId"] for r in running]
+        still = [r for r in running if _room_has_live_pty(r["roomId"])]
+        if still:
+            return 409, {"error": "not_stopped", **about, "running": still}
+        with _CLOSED_LOCK:
+            # The last look, under the gate: a start that got past its check
+            # before this close is running or starting now; it is named, never
+            # stopped unannounced, and the project stays open.
+            now = project_running_rooms(pid, projects)
+            if now:
+                return 409, {"error": "running", **about, "running": now, "stopped": stopped}
+            closed = load_closed_projects()
+            closed[pid] = {**_CLOSING[pid], "closedAt": int(time.time())}
+            try:
+                save_closed_projects(closed)
+            except OSError as e:
+                return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
+                             "reason": e.strerror or str(e), **about, "running": now, "stopped": stopped}
+    finally:
+        with _CLOSED_LOCK:
+            _CLOSING.pop(pid, None)
+    # From here a start of its rooms is refused (closed_launch_gate).
+    invalidate_session_listing()
+    return 200, {"ok": True, "closed": closed[pid], "stopped": stopped}
+
+
+def closed_project_on_folder(folder: str, name: str = "", home: str = "",
+                             shared: bool = False) -> dict | None:
+    """The closed project New project on ``folder`` (or on ``home``) brings
+    back: the one whose code folder or home it is. Of several, or when an open
+    project uses the folder too (``shared``), only the one of that name or of
+    that home; else none (#443 review 1: never another project than the one
+    meant)."""
+    closed = load_closed_projects()
+    if not closed:
+        return None
+    hits = [r for r in closed.values()
+            if any(a and b and _same_folder(a, b)
+                   for a in (r.get("path") or "", r.get("home") or "")
+                   for b in (folder or "", home or ""))]
+    if not hits:
+        return None
+    named = [r for r in hits if name and _same_project_name(r.get("name") or "", name)]
+    if named:
+        return sorted(named, key=_registered_order)[0]
+    housed = [r for r in hits if home and r.get("home") and _same_folder(r["home"], home)]
+    if housed:
+        return sorted(housed, key=_registered_order)[0]
+    if shared or len(hits) > 1:
+        return None
+    return hits[0]
+
+
+def reopen_closed_project(project_id: str) -> dict | None:
+    """Bring a closed project back: its record goes, and it is on the list
+    again from its own files. The project, or None."""
+    with _CLOSED_LOCK:
+        closed = load_closed_projects()
+        if closed.pop(project_id, None) is None:
+            return None
+        save_closed_projects(closed)
+    invalidate_session_listing()
+    return find_project(project_id)
 
 
 def _file_ref_bases(room_id: str = "", cwd: str = "") -> list[str]:
@@ -14644,6 +14954,18 @@ def _refresh_sessions(n: int, lock: threading.Lock) -> None:
         lock.release()
 
 
+def _without_closed(rows: list) -> list:
+    """The rows of the task list less those of a closed project (#443)."""
+    try:
+        gone = closed_room_filter()
+    except Exception as e:      # noqa: BLE001 — a list with them beats no list
+        print(f"[sessions] closed projects not read: {e!r}", flush=True)
+        return rows
+    if gone is None:
+        return rows
+    return [r for r in rows if not gone(r.get("roomId") or "", r)]
+
+
 def _refresh_sessions_locked(n: int, hit) -> list:
     global _SESS_FIRST_SAVED
     gen = _SESS_GEN
@@ -14655,6 +14977,7 @@ def _refresh_sessions_locked(n: int, hit) -> list:
     finally:
         if key:
             progress.clear(key)
+    rows = _without_closed(rows)
     _SESS_CACHE[n] = (time.time(), gen, rows)
     _SESS_BOOT.discard(n)
     if not _SESS_FIRST_SAVED:
@@ -16460,7 +16783,7 @@ def _load_restart_caches() -> None:
         return
     for key, rows in cached["sessions"].items():
         n = int(key)
-        _SESS_CACHE[n] = (time.time(), _SESS_GEN, rows)
+        _SESS_CACHE[n] = (time.time(), _SESS_GEN, _without_closed(rows))
         _SESS_BOOT.add(n)
     with _TRANSCRIPT_INDEX_LOCK:
         # Listed again on its first miss: it may predate files made since.
@@ -22310,6 +22633,14 @@ class Handler(BaseHTTPRequestHandler):
     def _launch_room_agent_pty(self, room_full: dict, part: dict, task: str,
                                collab: bool = True, prompt: str | None = None,
                                cwd: str | None = None) -> dict:
+        """``_launch_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._launch_room_agent_pty_now(room_full, part, task, collab=collab, prompt=prompt, cwd=cwd)
+
+    def _launch_room_agent_pty_now(self, room_full: dict, part: dict, task: str,
+                                   collab: bool = True, prompt: str | None = None,
+                                   cwd: str | None = None) -> dict:
         """Headless variant: spawn the agent in a dashboard-owned PTY (no
         terminal window). Returns {ptyId, cwd, sessionId}. The PtySession owns
         liveness; the doorbell is a PTY write.
@@ -22404,6 +22735,14 @@ class Handler(BaseHTTPRequestHandler):
     def _resume_room_agent_pty(self, room_full: dict, part: dict,
                                collab: bool = True, seed: str = "",
                                human: bool = False) -> dict:
+        """``_resume_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._resume_room_agent_pty_now(room_full, part, collab=collab, seed=seed, human=human)
+
+    def _resume_room_agent_pty_now(self, room_full: dict, part: dict,
+                                   collab: bool = True, seed: str = "",
+                                   human: bool = False) -> dict:
         """Relaunch an agent in a fresh PTY, RESUMING its prior conversation
         (claude --resume / codex resume). Used to recover a session after a
         dashboard restart killed its PTY. Returns {ptyId, cwd, sessionId,
@@ -22533,6 +22872,9 @@ class Handler(BaseHTTPRequestHandler):
         room, and its retry started a second one)."""
         rid = room_full["id"]
         with rotation.launch_lock(rid):
+            why = closed_start_refusal(room_full)
+            if why:
+                raise StartRoomError(why)
             if rotation.room_rotating(rid):
                 raise StartRoomError("An agent of this task is being handed to a fresh "
                                      "session; try again in a minute.")
@@ -25000,6 +25342,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": msg})
                 return
             payload = {"ok": True, "project": proj}
+            if msg == "reopened":
+                # A closed project brought back (#443): as it was, its kind too.
+                self._send_json(200, {**payload, "reopened": True})
+                return
             if (data.get("kind") or "").strip().lower() == "documents":
                 kok, kmsg = set_project_kind(proj["id"], "documents")
                 if kok:
@@ -25126,8 +25472,9 @@ class Handler(BaseHTTPRequestHandler):
             code, body = set_project_pins(data)
             self._send_json(code, body)
             return
-        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete"):
-            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed or deleted.
+        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete",
+                 "/api/projects/close"):
+            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed, deleted or closed.
             why = service_hub.refusal(str((data or {}).get("projectId") or "").strip()
                                       if isinstance(data, dict) else "")
             if why:
@@ -25392,11 +25739,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, rotation.check(proj, force=bool(data.get("force")),
                                                 immediate=bool(data.get("immediate"))))
             return
-        if p == "/api/projects/delete":
-            # (A Service's initiative was refused above.)
-            pid = (data.get("projectId") or "").strip()
-            ok = unregister_project(pid)
-            self._send_json(200 if ok else 404, {"ok": ok})
+        if p in ("/api/projects/close", "/api/projects/delete"):
+            # #443: {projectId, stopRunning, check}. The project leaves this
+            # hub's list, Board and Inbox; no file of it changes. Only the page
+            # closes a project. /api/projects/delete is the old name of it.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not isinstance(data, dict):
+                self._send_json(400, {"error": "bad_json"})
+                return
+            shown = data.get("shown")
+            code, body = close_project(data.get("projectId") or "", bool(data.get("stopRunning")),
+                                       bool(data.get("check")), shown if isinstance(shown, list) else None)
+            self._send_json(code, body)
             return
         if p == "/api/roadmap":
             # Refused with 409 and the newer text when the file changed since

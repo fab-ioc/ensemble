@@ -186,7 +186,8 @@ class OnAndOff(Hub):
         self.switch(True)
         pid = self.service_project()["id"]
         for path, body in (("/api/projects/rename", {"name": "Other"}), ("/api/projects/key", {"key": "ZZ"}),
-                           ("/api/projects/kind", {"kind": "code"}), ("/api/projects/delete", {})):
+                           ("/api/projects/kind", {"kind": "code"}), ("/api/projects/delete", {}),
+                           ("/api/projects/close", {})):
             status, out = self.call("POST", path, {"projectId": pid, **body})
             self.assertEqual((status, out.get("error")), (403, "service"), path)
         p = self.service_project()
