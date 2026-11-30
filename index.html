@@ -26915,7 +26915,9 @@ function cpDialogHtml(s) {
   } else if (s.more) {
     note = `<p class="cp-err" role="alert">${esc(nounText('Something of it started meanwhile: it is listed above. The {project} was not closed.'))}</p>`;
   } else if (s.err) {
-    note = `<p class="cp-err" role="alert">${esc(nounText('The {project} was not closed'))}: the hub could not save the change (${esc(s.err)}). Nothing was changed.</p>`;
+    // What was named and stopped before the save failed stays stopped (#443 review 1).
+    const after = s.stoppedSome ? nounText(' The {project} stays open; what was running is stopped.') : ' Nothing was changed.';
+    note = `<p class="cp-err" role="alert">${esc(nounText('The {project} was not closed'))}: the hub could not save the change (${esc(s.err)}).${esc(after)}</p>`;
   }
   return `<h3 id="cp-h">${esc(nounText('Close the {project}'))} ${esc(a.name || '')}?</h3>`
     + (n ? `<div class="cp-run"><b>${n} ${n === 1 ? 'is' : 'are'} running and will be stopped first:</b>`
@@ -26970,7 +26972,7 @@ async function projClose(pid, from) {
     const go = async () => {
       if (s.busy) return;
       const run = s.about.running || [];
-      s.busy = true; s.err = ''; s.more = false; s.notStopped = null;
+      s.busy = true; s.err = ''; s.more = false; s.notStopped = null; s.stoppedSome = false;
       paint();
       let r;
       try { r = await cpPost({ projectId: pid, stopRunning: run.length > 0, shown: run.map(x => x.roomId) }); }
@@ -26980,7 +26982,12 @@ async function projClose(pid, from) {
       if (r.status === 200 || r.status === 404) { finish(true); projClosed(pid, r.status === 200 ? b : null); return; }
       if (r.status === 409 && b.error === 'running') { s.about = { ...s.about, running: b.running || [] }; s.more = true; }
       else if (r.status === 409 && b.error === 'not_stopped') { s.about = { ...s.about, running: b.running || [] }; s.notStopped = b.running || []; }
-      else s.err = b.reason || b.message || b.error || ('the hub answered ' + r.status);
+      else {
+        s.err = b.reason || b.message || b.error || ('the hub answered ' + r.status);
+        // The list as it is now: what was stopped before the failure is off it.
+        if (Array.isArray(b.running)) s.about = { ...s.about, running: b.running };
+        s.stoppedSome = Array.isArray(b.stopped) && b.stopped.length > 0;
+      }
       if (done) return;
       paint();
       // What ran and was stopped meanwhile leaves the list's dots now.

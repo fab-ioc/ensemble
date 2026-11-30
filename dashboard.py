@@ -7693,7 +7693,12 @@ def register_project(path: str, name: str = "", kind: str = "code",
     except OSError:
         existed = False
     home = os.path.normpath(home) if home and (kind or "code") != "documents" else ""
-    was = closed_project_on_folder(norm, name, home)
+    sharing_now = projects_on_folder(norm, load_projects())
+    # The open project of that name on the folder is the one meant, before
+    # any closed one (#443 review 1).
+    meant_open = bool(name.strip()) and any(_same_project_name(e.get("name") or "", name)
+                                             for e in sharing_now)
+    was = None if meant_open else closed_project_on_folder(norm, name, home, shared=bool(sharing_now))
     if was is not None:
         if not reopen:
             return False, {}, (f"the folder is the closed project {was.get('name') or was['id']}; "
@@ -10125,6 +10130,36 @@ def closed_start_refusal(room: dict) -> str:
             f"project on its folder to start it.")
 
 
+# The rooms whose agents are being launched now (#443 review 1): a launch
+# checks that its project is open and is counted here in one step under
+# _CLOSED_LOCK, until its terminal is up; a close, under the same lock, sees
+# it as running. So a start either is refused (the close came first) or is
+# named by the close: never stopped unannounced, never left running after.
+_LAUNCHING: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def closed_launch_gate(room: dict):
+    """Around the launch of one of a room's agents: refused (StartRoomError)
+    when its project is closed; else the room counts as starting until the
+    launch returns or fails."""
+    rid = room.get("id") or ""
+    with _CLOSED_LOCK:
+        why = closed_start_refusal(room)
+        if why:
+            raise StartRoomError(why)
+        _LAUNCHING[rid] = _LAUNCHING.get(rid, 0) + 1
+    try:
+        yield
+    finally:
+        with _CLOSED_LOCK:
+            n = _LAUNCHING.get(rid, 0) - 1
+            if n > 0:
+                _LAUNCHING[rid] = n
+            else:
+                _LAUNCHING.pop(rid, None)
+
+
 def project_running_rooms(project_id: str, projects: list[dict] | None = None) -> list[dict]:
     """The PO and the tasks of a project with a live terminal: [{roomId, no,
     ref, title, isPo}], the PO first, then by number."""
@@ -10133,6 +10168,9 @@ def project_running_rooms(project_id: str, projects: list[dict] | None = None) -
     if proj is None:
         return []
     live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
+    with _CLOSED_LOCK:
+        starting = set(_LAUNCHING)
+    live |= starting
     if not live:
         return []
     links = load_session_projects()
@@ -10149,7 +10187,8 @@ def project_running_rooms(project_id: str, projects: list[dict] | None = None) -
         no = room.get("no") if isinstance(room.get("no"), int) else None
         out.append({"roomId": rid, "no": no, "isPo": is_po,
                     "ref": "PO" if is_po else (f"#{no}" if no else ""),
-                    "key": key, "title": (room.get("title") or "")[:120]})
+                    "key": key, "title": (room.get("title") or "")[:120],
+                    **({"starting": True} if rid in starting else {})})
     out.sort(key=lambda x: (not x["isPo"], x["no"] if x["no"] is not None else 10 ** 9, x["roomId"]))
     return out
 
@@ -10176,17 +10215,27 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
                  "home": home, "running": running}
         if check:
             return 200, {"ok": True, **about}
-        named = None if shown is None else {str(x) for x in shown if isinstance(x, str)}
-        if running and (not stop_running or (named is not None and any(r["roomId"] not in named for r in running))):
+        named = {str(x) for x in shown if isinstance(x, str)} if isinstance(shown, list) else None
+        # Only what the confirm named is stopped: no list, or one running that
+        # it did not name (or one still starting), and nothing is stopped.
+        if running and (not stop_running or named is None or any(r["roomId"] not in named or r.get("starting")
+                                                                 for r in running)):
             return 409, {"error": "running", **about}
         for r in running:
             try:
                 stop_task(r["roomId"])
             except Exception as e:      # noqa: BLE001 — named below as not stopped
                 print(f"[close] {pid}: {r['roomId']} not stopped: {e!r}", flush=True)
+        stopped = [r["roomId"] for r in running]
         still = [r for r in running if _room_has_live_pty(r["roomId"])]
         if still:
             return 409, {"error": "not_stopped", **about, "running": still}
+        # The last look, still under the gate: a start that got past its check
+        # before this close is running or starting now; it is named, never
+        # stopped unannounced, and the project stays open.
+        now = project_running_rooms(pid, projects)
+        if now:
+            return 409, {"error": "running", **about, "running": now, "stopped": stopped}
         closed = load_closed_projects()
         closed[pid] = {"id": pid, "name": proj.get("name") or "", "path": proj.get("path") or "",
                        "home": home, "poRoomId": (proj.get("poRoomId") or "").strip(),
@@ -10196,36 +10245,19 @@ def close_project(project_id: str, stop_running: bool = False, check: bool = Fal
             save_closed_projects(closed)
         except OSError as e:
             return 500, {"error": "not_saved", "message": f"The hub could not record the close: {e}",
-                         "reason": e.strerror or str(e)}
-    # A start already under way when it was read: its terminal is ended now
-    # (a start from here on is refused, closed_start_refusal).
-    for r in project_running_rooms_closed(proj, projects):
-        with contextlib.suppress(Exception):
-            stop_task(r)
+                         "reason": e.strerror or str(e), **about, "running": now, "stopped": stopped}
+    # From here a start of its rooms is refused (closed_launch_gate).
     invalidate_session_listing()
-    return 200, {"ok": True, "closed": closed[pid], "stopped": [r["roomId"] for r in running]}
+    return 200, {"ok": True, "closed": closed[pid], "stopped": stopped}
 
 
-def project_running_rooms_closed(proj: dict, projects: list[dict]) -> list[str]:
-    """The live rooms of a project just closed (it is out of load_projects now)."""
-    live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
-    if not live:
-        return []
-    links = load_session_projects()
-    every = projects if any(p["id"] == proj["id"] for p in projects) else projects + [proj]
-    out = []
-    for rid in live:
-        room = chatroom.get_room(rid)
-        if room is not None and (rid == (proj.get("poRoomId") or "")
-                                 or _task_project(room, links, every) == proj["id"]):
-            out.append(rid)
-    return out
-
-
-def closed_project_on_folder(folder: str, name: str = "", home: str = "") -> dict | None:
+def closed_project_on_folder(folder: str, name: str = "", home: str = "",
+                             shared: bool = False) -> dict | None:
     """The closed project New project on ``folder`` (or on ``home``) brings
-    back: the one whose code folder or home it is; of several, the one of that
-    name, else the oldest."""
+    back: the one whose code folder or home it is. Of several, or when an open
+    project uses the folder too (``shared``), only the one of that name or of
+    that home; else none (#443 review 1: never another project than the one
+    meant)."""
     closed = load_closed_projects()
     if not closed:
         return None
@@ -10236,7 +10268,14 @@ def closed_project_on_folder(folder: str, name: str = "", home: str = "") -> dic
     if not hits:
         return None
     named = [r for r in hits if name and _same_project_name(r.get("name") or "", name)]
-    return sorted(named or hits, key=_registered_order)[0]
+    if named:
+        return sorted(named, key=_registered_order)[0]
+    housed = [r for r in hits if home and r.get("home") and _same_folder(r["home"], home)]
+    if housed:
+        return sorted(housed, key=_registered_order)[0]
+    if shared or len(hits) > 1:
+        return None
+    return hits[0]
 
 
 def reopen_closed_project(project_id: str) -> dict | None:
@@ -22020,6 +22059,14 @@ class Handler(BaseHTTPRequestHandler):
     def _launch_room_agent_pty(self, room_full: dict, part: dict, task: str,
                                collab: bool = True, prompt: str | None = None,
                                cwd: str | None = None) -> dict:
+        """``_launch_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._launch_room_agent_pty_now(room_full, part, task, collab=collab, prompt=prompt, cwd=cwd)
+
+    def _launch_room_agent_pty_now(self, room_full: dict, part: dict, task: str,
+                                   collab: bool = True, prompt: str | None = None,
+                                   cwd: str | None = None) -> dict:
         """Headless variant: spawn the agent in a dashboard-owned PTY (no
         terminal window). Returns {ptyId, cwd, sessionId}. The PtySession owns
         liveness; the doorbell is a PTY write.
@@ -22036,10 +22083,6 @@ class Handler(BaseHTTPRequestHandler):
         if room_full.get("pruned"):
             # Launching would make its removed folder again, empty (#260).
             raise RuntimeError(pruned_refusal(room_full)["message"])
-        why = closed_start_refusal(room_full)
-        if why:
-            # Its project is closed (#443): nothing of it runs on this hub.
-            raise StartRoomError(why)
         ident = part["identity"]
         agent_key = part["agent"]
         # The seat's model, else the one Settings chose for its kind.
@@ -22117,6 +22160,14 @@ class Handler(BaseHTTPRequestHandler):
     def _resume_room_agent_pty(self, room_full: dict, part: dict,
                                collab: bool = True, seed: str = "",
                                human: bool = False) -> dict:
+        """``_resume_room_agent_pty_now`` through the closed-project gate (closed_launch_gate):
+        refused when its project is closed, counted as starting until it returns."""
+        with closed_launch_gate(room_full):
+            return self._resume_room_agent_pty_now(room_full, part, collab=collab, seed=seed, human=human)
+
+    def _resume_room_agent_pty_now(self, room_full: dict, part: dict,
+                                   collab: bool = True, seed: str = "",
+                                   human: bool = False) -> dict:
         """Relaunch an agent in a fresh PTY, RESUMING its prior conversation
         (claude --resume / codex resume). Used to recover a session after a
         dashboard restart killed its PTY. Returns {ptyId, cwd, sessionId,
@@ -22124,9 +22175,6 @@ class Handler(BaseHTTPRequestHandler):
         started with ``seed`` as its first prompt instead."""
         if room_full.get("pruned"):
             raise RuntimeError(pruned_refusal(room_full)["message"])
-        why = closed_start_refusal(room_full)
-        if why:
-            raise StartRoomError(why)
         ident = part["identity"]
         agent_key = part["agent"]
         # As at its launch: a resumed conversation carries on on the model

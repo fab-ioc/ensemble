@@ -156,6 +156,11 @@ async function main() {
     out.notStopped = await q.evalIn(DLG);
     out.stillThere = await q.evalIn(`!!projectById(${JSON.stringify(P.Wheels)})`);
     await q.shot('confirm-not-stopped');
+    // #2 stops now, then the save fails: what was stopped is said, not "nothing changed"
+    await q.click(`document.querySelector('#modal #cp-go')`);
+    await q.until(`(${DLG}) && /stays open/.test((${DLG}).err || '')`, 8000);
+    out.failedAfterStop = await q.evalIn(DLG);
+    await q.shot('confirm-failed-after-stop');
     await q.click(`document.querySelector('#modal #cp-go')`);
     await q.until(`!document.getElementById('modal').open`, 8000);
     await q.until(`SELECTED_PROJECT === null && !document.body.classList.contains('po-dock')`, 8000);
@@ -201,7 +206,7 @@ class CloseProjectInChrome(unittest.TestCase):
         (base / "cs").mkdir()
         cls.live: set[str] = set()
         cls.stubborn: dict[str, int] = {}
-        cls.fail_save = {"Beta"}
+        cls.fail_save = {"Beta", "Wheels"}
         real_save = dashboard.save_closed_projects
 
         def stop(rid):
@@ -234,7 +239,6 @@ class CloseProjectInChrome(unittest.TestCase):
             mock.patch.object(dashboard.Handler, "log_message", lambda *a, **k: None),
             mock.patch.object(points, "mark_seen", lambda *a, **k: []),
             mock.patch.object(dashboard, "_room_has_live_pty", lambda rid: rid in cls.live),
-            mock.patch.object(dashboard, "project_running_rooms_closed", lambda proj, projects: []),
             mock.patch.object(dashboard, "stop_task", stop),
             mock.patch.object(dashboard, "save_closed_projects", save),
             mock.patch.dict(os.environ, {"CODEX_HOME": str(base / "codex")}),
@@ -333,6 +337,13 @@ class CloseProjectInChrome(unittest.TestCase):
         self.assertEqual(d["err"], "The project was not closed: the hub could not save the change (No space left on device). Nothing was changed.")
         self.assertEqual(d["buttons"], ["Cancel", "Try again"])
         self.assertTrue(self.g("betaGone"))
+
+    def test_a_failed_save_after_a_stop(self):
+        d = self.g("failedAfterStop")
+        self.assertEqual(d["err"], "The project was not closed: the hub could not save the change (No space left on device). "
+                                   "The project stays open; what was running is stopped.")
+        self.assertEqual(d["buttons"], ["Cancel", "Try again"])
+        self.assertEqual((d["run"], d["runHead"]), ([], ""), "the running list is gone: all of it is stopped")
 
     def test_closed_out_of_the_list(self):
         self.assertIn(self.ids["Alpha"], self.g("listBefore"))

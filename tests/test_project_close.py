@@ -104,7 +104,13 @@ class Close(Hub):
         status, out = self.close(self.a["id"])
         self.assertEqual((status, out["error"]), (409, "running"))
         self.assertEqual(self.stopped, [])
-        status, out = self.close(self.a["id"], stopRunning=True)
+        # Stopping needs the list the confirm named (#443 review 1): none, or
+        # not a list, and nothing is stopped.
+        for shown in ({}, {"shown": "all"}, {"shown": None}):
+            status, out = self.close(self.a["id"], stopRunning=True, **shown)
+            self.assertEqual((status, out["error"]), (409, "running"), shown)
+            self.assertEqual(self.stopped, [], shown)
+        status, out = self.close(self.a["id"], stopRunning=True, shown=[self.a_po, self.a_task])
         self.assertEqual(status, 200, out)
         self.assertEqual(sorted(out["stopped"]), sorted([self.a_po, self.a_task]))
         self.assertEqual(self.live, {self.b_task}, "the other project's task runs on")
@@ -131,10 +137,61 @@ class Close(Hub):
         self.assertEqual((status, out["error"], out["reason"]), (500, "not_saved", "No space left on device"))
         self.assertIn(self.a["id"], self.ids())
 
+    def test_a_failed_save_after_a_stop_says_so(self):
+        self.live = {self.a_task}
+        def full(_):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(dashboard, "save_closed_projects", full):
+            status, out = self.close(self.a["id"], stopRunning=True, shown=[self.a_task])
+        self.assertEqual((status, out["error"]), (500, "not_saved"))
+        self.assertEqual((out["stopped"], out["running"]), ([self.a_task], []), "what was stopped, and the list now")
+        self.assertIn(self.a["id"], self.ids())
+
+    def test_a_start_under_way_is_named_not_stopped(self):
+        # A launch past its check (its terminal not up yet) is running to the close.
+        room = chatroom.get_room(self.a_task, public=False)
+        with dashboard.closed_launch_gate(room):
+            status, out = self.close(self.a["id"], check=True)
+            self.assertEqual([(r["roomId"], r.get("starting")) for r in out["running"]], [(self.a_task, True)])
+            status, out = self.close(self.a["id"], stopRunning=True, shown=[self.a_task])
+            self.assertEqual((status, out["error"]), (409, "running"), "still starting: nothing stopped, not closed")
+            self.assertEqual(self.stopped, [])
+            self.assertIn(self.a["id"], self.ids())
+        self.assertEqual(dashboard._LAUNCHING, {})
+        self.assertEqual(self.close(self.a["id"])[0], 200)
+
+    def test_a_start_during_the_close_waits_and_is_refused(self):
+        import threading
+        room = chatroom.get_room(self.a_task, public=False)
+        real_save = dashboard.save_closed_projects
+        got = {}
+
+        def start():
+            try:
+                with dashboard.closed_launch_gate(room):
+                    got["launched"] = True
+            except dashboard.StartRoomError as e:
+                got["refused"] = str(e)
+
+        def save(m):
+            t = threading.Thread(target=start)
+            t.start()
+            t.join(0.3)
+            got["waited"] = t.is_alive()      # held at its check until the close is done
+            real_save(m)
+            got["t"] = t
+        with mock.patch.object(dashboard, "save_closed_projects", save):
+            status, out = self.close(self.a["id"])
+        self.assertEqual(status, 200, out)
+        got["t"].join(5)
+        self.assertTrue(got["waited"])
+        self.assertNotIn("launched", got)
+        self.assertIn("is closed", got["refused"])
+
     def test_one_that_does_not_stop_keeps_it_open(self):
         self.live = {self.a_task}
         self.stops = False
-        status, out = self.close(self.a["id"], stopRunning=True)
+        status, out = self.close(self.a["id"], stopRunning=True, shown=[self.a_task])
         self.assertEqual((status, out["error"]), (409, "not_stopped"))
         self.assertEqual([r["roomId"] for r in out["running"]], [self.a_task])
         self.assertIn(self.a["id"], self.ids())
@@ -203,6 +260,22 @@ class Close(Hub):
         status, out = self.call_url("/api/projects/new", {"name": "Another name", "kind": "code", "path": path})
         self.assertEqual(status, 200, out)
         self.assertEqual((out["project"]["id"], out["project"]["name"]), (self.a["id"], "Alpha"))
+
+    def test_a_shared_code_folder_brings_back_only_the_one_meant(self):
+        path = dashboard.find_project(self.a["id"])["path"]
+        gamma = self.new("Gamma", path=path)
+        self.assertEqual(self.close(self.a["id"])[0], 200)
+        status, out = self.call_url("/api/projects/new", {"name": "Gamma", "kind": "code", "path": path})
+        self.assertEqual((status, out["project"]["id"], bool(out.get("reopened"))), (200, gamma["id"], False),
+                         "the open project of that name, not the closed one")
+        self.assertNotIn(self.a["id"], self.ids())
+        status, out = self.call_url("/api/projects/new", {"name": "Delta", "kind": "code", "path": path})
+        self.assertEqual(status, 200, out)
+        self.assertFalse(out.get("reopened"), "another name on a shared folder is a new project")
+        self.assertNotIn(out["project"]["id"], (self.a["id"], gamma["id"]))
+        self.assertNotIn(self.a["id"], self.ids())
+        status, out = self.call_url("/api/projects/new", {"name": "Alpha", "kind": "code", "path": path})
+        self.assertEqual((status, out["project"]["id"], out.get("reopened")), (200, self.a["id"], True))
 
     def test_a_documents_project_too(self):
         status, out = self.call_url("/api/projects/new", {"name": "Papers", "kind": "documents", "path": "Papers"})
