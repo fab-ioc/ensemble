@@ -682,3 +682,35 @@ class StateMergeTests(_Posts):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeamTests(unittest.TestCase):
+    """own_post and reply_thread take a Slack item, whoever read it (#439: Slack Man)."""
+
+    def state(self):
+        return {"ownPosts": ["1795000501.000100"], "ownTexts": [{"w": "build is green", "at": 1795000000.0}],
+                "seen": {}, "threads": {}}
+
+    def test_own_post_by_time_and_once_by_words(self):
+        st = self.state()
+        self.assertTrue(slack_channel.own_post(st, {"kind": "message", "ts": "1795000501.000100",
+                                                   "key": "m:1795000501.000100"}, 1.0))
+        self.assertIn("m:1795000501.000100", st["seen"])
+        self.assertIn("1795000501.000100", st["threads"])
+        item = {"kind": "reply", "ts": "1795000600.000100", "text": "🤖 Build is *green*"}
+        self.assertFalse(slack_channel.own_post(st, item, 1.0, by_words=False))
+        self.assertTrue(slack_channel.own_post(st, item, 1.0))
+        self.assertFalse(slack_channel.own_post(st, {**item, "ts": "1795000700.000100"}, 1.0))
+        self.assertFalse(slack_channel.own_post(st, {"kind": "comment", "ts": "1795000501.000100"}, 1.0))
+
+    def test_reply_thread(self):
+        top = {"kind": "message", "ts": "1795000501.000100", "author": "Ann", "text": "hi",
+               "link": "https://example.slack.com/archives/C1/p1795000501000100"}
+        self.assertEqual(slack_channel.reply_thread(top)["threadTs"], "1795000501.000100")
+        self.assertEqual(slack_channel.reply_thread(top)["link"], top["link"])
+        self.assertEqual(slack_channel.reply_thread({**top, "kind": "reply", "ts": "1795000600.000100",
+                                                     "parentTs": "1795000501.000100"})["threadTs"],
+                         "1795000501.000100")
+        for bad in ({**top, "kind": "comment"}, {**top, "kind": "canvas"}, {"kind": "message"}):
+            with self.assertRaises(slack_channel.Refused):
+                slack_channel.reply_thread(bad)

@@ -61,7 +61,10 @@ its last activity and at most ``MAX_WATCH`` are watched.
 Seams for the later steps: ``add_canvas`` (step 3: a document the PO made a
 canvas), ``note_own_post`` (step 2: the PO's own posts are not delivered back
 to it), and ``slack_reader.run`` taking any planned calls (a write run, behind
-a click, later).
+a click, later). For #439 (Slack Man reads the channel instead of this hub):
+``own_post(st, item, now)`` (is a Slack item a post of the PO's own: not shown
+twice) and ``reply_thread(item)`` (the thread a reply to it goes to) each take
+one Slack item, whoever read it.
 
 Bound to the dashboard module like ``issues``: nothing here reads ``_d`` at
 import time.
@@ -319,6 +322,30 @@ def _own_words(text) -> str:
     return " ".join(s.lower().split())[:300]
 
 
+def own_post(st: dict, item: dict, now: float, by_words: bool = True) -> bool:
+    """Whether a Slack item is a post of the PO's own, sent after the owner's
+    click (#434): its time is one Slack gave back for a send, or (no time came
+    back) its words are those of a send, once. When it is, it is marked seen
+    and, a top-level one, its thread watched: it is not shown again, replies
+    to it are.
+
+    ``item``: ``kind`` (message | reply | …), ``ts``, ``text`` and, when known,
+    ``key`` (the seen key), whoever read it: this hub's channel read or, from
+    #439, Slack Man. ``st``: the channel's saved state (under ``_LOCK``).
+    ``by_words`` False: by its time only (a word match is used up, so it is
+    taken only on the state that is saved, just before a row is posted)."""
+    ts = str(item.get("ts") or "")
+    if item.get("kind") not in ("message", "reply") or not ts:
+        return False
+    if ts not in st["ownPosts"] and not (by_words and _take_own_text(st, item.get("text"), ts)):
+        return False
+    if item.get("key"):
+        st["seen"][item["key"]] = now
+    if item.get("kind") == "message":
+        st["threads"].setdefault(ts, float(ts))
+    return True
+
+
 def _take_own_text(st: dict, text, ts) -> bool:
     """Whether a message read is a post of the PO's sent with no time in
     Slack's answer: the same words, posted after it was sent (a few minutes of
@@ -567,7 +594,6 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
     ``st``, but not where the channel is read from: ``read_project`` moves that
     only once every item is posted."""
     since = float(st["since"])
-    own = set(st["ownPosts"])
     seen = st["seen"]
     items = []
     ans = res.answers.get("channel") or {}
@@ -581,11 +607,7 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
             fid = cm.group(1)
             if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
                 st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
-        if m.ts in own:
-            # The PO's own post, sent after the owner's click: not shown
-            # again, but its thread is watched for replies (#434).
-            st["threads"].setdefault(m.ts, float(m.ts))
-            seen.setdefault(key, now)
+        if own_post(st, {"kind": "message", "ts": m.ts, "text": m.text, "key": key}, now, by_words=False):
             continue
         if key in seen or m.bot:
             continue
@@ -607,7 +629,8 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
         for r in ans.get("replies") or []:
             key = f"r:{parent_ts}:{r.ts}"
             st["threads"][parent_ts] = max(float(st["threads"].get(parent_ts) or 0), float(r.ts))
-            if (key in seen or f"m:{r.ts}" in seen or r.bot or r.ts in own
+            if (key in seen or f"m:{r.ts}" in seen or r.bot
+                    or own_post(st, {"kind": "reply", "ts": r.ts, "text": r.text, "key": key}, now, by_words=False)
                     or float(r.ts) <= since
                     or any(i["key"] == f"m:{r.ts}" for i in items)):
                 continue
@@ -883,13 +906,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             if it["key"] in in_room:
                 st["seen"][it["key"]] = now
                 continue
-            if it["kind"] in ("message", "reply") and (
-                    it["ts"] in st["ownPosts"] or _take_own_text(st, it["text"], it["ts"])):
-                # The PO's own post (#434), sent while this read ran, or with no
-                # time in Slack's answer: not shown, its thread watched.
-                st["seen"][it["key"]] = now
-                if it["kind"] == "message":
-                    st["threads"].setdefault(it["ts"], float(it["ts"]))
+            if own_post(st, it, now):
+                # The PO's own post (#434), sent while this read ran: not shown.
                 continue
             it["link"] = _permalink(it, ch)
             meta = {"noticeKind": NOTICE, "slackKey": it["key"], "outsideThread": it["thread"],
@@ -986,6 +1004,24 @@ def _ts_of_ref(ref: str) -> str:
     return f"{m.group(1)}.{m.group(2)}" if m else ""
 
 
+def reply_thread(item: dict) -> dict:
+    """Where a reply to a Slack item goes: ``{threadTs, author, text, link}``.
+    A reply to a top-level message (or a post of the PO's own) starts or joins
+    its thread; a reply to a reply goes to that reply's thread, never to the
+    channel. ``item``: ``kind``, ``ts``, ``parentTs`` (a reply's), ``author``,
+    ``text``, ``permalink`` or ``link``, whoever read it: this hub's channel
+    read or, from #439, Slack Man. Raises Refused for a canvas comment (a
+    later step) or an item that is not a message."""
+    kind = item.get("kind")
+    if kind == "comment":
+        raise Refused("a reply to a canvas comment is not possible yet (a later step): post in the "
+                      "channel instead.")
+    if kind not in ("message", "reply", "post") or not item.get("ts"):
+        raise Refused("only a message or a reply in the channel can be replied to.")
+    return {"threadTs": item.get("parentTs") or item["ts"], "author": _clean(item.get("author") or "")[:80],
+            "text": _excerpt(item.get("text") or "", 200), "link": item.get("permalink") or item.get("link") or ""}
+
+
 def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
     """The thread a reply goes to: the Slack item ``ref`` names, as the PO got
     it from the channel (a message, a reply in a thread, or a post of its own).
@@ -999,13 +1035,8 @@ def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
         sl = m.get("slack") if m.get("noticeKind") == NOTICE else None
         if not isinstance(sl, dict) or sl.get("ts") != want or sl.get("channel") != ch["id"]:
             continue
-        if sl.get("kind") == "comment":
-            raise Refused("a reply to a canvas comment is not possible yet (a later step): post in the "
-                          "channel instead.")
-        if sl.get("kind") not in ("message", "reply", "post"):
-            continue
-        return {"threadTs": sl.get("parentTs") or sl["ts"], "author": _clean(sl.get("author") or "")[:80],
-                "text": _excerpt(sl.get("text") or "", 200), "link": sl.get("permalink") or ""}
+        if sl.get("kind") in ("message", "reply", "post", "comment"):
+            return reply_thread(sl)
     raise Refused(f"no Slack message {want} of this channel is in your chat: reply to one the hub "
                   "showed you, by its Open in Slack link.")
 
