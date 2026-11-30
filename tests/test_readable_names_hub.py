@@ -154,6 +154,35 @@ class HubNames(unittest.TestCase):
         self.assertEqual(by[p.name]["readable"], "Later")
         self.assertEqual(by[p.name]["ref"], "ED-24")
 
+    def test_documents_saved_during_a_build_shows_to_a_waiting_request(self):
+        p = self.d / "ED-24-slack-channel-per-shared-initiative.md"
+        project_docs._LIST_CACHE.clear()
+        real = project_docs.list_documents
+        walked, saved = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            got = real(*a, **k)         # sees the old heading
+            walked.set()
+            saved.wait(5)
+            return got
+
+        res = {}
+        with mock.patch.object(project_docs, "list_documents", slow):
+            t1 = threading.Thread(target=lambda: res.__setitem__(1, project_docs.list_documents_cached(str(self.d))))
+            t1.start()
+            self.assertTrue(walked.wait(5))
+            st = p.stat()
+            p.write_text("# After\n", encoding="utf-8")
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            t2 = threading.Thread(target=lambda: res.__setitem__(2, project_docs.list_documents_cached(str(self.d))))
+            t2.start()
+            saved.set()
+            t1.join(5)
+            t2.join(5)
+        for n in (1, 2):
+            by = {it["rel"]: it for it in res[n]["items"]}
+            self.assertEqual(by[p.name]["readable"], "After", n)
+
     def test_endpoint_over_http(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()

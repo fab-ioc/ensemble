@@ -240,20 +240,21 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
         return None
 
     out = hit()
-    if out is not None:
-        out = copy.deepcopy(out)
-        _fresh_readable(out["items"])
-        return out
-    with _LIST_LOCK:
-        build = _LIST_BUILDS.setdefault(key, threading.Lock())
-    with build:
-        out = hit()
-        if out is None:
-            now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
-            out = list_documents(docs_dir, code_docs, limit)
-            with _LIST_LOCK:
-                _LIST_CACHE[key] = (now, sig, out)
-    return copy.deepcopy(out)
+    if out is None:
+        with _LIST_LOCK:
+            build = _LIST_BUILDS.setdefault(key, threading.Lock())
+        with build:
+            out = hit()
+            if out is None:
+                now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
+                out = list_documents(docs_dir, code_docs, limit)
+                with _LIST_LOCK:
+                    _LIST_CACHE[key] = (now, sig, out)
+    # Every answer, kept or just built (a file saved while another request's
+    # walk ran), looks again at what headings say now (#447 review 2).
+    out = copy.deepcopy(out)
+    _fresh_readable(out["items"])
+    return out
 
 
 # ---- Migration: copy the reports task folders hold into Documents -------------
