@@ -177,10 +177,12 @@ class Matcher(unittest.TestCase):
                                             '<mark class="match">bc</mark>', "abc"])
         self.assertEqual(self.r["markRanges"], 'x<mark class="match">&lt;</mark>y<mark class="match"> z</mark>')
         html = self.r["gotoHtml"]
-        self.assertIn('<span class="wsr-nm"><mark class="match">b</mark>&lt;c.py</span><span class="wsr-dir"><mark class="match">a</mark></span>', html)
+        # Two lines (issue 79 step 3, #447's drawing): the name, then the path
+        # with the folder's letters marked.
+        self.assertIn('<span class="wsr-nm"><mark class="match">b</mark>&lt;c.py</span><span class="wsr-path"><mark class="match">a</mark>/b&lt;c.py</span>', html)
         self.assertIn('title="a/b&lt;c.py"', html)
-        self.assertIn('id="u-r1" aria-selected="false" data-i="1" title="top.md"><span class="wsr-nm"><mark class="match">t</mark>op.md</span></div>', html,
-                      "a file at the top has no folder")
+        self.assertIn('id="u-r1" aria-selected="false" data-i="1" title="top.md"><span class="wsr-nm"><mark class="match">t</mark>op.md</span>'
+                      '<span class="wsr-path">top.md</span></div>', html, "a file at the top: its path is its name")
 
     def test_the_box_is_remembered_and_junk_dropped(self):
         empty = {"mode": "files", "q": "", "cs": False, "rx": False}

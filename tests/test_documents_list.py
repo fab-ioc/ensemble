@@ -107,6 +107,8 @@ out.rm = wsDocsRm(pv);
 out.has = [wsDocsHas(tree, items[0].path), wsDocsHas(tree, 'C:\\home\\ROADMAP.md'), wsDocsHas(tree, 'C:\\home\\x.md')];
 out.pool = wsDocsFindPool(tree, 'C:\\code');   // the code elsewhere: the roadmap and the home's documents
 out.poolIn = wsDocsFindPool(tree, 'C:\\home');  // all under the listed folder: nothing more
+// Issue 79 step 3: a document outside the listed folder carries its readable name.
+out.poolNamed = wsDocsFindPool({ ...tree, docsList: { data: { dir, items: named, exists: true } } }, 'C:\\code');
 out.ranked = wsFuzzyRank('design', out.pool.map(x => x.path), 10).items.map(x => x.path);
 out.searchDir = [wsDocsSearchDir(tree, 'C:\\code'), wsDocsSearchDir(tree, 'C:\\home'), wsDocsSearchDir({ ...tree, docsList: { data: { dir, items, exists: false } } }, 'C:\\code')];
 out.merged = wsfMerge({ root: 'C:\\code', files: [{ path: 'a.py', matches: [{ line: 1, ranges: [[0, 1]] }] }], matches: 1, filesSearched: 10, limit: 1000, skipped: { binary: 1 } },
@@ -202,6 +204,11 @@ class ThePureParts(unittest.TestCase):
         self.assertIn('<span class="wse-tag">docs</span>', h, "a code document says where it is")
         self.assertIn("Loose &lt;b&gt;", h, "titles are escaped")
         self.assertNotIn("<a ", h, "a tree row is one thing to click")
+
+    def test_go_to_file_finds_a_document_outside_the_root_by_its_readable_name(self):
+        pool = {x["path"]: x for x in self.o["poolNamed"]}
+        self.assertEqual(pool["Documents/ED-24-retry-policy.md"]["title"], "Retry policy <v2>")
+        self.assertNotIn("title", pool["Documents/notes.md"], "no readable name of its own")
 
     def test_a_readable_name_shows_over_the_real_one(self):
         # #447: the heading or page title, then the file's name in mono; the tag is the task's reference.

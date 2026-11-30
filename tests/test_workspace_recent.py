@@ -238,7 +238,7 @@ class RecentAndWhere(unittest.TestCase):
         self.assertEqual(self.r["filteredHits"][0][0], "repo/tests/test_links.py")
         html = self.r["html"]
         self.assertIn('<span class="wsr-nm"><mark class="match">plan</mark>.md</span>', html, "the go-to-file list's look")
-        self.assertIn('<span class="wsr-dir">Proj/docs</span>', html)
+        self.assertIn('<span class="wsr-path">Proj/docs/plan.md</span>', html, "its path on a line of its own (issue 79 step 3)")
 
     def test_a_readable_name_leads_the_row(self):
         # #447 (issue 79 step 2), as drawn: every row is the readable name, else the
