@@ -812,7 +812,11 @@ def _check(s: dict, force: bool, immediate: bool) -> dict:
 # ---------------------------------------------------------------------------
 
 def _installed(kind: str) -> bool:
+    """Installed and on: a kind switched off in Settings (#445) counts as not
+    installed, so no PO switch, failover or handover starts it."""
     try:
+        if not _d.agent_switch.is_on(kind):
+            return False
         ag = _d.agents.get_agent(kind)
         return bool(ag is not None and ag.installed())
     except Exception:
@@ -896,8 +900,8 @@ def choose_owner_kind(room: dict, part: dict, snapshot: dict | None = None,
             out["reason"] = (f"Owner kept on {name(cur)} because a current allowance "
                              f"reading is unavailable.")
         elif code == "other_uninstalled":
-            out["reason"] = (f"Owner kept on {name(cur)} because {name(other)} is not "
-                             f"installed on this machine.")
+            out["reason"] = (f"Owner kept on {name(cur)} because {name(other)} "
+                             f"{_d.agent_switch.unavailable_phrase(other)}.")
         elif decision["chosenKind"] == other and other:
             seat, _ = _preferred_seats(room)
             if code in ("switch_balance", "switch_reset"):
@@ -909,6 +913,8 @@ def choose_owner_kind(room: dict, part: dict, snapshot: dict | None = None,
             elif code == "both_ahead_of_pace":
                 why = (f"both kinds are ahead of pace and {name(other)} less far: "
                        + pace_why.replace(", while ", "; "))
+            elif code == "preferred_uninstalled":
+                why = f"{name(cur)} {_d.agent_switch.unavailable_phrase(cur)}"
             else:
                 why = _d._usage_reason_phrase(cur, mine)
             out.update(agent=other, model=_model_for(seat, other), changed=True, why=why,
@@ -1059,7 +1065,7 @@ def _failover_po(project: dict, item: dict) -> dict:
         return cannot(f"`{HANDOVER_NAME}` is missing or empty.")
     other = _OTHER_KIND[part["agent"]]
     if not _installed(other):
-        return cannot(f"{_d._agent_kind_name(other)} is not installed.")
+        return cannot(f"{_d._agent_kind_name(other)} {_d.agent_switch.unavailable_phrase(other)}.")
     try:
         model = _po_fallback_model(room, other)
         reading, warn, untrusted = _allowance_of(other, model)
@@ -1359,7 +1365,7 @@ def _refusal(project: dict, room, part, why: str, kind: str) -> str:
     if part.get("agent") == kind:
         return f"The PO is already {name(kind)}."
     if not _installed(kind):
-        return f"{name(kind)} is not installed on this machine."
+        return f"{name(kind)} {_d.agent_switch.unavailable_phrase(kind)}."
     key = (rid, part["identity"])
     with GATE:
         if rid in _SWITCHING:
@@ -1614,6 +1620,12 @@ def _fall_back(key: tuple, flags: dict, w: dict) -> dict | None:
     old, rec, new_kind = w["old"], w["rec"], w["rec"]["agent"]
     old_kind = old.get("agent", "")
     failed = "its terminal ended as it started"
+    if not _d.agent_switch.is_on(old_kind):
+        # Its old kind is switched off in Settings (#445): not started again;
+        # the seat stays on the new kind and its next start tries that again.
+        _log(f"{rid}/{ident}: its {new_kind} terminal ended as it started — not started "
+             f"as {old_kind}, which is off in Settings")
+        return None
     _log(f"{rid}/{ident}: its {new_kind} terminal ended as it started — starting it "
          f"as {old_kind}")
     _discard_fresh(w["info"], new_kind, w["started"], w["agentsIn"])
@@ -2420,15 +2432,20 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
         started = time.time()
         used, old_kind = fpart, fpart.get("agent", "")
         if not owner:
+            # A PO whose kind is switched off in Settings (#445) starts on the
+            # other kind, with the model its project names for it.
+            other = _OTHER_KIND.get(old_kind, "")
+            if not _d.agent_switch.is_on(old_kind) and other and _installed(other):
+                used = {**fpart, "agent": other, "model": _po_fallback_model(room_full, other)}
             prompt = (first_prompt(s["project"], room_full, old_sid, tokens, cause="gone",
                                    gone=gone,
                                    chat=_d.lost_sessions.chat_lines(room_full, fpart, old_sid))
                       if gone else first_prompt(s["project"], room_full, old_sid, tokens))
             if solo:
-                info = launcher._launch_room_agent_pty(room_full, fpart, "", collab=False,
+                info = launcher._launch_room_agent_pty(room_full, used, "", collab=False,
                                                        prompt=prompt, cwd=cwd)
             else:
-                info = launcher._launch_room_agent_pty(room_full, fpart, prompt, collab=True,
+                info = launcher._launch_room_agent_pty(room_full, used, prompt, collab=True,
                                                        cwd=cwd)
         else:
             # The rotation text goes where the spec would: a team owner gets its
@@ -2471,6 +2488,11 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
                 # the new kind and model, and the kind of each earlier session.
                 fields.update(agent=used["agent"], model=used.get("model", ""),
                               sessionKinds=session_kinds(fpart))
+        elif used.get("agent") != old_kind:
+            rec.update(agent=used["agent"], model=used.get("model", ""), fromAgent=old_kind,
+                       fromModel=fpart.get("model", ""), offInSettings=True)
+            fields.update(agent=used["agent"], model=used.get("model", ""),
+                          sessionKinds=session_kinds(fpart))
         # On the room at once, so a doorbell is held for the fresh terminal and a
         # Stop ends it. The mark is cleared only once the stopped or clean-up path
         # and a Codex session's id are settled: a Delete waiting on it then sees
@@ -2508,6 +2530,8 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
             rec["toSessionId"] = info["sessionId"] = _learn_session(rid, ident,
                                                                     info["ptyId"], sid)
     switched = owner and used.get("agent") != old_kind
+    # Its kind switched off in Settings (#445): the task's chat is told once.
+    _d.agent_switch.note_moved(rid, ident, old_kind, used.get("agent", ""))
     if not flags["stopped"]:
         _carry_unread(key)
     with GATE:
