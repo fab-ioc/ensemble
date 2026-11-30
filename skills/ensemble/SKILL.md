@@ -280,6 +280,13 @@ link. The path is Linux (`/home/...`), macOS (`/Users/...`) or Windows
 brackets' parentheses. The hub checks what you post and answers with the link
 you should have written when a file or folder you named is not one.
 
+**Check links before you send.** Before a reply, report, card or document text
+that names a file, call `ensemble_check_links` with the text and send the
+`text` it gives back. It reads the links the way the page draws them: a link to
+a file that moved comes back pointing at where the file is now, and one that
+will not open (no such file, or several files with its name) is named with the
+reason, so fix it before you send.
+
 The CEO never wants to see a URL. In any text they can read (chat messages,
 reports, cards, task specs, documents shown in the file view) an Ensemble
 thing (a card, a message, a task, a file, a folder, a picture, a document, a
