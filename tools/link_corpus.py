@@ -11,12 +11,17 @@ opens it at the path where the file is), broken (no file to open) or
 unchecked (the search for it was cut short). Counts per sender kind (agent,
 person) and link kind (hard: drawn as a link whatever is there; soft: a
 bare relative name, drawn only when its file is found). Writes nothing but ``--json`` when it is given.
+
+It also asserts the regression this task fixed never comes back: a link
+whose written path is a file or folder on disk opens that very file
+(wrong_file). It exits 1 and lists them when one does not.
 """
 from __future__ import annotations
 
 import argparse
 import collections
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,6 +31,31 @@ sys.path.insert(0, str(ROOT))
 
 import chatroom  # noqa: E402
 import dashboard  # noqa: E402
+
+
+def wrong_file(links: list[dict]) -> list[dict]:
+    """The links whose written path is there on disk (absolute, or ~/) but
+    that the page does not open as that file: not ok or fixed, or opening
+    another file. A path outside the folders the hub shows is left out
+    (that one is refused on purpose), and so is a soft link not found (the
+    page draws it as plain text, not as a link)."""
+    out = []
+    for lk in links:
+        p = os.path.expanduser(lk.get("path") or "")
+        if not os.path.isabs(p) or not os.path.exists(p):
+            continue
+        if lk.get("status") == "broken" and "outside the folders" in (lk.get("why") or ""):
+            continue
+        if not lk.get("hard") and lk.get("status") not in ("ok", "fixed"):
+            continue          # a soft link that is not found is not drawn: plain text, not a link
+        opens = lk.get("opens") or ""
+        try:
+            same = bool(opens) and os.path.samefile(opens, p)
+        except OSError:
+            same = False
+        if lk.get("status") not in ("ok", "fixed") or not same:
+            out.append(lk)
+    return out
 
 
 def main() -> int:
@@ -42,6 +72,7 @@ def main() -> int:
     folder = Path(chatroom.ROOMS_DIR) / "messages"
     counts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     broken: list[dict] = []
+    wrong: list[dict] = []
     msgs = 0
     for f in sorted(folder.glob("*.jsonl")):
         if f.stat().st_mtime < since:
@@ -64,6 +95,9 @@ def main() -> int:
                 counts[who]["error"] += 1
                 print(f"{rid} {m.get('id')}: {e}", file=sys.stderr)
                 continue
+            for lk in wrong_file(links):
+                wrong.append({"room": rid, "id": m.get("id"), "target": lk["target"],
+                              "status": lk["status"], "opens": lk.get("opens") or "", "why": lk["why"]})
             for lk in links:
                 # a hard link is drawn as a link whatever is there; a soft one
                 # (a bare relative name) only when its file is found
@@ -74,7 +108,7 @@ def main() -> int:
                     broken.append({"room": rid, "id": m.get("id"), "from": m.get("from"), "hard": lk["hard"],
                                    "status": lk["status"], "target": lk["target"], "why": lk["why"]})
     out = {"days": a.days, "messages": msgs, "counts": {k: dict(v) for k, v in counts.items()},
-           "broken": broken}
+           "broken": broken, "wrong_file": wrong}
     for who, c in sorted(counts.items()):
         total = c["total"] or 1
         print(f"{who}: {c['total']} links; opened as written {c['ok']} ({100 * c['ok'] / total:.1f}%); "
@@ -85,6 +119,12 @@ def main() -> int:
         print(f"  {b['status']}  {b['room']} {b['from']}: {b['target']}  ({b['why']})")
     if a.json:
         Path(a.json).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    if wrong:
+        print(f"REGRESSION: {len(wrong)} link(s) to a file that is there do not open it:")
+        for w in wrong[:a.examples]:
+            print(f"  {w['room']} {w['id']}: {w['target']} -> {w['status']} {w['opens']} ({w['why']})")
+        return 1
+    print("every link to a file that is there opens that file")
     return 0
 
 

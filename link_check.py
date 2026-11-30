@@ -700,6 +700,9 @@ def check_links(text: str, verdict: Callable[[str], dict]) -> tuple[list[dict], 
         item = {k: lk[k] for k in ("text", "target", "path", "line", "hard", "kind")}
         item.update(status=v.get("status") or "broken", why=v.get("why") or "",
                     spans=[[lk["at"], lk["target"], lk["kind"]]])
+        if v.get("at") or v.get("fix"):
+            # the file the page opens for it (the corpus asserts it is the file written)
+            item["opens"] = v.get("at") or v.get("fix")
         if v.get("fix"):
             item["fix"] = v["fix"]
             words = lk["text"] if lk["kind"] == "md" else (

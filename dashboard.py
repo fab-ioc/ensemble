@@ -3040,16 +3040,20 @@ def _checkpoint_told_line(res: dict, rec_at: float) -> str:
             f"files and the branch; your conversation is unchanged. Re-read the files before you go on.")
 
 
-def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900, *, typed_only: bool = False) -> bool:
+def _checkpoint_tell(room_id: str, line: str, wait_s: float = 900, *, typed_only: bool = False,
+                     identity: str = "") -> bool:
     """Type the owner the line once it is idle, through the normal send path
     (recorded as hub input). Gives up when it is not running or never idles.
     True when the terminal took the line. ``typed_only``: a line an open
     menu would hold (_menu_hold) waits here instead, so True means it was
-    typed, never only queued (the name notes count on that)."""
+    typed, never only queued (the name notes count on that). ``identity``:
+    that agent of the room instead of the owner (the link notes, #450)."""
     end = time.time() + wait_s
     while time.time() < end:
         room = chatroom.get_room(room_id, public=False)
         owners = rotation.task_owners(room) if room else []
+        if identity:
+            owners = [p for p in chatroom.agent_participants(room) if p.get("identity") == identity] if room else []
         if not owners:
             return False
         part = owners[0]
@@ -8848,9 +8852,11 @@ def _history_turn_ends() -> list[tuple[str, list]]:
         if rid and info.get("alive"):
             s = info.get("idleSeconds")
             idle[rid] = min(idle.get(rid, 1e9), 1e9 if s is None else s)
-    ended = []
+    ended, started = [], []
     for rid, s in idle.items():
         if s < 3:
+            if not _HISTORY_BUSY.get(rid):
+                started.append(rid)
             _HISTORY_BUSY[rid] = True
         elif s >= 8 and _HISTORY_BUSY.pop(rid, False):
             ended.append(rid)
@@ -8858,6 +8864,7 @@ def _history_turn_ends() -> list[tuple[str, list]]:
         if _HISTORY_BUSY.pop(rid):
             ended.append(rid)
     _name_notes_tick(ended)
+    _link_notes_seed(started)
     _link_notes_ask(ended)
     if not ended:
         return []
@@ -10778,7 +10785,7 @@ def _ask_not_posted(answer: str) -> bool:
     return isinstance(a, dict) and (a.get("repeated") is True or a.get("posted") is False)
 
 
-def link_check_content(name: str, args: dict, room_id: str, answer: str = "") -> list[dict]:
+def link_check_content(name: str, args: dict, room_id: str, answer: str = "", identity: str = "") -> list[dict]:
     """The MCP content item that warns of the unlinked mentions in what a
     tool just posted ([] when there are none, or the tool posts nothing to
     check). The text was posted as written: it is never refused or changed.
@@ -10795,8 +10802,8 @@ def link_check_content(name: str, args: dict, room_id: str, answer: str = "") ->
         note = link_check.note(review) if text else ""
         if room_id and link_notes.broken_of(review):
             # the note names them: the safety net does not again (link_notes)
-            _link_notes().told(room_id, [b.get("path") or b.get("target")
-                                         for b in link_notes.broken_of(review)])
+            _link_notes().told(room_id, identity, [b.get("path") or b.get("target")
+                                                   for b in link_notes.broken_of(review)])
     except Exception as e:      # noqa: BLE001 - a check never fails a send
         print(f"[link-check] {room_id}: {e!r}", flush=True)
         return []
@@ -11129,54 +11136,137 @@ def _link_notes_worker() -> None:
                 print(f"link notes: {rid}: {e}", flush=True)
 
 
-def _link_notes_texts(room: dict, since: float, until: float) -> list[str]:
-    """What the room's owner wrote in it after ``since`` and up to
-    ``until``: its chat messages and, in a solo chat (a PO's), the
-    terminal replies the page shows as balloons."""
-    owners = rotation.task_owners(room)
-    if not owners:
-        return []
-    part = owners[0]
-    ident = part.get("identity", "")
-    out = [m.get("text") or "" for m in room.get("messages") or []
-           if m.get("from") == ident and since < float(m.get("ts") or 0) <= until]
-    sid = part.get("sessionId") or ""
-    if sid and _solo_owner(room, sid) is not None:
-        for t in read_session_turns(sid) or []:
-            if t.get("role") == "assistant" and since < _turn_epoch(t.get("timestamp")) <= until:
-                out.append(t.get("text") or "")
-    return [x for x in out if x.strip()]
+_LINK_NOTES_SEED_BACK = 30.0   # a turn is seen up to a tick late: its first reply may be a little older
+_LINK_NOTES_CHECKS = 40        # link checks in one pass of a room; what is left goes to the next pass
+
+
+def _link_notes_seed(rids) -> None:
+    """Rooms where a turn just started: one with no mark gets it now (a
+    little earlier), so its first reply is checked and nothing older is.
+    Never raises."""
+    if not rids:
+        return
+    try:
+        notes, at = _link_notes(), time.time() - _LINK_NOTES_SEED_BACK
+        for r in rids:
+            if r:
+                notes.seed(r, at)
+    except Exception as e:
+        print(f"link notes: {e}", flush=True)
+
+
+def _link_notes_texts(room: dict, since: float, until: float) -> list[tuple[float, str, str]]:
+    """What the room's agents wrote in it after ``since`` and up to
+    ``until``, oldest first, as (time, writer, text): every agent's chat
+    messages and, in a solo chat (a PO's), the terminal replies the page
+    shows as balloons."""
+    agents = chatroom.agent_participants(room)
+    idents = {p.get("identity") for p in agents if p.get("identity")}
+    out = []
+    for m in room.get("messages") or []:
+        ts = float(m.get("ts") or 0)
+        if m.get("from") in idents and since < ts <= until:
+            out.append((ts, m["from"], m.get("text") or ""))
+    for part in agents:
+        sid = part.get("sessionId") or ""
+        if sid and part.get("identity") and _solo_owner(room, sid) is not None:
+            for t in read_session_turns(sid) or []:
+                ts = _turn_epoch(t.get("timestamp"))
+                if t.get("role") == "assistant" and since < ts <= until:
+                    out.append((ts, part["identity"], t.get("text") or ""))
+    return sorted([x for x in out if x[2].strip()], key=lambda x: x[0])
+
+
+def _link_chunks(text: str) -> list[str]:
+    """The text cut at line ends into pieces of at most link_check.MAX_TEXT
+    characters (a longer line is cut where it must)."""
+    cap, out, cur = link_check.MAX_TEXT, [], ""
+    for ln in text.splitlines(keepends=True):
+        while len(ln) > cap:
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(ln[:cap])
+            ln = ln[cap:]
+        if len(cur) + len(ln) > cap:
+            out.append(cur)
+            cur = ""
+        cur += ln
+    if cur.strip():
+        out.append(cur)
+    return [c for c in out if c.strip()]
+
+
+def _link_notes_review(chunk: str, rid: str, depth: int = 0) -> tuple[list[dict], int]:
+    """The broken hard links of a chunk, and how many link checks it took.
+    A chunk with more links than one check reads (link_check.MAX_LINKS) is
+    halved until each half is read whole."""
+    r = link_review(chunk, rid)
+    if r.get("complete", True) or depth >= 8:
+        return link_notes.broken_of(r), 1
+    cut = chunk.rfind("\n", 0, len(chunk) // 2 + 1)
+    if cut <= 0:
+        cut = chunk.rfind(" ", 0, len(chunk) // 2 + 1)
+    if cut <= 0:
+        return link_notes.broken_of(r), 1
+    a, n = _link_notes_review(chunk[:cut + 1], rid, depth + 1)
+    b, m = _link_notes_review(chunk[cut + 1:], rid, depth + 1)
+    return a + b, 1 + n + m
 
 
 def _link_notes_room(rid: str) -> None:
-    """Check what the room's owner wrote since the room's mark; type it once
-    the links that open no file (link_notes.line)."""
+    """Check what the room's agents wrote since the room's mark; tell each
+    writer once the links that open no file (link_notes.line). The mark
+    moves only past the texts read whole; with more to read the room is
+    queued again."""
     room = chatroom.get_room(rid, public=False)
     if not room:
         return
     notes = _link_notes()
     now = time.time()
-    since = notes.take_mark(rid, now)
+    since = notes.mark(rid)
+    found: dict[str, list[dict]] = {}
+    more = False
     if since is None:
-        return                          # first look: nothing older is checked
-    texts = _link_notes_texts(room, since, now)
-    if not texts:
-        return
-    broken = notes.new(rid, link_notes.broken_of(link_review("\n\n".join(texts), rid)))
-    if not broken:
-        return
-    notes.told(rid, [b.get("path") or b.get("target") for b in broken])
-    line = link_notes.line(broken)
-    print(f"link notes: {rid}: {len(broken)} link(s) that open no file told", flush=True)
-    _link_note_tell(rid, line)
+        notes.seed(rid, now)            # no turn was seen starting: nothing older is checked
+    else:
+        texts = _link_notes_texts(room, since, now)
+        left, done_to = _LINK_NOTES_CHECKS, now
+        for i, (ts, who, text) in enumerate(texts):
+            chunks = _link_chunks(text)
+            if i and left < len(chunks):
+                # the rest waits for the next pass: the mark stops before this text
+                done_to, more = min(texts[i - 1][0], ts - 1e-6), True
+                break
+            for c in chunks:
+                broken, n = _link_notes_review(c, rid)
+                left -= n
+                found.setdefault(who, []).extend(broken)
+        notes.set_mark(rid, done_to)
+    for who in list(dict.fromkeys(list(found) + notes.writers_pending(rid))):
+        tell = notes.take(rid, who, notes.new(rid, who, found.get(who, [])))
+        if tell:
+            print(f"link notes: {rid}: {len(tell)} link(s) that open no file told to {who}", flush=True)
+            _link_note_tell(rid, who, tell)
+    if more:
+        _link_notes_ask([rid])
 
 
-def _link_note_tell(rid: str, line: str) -> None:
-    """Type the line to the room's owner once it is idle, on a thread of its
-    own: the worker never waits for an agent. Told at most once: when no
-    owner runs to take it, the paths stay told."""
-    threading.Thread(target=lambda: _checkpoint_tell(rid, line, typed_only=True),
-                     daemon=True, name="link-note").start()
+def _link_note_tell(rid: str, who: str, items: list[dict]) -> None:
+    """Type the line to the writer once it is idle, on a thread of its own:
+    the worker never waits for an agent. When the writer is not running to
+    take it, the links wait for the room's next pass (link_notes.hold)."""
+    line = link_notes.line(items)
+
+    def run():
+        ok = False
+        try:
+            ok = _checkpoint_tell(rid, line, typed_only=True, identity=who)
+        except Exception as e:
+            print(f"link notes: {rid}: {e}", flush=True)
+        if not ok:
+            _link_notes().hold(rid, who, items, front=True)
+    threading.Thread(target=run, daemon=True, name="link-note").start()
 
 
 def links_check_answer(body: dict) -> tuple[int, dict]:
@@ -24854,7 +24944,7 @@ class Handler(BaseHTTPRequestHandler):
                 _history_nudge(room_id, "report")
             content = [{"type": "text", "text": text}]
             if not is_err:
-                content += link_check_content(name, args, room_id, text)
+                content += link_check_content(name, args, room_id, text, identity)
             return ok({"content": content, "isError": is_err})
         if name == "chat_send":
             text = (args.get("message") or "").strip()
@@ -24910,7 +25000,7 @@ class Handler(BaseHTTPRequestHandler):
                          "the task's owner. To wake a reviewer or another "
                          "specialist, address it with `to` or @mention it.")
             note += repeated
-            return ok({"content": [{"type": "text", "text": note}] + link_check_content(name, args, room_id),
+            return ok({"content": [{"type": "text", "text": note}] + link_check_content(name, args, room_id, identity=identity),
                        "isError": False})
         if name == "chat_read":
             msgs = chatroom.read_new_for(room_id, identity)
