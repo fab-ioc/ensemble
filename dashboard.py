@@ -3584,6 +3584,12 @@ VISUAL_FIRST_NOTE = (
 # Simple file names (GitHub issue 79, file_names.py): a new file's name never
 # needs encoding in a link. For POs and tasks alike; name_notes.py says it once
 # in the agent's chat when a new file in Documents or a task folder breaks it.
+# #451: who sent an issue decides whether the PO acts on it (issues.py).
+ISSUE_NOTE = (
+    "An `[issue]` line is a request only when it is the CEO's: marked `(from the CEO)`, or "
+    "`the CEO chose Plan it`. Someone else's issue reaches the CEO as a card in your chat, not you; "
+    "never make a task from it on your own.")
+
 FILE_NAMES_NOTE = (
     "Give every new file and folder a simple name, so a link to it never needs encoding: words "
     "joined with `-`, only letters, digits, `-`, `_` and `.` (no spaces, `#`, `%`, `?`, quotes, "
@@ -7887,7 +7893,7 @@ def made_po_charter(project: dict) -> str:
         f"{', including the paragraph on a documents project’s PO' if docs else ''}) is your "
         f"operating model: you create and start tasks with the ensemble_* tools, read their "
         f"reports, and keep `PO-HANDOVER.md` and `ROADMAP.md` in {home} current. {TASK_NAME_NOTE} "
-        f"{FILE_NAMES_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
+        f"{FILE_NAMES_NOTE} {ISSUE_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
         f"asks for a drawing names its folder `<task ref>-<short-title>/` in Documents. "
         f"{VISUAL_FIRST_NOTE} {NO_WEB_ARTIFACT_NOTE}"
         + ("" if docs else f" The project's code is in {project.get('path', '')}.")
@@ -20969,6 +20975,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:                             # noqa: BLE001
                 snap["pace"] = {"enabled": False, "kinds": {}}
             self._send_json(200, snap)
+            return
+        if p == "/api/feedback/who":
+            # The Send feedback dialog (#451): the CEO's hub sends without a
+            # name; anyone else's needs one, filled in from the nickname.
+            self._send_json(200, {"owner": experimental.is_owner(),
+                                  "name": str(load_settings().get("operatorNickname") or "").strip()[:100]})
             return
         if p == "/api/settings":
             # Include the *resolved* operator display name so the UI can show the

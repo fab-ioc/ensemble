@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import experimental
+
 DEFAULT_REPO = "fab-ioc/ensemble"
 DEFAULT_RELAY = "https://ensemble-feedback.fab-ioc.workers.dev"
 MAX_REQUEST = 40000
@@ -26,6 +28,12 @@ MAX_BODY = 24000
 MAX_RELAY_REQUEST = 32000
 # Cloudflare refuses urllib's default "Python-urllib/x.y" with a 403 (error 1010).
 RELAY_HEADERS = {"Content-Type": "application/json", "User-Agent": "Ensemble-feedback/1 (+https://github.com/fab-ioc/ensemble)"}
+# The line a named draft ends with; issues.py reads it to tell the CEO's
+# feedback (none) from anyone else's (#451).
+SUBMITTED_BY = "Submitted by: "
+NAMED_ONLY = ("Feedback from this hub is always sent with your name. "
+              "Enter your name and preview again.")
+NAME_NEEDED = "Enter your name: feedback from this hub is sent with it."
 _drafts = {}
 _lock = threading.Lock()
 
@@ -178,7 +186,11 @@ def relay_payload(plan):
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def preview(data, settings, host="", private_values=()):
+def preview(data, settings, host="", private_values=(), owner=None):
+    """A draft of what will be posted. ``owner``: the hub is the CEO's
+    (``experimental.is_owner()`` unless given): the CEO's feedback is always
+    anonymous, whatever the page sent; everyone else's always carries a name
+    (#451)."""
     if not isinstance(data, dict):
         raise FeedbackError("Expected a feedback object.")
     title, body = data.get("title", ""), data.get("description", "")
@@ -187,15 +199,19 @@ def preview(data, settings, host="", private_values=()):
         raise FeedbackError("Feedback fields must be text.")
     if not title.strip() or len(title) > 200 or not body.strip() or len(body.encode()) > 20000 or len(name) > 100 or kind not in ("bug", "idea"):
         raise FeedbackError("Enter a title (up to 200 characters) and description (up to 20 KB).")
-    anonymous = data.get("anonymous") is True
+    owner = experimental.is_owner() if owner is None else bool(owner)
+    if not owner and data.get("anonymous") is True:
+        raise FeedbackError(NAMED_ONLY)
+    anonymous = owner
+    name = " ".join(name.split())
+    if not anonymous and not name:
+        raise FeedbackError(NAME_NEEDED)
     repo = settings.get("feedbackRepo", DEFAULT_REPO)
     relay = settings.get("feedbackRelayUrl") or DEFAULT_RELAY  # an empty saved value (installs from before the relay) takes the default
     if not valid_repo(repo) or not valid_relay(relay):
         raise FeedbackError("Check the feedback repository and HTTPS relay URL in Settings.")
     login = gh_login()
     route = "gh" if login and not anonymous else "relay" if relay else "browser"
-    if not anonymous and route == "relay" and not name.strip():
-        raise FeedbackError("Enter a name for the relay, or select Send anonymously.")
     body = ("### Bug report" if kind == "bug" else "### Idea") + "\n\n" + body.strip()
     if data.get("technical", True):
         browser = data.get("browser")
@@ -207,8 +223,8 @@ def preview(data, settings, host="", private_values=()):
         commit = output("git", "-C", str(Path(__file__).parent), "rev-parse", "--short", "HEAD")
         commit = commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else "unknown"
         body += f"\n\n### Technical details\nEnsemble commit: {commit}\nOS: {platform.system()}\nBrowser: {browser}\nPage: {page}\nWidth: {width}"
-    if not anonymous and name.strip():
-        body += "\n\nSubmitted by: " + name.strip()
+    if not anonymous:
+        body += "\n\n" + SUBMITTED_BY + name
     title = title.strip()
     if anonymous:
         known = identities(settings, host, name, login) + list(private_values)

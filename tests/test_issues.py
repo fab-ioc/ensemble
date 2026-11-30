@@ -161,7 +161,7 @@ class DeliveryTests(_World):
         self.assertEqual([o["how"] for o in out], ["typed"])
         self.assertEqual(len(self.sess.typed), 1)
         line = self.sess.typed[0]
-        self.assertTrue(line.startswith("[issue] #7 Sidebar jumps (bug, feedback): When I drop a panel the sidebar jumps. xx"), line)
+        self.assertTrue(line.startswith("[issue] #7 Sidebar jumps (bug, feedback, from the CEO): When I drop a panel the sidebar jumps. xx"), line)
         self.assertTrue(line.endswith("… — https://github.com/fab-ioc/ensemble/issues/7"), line)
         self.assertLess(len(line), 420)
         self.assertEqual(dashboard.hub_input_kind(line), {"kind": "issue"})
@@ -177,7 +177,7 @@ class DeliveryTests(_World):
         self.assertEqual(self.look(T0 + 900), [])
         self.gh.issues[5]["state"] = "open"
         self.look(T0 + 1800)
-        self.assertEqual(self.sess.typed, ["[issue] #5 Folded (reopened): (no description) — "
+        self.assertEqual(self.sess.typed, ["[issue] #5 Folded (reopened, from the CEO): (no description) — "
                                            "https://github.com/fab-ioc/ensemble/issues/5"])
         self.assertEqual(self.look(T0 + 2700), [])
 
@@ -193,7 +193,7 @@ class DeliveryTests(_World):
         self.gh.comment(4, 4, "fab-ioc", "on a closed issue", T0 + 300)
         self.look(T0 + 900)
         self.assertEqual(self.sess.typed, [
-            "[issue comment] #5 Folded: fab-ioc: Still folded on the phone. — "
+            "[issue comment] #5 Folded: fab-ioc (from the CEO): Still folded on the phone. — "
             "https://github.com/fab-ioc/ensemble/issues/5#issuecomment-2"])
         self.assertEqual(dashboard.hub_input_kind(self.sess.typed[0]), {"kind": "issuecomment"})
         # The comment is still in the overlap window of the next poll: not again.
@@ -219,7 +219,7 @@ class DeliveryTests(_World):
         self.look(T0)
         self.gh.issue(7, "Bad\x1b[201~title\x07", body="a\x1b[2Jb‮c\x00d", labels=("x\x1by",))
         self.look(T0 + 900)
-        self.assertEqual(self.sess.typed, ["[issue] #7 Bad [201~title (x y): a [2Jb c d — "
+        self.assertEqual(self.sess.typed, ["[issue] #7 Bad [201~title (x y, from the CEO): a [2Jb c d — "
                                            "https://github.com/fab-ioc/ensemble/issues/7"])
 
     def test_comments_written_during_an_outage_still_come(self):
@@ -258,7 +258,7 @@ class DeliveryTests(_World):
         out = self.look(T0 + 900)
         self.assertEqual(len(self.sess.typed), 1)
         line = self.sess.typed[0]
-        self.assertTrue(line.startswith("[issue] 14 new on GitHub: issue #7 a: (no description) — "
+        self.assertTrue(line.startswith("[issue] 14 new on GitHub: issue #7 a (from the CEO): (no description) — "
                                         "https://github.com/fab-ioc/ensemble/issues/7 | issue #8 b"), line)
         self.assertLessEqual(len(line), issues._WAKE_MAX)
         self.assertNotIn("z" * 191, line)        # the excerpts were cut to fit (300 -> 200)
@@ -306,7 +306,7 @@ class DeliveryTests(_World):
         self.assertEqual(len(self.notices), 1)
         rid, sender, text, meta = self.notices[0]
         self.assertEqual((rid, sender, meta), ("room-po", "ensemble", {"noticeKind": "issue"}))
-        self.assertIn("Issue: #7 Sidebar jumps (bug)", text)
+        self.assertIn("Issue: #7 Sidebar jumps (bug, from the CEO)", text)
         self.assertIn("Issue: #8 Second", text)          # both in one notice
         self.running = True
         self.assertEqual([o["how"] for o in issues.deliver(T0 + 1020)], ["typed", "typed"])

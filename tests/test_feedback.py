@@ -56,7 +56,10 @@ class FeedbackEndpoint(unittest.TestCase):
         self.patches = [patch.object(dashboard, 'load_settings', return_value=self.settings),
                         patch.object(feedback, 'output', return_value=''),
                         patch.dict(feedback._login, {'at': 0.0, 'login': ''}),
-                        patch.object(feedback, 'identities', return_value=['Alice', 'alice-gh'])]
+                        patch.object(feedback, 'identities', return_value=['Alice', 'alice-gh']),
+                        # #451: whose hub it is decides; never this machine's own user.
+                        patch.object(feedback.experimental, 'is_owner', side_effect=lambda: self.owner)]
+        self.owner = False
         for p in self.patches: p.start(); self.addCleanup(p.stop)
         self.data = dict(title='A bug', description='Please fix this', kind='bug', name='Alice', technical=False)
 
@@ -67,6 +70,8 @@ class FeedbackEndpoint(unittest.TestCase):
         except urllib.error.HTTPError as e: return e.code, json.load(e)
 
     def draft(self, **kw):
+        # An anonymous draft is the CEO's (#451): only the CEO's hub sends one.
+        self.owner = kw.get('anonymous') is True
         code, result = self.post('preview', self.data | kw)
         self.assertEqual(code, 200, result)
         return result
@@ -214,6 +219,49 @@ class FeedbackEndpoint(unittest.TestCase):
         self.assertEqual(self.post('preview', self.data | {'name': ''})[0], 400)
         draft = self.draft()
         self.assertIn('Submitted by: Alice', draft['body'])
+
+    # ---- #451: the CEO's feedback is anonymous, everyone else's named ----
+
+    def test_the_ceos_send_is_anonymous_whatever_the_page_sent(self):
+        self.owner = True
+        with patch.object(feedback, 'output', return_value='alice-gh'):
+            code, draft = self.post('preview', self.data | {'anonymous': False, 'title': 'Alice bug'})
+        self.assertEqual(code, 200, draft)
+        self.assertTrue(draft['anonymous'])
+        self.assertEqual(draft['route'], 'relay')          # never under the gh login
+        self.assertNotIn('Submitted by', draft['body'])
+        self.assertNotIn('Alice', draft['title'] + draft['body'])   # the scrub still runs
+
+    def test_an_anonymous_request_from_anyone_else_is_refused(self):
+        code, result = self.post('preview', self.data | {'anonymous': True})
+        self.assertEqual(code, 400)
+        self.assertEqual(result['error'], feedback.NAMED_ONLY)
+        self.assertEqual(feedback._drafts, {})
+
+    def test_anyone_else_needs_a_name_on_every_route(self):
+        for login in ('', 'alice-gh'):
+            with self.subTest(login=login), patch.object(feedback, 'output', return_value=login), \
+                    patch.dict(feedback._login, {'at': 0.0, 'login': ''}):
+                for name in ('', '   '):
+                    code, result = self.post('preview', self.data | {'name': name})
+                    self.assertEqual(code, 400)
+                    self.assertEqual(result['error'], feedback.NAME_NEEDED)
+
+    def test_submitted_by_on_both_routes_for_anyone_else(self):
+        for login, route in (('', 'relay'), ('alice-gh', 'gh')):
+            with self.subTest(route=route), patch.object(feedback, 'output', return_value=login), \
+                    patch.dict(feedback._login, {'at': 0.0, 'login': ''}):
+                draft = self.draft(name='  Alice \n Doe ')
+                self.assertEqual(draft['route'], route)
+                self.assertFalse(draft['anonymous'])
+                self.assertTrue(draft['body'].endswith('\n\nSubmitted by: Alice Doe'), draft['body'])
+
+    def test_who_tells_the_page_whose_hub_it_is(self):
+        self.settings['operatorNickname'] = '  Alice '
+        for owner in (False, True):
+            self.owner = owner
+            with urllib.request.urlopen(self.base + '/api/feedback/who') as r:
+                self.assertEqual(json.load(r), {'owner': owner, 'name': 'Alice'})
 
     def test_no_relay_fallback_is_explicit_and_keeps_scrubbed_text(self):
         self.settings['feedbackRelayUrl'] = ''
