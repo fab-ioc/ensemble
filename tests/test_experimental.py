@@ -7,7 +7,8 @@
   no Claude run, no row, no wake; what was queued is kept for when it is on;
   the real ``slack_reader.run`` refuses before it starts anything; a read
   that meets the refusal changes nothing and says nothing; a read that
-  succeeds after the switch went off posts nothing, a wake is not typed.
+  succeeds after the switch went off posts nothing, a wake is not typed,
+  nor a status line after one that was.
 * The hub: the slack-channel endpoint refuses while off; only a person on
   the list may set the switch, and only they see it and the Slack interval;
   a project's channel is hidden while off and back when on.
@@ -189,6 +190,28 @@ class SlackOffTests(_World):
         slack_channel.read_project(self.project, SET_AT + 360)
         self.assertEqual([r["slack"]["text"] for r in self.slack_rows()],
                          ["made-up news", "made-up second news"])
+
+    def test_switched_off_between_two_status_lines_the_second_is_not_posted(self):
+        self.settings = {"experimental": True}
+        slack_channel.read_project(self.project, SET_AT + 300)         # its thread is watched
+        self.slack.init = {"type": "system", "subtype": "init", "tools": [],
+                           "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}]}
+        slack_channel.read_project(self.project, SET_AT + 600)         # cannot be read
+        self.assertEqual(len(self.slack_rows("down")), 1)
+        # Back, but the thread fails: "read again" then "read in part"; off after the first.
+        self.slack.init = None
+        self.slack.fail_labels, self.slack.fail_text = {f"thread:{ts(100)}"}, "ratelimited"
+        real = self.post_notice
+
+        def off_after_first(rid, sender, text, meta):
+            out = real(rid, sender, text, meta)
+            self.settings = {}
+            return out
+        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=off_after_first):
+            slack_channel.read_project(self.project, SET_AT + 2400)
+        self.assertEqual(len(self.slack_rows("up")), 1)
+        self.assertEqual([r["slack"]["state"] for r in self.slack_rows("down")], ["not_connected"])
+        self.assertFalse(self.state()["status"]["downNoticed"])        # said once it is on again
 
     def test_a_wake_is_not_typed_once_the_switch_went_off(self):
         self.settings = {"experimental": True}

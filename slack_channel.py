@@ -463,7 +463,8 @@ def _down(project: dict, ch: dict, st: dict, err: slack_reader.ReadError, now: f
         code, "Slack cannot be read")
     text = (f"{_chan_label(ch, st)} cannot be read: {_clean(str(err))[:400]} "
             f"The hub tries again every {RETRY_DOWN_S // 60} minutes.")
-    if _d.chatroom.post_notice(_po_room(project), SENDER, text, {
+    # #436: asked again right before the line; switched off, it is posted once on again.
+    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
             "noticeKind": NOTICE, "slack": {"kind": "down", "state": code, "label": lozenge,
                                             "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
         st["status"]["downNoticed"] = True
@@ -472,7 +473,9 @@ def _down(project: dict, ch: dict, st: dict, err: slack_reader.ReadError, now: f
 def _up(project: dict, ch: dict, st: dict, now: float) -> None:
     s = st["status"]
     was_down = s.get("state") in ("not_connected", "not_signed_in", "failed")
-    if s.get("downNoticed") and s.get("state") in ("not_connected", "not_signed_in", "failed", "partial"):
+    # #436: asked again right before the line (switched off meanwhile: no line).
+    if s.get("downNoticed") and s.get("state") in ("not_connected", "not_signed_in", "failed", "partial") \
+            and experimental.enabled():
         text = (f"{_chan_label(ch, st)} is read again. Nothing was missed: the read starts where "
                 f"the last one stopped." if was_down else
                 f"{_chan_label(ch, st)} is read in full again.")
@@ -500,7 +503,8 @@ def _partial(project: dict, ch: dict, st: dict, problems: list, now: float) -> N
         return
     text = (f"{_chan_label(ch, st)} was read, but not all of it: {detail} "
             f"The hub tries again at each read.")
-    if _d.chatroom.post_notice(_po_room(project), SENDER, text, {
+    # #436: asked again right before the line; switched off, it is posted once on again.
+    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
             "noticeKind": NOTICE, "slack": {"kind": "down", "state": "partial", "label": "Slack read in part",
                                             "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
         st["status"]["downNoticed"] = True
