@@ -20931,7 +20931,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 self._send_json(400, {"error": "expected_object"})
                 return
-            if "projectsRoot" in data or "remoteAccessEnabled" in data:
+            if "projectsRoot" in data or "remoteAccessEnabled" in data or agent_switch.SETTING in data:
                 refusal = self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})

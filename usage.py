@@ -1335,6 +1335,8 @@ def _snapshot_locked(on: frozenset = frozenset(("claude", "codex"))) -> dict:
     }
     snap["alerts"] = alerts(snap["sources"])
     snap["notices"] = notices(snap["sources"])
+    # #445: a kind switched off in Settings is not read; the tray says so.
+    snap["off"] = [k for k in ("claude", "codex") if k not in on]
     return snap
 
 
