@@ -6107,7 +6107,7 @@ const unescPath = s => (s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 // A link target's GitHub-style anchor ("x.java#L887", "#L10-L20") is its line too.
 function splitLine(s) {
   s = s || '';
-  const m = s.match(/:(\d+)(?::\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
+  const m = s.match(/:(\d+)(?:[-:]\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
   return m && /\.\w{1,8}$/.test(s.slice(0, m.index))
     ? { path: s.slice(0, m.index), line: +m[1] } : { path: s, line: 0 };
 }
@@ -6387,12 +6387,21 @@ function mdLinkHtml(m, txt, target) {
   if (/^\/session\?/.test(t)) { const r = msgLinkOf(new URL(t, 'http://hub')); if (r) return msgLinkHtml(r, txt); }
   const task = t.match(/^(?:\/?\?task=)?(room-[0-9a-f]{8})$/);
   if (task) return taskLinkHtml(task[1], txt);
+  // "/fileview?path=" written without its host is this hub's file (#450): a
+  // file link like any other, so the hub's check and fix reach it too.
+  if (/^\/fileview\?/.test(t)) {
+    const h = hubUrlOf(location.origin + t);
+    if (h && h.file != null) return hubFileOk(h.file) ? (fileRefHtml(h.file, txt, h.line, 'text') ?? m) : txt;
+  }
   if (/^\/(?:fileview|session)?(?:\?|$)/.test(t)) return `<a href="${esc(t)}"${A_NEW}>${txt}</a>`;
   // A Markdown link target is a URL: %23 is #, %20 a space.
   let p = t;
   if (/%[0-9A-Fa-f]{2}/.test(p)) { try { p = decodeURIComponent(p); } catch (e) {} }
   const s = splitLine(p);
   // A target with spaces ("Documents/#9 Screen layout.md") is a file as much as one without.
+  // A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+  if (/^(?:\/|~\/)/.test(p) && /[?"]/.test(p) && !/[*<>|\n\t]/.test(p) && (fileExtOk(s.path) || /\/$/.test(p)))
+    return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   if (looksFilePath(p) || looksDirPath(p)) return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   // Linked only since #433: a link once the hub has the place, else its text.
   if (looksFilePath(p, true) || (SPACED_NAME_RE.test(s.path) && !notOneName(s.path)) || softPlace(s.path))

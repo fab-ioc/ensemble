@@ -308,7 +308,8 @@ class FilesCheckNames(Hub):
         items = [[p, 0] for p in ('notes/plan.md', 'notes/ED-25-no-heading-here.md', 'notes/ED-447-readable-file-names/',
                                   'tools/build.py', 'notes/gone.md', '')]
         plain = dashboard.files_check({'ctx': ctx, 'items': items})
-        self.assertEqual(plain, {'there': [True, True, True, True, False, False]})
+        # "fix" (#450): no link here opens another path
+        self.assertEqual(plain, {'there': [True, True, True, True, False, False], 'fix': [''] * 6})
         named = dashboard.files_check({'ctx': ctx, 'items': items, 'names': True})
         self.assertEqual(named['there'], plain['there'])
         self.assertEqual(named['names'], ['The rollout plan', 'ED-25 no heading here', 'ED-447 readable file names',

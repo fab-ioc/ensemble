@@ -369,6 +369,24 @@ _ALL_TOOLS = [
         },
     },
     {
+        "name": "ensemble_check_links",
+        "description": (
+            "Check the links in a text before you send it (a reply, a report, "
+            "a card): every link to a file or folder the page will draw, "
+            "resolved the way the page opens it. Answers each link's status "
+            "(ok; fixed: the file is under another path, `link` is the link to "
+            "write; broken: why, and files of a close name), the files you "
+            "named without a link, and `text`: your text with its fixed links "
+            "(the words as you wrote them). Send that text; for a broken link, "
+            "find the right file or write the name without a link."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "The text you are about to send, Markdown."}},
+            "required": ["text"],
+        },
+    },
+    {
         "name": "ensemble_points",
         "description": (
             "The product owner's points in your room: every message they send "
@@ -652,7 +670,7 @@ COMMON_TOOL_NAMES = frozenset({
     "ensemble_whoami", "ensemble_report", "ensemble_ask", "ensemble_list_tasks",
     "ensemble_list_attention", "ensemble_plan_usage", "ensemble_get_task",
     "ensemble_update_task", "ensemble_get_roadmap", "ensemble_points",
-    "ensemble_ready_for_restart", "ensemble_mark_wait",
+    "ensemble_ready_for_restart", "ensemble_mark_wait", "ensemble_check_links",
 })
 ADMIN_TOOL_NAMES = frozenset(t["name"] for t in _ALL_TOOLS) - COMMON_TOOL_NAMES
 COMMON_TOOLS = [t for t in _ALL_TOOLS if t["name"] in COMMON_TOOL_NAMES]
@@ -2590,6 +2608,16 @@ def _mark_wait(ctx, args, handler):
             "reads": f"Waiting {_d.idle.wait_words(mark)}"}
 
 
+def _check_links(ctx, args, handler):
+    """ensemble_check_links (#450): the hub's one link check of a text the
+    caller is about to send, in its own room's folders."""
+    text = args.get("text")
+    if not isinstance(text, str):
+        raise ToolError("text is required")
+    code, out = _d.links_check_answer({"text": text, "roomId": ctx["room"].get("id", "")})
+    return out
+
+
 def _move_check(ctx, args, handler):
     if args.get("run") is True:
         repair = args.get("repair") is not False
@@ -2623,6 +2651,7 @@ _IMPL = {
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
     "ensemble_slack_post": _slack_post,
+    "ensemble_check_links": _check_links,
 }
 
 NAMES = frozenset(_IMPL)

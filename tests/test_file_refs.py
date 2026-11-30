@@ -196,6 +196,33 @@ class WhatAWalkCosts(unittest.TestCase):
             self.assertEqual(file_refs.resolve("only-here.md", [str(two)], budget=b)[0], hit,
                              "what is written is still found without a walk")
 
+    def test_a_folder_is_paid_once_a_request(self):
+        # #450: each link of a message paid the whole folder again, so with a
+        # big folder only the first name of a message was ever searched
+        from unittest import mock
+        for i in range(15):
+            write(self.t / "big" / f"f{i}.md")
+        with mock.patch.object(file_refs, "MAX_ENTRIES", 20):
+            b = file_refs.Budget()
+            for i in (1, 7, 14):
+                self.assertEqual(file_refs.find_by_tail(f"f{i}.md", [str(self.t / "big")], b),
+                                 self.t / "big" / f"f{i}.md")
+            self.assertEqual(b.left, 20 - 15)
+
+    def test_a_folder_that_holds_others_is_walked_last(self):
+        # #450: the project home (every task's checkout) walked before the
+        # code folder spent the budget, and the code folder went unsearched
+        from unittest import mock
+        home, code = self.t / "home", self.t / "code"
+        for i in range(30):
+            write(home / "other-task" / "repo" / f"f{i}.md")
+        docs = home / "Documents"
+        write(docs / "plan.md")
+        hit = write(code / "src" / "grid.js")
+        self.assertEqual(file_refs._roots([str(home), str(docs), str(code)]), [str(docs), str(code), str(home)])
+        with mock.patch.object(file_refs, "MAX_ENTRIES", 20):
+            self.assertEqual(file_refs.find_by_tail("grid.js", [str(home), str(docs), str(code)]), hit)
+
     def test_the_oldest_folder_goes_first(self):
         from unittest import mock
         dirs = []
@@ -249,6 +276,24 @@ class PageRecheck(unittest.TestCase):
         self.assertNotIn("tail", first, "a first ask may search by name")
         self.assertEqual(again["tail"], False)
         self.assertEqual(again["items"], [["Documents/later.md", 0]])
+
+    def test_a_cut_short_search_is_not_taken_as_missing(self):
+        # the hub answers null (#450 review 2): the link stays as drawn
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        js = RECHECK_JS.replace("let answer = [false];", "let answer = [null];").replace(
+            "answer.shift() ?? false", "answer.length ? answer.shift() : false")
+        src = (ROOT / "static" / "filelinks.js").read_text(encoding="utf-8") + js
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "null.cjs"
+            f.write_text(src, encoding="utf-8")
+            out = subprocess.run([node, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        asked = __import__("json").loads(out.stdout)
+        self.assertEqual(len(asked), 1, "a recheck asks only about links the hub said were missing")
 
 
 if __name__ == "__main__":

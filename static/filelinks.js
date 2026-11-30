@@ -48,7 +48,8 @@ const FileLinks = (() => {
   const SEP = '\u0001', BATCH = 80, RECHECK_MS = 10000;
   const MISSING_TITLE = 'This file does not exist yet';
   const DRAG_TIP = 'Drag out of Ensemble';
-  const state = new Map();   // path SEP room SEP cwd -> true (there) | false (not there)
+  const state = new Map();   // path SEP room SEP cwd -> true (there) | false (not there) | null (not known: the search was cut short)
+  const fixes = new Map();   // the same keys -> the full path the link opens instead (#450)
   const names = new Map();   // the same keys -> the readable name a bare link shows, or null
   const queue = new Map();   // the same keys, waiting for the next request -> true: a first ask
                              // (the hub may search by name), false: a recheck (it does not)
@@ -61,6 +62,20 @@ const FileLinks = (() => {
     const q = new URLSearchParams(h.slice('/fileview?'.length));
     const p = q.get('path') || '';
     return p ? [p, q.get('room') || '', q.get('cwd') || ''].join(SEP) : '';
+  }
+  // A link whose file is under another path (the hub's "fix", #450): its
+  // href names that file, its words stay as written. The new key is known to
+  // be there, so it is never asked again.
+  function retarget(a, fix) {
+    const h = a.getAttribute('href') || '', q = new URLSearchParams(h.slice('/fileview?'.length)), was = keyOf(a);
+    a.setAttribute('href', href(fix, { line: q.get('line'), room: q.get('room'), roomName: q.get('roomName'),
+      cwd: q.get('cwd'), thread: q.get('thread'), threadName: q.get('threadName') }));
+    a.dataset.fixedFrom = q.get('path') || '';
+    if (!a.getAttribute('title')) a.title = fix;
+    const k = keyOf(a);
+    if (k) state.set(k, true);
+    // its readable name came with the answer for the path as written
+    if (k && !names.has(k)) names.set(k, names.get(was) ?? null);
   }
   // A bare link to a file that is there shows its readable name, once the hub has given one.
   function nameOf(a) {
@@ -87,6 +102,8 @@ const FileLinks = (() => {
   function paint(a, there) {
     // A soft link (#433) is a link once the hub has the place and plain text
     // until then (the pages' CSS): never the "not written yet" chip.
+    const fix = there === true ? fixes.get(keyOf(a)) : '';
+    if (fix) retarget(a, fix);
     if (a.classList.contains('file-soft')) {
       a.classList.toggle('file-found', there === true);
       if (there === true) a.removeAttribute('tabindex'); else a.setAttribute('tabindex', '-1');
@@ -131,7 +148,7 @@ const FileLinks = (() => {
     for (const x of all) {
       const there = state.get(x.k);
       if (there === undefined) return;          // asked: settled when the answer comes
-      if (there === false) continue;
+      if (there === false || there === null) continue;
       if (x.p == null) return;                  // the link as drawn
       const prev = (wrap || a).previousSibling;
       if (x.left && !(prev && prev.nodeType === 3 && prev.data.length >= x.left)) continue;
@@ -222,10 +239,13 @@ const FileLinks = (() => {
       const r = await fetch('/api/files/check?q=' + encodeURIComponent(JSON.stringify(q)), { cache: 'no-store' });
       if (r.status === 404) { off = true; return; }
       if (!r.ok) { keys.forEach(k => failed.set(k, tail)); return; }
-      const got = (await r.json()) || {}, there = got.there || [], nms = Array.isArray(got.names) ? got.names : [];
+      const got = (await r.json()) || {}, there = got.there || [], fix = got.fix || [];
+      const nms = Array.isArray(got.names) ? got.names : [];
       const changed = new Set();
       keys.forEach((k, i) => {
-        if (typeof there[i] !== 'boolean') return;
+        // null: the hub's search was cut short (#450 review 2): not known missing, left as drawn
+        if (typeof there[i] !== 'boolean' && there[i] !== null) return;
+        if (there[i] && typeof fix[i] === 'string' && fix[i]) { fixes.set(k, fix[i]); changed.add(k); }
         const nm = there[i] && typeof nms[i] === 'string' ? nms[i] : null;
         if (state.get(k) !== there[i] || (names.get(k) ?? null) !== nm) changed.add(k);
         state.set(k, there[i]);
