@@ -171,6 +171,25 @@ class SlackOffTests(_World):
         self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 360)), 1)
         self.assertEqual(len(self.slack_rows()), 1)
 
+    def test_switched_off_after_the_first_row_the_rest_waits_for_on(self):
+        self.slack.messages.append((ANN, ts(200), "made-up second news"))
+        self.settings = {"experimental": True}
+        real = self.post_notice
+
+        def off_after_first(rid, sender, text, meta):
+            out = real(rid, sender, text, meta)
+            self.settings = {}          # switched off while the first row was posted
+            return out
+        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=off_after_first):
+            slack_channel.read_project(self.project, SET_AT + 300)
+        self.assertEqual(len(self.slack_rows()), 1)
+        self.assertEqual(len(self.state()["queue"]), 1)
+        # On again: the second row comes, the first is not posted twice.
+        self.settings = {"experimental": True}
+        slack_channel.read_project(self.project, SET_AT + 360)
+        self.assertEqual([r["slack"]["text"] for r in self.slack_rows()],
+                         ["made-up news", "made-up second news"])
+
     def test_a_wake_is_not_typed_once_the_switch_went_off(self):
         self.settings = {"experimental": True}
         slack_channel.read_project(self.project, SET_AT + 300)

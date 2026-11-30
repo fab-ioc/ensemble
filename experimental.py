@@ -28,6 +28,9 @@ change their own copy of the code. The list keeps experimental features out of
 everyone's way; it is not a security boundary. While off, the queued
 [slack] wakes are kept, but ``slack_channel.MAX_AGE_S`` (24 h) still drops an
 item older than that, as for a stopped PO; the rows stay in the PO's chat.
+Slack is asked again right before each row is posted and each wake is typed,
+not inside those calls: a switch-off in the very moment of one of them can
+still let that one row or wake through.
 
 Bound to the dashboard module like ``slack_channel``: nothing here reads
 ``_d`` at import time.
