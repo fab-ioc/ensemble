@@ -241,6 +241,21 @@ def live(name: str) -> bool:
         return experimental.enabled() and bool(load_state(name)["on"])
 
 
+def line_ok(text: str) -> bool:
+    """A [service] line may still be typed: the Service it is from (named by
+    its title after the prefix) is live. The terminal write asks it, so a
+    line held while a menu was open, or for an agent being handed over, is
+    not typed once its Service is off."""
+    if not text.startswith(PREFIX):
+        return True
+    body = text[len(PREFIX):]
+    found = [m for m in manifests().values() if body.startswith(m["title"])]
+    if not found:
+        return experimental.enabled()
+    m = max(found, key=lambda x: len(x["title"]))
+    return live(m["name"])
+
+
 def _day(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 

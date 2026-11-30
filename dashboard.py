@@ -4534,6 +4534,12 @@ def _type_input(sess, text: str, provenance: dict | None = None, *,
 def _type_input_now(sess, text: str, provenance: dict | None = None, *,
                     record: bool = True,
                     parts: list[tuple[str, dict]] | None = None, now: str = "") -> bool:
+    if text.startswith(service_hub.PREFIX) and not service_hub.line_ok(text):
+        # #437: a [service] line held (a menu was open, the agent was handed
+        # over) for a Service switched off since is dropped, not typed. True:
+        # nothing is left for the holder to try again.
+        print(f"[service] a held line for a Service now off was dropped", flush=True)
+        return True
     checkpoint_wait_restore(str((getattr(sess, "meta", None) or {}).get("room") or ""))
     if text.startswith("[digest] "):
         text = "[digest] " + po_usage.head() + " | " + text[len("[digest] "):]
@@ -20902,7 +20908,13 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
-            save_settings(data)
+            if "experimental" in data:
+                # #437: a Service's post or typed line checks Experimental under
+                # this lock, so once the switch-off returns none goes out.
+                with service_hub._LOCK:
+                    save_settings(data)
+            else:
+                save_settings(data)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
