@@ -1,0 +1,539 @@
+"""Services (#437, P482 step 2): a built-in initiative switched on in Settings.
+
+The sample Service in tests/services/sample does what plan.json in its setup
+says. Its checks run in the test's thread (tick(background=False) or
+run_check); a PO is "idle" or "busy" as the test says, and what the hub would
+type into it is captured.
+"""
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import chatroom  # noqa: E402
+import dashboard  # noqa: E402
+import experimental  # noqa: E402
+import service_hub  # noqa: E402
+import slack_channel  # noqa: E402
+
+PORT = 8797
+SAMPLES = Path(__file__).resolve().parent / "services"
+
+
+def local(y, mo, d, h, mi=0):
+    return time.mktime((y, mo, d, h, mi, 0, 0, 0, -1))
+
+
+MON_10 = local(2026, 11, 30, 10)      # a Monday, in working hours
+MON_20 = local(2026, 11, 30, 20)      # the same Monday, after hours
+SAT_10 = local(2026, 12, 5, 10)       # a Saturday
+
+
+class Hub(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.base = base
+        self.root = base / "EnsembleProjects"
+        self.root.mkdir()
+        self.state = base / "state"
+        self.state.mkdir()
+        self.exp = True
+        self.started = []
+        self.typed = []             # (room id, line)
+        self.po = {}                # room id -> "idle" | "busy" | "stopped"; default idle
+        self.rows = []
+
+        def start(handler, room_full):
+            self.started.append(room_full["id"])
+            return [{"identity": "claude", "ptyId": 7}]
+
+        def po_state(room_id):
+            return self.po.get(room_id, "idle"), SimpleNamespace(room=room_id)
+
+        def type_input(sess, line, *a, **k):
+            self.typed.append((sess.room, line))
+            return True
+
+        for p in (mock.patch.object(dashboard, "PROJECTS_ROOT", self.root),
+                  mock.patch.object(dashboard, "DASHBOARD_DIR", self.state),
+                  mock.patch.object(dashboard, "PROJECTS_FILE", self.state / "projects.json"),
+                  mock.patch.object(dashboard, "SESSION_PROJECTS_FILE", self.state / "session_projects.json"),
+                  mock.patch.object(dashboard, "LABELS_FILE", self.state / "labels.json"),
+                  mock.patch.object(chatroom, "ROOMS_DIR", base / "rooms"),
+                  mock.patch.object(dashboard, "load_sessions", lambda *a, **k: list(self.rows)),
+                  mock.patch.object(dashboard, "operator_name", lambda: "sam"),
+                  mock.patch.object(dashboard.agents, "get_agent",
+                                    lambda k: SimpleNamespace(installed=lambda: True) if k in ("claude", "codex") else None),
+                  mock.patch.object(dashboard.Handler, "_start_or_resume_room", start),
+                  mock.patch.dict(dashboard._RESUMES, {}, clear=True),
+                  mock.patch.object(experimental, "enabled", lambda: self.exp),
+                  mock.patch.object(experimental, "allowed", lambda: True),
+                  mock.patch.object(service_hub, "SERVICE_DIRS", [SAMPLES]),
+                  mock.patch.object(slack_channel, "_po_state", po_state),
+                  mock.patch.object(dashboard, "_type_input", type_input),
+                  mock.patch.object(service_hub, "_log", lambda *a: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.setup = self.state / "services" / "sample"
+
+    # ---- helpers ----
+    def call(self, method, path, body=None):
+        raw = json.dumps(body).encode() if body is not None else b""
+        h = dashboard.Handler.__new__(dashboard.Handler)
+        h.path, h.command, h.request_version = path, method, "HTTP/1.1"
+        h.requestline = f"{method} {path} HTTP/1.1"
+        h.headers = {"Content-Length": str(len(raw)), "Content-Type": "application/json",
+                     "Host": f"127.0.0.1:{PORT}"}
+        h.rfile, h.wfile = io.BytesIO(raw), io.BytesIO()
+        h.client_address = ("127.0.0.1", 50000)
+        h.server = SimpleNamespace(server_address=("127.0.0.1", PORT))
+        h.log_message = lambda *a: None
+        h._page_refusal = lambda: ""
+        (h.do_POST if method == "POST" else h.do_GET)()
+        head, _, payload = h.wfile.getvalue().partition(b"\r\n\r\n")
+        return int(head.split(b" ", 2)[1]), json.loads(payload or b"{}")
+
+    def switch(self, on=True):
+        return self.call("POST", "/api/services/switch", {"name": "sample", "on": on})
+
+    def plan(self, **plan):
+        self.setup.mkdir(parents=True, exist_ok=True)
+        (self.setup / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    def checks(self):
+        try:
+            return len((self.setup / "seen.txt").read_text().splitlines())
+        except OSError:
+            return 0
+
+    def service_project(self):
+        return service_hub.project_of("sample")
+
+    def other_po(self, name="Option Trading"):
+        ok, proj, _ = dashboard.register_project(name)
+        self.assertTrue(ok)
+        rid = chatroom.create_room(f"{name} PO", [{"identity": "claude", "agent": "claude"}])["id"]
+        self.assertEqual(dashboard.set_project_po(proj["id"], rid), (True, "ok"))
+        return proj["id"], rid
+
+    def notices(self, rid):
+        return [m for m in chatroom.get_room(rid)["messages"] if m.get("kind") == "notice"]
+
+    def view(self):
+        return next(v for v in service_hub.view() if v["name"] == "sample")
+
+
+class OnAndOff(Hub):
+    def test_off_by_default_and_nothing_runs(self):
+        v = self.view()
+        self.assertFalse(v["on"])
+        self.assertEqual((v["title"], v["projectId"]), ("Sample", ""))
+        self.assertIn("<svg", v["icon"])
+        self.assertEqual(service_hub.tick(MON_10, background=False), [])
+        self.assertEqual(self.checks(), 0)
+        self.assertIsNone(self.service_project(), "no initiative until it is switched on")
+
+    def test_on_makes_its_initiative_and_po_and_starts_checks(self):
+        status, out = self.switch(True)
+        self.assertEqual(status, 200, out)
+        self.assertTrue(out["service"]["on"])
+        p = self.service_project()
+        self.assertEqual((p["name"], p["kind"], p["service"]), ("Sample", "documents", "sample"))
+        room = chatroom.get_room(p["poRoomId"], public=False)
+        self.assertEqual(self.started, [p["poRoomId"]], "a fresh PO is started")
+        self.assertIn("This initiative is the Service 'Sample'", room["spec"])
+        self.assertIn("a test of the Services frame", room["spec"], "its PO.md is in the charter")
+        self.assertIn(str(self.setup), room["spec"])
+        self.assertEqual(service_hub.tick(MON_10, background=False), ["sample"])
+        self.assertEqual(self.checks(), 1)
+
+    def test_off_stops_checks_and_keeps_setup_and_chat_and_on_again_reuses_them(self):
+        self.switch(True)
+        p = self.service_project()
+        self.plan(note="mine")
+        service_hub.tick(MON_10, background=False)
+        self.assertEqual(self.switch(False)[0], 200)
+        self.assertEqual(service_hub.tick(MON_10 + 3600, background=False), [])
+        self.assertEqual(self.checks(), 1)
+        self.assertEqual(json.loads((self.setup / "plan.json").read_text()), {"note": "mine"})
+        self.assertIsNotNone(chatroom.get_room(p["poRoomId"]), "its chat is kept")
+        self.assertEqual(self.service_project()["id"], p["id"], "its initiative is kept")
+        self.switch(True)
+        self.assertEqual(self.service_project()["poRoomId"], p["poRoomId"], "the same PO chat again")
+        self.assertEqual(len(self.started), 1, "no second PO")
+        self.assertEqual(len([x for x in dashboard.load_projects() if x.get("service")]), 1)
+
+    def test_a_project_with_the_name_already_gives_it_a_service_name(self):
+        ok, _, _ = dashboard.register_project("Sample")
+        self.assertTrue(ok)
+        self.assertEqual(self.switch(True)[0], 200)
+        self.assertEqual(self.service_project()["name"], "Sample (Service)")
+
+    def test_its_initiative_cannot_be_renamed_rekeyed_changed_or_deleted(self):
+        self.switch(True)
+        pid = self.service_project()["id"]
+        for path, body in (("/api/projects/rename", {"name": "Other"}), ("/api/projects/key", {"key": "ZZ"}),
+                           ("/api/projects/kind", {"kind": "code"}), ("/api/projects/delete", {})):
+            status, out = self.call("POST", path, {"projectId": pid, **body})
+            self.assertEqual((status, out.get("error")), (403, "service"), path)
+        p = self.service_project()
+        self.assertEqual((p["name"], p["kind"]), ("Sample", "documents"))
+        other, _ = self.other_po()
+        self.assertEqual(self.call("POST", "/api/projects/rename", {"projectId": other, "name": "Options"})[0], 200)
+
+    def test_the_project_list_marks_it(self):
+        self.switch(True)
+        p = self.service_project()
+        g = next(x for x in dashboard.build_projects()["projects"] if x["id"] == p["id"])
+        self.assertEqual(g["service"], "sample")
+
+
+class ExperimentalOff(Hub):
+    def test_off_hides_everything_and_runs_nothing(self):
+        self.switch(True)
+        p = self.service_project()
+        self.rows = [{"roomId": p["poRoomId"], "sessionId": p["poRoomId"], "cwd": p["home"], "updatedAt": 1}]
+        dashboard.assign_session_project(p["poRoomId"], p["id"])
+        self.exp = False
+        self.assertEqual(service_hub.tick(MON_10, background=False), [])
+        self.assertEqual(self.checks(), 0)
+        self.assertEqual(self.call("GET", "/api/services")[0], 404)
+        self.assertEqual(self.switch(True)[0], 403)
+        self.assertEqual(self.call("POST", "/api/services/check-now", {"name": "sample"})[0], 403)
+        built = dashboard.build_projects()["projects"]
+        self.assertNotIn(p["id"], [x["id"] for x in built], "its initiative is hidden")
+        self.assertFalse(any(s.get("roomId") == p["poRoomId"] for g in built for s in g["sessions"]),
+                         "its PO is not anywhere else either (not in Unassigned)")
+        self.assertIsNone(service_hub.run_check("sample", MON_10, force=True))
+        self.exp = True
+        self.assertEqual(service_hub.tick(MON_10, background=False), ["sample"], "on again, it runs again")
+
+    def test_a_model_run_is_refused_while_off(self):
+        self.switch(True)
+        m = service_hub.manifest("sample")
+        ctx = service_hub.Ctx(m, MON_10, m["schedule"])
+        self.exp = False
+        with mock.patch.object(service_hub, "_run_claude") as run, self.assertRaises(service_hub.ModelError):
+            ctx.model("hello")
+        run.assert_not_called()
+
+
+class Schedule(Hub):
+    def test_working_hours_and_pace(self):
+        s = service_hub.manifest("sample")["schedule"]
+        self.assertTrue(service_hub.in_hours(s, MON_10))
+        self.assertFalse(service_hub.in_hours(s, MON_20))
+        self.assertFalse(service_hub.in_hours(s, SAT_10))
+        self.assertEqual(service_hub.interval(s, MON_10), 60)
+        self.assertEqual(service_hub.interval(s, MON_20), 900)
+        self.assertEqual(service_hub.schedule_words(s),
+                         "Every minute, Mon–Fri 09:00–18:00; every 15 minutes otherwise")
+
+    def test_checks_follow_the_schedule(self):
+        self.switch(True)
+        self.assertEqual(service_hub.tick(MON_10, background=False), ["sample"])
+        self.assertEqual(service_hub.tick(MON_10 + 30, background=False), [])
+        self.assertEqual(service_hub.tick(MON_10 + 60, background=False), ["sample"])
+        self.assertEqual(service_hub.tick(MON_20, background=False), ["sample"])
+        self.assertEqual(service_hub.tick(MON_20 + 60, background=False), [], "slower after hours")
+        self.assertEqual(service_hub.tick(MON_20 + 900, background=False), ["sample"])
+        self.assertEqual(self.checks(), 4)
+
+    def test_the_setup_can_change_the_schedule(self):
+        self.switch(True)
+        (self.setup / "schedule.json").write_text(json.dumps({"everyS": 120}))
+        service_hub.tick(MON_10, background=False)
+        self.assertEqual(service_hub.tick(MON_10 + 60, background=False), [])
+        self.assertEqual(service_hub.tick(MON_10 + 120, background=False), ["sample"])
+        self.assertIn("Every 2 minutes", self.view()["scheduleWords"])
+
+    def test_one_catch_up_after_a_sleep(self):
+        self.switch(True)
+        service_hub.tick(MON_10 - 3 * 3600, background=False)
+        self.assertEqual(self.checks(), 1)
+        # Three hours asleep: one check, not 180.
+        self.assertEqual(service_hub.tick(MON_10, background=False), ["sample"])
+        self.assertEqual(service_hub.tick(MON_10 + 5, background=False), [])
+        self.assertEqual(service_hub.tick(MON_10 + 10, background=False), [])
+        self.assertEqual(self.checks(), 2)
+
+    def test_checks_never_overlap(self):
+        self.switch(True)
+        self.plan(sleep=0.6)
+        t = threading.Thread(target=service_hub.run_check, args=("sample", MON_10))
+        t.start()
+        for _ in range(100):
+            if service_hub.running("sample"):
+                break
+            time.sleep(0.01)
+        self.assertTrue(service_hub.running("sample"))
+        self.assertIsNone(service_hub.run_check("sample", MON_10 + 1000, force=True))
+        self.assertEqual(service_hub.tick(MON_10 + 1000, background=False), [], "not started while one runs")
+        status, out = self.call("POST", "/api/services/check-now", {"name": "sample"})
+        self.assertEqual((status, out["started"]), (200, False))
+        t.join(5)
+        self.assertEqual(self.checks(), 1)
+
+    def test_check_now_runs_one_when_not_due(self):
+        self.switch(True)
+        service_hub.run_check("sample", time.time())
+        status, out = self.call("POST", "/api/services/check-now", {"name": "sample"})
+        self.assertEqual((status, out["started"]), (200, True))
+        for _ in range(200):
+            if self.checks() == 2 and not service_hub.running("sample"):
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.checks(), 2)
+
+
+class Tokens(Hub):
+    def test_tokens_and_cost_add_up_per_day(self):
+        self.switch(True)
+        self.plan(model="what is new?")
+        res = {"text": "nothing", "tokens": 120, "costUsd": 0.002, "error": ""}
+        with mock.patch.object(service_hub, "_run_claude", return_value=res) as run:
+            service_hub.run_check("sample", MON_10)
+            service_hub.run_check("sample", MON_10 + 60)
+            service_hub.run_check("sample", local(2026, 12, 1, 10))
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(service_hub.today("sample", MON_10),
+                         {"checks": 2, "failed": 0, "tokens": 240, "costUsd": 0.004})
+        self.assertEqual(service_hub.today("sample", local(2026, 12, 1, 11))["tokens"], 120)
+
+    def test_one_model_run_a_check(self):
+        self.switch(True)
+        self.plan(model="one", model2="two")
+        res = {"text": "", "tokens": 50, "costUsd": 0.001, "error": ""}
+        with mock.patch.object(service_hub, "_run_claude", return_value=res) as run:
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(entry["ok"])
+        self.assertIn("one model run", entry["error"])
+        self.assertEqual(service_hub.today("sample", MON_10)["tokens"], 50, "the run that was made counts")
+
+    def test_the_run_is_the_cheapest_model_and_its_usage_is_read(self):
+        out = json.dumps({"type": "result", "is_error": False, "result": "ok", "total_cost_usd": 0.0031,
+                          "usage": {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 100,
+                                    "cache_read_input_tokens": 1000}})
+        seen = {}
+
+        class P:
+            pid = 0
+
+            def __init__(self, cmd, **kw):
+                seen["cmd"], seen["kw"] = cmd, kw
+
+            def communicate(self, inp=None, timeout=None):
+                seen["stdin"] = inp
+                return out, ""
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(service_hub.subprocess, "Popen", P), \
+                mock.patch.object(service_hub.os, "killpg", lambda *a: None):
+            res = service_hub._run_claude("hello", system="be short")
+        self.assertEqual(res, {"text": "ok", "tokens": 1115, "costUsd": 0.0031, "error": ""})
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[1:4], ["-p", "--model", "haiku"])
+        self.assertIn("--no-session-persistence", cmd)
+        self.assertEqual(seen["stdin"], "hello")
+        self.assertTrue(seen["kw"]["start_new_session"])
+
+
+class HandOff(Hub):
+    def test_a_hand_off_reaches_another_po_as_a_guest_row(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        key = dashboard.project_keys()[other]
+        self.plan(handoffs=[{"to": key, "text": "Can we move the launch?", "who": "Ana",
+                             "where": "#launch-team", "url": "https://example.slack.com/archives/C0123456789/p1",
+                             "key": "m1"},
+                            {"to": "No such project", "text": "lost"}])
+        entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(entry["handoffs"], 1)
+        rows = self.notices(orid)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["noticeKind"], "slack", "drawn by #431's row code")
+        self.assertEqual((r["slack"]["author"], r["slack"]["service"], r["slack"]["where"], r["slack"]["text"]),
+                         ("Ana", "Sample", "#launch-team", "Can we move the launch?"))
+        self.assertTrue(r["slack"]["permalink"].startswith("https://"))
+        self.assertTrue(dashboard._hub_row(r), "a one-agent chat shows it among its turns")
+        # That PO is told, once, with a [service] line.
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("[service] Sample has 1 message"))
+        self.assertIn("Can we move the launch?", lines[0])
+        # The same key again is not posted again.
+        service_hub.run_check("sample", MON_10 + 60)
+        self.assertEqual(len(self.notices(orid)), 1)
+
+    def test_a_link_that_is_not_https_is_dropped_and_a_busy_po_is_told_later(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.po[orid] = "busy"
+        self.plan(handoffs=[{"to": "Option Trading", "text": "hi", "url": "javascript:alert(1)"}])
+        service_hub.run_check("sample", MON_10)
+        self.assertEqual(self.notices(orid)[0]["slack"]["permalink"], "")
+        self.assertEqual(self.typed, [])
+        self.po[orid] = "idle"
+        service_hub.tick(MON_10 + 1, background=False)
+        self.assertEqual(len(self.typed), 1)
+        self.assertEqual(service_hub.queued("sample"), [])
+
+    def test_the_hub_input_kind_is_registered(self):
+        self.assertIn(("[service] ", "service"), dashboard.HUB_INPUT_KINDS)
+
+
+class Wake(Hub):
+    def test_the_po_is_woken_only_when_the_check_says_so(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        service_hub.run_check("sample", MON_10)
+        self.assertEqual(self.typed, [], "nothing found, nobody woken")
+        self.plan(ask="Is Ana a teammate or a guest?")
+        service_hub.run_check("sample", MON_10 + 60)
+        self.assertEqual(len(self.typed), 1)
+        self.assertEqual(self.typed[0][0], rid)
+        self.assertTrue(self.typed[0][1].startswith("[service] Sample's check needs you: Is Ana"))
+
+    def test_asks_wait_for_a_busy_po_and_go_as_one_line(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.po[rid] = "busy"
+        self.plan(ask="first?")
+        service_hub.run_check("sample", MON_10)
+        self.plan(ask="second?")
+        service_hub.run_check("sample", MON_10 + 60)
+        self.assertEqual(self.typed, [])
+        self.po[rid] = "idle"
+        service_hub.tick(MON_10 + 61, background=False)
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("first?", self.typed[0][1])
+        self.assertIn("second?", self.typed[0][1])
+
+
+class DownAndUp(Hub):
+    def test_one_down_notice_and_one_up_notice(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        for i in range(service_hub.DOWN_AFTER - 1):
+            service_hub.run_check("sample", MON_10 + 60 * i)
+        self.assertEqual(self.notices(rid), [])
+        self.assertEqual(self.view()["failures"], service_hub.DOWN_AFTER - 1)
+        self.assertFalse(self.view()["down"])
+        for i in range(service_hub.DOWN_AFTER - 1, service_hub.DOWN_AFTER + 3):
+            service_hub.run_check("sample", MON_10 + 60 * i)
+        down = self.notices(rid)
+        self.assertEqual(len(down), 1, "no notice repeats while it stays down")
+        self.assertEqual(down[0]["slack"]["kind"], "down")
+        self.assertEqual(down[0]["slack"]["label"], "Service down")
+        self.assertTrue(down[0]["text"].startswith("Sample is down: its last 3 checks failed."))
+        self.assertIn("Slack said no", down[0]["text"])
+        self.assertTrue(self.view()["down"])
+        self.plan()
+        service_hub.run_check("sample", MON_10 + 600)
+        service_hub.run_check("sample", MON_10 + 660)
+        rows = self.notices(rid)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["slack"]["kind"], "up")
+        self.assertTrue(rows[1]["text"].startswith("Sample works again: the check at"))
+        self.assertFalse(self.view()["down"])
+        self.assertEqual(self.typed, [], "neither notice wakes the PO")
+
+    def test_a_check_that_raises_fails(self):
+        self.switch(True)
+        self.plan(**{"raise": "boom"})
+        entry = service_hub.run_check("sample", MON_10)
+        self.assertFalse(entry["ok"])
+        self.assertIn("boom", entry["error"])
+        self.assertEqual(self.view()["lastCheck"]["ok"], False)
+        self.assertEqual(service_hub.today("sample", MON_10)["failed"], 1)
+
+
+NODE = shutil.which("node")
+SESSION = (ROOT / "session.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+@unittest.skipUnless(NODE, "node is needed")
+class Row(unittest.TestCase):
+    """The chat page draws a Service's rows with #431's slackRowHtml."""
+
+    def draw(self, m):
+        a = SESSION.index("const SLACK_LINK_RE")
+        b = SESSION.index("\n}\n", SESSION.index("function slackRowHtml", a)) + 3
+        js = ("const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"
+              ".replace(/\"/g,'&quot;');\nconst stampHtml = () => '';\nconst THREAD_MODE = false;\n"
+              + SESSION[a:b] + f"\nprocess.stdout.write(slackRowHtml({json.dumps(m)}));")
+        return subprocess.run([NODE, "-e", js], capture_output=True, text=True, check=True).stdout
+
+    def test_a_hand_off_row(self):
+        html = self.draw({"id": "m1", "kind": "notice", "noticeKind": "slack",
+                          "slack": {"kind": "message", "author": "Ana", "text": "Move the launch?",
+                                    "service": "Slack Man", "where": "#launch-team",
+                                    "permalink": "https://example.slack.com/archives/C0123456789/p1"}})
+        self.assertIn('<span class="rl outside">Ana</span>', html)
+        self.assertIn('<span class="rl-note">Slack Man · #launch-team</span>', html)
+        self.assertIn("Open in Slack ↗", html)
+        other = self.draw({"id": "m2", "kind": "notice", "noticeKind": "slack",
+                           "slack": {"kind": "message", "author": "Build bot", "text": "Red",
+                                     "service": "CI watch", "permalink": "https://ci.example.com/run/7"}})
+        self.assertIn('<span class="rl-note">CI watch</span>', other)
+        self.assertIn(">Open ↗</a>", other)
+        bad = self.draw({"id": "m3", "kind": "notice", "noticeKind": "slack",
+                         "slack": {"kind": "message", "author": "X", "text": "t", "service": "S",
+                                   "permalink": "javascript:alert(1)"}})
+        self.assertNotIn("sl-open", bad)
+
+    def test_down_and_up_rows(self):
+        down = self.draw({"id": "d", "kind": "notice", "noticeKind": "slack",
+                          "text": "Sample is down: its last 3 checks failed.",
+                          "slack": {"kind": "down", "label": "Service down", "service": "Sample"}})
+        self.assertIn('<span class="sl-loz">Service down</span>', down)
+        self.assertIn("<b>Sample is down:</b>", down)
+        up = self.draw({"id": "u", "kind": "notice", "noticeKind": "slack",
+                        "text": "Sample works again: the check at 10:00 was ok, after 3 minutes down.",
+                        "slack": {"kind": "up", "service": "Sample"}})
+        self.assertIn("<b>Sample works again:</b>", up)
+        self.assertNotIn("sl-loz", up)
+
+
+class HubUpdate(Hub):
+    def test_a_hub_update_leaves_the_setup_alone(self):
+        self.switch(True)
+        self.plan(note="the person's own")
+        (self.setup / "lists").mkdir()
+        (self.setup / "lists" / "people.json").write_text('{"ana": "teammate"}')
+        service_hub.run_check("sample", MON_10)
+        before = {p: p.read_bytes() for p in self.setup.rglob("*") if p.is_file()}
+        # The update: new Service code, from another folder.
+        new = self.base / "new-code"
+        shutil.copytree(SAMPLES, new)
+        m = json.loads((new / "sample" / "service.json").read_text())
+        m["description"] = "A newer description."
+        (new / "sample" / "service.json").write_text(json.dumps(m))
+        with mock.patch.object(service_hub, "SERVICE_DIRS", [new]):
+            v = self.view()
+            self.assertEqual(v["description"], "A newer description.")
+            self.assertTrue(v["on"], "still on after the update")
+            after = {p: p.read_bytes() for p in self.setup.rglob("*") if p.is_file()}
+        self.assertEqual(after, before, "nothing in the setup changed")
+
+
+if __name__ == "__main__":
+    unittest.main()

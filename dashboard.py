@@ -119,6 +119,8 @@ import issues
 import slack_channel
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
+# Services (#437, P482 step 2): built-in helpers that check something on a schedule.
+import service_hub
 # A task in a PO project that stopped without saying so: nudge, then tell the PO.
 import stall
 import idle
@@ -225,6 +227,7 @@ due.bind(sys.modules[__name__])
 issues.bind(sys.modules[__name__])
 slack_channel.bind(sys.modules[__name__])
 experimental.bind(sys.modules[__name__])
+service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
@@ -6120,6 +6123,7 @@ HUB_INPUT_KINDS = (
     ("[issue] ", "issue"),              # issues.py: a new or reopened issue of the feedback repo
     ("[issue comment] ", "issuecomment"),   # issues.py: a new comment on an open issue
     ("[slack] ", "slack"),              # slack_channel.py: what is new in the project's Slack channel (#431)
+    ("[service] ", "service"),          # service_hub.py: a Service's check found something for this PO (#437)
     ("[report] ", "report"),            # _ring_report: a task's ensemble_report
     ("[relay] ", "relay"),              # _relay_wake: a team room's doorbell
     ("[resumed] ", "resumed"),          # RESUME_NOTE
@@ -7536,6 +7540,9 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                       # Its Slack channel, set by hand (#431, slack_channel.py).
                       **({"slackChannel": slack_channel.sanitize(meta.get("slackChannel"))}
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
+                      # The built-in Service it is (#437, service_hub.py), set by the hub only.
+                      **({"service": meta["service"]}
+                         if service_hub.NAME_RE.match(str(meta.get("service") or "")) else {}),
                       # Its own icon in place of the coloured square (#329).
                       **({"icon": _icon_meta(meta["icon"])} if _icon_meta(meta.get("icon")) else {}),
                       # Its own colour, from that icon (P366), and the icon it was worked out for.
@@ -7833,7 +7840,8 @@ def made_po_charter(project: dict) -> str:
         f"operating model: you create and start tasks with the ensemble_* tools, read their "
         f"reports, and keep `PO-HANDOVER.md` and `ROADMAP.md` in {home} current. {TASK_NAME_NOTE} "
         f"{VISUAL_FIRST_NOTE} {NO_WEB_ARTIFACT_NOTE}"
-        + ("" if docs else f" The project's code is in {project.get('path', '')}."))
+        + ("" if docs else f" The project's code is in {project.get('path', '')}.")
+        + (service_hub.charter_note(project) if project.get("service") else ""))
 
 
 def made_po_first_input(project: dict, brought: dict | None = None) -> str:
@@ -10753,7 +10761,12 @@ def build_projects() -> dict:
     aliases = {r["id"]: r["aliases"] for r in ref_context("", projects_reg)["projects"]}
     # #436: a Slack channel is shown only while Experimental is on (kept meanwhile).
     slack_on = experimental.enabled()
+    # #437: a Service's initiative is shown only while Experimental is on, and
+    # then marked (the page lists it under Services, never among the projects).
+    hidden = set() if slack_on else {p["id"] for p in projects_reg if p.get("service")}
     for p in projects_reg:
+        if p["id"] in hidden:
+            continue
         groups[p["id"]] = {"id": p["id"], "name": p["name"], "path": p["path"], "key": keys.get(p["id"], ""),
                            "aliases": aliases.get(p["id"], []),
                            "home": project_home(p, create=False),
@@ -10761,6 +10774,7 @@ def build_projects() -> dict:
                            "documentsDir": project_documents_dir(
                                p, persist=not os.environ.get("ENSEMBLE_PTY_PREFLIGHT")),
                            "poRoomId": p.get("poRoomId", ""), "kind": p.get("kind") or "code",
+                           **({"service": p["service"]} if p.get("service") else {}),
                            **({"taskAgentTools": p["taskAgentTools"]}
                               if p.get("taskAgentTools") in TASK_AGENT_TOOLS_VALUES else {}),
                            # Its Slack channel and whether it can be read (#431).
@@ -10779,12 +10793,15 @@ def build_projects() -> dict:
     # finds and chooses the PO there) and is never a task live. It needs you
     # only when it cannot go on (PO_NEEDS_STATES), as in the bell.
     # It counts for the project that names it, whichever project keeps its room.
-    po_rooms = {p["poRoomId"]: p["id"] for p in projects_reg if p.get("poRoomId")}
+    po_rooms = {p["poRoomId"]: p["id"] for p in projects_reg if p.get("poRoomId") and p["id"] not in hidden}
+    hidden_po = {p["poRoomId"] for p in projects_reg if p.get("poRoomId") and p["id"] in hidden}
     needs_you = 0
     agents_live = 0
     for s in rows:
         sid = s.get("roomId") or s.get("sessionId") or ""
         pid = links.get(sid) or _project_for_cwd(s.get("cwd", ""), projects_reg)
+        if pid in hidden or s.get("roomId") in hidden_po:
+            continue
         if pid not in groups:
             pid = UNASSIGNED
             if UNASSIGNED not in groups:
@@ -20187,6 +20204,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, built)
             return
+        if p == "/api/services":
+            # #437: the Services this hub ships and how each stands; nothing while Experimental is off.
+            if not experimental.enabled():
+                self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            self._send_json(200, {"services": service_hub.view()})
+            return
         if p == "/api/projects/documents":
             # ?project=<id>: its Documents folder and docs/ in its code,
             # newest first (the Workspace opens on it).
@@ -23090,6 +23114,36 @@ class Handler(BaseHTTPRequestHandler):
         with _MAKE_PO_LOCK:
             return self._make_po_locked(data, plan)
 
+    def _service_on(self, name: str) -> None:
+        """#437: switch a Service on. The first time, its initiative (a
+        documents project marked ``service``) and a fresh PO are made; later,
+        the same initiative is used again, with a fresh PO only if its PO
+        chat is gone. All or nothing: a PO that cannot be made leaves it off
+        and takes back an initiative made by this request."""
+        m = service_hub.manifest(name)
+        with _MAKE_PO_LOCK:
+            proj, undo = service_hub.project_of(name), None
+            if proj is None:
+                title = m["title"]
+                taken = {(p.get("name") or "").strip().lower() for p in load_projects()}
+                if title.lower() in taken or (PROJECTS_ROOT / title).exists():
+                    title = f"{title} (Service)"
+                proj, undo = _new_po_project(title, "documents", "")
+                ok, msg = _set_project_meta(proj["id"], "service", name)
+                if not ok:
+                    undo()
+                    raise MakePoError(f"The Service could not be recorded on its initiative: {msg}.")
+            try:
+                if not proj.get("poRoomId") or chatroom.get_room(proj["poRoomId"]) is None:
+                    if proj.get("poRoomId"):
+                        set_project_po(proj["id"], "")
+                    self._make_po_locked({"fresh": "claude", "projectId": proj["id"]})
+            except Exception:
+                if undo:
+                    undo()
+                raise
+            service_hub.set_on(name, True)
+
     def _make_po_locked(self, data: dict, plan: dict | None = None) -> dict:
         rid = (data.get("roomId") or "").strip()
         sid = (data.get("sessionId") or "").strip()
@@ -24441,6 +24495,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, make_po_files_preview(data))
             return
+        if p in ("/api/services/switch", "/api/services/check-now"):
+            # #437: a Service switched on or off, or checked now, from Settings.
+            # Only the page, and only while Experimental is on.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            name = str((data or {}).get("name") or "") if isinstance(data, dict) else ""
+            if not service_hub.manifest(name):
+                self._send_json(404, {"error": "no_such_service"})
+                return
+            if p == "/api/services/check-now":
+                if not service_hub.load_state(name)["on"]:
+                    self._send_json(409, {"error": "off", "message": "Switch it on first."})
+                    return
+                started = not service_hub.running(name)
+                if started:
+                    threading.Thread(target=service_hub.run_check, args=(name,), kwargs={"force": True},
+                                     daemon=True, name=f"service-check-{name}").start()
+                self._send_json(200, {"ok": True, "started": started})
+                return
+            try:
+                if data.get("on") is True:
+                    self._service_on(name)
+                else:
+                    service_hub.set_on(name, False)
+            except MakePoError as exc:
+                self._send_json(exc.status, {"error": "cannot_switch_on", "message": str(exc)})
+                return
+            self._send_json(200, {"ok": True, "service": next(
+                (v for v in service_hub.view() if v["name"] == name), None)})
+            return
         if p == "/api/projects/po-from-session":
             # A past session (or a one-agent task in no project) becomes the
             # PO of a new project, or of one that has none: one request, all
@@ -24495,6 +24584,13 @@ class Handler(BaseHTTPRequestHandler):
             code, body = set_project_pins(data)
             self._send_json(code, body)
             return
+        if p in ("/api/projects/key", "/api/projects/rename", "/api/projects/kind", "/api/projects/delete"):
+            # #437: a Service's initiative is part of the hub: not renamed, rekeyed, changed or deleted.
+            why = service_hub.refusal(str((data or {}).get("projectId") or "").strip()
+                                      if isinstance(data, dict) else "")
+            if why:
+                self._send_json(403, {"error": "service", "message": why})
+                return
         if p == "/api/projects/key":
             # {projectId, key}: the project's short key (ED), for ED-18.
             ok, msg = set_project_key(data.get("projectId", ""), data.get("key", ""))
@@ -24755,6 +24851,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 immediate=bool(data.get("immediate"))))
             return
         if p == "/api/projects/delete":
+            # (A Service's initiative was refused above.)
             pid = (data.get("projectId") or "").strip()
             ok = unregister_project(pid)
             self._send_json(200 if ok else 404, {"ok": ok})
@@ -26017,6 +26114,9 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
+    # Services (#437, service_hub.py): each one that is on is checked on its
+    # schedule, only while Experimental is on.
+    service_hub.start_scheduler()
 
     # The PO's rotation: a fresh session from its handover when it gets long.
     rotation.start_scheduler()
