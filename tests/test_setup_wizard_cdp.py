@@ -86,6 +86,11 @@ class SetupWizardInChrome(unittest.TestCase):
         self.assertEqual(self.got["settings"]["preferAgent"], "codex")
         self.assertFalse(self.got["settings"]["paceWeek"])
         self.assertEqual(self.got["settings"]["projectsRoot"], str(Path(self.tmp.name) / "new-projects"))
+        # The missing folder was asked about first, on the same screen, and saved only after Make it.
+        self.assertEqual(self.got["rootAsk"]["q"], "This folder does not exist. Make it?")
+        self.assertEqual(self.got["rootAsk"]["title"], "Where should products live?")
+        self.assertFalse(self.got["rootAsk"]["madeBefore"])
+        self.assertTrue((Path(self.tmp.name) / "new-projects").is_dir())
         self.assertEqual(self.got["settings"]["theme"], "paper")
         self.assertIn(True, self.got["settings"]["notifyDeviceChoices"].values())
         self.assertTrue(self.got["settings"]["remoteAccessEnabled"])
