@@ -151,6 +151,7 @@ import hub_links
 import folder_picker
 # A PO chat's threads (#210): derived from its transcripts and points ledger.
 import threads
+import made_threads
 import inbox
 import progress
 # Provenance for hub/tool text that agent transcripts can only call "user".
@@ -21763,6 +21764,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"identity": part.get("identity", ""), "agent": agent,
                                   "commands": slash.catalogue(agent, part.get("cwd") or room.get("cwd") or "")})
             return
+        if p == "/api/room/thread/suggest":
+            # #452: what "Make thread…" offers for a main-chat message of a
+            # PO chat: ?id=&mid=&from= (from: an earlier start, "Show an
+            # hour earlier"). The window's messages, the hub's ticks and
+            # why, a title. Reads only.
+            q = parse_qs(u.query)
+            rid = (q.get("id", [""])[0] or "").strip()
+            room = chatroom.get_room(rid, public=False, copy_room=False) if _ROOM_ID.fullmatch(rid) else None
+            if room is None or not threads.is_threaded(rid):
+                self._send_json(404, {"error": "no_such_room"})
+                return
+            try:
+                out = made_threads.suggest(rid, room, (q.get("mid", [""])[0] or "").strip(),
+                                           (q.get("from", [""])[0] or "").strip() or None)
+            except made_threads.NotOffered:
+                self._send_json(404, {"error": "not_offered",
+                                      "message": "That message cannot start a thread."})
+                return
+            except ValueError as e:
+                self._send_json(400, {"error": "bad_request", "message": str(e)})
+                return
+            self._send_json(200, out)
+            return
         if p in ("/api/room/channel", "/api/room/thread"):
             # A PO chat as threads (threads.py): ?id=&n= the channel (its
             # last n entries, each thread's parent with its reply line;
@@ -26425,6 +26449,37 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "not_saved", "message": str(e)})
                 return
             self._send_json(200, {"ok": True, "name": name})
+            return
+        if p in ("/api/room/thread/make", "/api/room/thread/unmake"):
+            # #452: make a thread afterwards from main-chat messages of a PO
+            # chat, {roomId, mid, from, ids, title}, or undo it, {roomId,
+            # thread}. Only the chat's thread record changes: no message is
+            # rewritten, nothing is typed and nobody is woken.
+            if self._files_cross_site():
+                return
+            rid = str(data.get("roomId") or "").strip()
+            room = chatroom.get_room(rid, public=False) if _ROOM_ID.fullmatch(rid) else None
+            if room is None or not threads.is_threaded(rid):
+                self._send_json(404, {"error": "no_such_room"})
+                return
+            try:
+                if p == "/api/room/thread/make":
+                    frm = data.get("from")
+                    if frm is not None and not isinstance(frm, (int, float)):
+                        raise ValueError("from is a time")
+                    out = made_threads.make(rid, room, str(data.get("mid") or ""), frm,
+                                            data.get("ids"), data.get("title"))
+                else:
+                    made_threads.undo(rid, str(data.get("thread") or ""))
+                    out = {"thread": str(data.get("thread") or "")}
+            except KeyError:
+                self._send_json(404, {"error": "not_offered",
+                                      "message": "That message or thread is not one to make or undo."})
+                return
+            except (TypeError, ValueError, OSError) as e:
+                self._send_json(400, {"error": "not_saved", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, **out})
             return
         if p == "/api/room/thread/seen":
             # The person opened a thread of a PO chat: {roomId, thread, ts}

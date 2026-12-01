@@ -125,6 +125,10 @@ PLACED_KEEP = 4000              # past it, the kept places of balloons gone from
 OUTSIDE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")    # an outside thread's key (#412): the request's id
 OUTSIDE_TITLE_MAX = 80          # an outside thread's title, at most
 OUTSIDE_MIDS_KEEP = 4000        # past it, the kept balloons of outside threads gone from the transcript go
+MADE_WINDOW_S = 3600            # #452: a thread made afterwards is picked from an hour before its message on
+MADE_WIDEN_S = 3600             # … and each "Show an hour earlier" adds this
+MADE_UNDO_S = 600               # … and Undo is offered this long after it was made
+MADE_MAX = 300                  # … from a window of this many messages at most
 YIELD_BUDGET_S = 1.0            # a build stands aside for the pages this long in all (#266)
 SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
 
@@ -226,7 +230,7 @@ def _path(room_id: str) -> Path:
 
 def _empty_side() -> dict:
     return {"version": 1, "since": 0.0, "tasksSince": 0.0, "seen": {}, "anchors": {}, "also": [], "sent": [],
-            "archived": {}, "deleted": {}, "names": {}, "notices": {}, "placed": {}, "outside": {}}
+            "archived": {}, "deleted": {}, "names": {}, "notices": {}, "placed": {}, "outside": {}, "made": {}}
 
 
 def load_side(room_id: str) -> dict:
@@ -283,11 +287,35 @@ def load_side(room_id: str) -> dict:
                                        "mids": [m for m in v.get("mids") or [] if isinstance(m, str)]}
                                    for k, v in d["outside"].items()
                                    if isinstance(k, str) and OUTSIDE_KEY.fullmatch(k) and isinstance(v, dict)}
+            # #452: the threads the person made afterwards from main-chat
+            # messages ({thread: {title, at, from, mids, cards, stay}}).
+            if isinstance(d.get("made"), dict):
+                side["made"] = {t: _made_rec(v) for t, v in d["made"].items()
+                                if isinstance(t, str) and t.startswith("m:") and isinstance(v, dict)}
             for k in ("also", "sent"):
                 if isinstance(d.get(k), list):
                     side[k] = [x for x in d[k] if isinstance(x, dict)]
         _SIDE[room_id] = (mt, side)
         return json.loads(json.dumps(side))
+
+
+def _made_rec(v: dict) -> dict:
+    """A made thread's record (#452) as kept: its title, when it was made,
+    where its window began, its balloons and cards in order, and what the
+    person left in the main chat or Team activity then (``stay``: {id:
+    "main" | "team"})."""
+    stay = v.get("stay") if isinstance(v.get("stay"), dict) else {}
+    prior = v.get("prior") if isinstance(v.get("prior"), dict) else {}
+    return {"title": clean_name(v.get("title")), "at": _num(v.get("at")), "from": _num(v.get("from")),
+            "mids": [m for m in v.get("mids") or [] if isinstance(m, str)],
+            "cards": [c for c in v.get("cards") or [] if isinstance(c, str)],
+            # How many messages moved, a card with the PO's words before it
+            # counted once (as the page shows them).
+            "n": int(_num(v.get("n"))) or len(v.get("mids") or []) + len(v.get("cards") or []),
+            "stay": {k: ("team" if w == "team" else "main") for k, w in stay.items() if isinstance(k, str)},
+            # What the record held for the thread's id before (a name, a
+            # read mark, …): Undo puts it back (review 1).
+            "prior": {k: prior[k] for k in ("names", "seen", "archived", "deleted") if k in prior}}
 
 
 def _save_side(room_id: str, side: dict) -> None:
@@ -807,6 +835,20 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     answered: dict[str, list[str]] = {}     # a point's entry in the main chat → the PO balloons answering it there
     split: dict[str, dict[str, str]] = {}   # a PO balloon → its parts by place (#379)
     card_list = sorted((c for c in cards or [] if c.get("id")), key=lambda c: _num(c.get("ts")))
+    # #452: the threads the person made afterwards: their balloons and cards
+    # are in them, and what they left in the main chat (or Team activity)
+    # then stays there, whatever later rules would say.
+    made_rec = {t: v for t, v in (side.get("made") or {}).items() if isinstance(v, dict)}
+    made_of: dict[str, str] = {}
+    made_card: dict[str, str] = {}
+    stay: dict[str, str] = {}
+    for t, v in sorted(made_rec.items(), key=lambda kv: _num(kv[1].get("at"))):
+        for m in v.get("mids") or ():
+            made_of.setdefault(m, t)
+        for c in v.get("cards") or ():
+            made_card.setdefault(c, t)
+        for k, w in (v.get("stay") or {}).items():
+            stay.setdefault(k, w)
     card_named: set[str] = set()            # a card placed by its points: a balloon linking it does not move it
     next_card = [0]
     fresh_cards: list[dict] = []            # the cards placed just before this balloon: its words may join them (#430)
@@ -973,6 +1015,8 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         to that thread with it, out of the main chat, where it was alone."""
         r = prev_po[0]
         prev_po[0] = None
+        if r is not None and (r["mid"] in stay or r["mid"] in made_of):
+            return      # #452: the person placed it
         if r is None or not r["ts"] or not 0 <= _num(c.get("ts")) - r["ts"] <= ASK_JOIN_S:
             return
         own = "m:" + r["mid"]
@@ -1000,6 +1044,12 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             next_card[0] += 1
             fresh_cards.append(c)
             cid, text = c["id"], c.get("text") or ""
+            if cid in made_card or cid in stay:
+                # #452: moved into a thread made afterwards, or left in the
+                # main chat then: there, whatever its points or links say.
+                card_named.add(cid)
+                card_home[cid] = [made_card[cid]] if cid in made_card else []
+                continue
             named = [i for i in c.get("points") or [] if i in pts] or points.re_ids(text) \
                 or _point_mentions(text)
             where = homes_of(named, _num(c.get("ts")))
@@ -1137,6 +1187,88 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         if r["ts"]:
             place_cards(r["ts"])
         prev_po[0] = None
+        mt = made_of.get(mid)
+        if mt is not None:
+            # #452: a balloon the person moved into a thread made afterwards.
+            if mt not in threads:
+                rec = made_rec[mt]
+                th = new(mt, r, rec.get("title") or _words(r["turn"].get("text") or "") or "Thread")
+                th["made"] = {"at": _num(rec.get("at")), "n": rec.get("n") or len(rec.get("mids") or ()) + len(rec.get("cards") or ())}
+                if rec.get("title"):
+                    th["given"] = rec["title"]
+                chosen.add(mt)
+            else:
+                join(mt, r)
+            th = threads[mt]
+            kind = r.get("kind") if r["role"] == "user" else "po"
+            if kind == "human":
+                made = [i for i in by_mid.get(mid, []) if i in pts]
+                made += [i for i in r.get("pts") or [] if i in pts and i not in made
+                         and pts[i].get("mid") in (None, "", mid)]
+                for i in made:
+                    memo[i] = mt
+                    if i not in th["points"]:
+                        th["points"].append(i)
+                    claim_tasks(i, mt)
+                for i in made + follows.get(mid, []) + [x for x in r.get("re") or [] if x in pts]:
+                    home[i] = mt    # its points' answers go to the thread from now on
+                last_human_points = set(made)
+                last_input_work = last_via = False
+            elif kind == "po":
+                # The PO's answers moved: the points they answer follow,
+                # unless the person left the message making one behind.
+                for i in dict.fromkeys((r.get("re") or []) + answers.get(mid, [])):
+                    if i in pts and pts[i].get("mid") not in stay:
+                        home[i] = mt
+                last_human_points = set()
+            else:
+                if mid != th["root"]:
+                    work.add(mid)       # a report or hub line: the thread's Work log
+                last_input_work, last_via = True, False
+                last_human_points = set()
+            last = mt
+            continue
+        if mid in stay:
+            # #452: left in the main chat (or Team activity) when a thread
+            # was made from its neighbours: it stays there.
+            kind = r.get("kind") if r["role"] == "user" else "po"
+            if stay[mid] == "team":
+                team(r)
+                last = activity
+                last_input_work = kind not in ("human", "po")
+                last_via = False
+                continue
+            if kind == "human":
+                made = [i for i in by_mid.get(mid, []) if i in pts]
+                made += [i for i in r.get("pts") or [] if i in pts and i not in made
+                         and pts[i].get("mid") in (None, "", mid)]
+                for i in made:
+                    memo[i] = i
+                    th = threads.get(i) or new(i, r, _words(pts[i].get("text") or "") or i, pids=[i])
+                    if i not in th["points"]:
+                        th["points"].append(i)
+                    join(i, r)
+                    claim_tasks(i, i)
+                if not made and "m:" + mid not in threads:
+                    new("m:" + mid, r, _words(r["turn"].get("text") or "") or "Thread")
+                for i in made + follows.get(mid, []) + [x for x in r.get("re") or [] if x in pts]:
+                    home[i] = ""
+                last_human_points = set(made)
+                last_input_work = last_via = False
+            else:
+                if "m:" + mid not in threads:
+                    new("m:" + mid, r, _words(r["turn"].get("text") or "") or "Thread")
+                if kind == "po":
+                    # Still the answer to its points' entries in the main
+                    # chat (review 1), as on the PO's own path below.
+                    for i in dict.fromkeys((r.get("re") or []) or (answers.get(mid, [])
+                                           + _point_mentions(r["turn"].get("text") or ""))):
+                        if i in threads and i not in chosen:
+                            answered.setdefault(i, []).append(mid)
+                last_input_work = kind not in ("human", "po")
+                last_via = False
+            last = ""
+            continue
         if r["role"] == "user":
             kind = r.get("kind")
             okey = outside_of.get(mid) or (r.get("outside") if kind == "external" else "")
@@ -1964,7 +2096,7 @@ def ready(room_id: str, room: dict) -> dict | None:
 def _meta(th: dict) -> dict:
     out = {k: th.get(k) for k in ("id", "root", "title", "points", "task", "replies", "workCount", "workLastMid", "rootWho", "who", "whoLabels",
                                    "lastAt", "lastMid", "lastWho", "unread", "state", "openQuestions",
-                                   "updatedAt", "openPoints", "chosen", "autoTitle", "named")}
+                                   "updatedAt", "openPoints", "chosen", "autoTitle", "named", "made")}
     out["archived"] = th.get("archived") or 0
     if th["id"] == "team:activity":
         # Hub notes and reports do not ring the unread bell. A PO reply in
@@ -1993,6 +2125,13 @@ def _turn(idx: dict, mid: str, tid: str = "") -> dict:
     thr = [t for t in idx["parent"].get(mid) or [] if t != "team:activity"]
     if thr:
         out["thr"] = thr
+        made = next((t for t in thr if (idx["threads"].get(t) or {}).get("made")), "")
+        if made and not tid:
+            # #452: in the main chat, the first message moved into a thread
+            # made afterwards is drawn as one quiet line (session.html).
+            th = idx["threads"][made]
+            out["moved"] = {"thread": made, "n": th["made"].get("n") or len(th["members"]),
+                            "at": th["made"].get("at") or 0, "undoFor": MADE_UNDO_S}
     if mid in idx["also"]:
         out["inThr"] = idx["also"][mid]
     tids = idx["of"].get(mid) or []
