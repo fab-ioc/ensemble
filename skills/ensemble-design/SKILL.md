@@ -1417,7 +1417,8 @@ a message is directed with its `@codex` / `@claude` prefix, which the placeholde
   Hovered or held it is an `--accent` line across the box, focused the `--focus-ring`. A phone has no bar.
   A menu opening upward from the workspace's box (its frame is as tall as the box) gets room above
   it: the frame grows up over the chats, clear there, and keeps its place, so they do not move (P227).
-  The menu contains Attach, Add an ask and Team activity. Send remains visible. A thread's
+  The menu contains Attach, Paste an image (where the clipboard can be read: an iPhone offers no Paste
+  in a text box for a picture-only clipboard, #454), Add an ask and Team activity. Send remains visible. A thread's
   "Also send to chat" is a quiet line under the input, never in its row. The hint says only what
   happens to a send (sending, an error, a blocked reason); an empty hint takes no room. Latest lives beside Send, never over a
   balloon. The placeholder only names the recipient; routing and shortcuts remain in its title.
@@ -2192,7 +2193,7 @@ phone still draws the page wider than its screen (Safari's Request Desktop Websi
     open and at the same reading position through status/report refreshes in the same room;
     switching rooms starts a new disclosure.
 13. **A compact composer, always reachable.** One input row with Send, a 44px `+` menu for
-    Attach / Add an ask / Team activity, and a 44px Latest arrow when needed. Team activity's
+    Attach / Paste an image / Add an ask / Team activity, and a 44px Latest arrow when needed. Team activity's
     menu item states whether it is folded or shown. The agents' state is not in the composer:
     the header says it once (#232);
     focus adds a fixed `--focus-ring` inset; text content expands the input. Keep the placeholder short,
