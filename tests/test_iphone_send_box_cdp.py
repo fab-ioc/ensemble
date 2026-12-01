@@ -79,7 +79,7 @@ const GEO = `(() => {
     ta: r(ta), send: r(send), box: r(box), lines: Math.round(ta.getBoundingClientRect().height / lh * 10) / 10,
     btnRows: [...new Set(btns.map(b => Math.round((b.top + b.bottom) / 2 / 8)))].length, btns,
     scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth, d.documentElement.scrollWidth, d.body.scrollWidth),
-    focused: d.activeElement === ta };
+    focused: d.activeElement === ta, pinned: document.documentElement.classList.contains('vv-kbd') };
 })()`;
 async function main() {
   const { ch, ws } = await launch(); const c = new Cdp(ws); await c.open();
@@ -144,6 +144,22 @@ async function main() {
     await sleep(1000);
     return { before, ...g, panned: top };
   };
+  // The keyboard goes but iOS leaves the visual viewport short and scrolled
+  // (the installed app does): with no field in focus the page is whole again.
+  const blurShort = async p => {
+    await inChat(p, `document.getElementById('input').focus(); 0`);
+    await sleep(150);
+    const b = await p.ev(GEO), vvh = Math.round(b.vh / 2), top = Math.max(0, Math.min(b.vh - vvh, b.ta.bottom + 8 - vvh));
+    await p.ev(`window.__vv.h = ${vvh}; window.__vv.top = ${top}; visualViewport.dispatchEvent(new Event('resize')); visualViewport.dispatchEvent(new Event('scroll')); 0`);
+    await sleep(1200);
+    const typing = await p.ev(GEO);
+    await inChat(p, `document.getElementById('input').blur(); 0`);
+    await sleep(1200);
+    const g = await p.ev(GEO);
+    await p.ev(`window.__vv.h = null; window.__vv.top = 0; visualViewport.dispatchEvent(new Event('resize')); 0`);
+    await sleep(600);
+    return { ...g, pinnedWhileTyping: typing.pinned };
+  };
   try {
     for (const [w, h] of A.sizes) {
       const k = w + 'x' + h; out[k] = {};
@@ -157,6 +173,7 @@ async function main() {
           if (touch) {
             o.pan = await keyboard(p, `${name}-${k}`, true);
             o.still = await keyboard(p, `${name}-${k}`, false);
+            o.blurShort = await blurShort(p);
           }
           o.after = await p.ev(GEO);
         } catch (e) { out[k][name] = { error: String(e && e.stack || e).slice(0, 600) }; }
@@ -281,6 +298,21 @@ class IphoneSendBox(unittest.TestCase):
                         self.assertLessEqual(k[part]['bottom'], bottom + 1, (mode, part, k))
                     self.assertGreaterEqual(k['send']['bottom'], bottom - 60, (mode, k))
                     self.assertTrue(k['focused'], (mode, k))
+
+    def test_the_page_is_whole_again_when_the_keyboard_went(self):
+        # Blurred while the visual viewport stays short: not pinned, the box
+        # back at the foot of the screen.
+        for w, h, name, g in self.cases():
+            if name.endswith('Fine'):
+                continue
+            with self.subTest(size=f'{w}x{h}', page=name):
+                self.assertNotIn('error', g, g.get('error'))
+                r = g['blurShort']
+                self.assertFalse(r['focused'], r)
+                self.assertFalse(r['pinned'], r)
+                self.assertEqual(r['scrollY'], 0, r)
+                self.assertLessEqual(r['send']['bottom'], h, r)
+                self.assertGreaterEqual(r['send']['bottom'], h - 60, r)
 
 
 if __name__ == '__main__':

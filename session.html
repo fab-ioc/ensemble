@@ -2429,10 +2429,23 @@ if (TOUCH && window.visualViewport) {
   // #453 (P502): iOS keeps the page's height and scrolls the visual viewport
   // down to the field (offsetTop), and scrolling the page back does not undo
   // that; so the page on its own (not in a frame) is pinned to the visible
-  // part (html.vv-kbd), its box right above the keyboard.
+  // part (html.vv-kbd), its box right above the keyboard. The keyboard is up
+  // only while a field has focus (#242, review 1): iOS may leave the viewport
+  // short after it went, and that must not leave the page pinned short.
+  const typing = () => {
+    let d = document;
+    for (let i = 0; i < 4; i++) {
+      const a = d.activeElement;
+      if (!a) return false;
+      if (a.tagName === 'IFRAME') { try { d = a.contentDocument; if (!d) return false; continue; } catch (e) { return false; } }
+      return a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'
+        || (a.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image|hidden)$/i.test(a.type || ''));
+    }
+    return false;
+  };
   const fitVisualViewport = () => {
     const root = document.documentElement.style;
-    const kbd = visualViewport.height < window.innerHeight - 1;
+    const kbd = visualViewport.height < window.innerHeight - 1 && typing();
     if (kbd) root.setProperty('--vv-h', Math.round(visualViewport.height) + 'px');
     else root.removeProperty('--vv-h');
     const pin = kbd && window.top === window && Math.abs((visualViewport.scale || 1) - 1) < .01;
@@ -2443,6 +2456,15 @@ if (TOUCH && window.visualViewport) {
   };
   visualViewport.addEventListener('resize', fitVisualViewport);
   visualViewport.addEventListener('scroll', fitVisualViewport);
+  // Focus came or went, here or in a frame of this page (a thread beside the
+  // chat tells it through kbdTell): now, and again as the keyboard moves. The
+  // first check waits a tick: on a focusout the next field has no focus yet.
+  if (window.top === window) {
+    let timers = [];
+    window.kbdCheck = () => { timers.forEach(clearTimeout); timers = [0, 120, 400, 900].map(ms => setTimeout(fitVisualViewport, ms)); };
+    document.addEventListener('focusin', window.kbdCheck);
+    document.addEventListener('focusout', window.kbdCheck);
+  }
   fitVisualViewport();
 }
 // The dashboard sizes the chat to the keyboard only while a text field has
