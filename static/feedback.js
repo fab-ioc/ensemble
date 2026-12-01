@@ -147,7 +147,6 @@
   dialog.addEventListener('cancel', e => { e.stopPropagation(); if (busy) e.preventDefault(); });
   dialog.addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(); });
   el('feedback-form').addEventListener('input', invalidate);
-  // Pictures still being got ready: a preview waits for them.
   // Pictures still being got ready, all of them: a Preview waits for them.
   // Clear starts a new round (`pasteRound`): what an older one brings is dropped.
   const preparing = new Set();
@@ -167,11 +166,11 @@
     let files = attTake(dt, f => attLooksImage(f) || !f.type);
     if (!files.length) files = attHtmlImage(dt);
     if (files.length) {
-      // Words beside the pictures (copied cells) paste as ever.
+      // Words beside the pictures (copied cells, a caption in the HTML) paste as ever.
       if (!attPasteText(dt, files)) e.preventDefault();
       invalidate();
       prepared(Promise.all(files.map(f => attPrepare(f).catch(() => f))));
-    } else if (attSaysImage(dt) && !dt.getData('text/plain') && navigator.clipboard && navigator.clipboard.read) {
+    } else if (attSaysImage(dt) && !attPasteText(dt, []) && navigator.clipboard && navigator.clipboard.read) {
       e.preventDefault();
       prepared(attClipboardImages().then(got => Promise.all(got.map(attPrepare))));
     }

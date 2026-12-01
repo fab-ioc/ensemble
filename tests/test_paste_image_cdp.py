@@ -136,7 +136,12 @@ async function main() {
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('text/html','<img src="data:image/png;base64,${PNG}">');return d})()`));
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/plain','cells');return d})()`));
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('text/html','<p>A caption</p><img src="data:image/png;base64,${PNG}">');return d})()`));
-      await until(`${figs}===3`, 'feedback pictures');
+      // A picture file beside a captioned HTML: kept, and the caption pastes. A type naming an image beside a caption: the caption pastes, no clipboard read.
+      r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/html','<p>A caption</p><img src="x.png">');return d})()`));
+      await ev(`window._reads=0; window._read=navigator.clipboard&&navigator.clipboard.read; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{read:async()=>{_reads++;return []}}}); 0`);
+      r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('image/png','x');d.setData('text/html','<p>A caption</p><img src="x.png">');return d})()`));
+      r.reads = await ev(`_reads`);
+      await until(`${figs}===4`, 'feedback pictures');
       r.names = await ev(`[...document.querySelectorAll('#feedback-images a[download]')].map(a=>a.getAttribute('download'))`);
       // Clear while a picture is still being got ready: it never comes back.
       await ev(`window._prep = attPrepare; attPrepare = f => new Promise(ok => setTimeout(() => ok(f), 400)); 0`);
@@ -268,9 +273,11 @@ class PasteImage(unittest.TestCase):
 
     def test_the_feedback_form(self):
         r = self.got['feedback']
-        # An untyped PNG, an HTML picture, a picture with cells (the words paste), a picture with a caption (left to the browser).
-        self.assertEqual(r['prevented'], [True, True, False, False])
-        self.assertEqual(len(r['names']), 3)
+        # An untyped PNG, an HTML picture, a picture with cells (the words paste), a picture with a caption (left to the browser),
+        # a picture file beside a caption (kept, the caption pastes), a type naming an image beside a caption (no clipboard read).
+        self.assertEqual(r['prevented'], [True, True, False, False, False, False])
+        self.assertEqual(r['reads'], 0)
+        self.assertEqual(len(r['names']), 4)
         self.assertTrue(all(n.endswith('.png') for n in r['names']), r['names'])
         self.assertEqual(r['afterClear'], 0)
         self.assertEqual(r['preview'], {'figures': 2, 'previewed': True})

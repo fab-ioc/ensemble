@@ -111,6 +111,10 @@ ctx.B = { PNG, TIFF, HEIC };
   out.paste.cells = paste(Object.assign(html('', 'a\tb\n1\t2'), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/plain'] }));
   out.paste.finder = paste(Object.assign(html('', 'plan.pdf'), { items: [], files: [new File(['%PDF'], 'plan.pdf', { type: 'application/pdf' })], types: ['Files', 'text/plain'] }));
   out.paste.caption = paste(Object.assign(html(`<p>A caption</p><img src="data:image/png;base64,${png64}">`), { items: [], types: ['text/html'] }));
+  // a caption in the HTML beside a picture file, or beside a type that names an image: the words paste as ever
+  out.paste.captionFile = paste(Object.assign(html(`<p>A caption</p><img src="x.png">`), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/html'] }));
+  out.paste.captionSays = paste(Object.assign(html(`<p>A caption</p><img src="x.png">`), { items: [], types: ['image/png', 'text/html'] }));
+  out.paste.nameOnlyHtml = paste(Object.assign(html(`<span>image.png</span>`), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/html'] }));
   out.htmlWords = [run('attHtmlWords')('<style>p{}</style><!-- x --><img src=x>&nbsp;'), run('attHtmlWords')('<b>Hi</b>')];
   await new Promise(r => setTimeout(r, 10));
   out.added = added;
@@ -198,6 +202,8 @@ class PasteImagePage(unittest.TestCase):
             [[["image", "image/png"]], True],
             [[["image.png", "image/png"]], True],
             [[["plan.pdf", "application/pdf"]], True],
+            [[["image.png", "image/png"]], True],   # captionFile
+            [[["image.png", "image/png"]], True],   # nameOnlyHtml
             [[["image.png", "image/png"]], True],   # the clipboard read, which comes last
         ])
         # cells: the picture is taken and the words paste; a Finder copy's name is not words
@@ -205,6 +211,11 @@ class PasteImagePage(unittest.TestCase):
         self.assertEqual(p["finder"], [True, True])
         # a picture with a caption is left to the browser
         self.assertEqual(p["caption"], [False, False])
+        # a caption beside a picture file: the file is taken, the words paste; beside a type
+        # that names an image: no clipboard read, the words paste; HTML showing only the name is not words
+        self.assertEqual(p["captionFile"], [True, False])
+        self.assertEqual(p["captionSays"], [False, False])
+        self.assertEqual(p["nameOnlyHtml"], [True, True])
         self.assertEqual(self.out["htmlWords"], ["", "Hi"])
 
     def test_the_diff_comment_box(self):

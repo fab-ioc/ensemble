@@ -51,11 +51,15 @@ function attHtmlImage(dt) {
 // The words an HTML paste shows (tags, scripts, styles and spaces left out).
 const attHtmlWords = html => String(html || '').replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, '')
   .replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, '').replace(/&(nbsp|#160|#xa0);/gi, ' ').trim();
-// Whether a paste's text is worth keeping beside its files: some text, and not
-// only the files' own names (what a copy in Finder or Explorer puts there).
+// Whether a paste's text is worth keeping beside its files: some words (its
+// plain text, else the words its HTML shows, a caption), and not only the
+// files' own names (what a copy in Finder or Explorer puts there).
 function attPasteText(dt, files) {
   let text = '';
-  try { text = (dt && dt.getData && dt.getData('text/plain')) || ''; } catch (e) { return false; }
+  try {
+    text = (dt && dt.getData && dt.getData('text/plain')) || '';
+    if (!text.trim()) text = attHtmlWords(dt && dt.getData && dt.getData('text/html'));
+  } catch (e) { return false; }
   const names = new Set((files || []).map(f => String((f && f.name) || '')));
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   return lines.length > 0 && !lines.every(l => names.has(l) || names.has(l.split(/[\\/]/).pop()));
@@ -356,8 +360,9 @@ function attWire(field, zone, box) {
 
 // A paste on a box: its files (an image typed or not, a HEIC, a TIFF, any
 // file), else a picture that came as HTML, go to the box, and the paste goes
-// no further unless it also holds words (attPasteText); a paste that says it holds an image but hands none over reads the
-// clipboard instead (Safari asks first); text pastes as ever. True when the
+// no further unless it also holds words (attPasteText: plain text or a caption in
+// its HTML); a paste that says it holds an image but hands none over, and has no
+// words, reads the clipboard instead (Safari asks first); text pastes as ever. True when the
 // paste was taken.
 function attPasteInto(e, box) {
   const dt = e && e.clipboardData;
@@ -366,7 +371,7 @@ function attPasteInto(e, box) {
   // Files and words together (cells copied from a spreadsheet, a part of a
   // document): the files are attached and the words paste as ever.
   if (files.length) { if (!attPasteText(dt, files)) e.preventDefault(); box.add(files, true); return true; }
-  if (attSaysImage(dt) && !(dt.getData && dt.getData('text/plain')) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
+  if (attSaysImage(dt) && !attPasteText(dt, []) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
     e.preventDefault();
     attClipboardImages().then(got => { if (got.length) box.add(got, true); }, () => {});
     return true;
