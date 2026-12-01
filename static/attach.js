@@ -48,21 +48,45 @@ function attHtmlImage(dt) {
     return [new File([bytes], 'image', { type: m[1].toLowerCase() })];
   } catch (e) { return []; }
 }
-// The words an HTML paste shows (tags, scripts, styles and spaces left out).
+// The words an HTML paste shows (tags, scripts, styles and spaces left out;
+// a paragraph, a line break, a row or an item starts a new line).
+const ATT_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'", '#160': ' ', '#xa0': ' ' };
 const attHtmlWords = html => String(html || '').replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, '')
-  .replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, '').replace(/&(nbsp|#160|#xa0);/gi, ' ').trim();
-// Whether a paste's text is worth keeping beside its files: some words (its
-// plain text, else the words its HTML shows, a caption), and not only the
-// files' own names (what a copy in Finder or Explorer puts there).
-function attPasteText(dt, files) {
-  let text = '';
-  try {
-    text = (dt && dt.getData && dt.getData('text/plain')) || '';
-    if (!text.trim()) text = attHtmlWords(dt && dt.getData && dt.getData('text/html'));
-  } catch (e) { return false; }
+  .replace(/<!--[\s\S]*?-->/g, '').replace(/<br\b[^>]*>|<\/(p|div|li|tr|h[1-6]|blockquote|pre)\s*>/gi, '\n')
+  .replace(/<(td|th)\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, '')
+  .replace(/&(amp|lt|gt|quot|apos|nbsp|#39|#160|#xa0);/gi, (m, k) => ATT_ENT[k.toLowerCase()])
+  .split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).join('\n');
+// Whether some words are more than the files' own names (what a copy in Finder
+// or Explorer puts on the clipboard as text).
+function attWordsBeyond(text, files) {
   const names = new Set((files || []).map(f => String((f && f.name) || '')));
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   return lines.length > 0 && !lines.every(l => names.has(l) || names.has(l.split(/[\\/]/).pop()));
+}
+// Whether a paste's plain text is worth keeping beside its files (copied cells,
+// a part of a document): the browser then pastes it as ever.
+function attPasteText(dt, files) {
+  try { return attWordsBeyond((dt && dt.getData && dt.getData('text/plain')) || '', files); } catch (e) { return false; }
+}
+// The words of a paste's HTML (a caption) when its plain text has none worth
+// keeping (empty, or only a file's name): a text box would paste only that
+// plain text, so these are put in by the page (attInsertText). '' when none.
+function attPasteCaption(dt, files) {
+  if (attPasteText(dt, files)) return '';
+  let words = '';
+  try { words = attHtmlWords(dt && dt.getData && dt.getData('text/html')); } catch (e) { return ''; }
+  return attWordsBeyond(words, files) ? words : '';
+}
+// Puts text into a text box where its caret is, as a paste would (undo keeps it
+// where the browser can).
+function attInsertText(field, text) {
+  if (!field || !text || !/^(TEXTAREA|INPUT)$/.test(field.tagName || '')) return;
+  if (field.focus) field.focus();
+  let done = false;
+  try { done = typeof document !== 'undefined' && typeof document.execCommand === 'function' && document.activeElement === field && document.execCommand('insertText', false, text); } catch (e) {}
+  if (done) return;
+  field.setRangeText(text, field.selectionStart, field.selectionEnd, 'end');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 // Whether a paste says it holds an image although no file came with it (a
 // browser that lists the kind but hands nothing over): the clipboard can then
@@ -360,8 +384,8 @@ function attWire(field, zone, box) {
 
 // A paste on a box: its files (an image typed or not, a HEIC, a TIFF, any
 // file), else a picture that came as HTML, go to the box, and the paste goes
-// no further unless it also holds words (attPasteText: plain text or a caption in
-// its HTML); a paste that says it holds an image but hands none over, and has no
+// no further unless it also holds plain words (attPasteText; a caption only in its
+// HTML is put in by the page, attPasteCaption); a paste that says it holds an image but hands none over, and has no
 // words, reads the clipboard instead (Safari asks first); text pastes as ever. True when the
 // paste was taken.
 function attPasteInto(e, box) {
@@ -370,8 +394,14 @@ function attPasteInto(e, box) {
   if (!files.length) files = attHtmlImage(dt);
   // Files and words together (cells copied from a spreadsheet, a part of a
   // document): the files are attached and the words paste as ever.
-  if (files.length) { if (!attPasteText(dt, files)) e.preventDefault(); box.add(files, true); return true; }
-  if (attSaysImage(dt) && !attPasteText(dt, []) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
+  // A caption only in the HTML (the plain text empty, or only the file's name):
+  // the page puts it in, as the box would paste only that plain text.
+  if (files.length) {
+    if (!attPasteText(dt, files)) { e.preventDefault(); attInsertText(e.target, attPasteCaption(dt, files)); }
+    box.add(files, true);
+    return true;
+  }
+  if (attSaysImage(dt) && !attPasteText(dt, []) && !attPasteCaption(dt, []) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
     e.preventDefault();
     attClipboardImages().then(got => { if (got.length) box.add(got, true); }, () => {});
     return true;

@@ -100,7 +100,11 @@ async function main() {
         const e=new ClipboardEvent('paste',{bubbles:true,cancelable:true});Object.defineProperty(e,'clipboardData',{value:dt});
         document.getElementById('input').dispatchEvent(e);return e.defaultPrevented})()`));
       r.more.push(await paste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/plain','a\\tb\\n1\\t2');return d})()`));
-      await until(`ATT.list.length===4 && !ATT.busy()`, 'more ' + tag);
+      // the plain text only the file's name, the caption only in the HTML: the page puts the caption in (review 3)
+      r.more.push(await paste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/plain','image.png');d.setData('text/html','<p>A caption</p><img src="x.png">');return d})()`));
+      r.moreText = await ev(`document.getElementById('input').value`);
+      await ev(`(()=>{const i=document.getElementById('input');i.value='';i.dispatchEvent(new Event('input',{bubbles:true}));return 0})()`);
+      await until(`ATT.list.length===5 && !ATT.busy()`, 'more ' + tag);
       r.moreChips = await ev(chips);
       await ev(`ATT.list.map(x=>x.id).forEach(id=>ATT.remove(id)),0`);
       // ---- a point's box and a comment popup take the same paste
@@ -119,6 +123,35 @@ async function main() {
       await until(`document.querySelectorAll('.cmt-composer .att-chip').length===1 && !document.querySelector('.cmt-composer .att-chip.up')`, 'popup upload ' + tag);
       r.popupChips = await ev(`document.querySelectorAll('.cmt-composer .att-chip img').length`);
       await ev(`document.querySelector('.cmt-composer .cmt-cancel').click(),0`);
+      if (!phone) continue;
+      // ---- the phone's + menu: Paste an image reads the clipboard (#454, P503)
+      await ev(`document.querySelector('.phone-compose-tools').open = true, 0`);
+      await sleep(200);
+      r.menu = await ev(`[...document.querySelectorAll('.phone-tools-menu button')].filter(b => b.getClientRects().length).map(b => b.textContent)`);
+      r.menuHeight = await ev(`document.querySelector('[data-phone-action="paste-image"]').getBoundingClientRect().height`);
+      await snap('plus-menu-' + tag);
+      await ev(`navigator.clipboard.read = async () => [{types:['text/plain'], getType: async () => new Blob(['x'])}, {types:['image/png'], getType: async () => new Blob([${bin}],{type:'image/png'})}], 0`);
+      await ev(`document.querySelector('[data-phone-action="paste-image"]').click(), 0`);
+      await until(`ATT.list.length===1 && !ATT.busy()`, 'menu paste ' + tag);
+      r.menuChips = await ev(chips);
+      r.menuClosed = await ev(`!document.querySelector('.phone-compose-tools').open`);
+      await snap('plus-menu-pasted-' + tag);
+      await ev(`ATT.list.map(x=>x.id).forEach(id=>ATT.remove(id)),0`);
+      // nothing to paste, and a refused read: said under the box
+      await ev(`navigator.clipboard.read = async () => [{types:['text/plain'], getType: async () => new Blob(['x'])}], 0`);
+      await ev(`document.querySelector('.phone-compose-tools').open = true; document.querySelector('[data-phone-action="paste-image"]').click(), 0`);
+      await until(`/No picture on the clipboard/.test(document.getElementById('hint').textContent)`, 'menu empty ' + tag);
+      await ev(`navigator.clipboard.read = async () => { throw new DOMException('no', 'NotAllowedError') }, 0`);
+      await ev(`document.querySelector('.phone-compose-tools').open = true; document.querySelector('[data-phone-action="paste-image"]').click(), 0`);
+      await until(`/not allowed/.test(document.getElementById('hint').textContent)`, 'menu refused ' + tag);
+      r.menuHint = await ev(`document.getElementById('hint').textContent`);
+      r.menuNone = await ev(`ATT.list.length`);
+      // a browser that cannot read the clipboard is not offered the item
+      const {identifier} = await send('Page.addScriptToEvaluateOnNewDocument', {source: `Object.defineProperty(Navigator.prototype,'clipboard',{configurable:true,get:()=>undefined})`}, s);
+      await send('Page.navigate',{url:A.base+'/session?id='+A.po},s);
+      await until(`typeof ATT!=='undefined' && !!document.getElementById('send')`,'page again ' + tag);
+      r.noRead = await ev(`document.querySelector('[data-phone-action="paste-image"]').hidden`);
+      await send('Page.removeScriptToEvaluateOnNewDocument', {identifier}, s);
     }
     // ---- the feedback form (the hub's page, on a phone)
     {
@@ -136,11 +169,12 @@ async function main() {
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('text/html','<img src="data:image/png;base64,${PNG}">');return d})()`));
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/plain','cells');return d})()`));
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('text/html','<p>A caption</p><img src="data:image/png;base64,${PNG}">');return d})()`));
-      // A picture file beside a captioned HTML: kept, and the caption pastes. A type naming an image beside a caption: the caption pastes, no clipboard read.
+      // A picture file beside a captioned HTML: kept, and the page puts the caption in. A type naming an image beside a caption: the caption pastes, no clipboard read.
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));d.setData('text/html','<p>A caption</p><img src="x.png">');return d})()`));
       await ev(`window._reads=0; window._read=navigator.clipboard&&navigator.clipboard.read; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{read:async()=>{_reads++;return []}}}); 0`);
       r.prevented.push(await fpaste(`(()=>{const d=new DataTransfer();d.setData('image/png','x');d.setData('text/html','<p>A caption</p><img src="x.png">');return d})()`));
       r.reads = await ev(`_reads`);
+      r.caption = await ev(`document.getElementById('feedback-description').value`);
       await until(`${figs}===4`, 'feedback pictures');
       r.names = await ev(`[...document.querySelectorAll('#feedback-images a[download]')].map(a=>a.getAttribute('download'))`);
       // Clear while a picture is still being got ready: it never comes back.
@@ -253,14 +287,24 @@ class PasteImage(unittest.TestCase):
                 self.assertEqual(kinds, [(True, 'ok', '.png'), (True, 'ok', '.png'), (False, 'ok', ''),
                                          (True, 'ok', '.png'), (True, 'ok', '.png')])
                 self.assertEqual(r['thumbs'], 4)
-                self.assertEqual(r['more'], [True, True, True, False])
+                self.assertEqual(r['more'], [True, True, True, False, True])
+                self.assertEqual(r['moreText'], 'A caption')
                 self.assertEqual([(c['image'], c['state'], c['ext']) for c in r['moreChips']],
-                                 [(True, 'ok', '.jpg'), (False, 'ok', ''), (True, 'ok', '.png'), (True, 'ok', '.png')])
+                                 [(True, 'ok', '.jpg'), (False, 'ok', ''), (True, 'ok', '.png'), (True, 'ok', '.png'), (True, 'ok', '.png')])
                 # (the HEIC: Chrome cannot draw it, so it is stored as it came, a plain file; Safari draws it as a JPEG)
                 self.assertTrue(r['point'])
                 self.assertEqual(r['pointChip'], [{'image': True, 'state': 'ok', 'ext': '.png'}])
                 self.assertTrue(r['popup'])
                 self.assertEqual(r['popupChips'], 1)
+        # the phone's + menu: Paste an image after Attach a file, as drawn; it attaches the clipboard's picture
+        r = self.got['390x844']
+        self.assertEqual(r['menu'][:3], ['Attach a file', 'Paste an image', 'Add an ask'])
+        self.assertGreaterEqual(r['menuHeight'], 44)
+        self.assertEqual(r['menuChips'], [{'image': True, 'state': 'ok', 'ext': '.png'}])
+        self.assertTrue(r['menuClosed'])
+        self.assertIn('not allowed', r['menuHint'])
+        self.assertEqual(r['menuNone'], 0)
+        self.assertTrue(r['noRead'])
         sent = [t for t in self.sent if t.startswith('pasted ')]
         self.assertEqual(len(sent), 2, self.sent)
         for t in sent:
@@ -274,8 +318,9 @@ class PasteImage(unittest.TestCase):
     def test_the_feedback_form(self):
         r = self.got['feedback']
         # An untyped PNG, an HTML picture, a picture with cells (the words paste), a picture with a caption (left to the browser),
-        # a picture file beside a caption (kept, the caption pastes), a type naming an image beside a caption (no clipboard read).
-        self.assertEqual(r['prevented'], [True, True, False, False, False, False])
+        # a picture file beside a caption (kept, the page puts the caption in), a type naming an image beside a caption (no clipboard read).
+        self.assertEqual(r['prevented'], [True, True, False, False, True, False])
+        self.assertIn('A caption', r['caption'])
         self.assertEqual(r['reads'], 0)
         self.assertEqual(len(r['names']), 4)
         self.assertTrue(all(n.endswith('.png') for n in r['names']), r['names'])

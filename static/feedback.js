@@ -166,11 +166,11 @@
     let files = attTake(dt, f => attLooksImage(f) || !f.type);
     if (!files.length) files = attHtmlImage(dt);
     if (files.length) {
-      // Words beside the pictures (copied cells, a caption in the HTML) paste as ever.
-      if (!attPasteText(dt, files)) e.preventDefault();
+      // Words beside the pictures (copied cells) paste as ever; a caption only in the HTML is put in.
+      if (!attPasteText(dt, files)) { e.preventDefault(); attInsertText(e.target, attPasteCaption(dt, files)); }
       invalidate();
       prepared(Promise.all(files.map(f => attPrepare(f).catch(() => f))));
-    } else if (attSaysImage(dt) && !attPasteText(dt, []) && navigator.clipboard && navigator.clipboard.read) {
+    } else if (attSaysImage(dt) && !attPasteText(dt, []) && !attPasteCaption(dt, []) && navigator.clipboard && navigator.clipboard.read) {
       e.preventDefault();
       prepared(attClipboardImages().then(got => Promise.all(got.map(attPrepare))));
     }

@@ -40,7 +40,7 @@ const sent = [];
 let canDraw = true;
 // A canvas that "draws" anything it is given and saves it as the asked type.
 const ctx = {
-  console, setTimeout, clearTimeout, File, Blob, Response, Uint8Array, atob, out,
+  console, setTimeout, clearTimeout, File, Blob, Response, Uint8Array, atob, Event, out,
   URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
   fetch: async (url, o) => { sent.push({ name: o.body.name, type: o.body.type, size: o.body.size, head: Array.from(new Uint8Array(await o.body.slice(0, 4).arrayBuffer())) });
                              return { ok: true, status: 200, json: async () => ({ ok: true, name: o.body.name, path: 'p', url: '/u' }) }; },
@@ -112,6 +112,12 @@ ctx.B = { PNG, TIFF, HEIC };
   out.paste.finder = paste(Object.assign(html('', 'plan.pdf'), { items: [], files: [new File(['%PDF'], 'plan.pdf', { type: 'application/pdf' })], types: ['Files', 'text/plain'] }));
   out.paste.caption = paste(Object.assign(html(`<p>A caption</p><img src="data:image/png;base64,${png64}">`), { items: [], types: ['text/html'] }));
   // a caption in the HTML beside a picture file, or beside a type that names an image: the words paste as ever
+  // the plain text only the file's name, the caption only in the HTML: the page puts the caption in (review 3)
+  const field = () => ({ tagName: 'TEXTAREA', value: 'Look: ', selectionStart: 6, selectionEnd: 6, inputs: 0, focus() {},
+    setRangeText(t, a, b) { this.value = this.value.slice(0, a) + t + this.value.slice(b); }, dispatchEvent() { this.inputs++; } });
+  const pasteIn = data => { const e = ev(data); e.target = field(); const took = run('attPasteInto')(e, box); return [took, e.prevented, e.target.value, e.target.inputs]; };
+  out.paste.mixed = pasteIn(Object.assign(html(`<p>A caption</p><p>second line</p><img src="x.png">`, 'image.png'), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/plain', 'text/html'] }));
+  out.paste.captionFileIn = pasteIn(Object.assign(html(`<p>A caption</p><img src="x.png">`), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/html'] }));
   out.paste.captionFile = paste(Object.assign(html(`<p>A caption</p><img src="x.png">`), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/html'] }));
   out.paste.captionSays = paste(Object.assign(html(`<p>A caption</p><img src="x.png">`), { items: [], types: ['image/png', 'text/html'] }));
   out.paste.nameOnlyHtml = paste(Object.assign(html(`<span>image.png</span>`), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/html'] }));
@@ -202,6 +208,8 @@ class PasteImagePage(unittest.TestCase):
             [[["image", "image/png"]], True],
             [[["image.png", "image/png"]], True],
             [[["plan.pdf", "application/pdf"]], True],
+            [[["image.png", "image/png"]], True],   # mixed
+            [[["image.png", "image/png"]], True],   # captionFileIn
             [[["image.png", "image/png"]], True],   # captionFile
             [[["image.png", "image/png"]], True],   # nameOnlyHtml
             [[["image.png", "image/png"]], True],   # the clipboard read, which comes last
@@ -211,9 +219,12 @@ class PasteImagePage(unittest.TestCase):
         self.assertEqual(p["finder"], [True, True])
         # a picture with a caption is left to the browser
         self.assertEqual(p["caption"], [False, False])
-        # a caption beside a picture file: the file is taken, the words paste; beside a type
+        # a caption beside a picture file: the file is taken, the page puts the words in; beside a type
         # that names an image: no clipboard read, the words paste; HTML showing only the name is not words
-        self.assertEqual(p["captionFile"], [True, False])
+        self.assertEqual(p["captionFile"], [True, True])
+        # the plain text only the file's name, the caption only in the HTML: the page puts the caption in
+        self.assertEqual(p["mixed"], [True, True, "Look: A caption\nsecond line", 1])
+        self.assertEqual(p["captionFileIn"], [True, True, "Look: A caption", 1])
         self.assertEqual(p["captionSays"], [False, False])
         self.assertEqual(p["nameOnlyHtml"], [True, True])
         self.assertEqual(self.out["htmlWords"], ["", "Hi"])
