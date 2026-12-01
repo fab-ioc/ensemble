@@ -9375,11 +9375,14 @@ function mkSummary(rows) {
   const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0] || '';
   return `The hub ticked <b>${hub.length} of ${rows.length}</b>${list ? ': ' + list : ''}. Tick or untick any.`;
 }
+// The ticked rows: those listed now and those an earlier list showed (a
+// busy window lists only part of it: a tick stays when the list moves).
+const mkTicked = () => [...MK.known.keys()].filter(k => MK.pick.get(k));
 function mkErr(t) { const e = $('#mk-err'); if (e) { e.textContent = t || ''; e.hidden = !t; } }
 function mkCount() {
   const go = $('#mk-go');
   if (!go) return;
-  const n = MK && MK.d ? MK.rows.filter(r => MK.pick.get(r.key)).length : 0;
+  const n = MK && MK.d ? mkTicked().length : 0;
   go.textContent = n ? `Make thread · ${mkPlural(n, 'message')}` : 'Make thread';
   go.disabled = !n || !!(MK && MK.busy);
 }
@@ -9396,37 +9399,45 @@ function mkPaint() {
     return `<li${on ? ' class="on"' : ''}><label><input type="checkbox" data-k="${esc(r.key)}"${on ? ' checked' : ''}><span><span class="mk-meta">${mkWho(r)} ${esc(hhmm(r.head.ts))}${mkWhy(r.why)}</span><span class="mk-txt">${esc(r.text)}</span></span></label></li>`;
   }).join('') + '</ul>');
   if (d.cutAfter) out.push(`<div class="mk-cut">${mkPlural(d.cutAfter, 'later message')} not listed: too many to show at once.</div>`);
+  const listed = new Set(MK.rows.map(r => r.key)), away = mkTicked().filter(k => !listed.has(k)).length;
+  if (away) out.push(`<div class="mk-cut mk-away">${mkPlural(away, 'ticked message')} not listed now ${away === 1 ? 'stays' : 'stay'} ticked: ${away === 1 ? 'it goes' : 'they go'} into the thread too.</div>`);
   body.innerHTML = out.join('');
   mkCount();
 }
 // from: an earlier start ("Show an hour earlier"); the ticks the person
-// changed stay, a row new to the list comes with the hub's tick.
-async function mkLoad(from) {
-  const gen = ++MK.gen;
+// changed stay, a row new to the list comes with the hub's tick. fresh: the
+// list read again after a make was refused (only what is listed now counts).
+// A reply for a picker closed since, or for an older read, is dropped.
+async function mkLoad(from, fresh) {
+  const at = MK, gen = ++at.gen;
   const w = $('#mk-body .mk-wider');
   if (w) { w.disabled = true; w.textContent = 'Reading…'; }
   let r;
   try {
-    const res = await fetch('/api/room/thread/suggest?id=' + encodeURIComponent(ROOM) + '&mid=' + encodeURIComponent(MK.mid) + (from != null ? '&from=' + encodeURIComponent(from) : ''));
+    const res = await fetch('/api/room/thread/suggest?id=' + encodeURIComponent(ROOM) + '&mid=' + encodeURIComponent(at.mid) + (from != null ? '&from=' + encodeURIComponent(from) : ''));
     r = { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
   } catch (e) { r = { ok: false, status: 0, data: null }; }
-  if (!MK || gen !== MK.gen) return;
+  if (MK !== at || gen !== at.gen) return;
   if (!r.ok || !r.data) {
     const t = r.status === 404 ? 'This message cannot start a thread now: it is in a thread already, or no longer in the main chat.'
       : 'The hub could not be reached: close this and try again.';
-    if (MK.d) { mkErr(t); if (w) { w.disabled = false; w.textContent = 'Show an hour earlier'; } } else { MK.err = t; mkPaint(); }
+    // A message that cannot start a thread: no list left to make one from.
+    if (at.d && r.status !== 404) { mkErr(t); if (w) { w.disabled = false; w.textContent = 'Show an hour earlier'; } }
+    else { at.d = null; at.rows = []; at.known = new Map(); at.err = t; mkErr(''); mkPaint(); }
     return;
   }
-  const d = r.data, rows = mkRows(d.items || []), was = MK.pick;
-  MK.pick = new Map(rows.map(x => [x.key, was.has(x.key) ? was.get(x.key) : x.ticked]));
-  MK.d = d; MK.rows = rows;
-  if (!MK.typed) $('#mk-name').value = d.title || '';
+  const d = r.data, rows = mkRows(d.items || []), was = at.pick;
+  if (fresh) at.known = new Map();
+  rows.forEach(x => at.known.set(x.key, x.ids));
+  at.pick = new Map([...at.known.keys()].map(k => [k, was.has(k) ? was.get(k) : rows.find(x => x.key === k).ticked]));
+  at.d = d; at.rows = rows;
+  if (!at.typed) $('#mk-name').value = d.title || '';
   mkPaint();
 }
 function mkOpen(mid) {
   const side = $('#mk-side');
   if (!side || !mid) return;
-  MK = { mid, d: null, rows: [], pick: new Map(), typed: false, busy: false, err: '', gen: 0 };
+  MK = { mid, d: null, rows: [], known: new Map(), pick: new Map(), typed: false, busy: false, err: '', gen: 0 };
   $('#mk-name').value = '';
   mkErr('');
   side.classList.toggle('layer', TS_NARROW.matches);
@@ -9442,7 +9453,7 @@ function mkClose() {
 }
 async function mkMake() {
   if (!MK || !MK.d || MK.busy) return;
-  const ids = MK.rows.filter(r => MK.pick.get(r.key)).flatMap(r => r.ids);
+  const ids = mkTicked().flatMap(k => MK.known.get(k));
   if (!ids.length) return;
   const at = MK;
   at.busy = true; mkErr(''); mkCount();
@@ -9455,7 +9466,7 @@ async function mkMake() {
   if (r.status === 404) {
     // Some of them went into another thread meanwhile: the list read again.
     mkErr('Some of these messages are in a thread now: the list was read again, check the ticks.');
-    mkLoad(at.d.from);
+    mkLoad(at.d.from, true);
     return;
   }
   mkErr('Not made: ' + ((r.data && r.data.message) || 'the hub could not be reached') + '.');

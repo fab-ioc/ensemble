@@ -152,8 +152,12 @@ class MadeThreads(tp._World):
     def test_undo_is_refused_once_too_late(self):
         out = made_threads.make(self.rid, None, self.m("Make the chart"), None, [self.m("Make the chart")], "",
                                 now=self.t0 + 100)
+        # Ten minutes as the page says, not a second more (review 3).
         with self.assertRaises(ValueError):
-            made_threads.undo(self.rid, out["thread"], now=self.t0 + 100 + threads.MADE_UNDO_S + 120)
+            made_threads.undo(self.rid, out["thread"], now=self.t0 + 100 + threads.MADE_UNDO_S + 1)
+        out = made_threads.make(self.rid, None, self.m("Fix the login"), None, [self.m("Fix the login")], "",
+                                now=self.t0 + 100)
+        self.assertTrue(made_threads.undo(self.rid, out["thread"], now=self.t0 + 100 + threads.MADE_UNDO_S))
 
     def test_ticks_are_checked(self):
         self.assertEqual(self.make(["sid-1:999"])[0], 404, "a tick the picker did not offer")

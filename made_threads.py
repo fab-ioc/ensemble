@@ -400,8 +400,8 @@ def make(room_id: str, room: dict | None, seed: str, frm, ids, title, now: float
 
 
 def undo(room_id: str, tid: str, now: float | None = None) -> bool:
-    """Undo a thread made afterwards, within ``MADE_UNDO_S`` (and a minute
-    for the page's clock): its messages are back where they were.
+    """Undo a thread made afterwards, within ``MADE_UNDO_S`` (ten minutes,
+    as the page says): its messages are back where they were.
     ``KeyError`` for a thread not made afterwards, ``ValueError`` once too
     late."""
     now = time.time() if now is None else now
@@ -410,7 +410,7 @@ def undo(room_id: str, tid: str, now: float | None = None) -> bool:
         rec = side["made"].get(tid) if isinstance(tid, str) else None
         if rec is None:
             raise KeyError(tid)
-        if now - _num(rec.get("at")) > threads.MADE_UNDO_S + 60:
+        if now - _num(rec.get("at")) > threads.MADE_UNDO_S:
             raise ValueError("too late to undo")
         side["made"].pop(tid)
         prior = rec.get("prior") or {}

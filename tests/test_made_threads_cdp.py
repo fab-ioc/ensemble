@@ -215,6 +215,45 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
     out.undoFile = await fileHolds(() => Object.keys(made()).length === 0);
     await holds(`!(${MOVED}) && ${HAS('Thanks, ship the CSV')} && ${HAS('The JSON fix is #453.')}`);
     out.afterUndo = {moved:await ev(MOVED), bals:await ev(BALS), made:made()};
+
+    // Review 3: a reply for a picker closed since never lands in the one open
+    // now. A's suggestion is slow; A is closed, B opened: B's rows stay.
+    const midA = await ev(`${BAL('Re P1: CSV is done')}?.dataset.mid`), midB = await ev(`${BAL('Did the release notes')}?.dataset.mid`);
+    await ev(`(() => { const f0 = window.__f0 = window.fetch;
+      window.fetch = (u, o) => String(u).includes('/thread/suggest') && String(u).includes('mid=' + encodeURIComponent(${J(midA)}))
+        ? new Promise(ok => setTimeout(ok, 1500)).then(() => f0(u, o)) : f0(u, o); return 0; })()`);
+    await ev(`(mkOpen(${J(midA)}), mkClose(), mkOpen(${J(midB)}), 0)`);
+    await sleep(2500);
+    out.race = {midB, mid: await ev('MK && MK.mid'), here: await ev(`document.querySelector('#mk-body .mk-pick li .mk-here')?.closest('li').querySelector('.mk-txt').textContent.trim()||''`),
+                picker: await ev(MK)};
+    await ev(`(mkClose(), window.fetch = window.__f0, 0)`);
+
+    // Review 3: a busy window lists part of it; "Show an hour earlier" moves
+    // the list, and a row ticked before stays ticked, said, and made.
+    const row = (id, ts, text, ticked, why) => ({id, kind:'human', who:'fab', ts, where:'main', text, ticked, why});
+    const T = Math.floor(Date.now() / 1000) - 600;
+    const first = {items:[row('w:1', T + 10, 'First listed', true, 'P1'), row('w:2', T + 20, 'Picked here', true, 'picked'), row('w:3', T + 30, 'Ticked by fab', false, '')],
+                   title:'Busy', from:T, earlier:T - 3600, cutBefore:3, cutAfter:0};
+    const wider = {items:[row('w:0', T - 100, 'An hour earlier', false, ''), row('w:1', T + 10, 'First listed', true, 'P1'), row('w:2', T + 20, 'Picked here', true, 'picked')],
+                   title:'Busy', from:T - 3600, earlier:T - 7200, cutBefore:0, cutAfter:1};
+    await ev(`(() => { const f0 = window.__f0 = window.fetch; window.__made = null;
+      const json = (d, st) => new Response(JSON.stringify(d), {status: st, headers: {'Content-Type': 'application/json'}});
+      window.fetch = (u, o) => { u = String(u);
+        if (u.includes('/thread/suggest')) return Promise.resolve(json(u.includes('from=') ? ${J(wider)} : ${J(first)}, 200));
+        if (u.includes('/thread/make')) { window.__made = JSON.parse(o.body); return Promise.resolve(json({message: 'stopped by the test'}, 500)); }
+        return f0(u, o); }; return 0; })()`);
+    await ev(`(mkOpen('w:2'), 0)`);
+    await holds(`!!(${ROW('Ticked by fab')})`, 40);
+    out.wideTickHit = await click(ROW('Ticked by fab'), 'tick a row');
+    out.wideBefore = await ev(MK);
+    out.wideHit = await click(`document.querySelector('#mk-body .mk-wider')`, 'Show an hour earlier');
+    await holds(`!!(${ROW('An hour earlier')})`, 40);
+    out.wideAfter = await ev(MK);
+    out.wideAway = await ev(`document.querySelector('#mk-body .mk-away')?.textContent.trim()||''`);
+    out.wideGoHit = await click(`document.getElementById('mk-go')`, 'Make thread');
+    await holds('!!window.__made', 40);
+    out.wideMade = await ev('window.__made');
+    await ev(`(mkClose(), window.fetch = window.__f0, 0)`);
     out.errors = errors;
     console.log(JSON.stringify(out));
   } finally { await send('Browser.close').catch(()=>{}); ch.kill(); }
@@ -448,6 +487,23 @@ class MadeThreads(unittest.TestCase):
         self.assertEqual(u['made'], {})
         self.assertEqual(self.side.get('made'), {})
         self.assertEqual(len(u['bals']), len(g['before']), (u['bals'], g['before']))
+
+    # Review 3.
+    def test_a_reply_for_a_closed_picker_is_dropped(self):
+        r = self.got['race']
+        self.assertTrue(r['midB'])
+        self.assertEqual(r['mid'], r['midB'])
+        self.assertTrue(r['here'].startswith('Did the release notes'), r)
+
+    def test_widening_keeps_a_ticked_row_the_list_no_longer_shows(self):
+        g = self.got
+        self.assertTrue(g['wideTickHit'] and g['wideHit'] and g['wideGoHit'])
+        self.assertEqual(g['wideBefore']['go'], 'Make thread · 3 messages')
+        texts = [r['text'] for r in g['wideAfter']['rows']]
+        self.assertEqual(texts, ['An hour earlier', 'First listed', 'Picked here'])
+        self.assertEqual(g['wideAfter']['go'], 'Make thread · 3 messages', 'the row out of the list still counts')
+        self.assertEqual(g['wideAway'], '1 ticked message not listed now stays ticked: it goes into the thread too.')
+        self.assertEqual(sorted(g['wideMade']['ids']), ['w:1', 'w:2', 'w:3'])
 
     def test_no_page_error(self):
         self.assertEqual(self.got['errors'], [])
