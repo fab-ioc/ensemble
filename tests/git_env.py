@@ -128,12 +128,17 @@ def _watched(key: str) -> bool:
 
 
 class ConfigGuard:
-    """Remembers some git config files and tells what a test changed in them."""
+    """Remembers some git config files and tells what a test changed in them.
+
+    A path that does not exist yet is remembered as absent: creating it is a
+    change. A watched change is put back from the remembered bytes (branch.*
+    keys keep their new values), under git's own config.lock; until that has
+    worked, every later check reports it again."""
 
     def __init__(self, paths):
         self.files = {}
         for p in paths:
-            if p and Path(p).is_file():
+            if p and str(p).strip():
                 self.files.setdefault(Path(os.path.realpath(p)), None)
         for p in self.files:
             self.files[p] = self._read(p)
@@ -147,8 +152,8 @@ class ConfigGuard:
         return (data, _entries(path))
 
     def check(self) -> list:
-        """What changed since the last check, as lines; each changed watched key is
-        put back as it was. Unwatched changes (branch.*) are taken as the new baseline."""
+        """What changed since the last good check, as lines, each saying whether it was
+        put back. Changes to branch.* only are taken as the new baseline."""
         wrong = []
         for path, (data, before) in list(self.files.items()):
             try:
@@ -158,23 +163,71 @@ class ConfigGuard:
             if now == data:
                 continue
             after = _entries(path) if now is not None else {}
-            changed = sorted(k for k in set(before) | set(after)
-                             if _watched(k) and before.get(k) != after.get(k))
+            changed = self._changed(data, before, now, after)
+            if not changed:
+                self.files[path] = self._read(path)
+                continue
+            problem = self._put_back(path, data, before, after)
+            if not problem:
+                got = self._read(path)
+                if self._changed(data, before, got[0], got[1]):
+                    problem = "still differs after the repair"
             for key in changed:
                 old, new = before.get(key), after.get(key)
-                wrong.append(f"{path}: {key} " + (f"{old} -> {new}" if old and new else
-                                                    f"added {new}" if new else f"removed {old}"))
-            if changed and now is not None:
-                self._put_back(path, before, changed)
-            self.files[path] = self._read(path)
+                what = (f"{key} {old} -> {new}" if old and new else f"{key} added {new}" if new else
+                        f"{key} removed {old}" if key != "(file)" else
+                        ("the file was created" if data is None else "the file was deleted"))
+                wrong.append(f"{path}: {what} " + (f"(NOT put back: {problem})" if problem else "(put back)"))
+            if not problem:   # else keep the old baseline: the next check reports it again
+                self.files[path] = self._read(path)
         return wrong
 
     @staticmethod
-    def _put_back(path, before, keys):
-        env = scrubbed()
-        for key in keys:
-            subprocess.run([GIT, "config", "-f", str(path), "--unset-all", key],
-                           capture_output=True, env=env, timeout=30)
-            for value in before.get(key) or ():
-                subprocess.run([GIT, "config", "-f", str(path), "--add", key, value],
-                               capture_output=True, env=env, timeout=30)
+    def _changed(data, before, now, after) -> list:
+        if (data is None) != (now is None):
+            return ["(file)"]
+        return sorted(k for k in set(before) | set(after) if _watched(k) and before.get(k) != after.get(k))
+
+    @staticmethod
+    def _put_back(path: Path, data, before, after):
+        """Puts the remembered bytes back, with the branch.* values as they are now.
+        Returns why it could not, or ''."""
+        lock = path.with_name(path.name + ".lock")
+        if data is None:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return str(e)
+            return ""
+        fd = None
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            return f"{lock} is held"
+        except OSError as e:
+            return str(e)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                fd = None
+                f.write(data)
+            env = scrubbed()
+            for key in sorted(k for k in set(before) | set(after) if not _watched(k) and before.get(k) != after.get(k)):
+                steps = [["--unset-all", key]] + [["--add", key, v] for v in after.get(key) or ()]
+                for step in steps:
+                    r = subprocess.run([GIT, "config", "-f", str(lock), *step], capture_output=True, env=env, timeout=30)
+                    if r.returncode not in (0, 5) or (step[0] == "--add" and r.returncode):
+                        raise OSError(f"git config {' '.join(step)}: {r.stderr.decode(errors='replace').strip()}")
+            os.replace(lock, path)
+            return ""
+        except (OSError, subprocess.SubprocessError) as e:
+            return str(e) or type(e).__name__
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if lock.exists():
+                try:
+                    lock.unlink()
+                except OSError:
+                    pass

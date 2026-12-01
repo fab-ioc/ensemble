@@ -139,6 +139,51 @@ class TheGuard(ScratchRepo):
         self.assertEqual(config(self.cfg, "branch.main.remote"), "origin")
         self.assertEqual(guard.check(), [])
 
+    def test_a_deleted_config_is_put_back(self):
+        guard = git_env.ConfigGuard([self.cfg])
+        self.cfg.unlink()
+        wrong = guard.check()
+        self.assertEqual(len(wrong), 1, wrong)
+        self.assertIn("the file was deleted (put back)", wrong[0])
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), self.before)
+        self.assertEqual(guard.check(), [])
+
+    def test_a_repair_that_cannot_be_made_is_said_and_said_again_until_it_is(self):
+        guard = git_env.ConfigGuard([self.cfg])
+        git(self.main, "config", "--local", "core.bare", "true")
+        lock = self.cfg.with_name("config.lock")
+        lock.write_text("held by another git\n", encoding="utf-8")
+        first = guard.check()
+        self.assertEqual(len(first), 1, first)
+        self.assertIn("NOT put back", first[0])
+        self.assertEqual(config(self.cfg, "core.bare"), "true")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "held by another git\n", "the other git's lock is left alone")
+        self.assertEqual(len(guard.check()), 1, "a failed repair is not taken as the new baseline")
+        lock.unlink()
+        again = guard.check()
+        self.assertIn("(put back)", again[0])
+        self.assertEqual(config(self.cfg, "core.bare"), "false")
+        self.assertEqual(guard.check(), [])
+
+    def test_a_branch_change_beside_a_bad_one_is_kept_by_the_repair(self):
+        guard = git_env.ConfigGuard([self.cfg])
+        git(self.main, "config", "--local", "branch.main.merge", "refs/heads/main")
+        git(self.main, "config", "--local", "--add", "remote.origin.fetch", "+refs/a:refs/a")
+        git(self.main, "config", "--local", "--add", "remote.origin.fetch", "+refs/b:refs/b")
+        self.assertEqual(len(guard.check()), 1)
+        self.assertEqual(config(self.cfg, "remote.origin.fetch"), "")
+        self.assertEqual(config(self.cfg, "branch.main.merge"), "refs/heads/main")
+
+    def test_a_config_that_was_absent_and_is_created_is_caught_and_removed(self):
+        absent = self.tmp / "later" / "config"
+        guard = git_env.ConfigGuard([absent])
+        absent.parent.mkdir()
+        absent.write_text("[core]\n\tbare = true\n", encoding="utf-8")
+        wrong = guard.check()
+        self.assertEqual(len(wrong), 1, wrong)
+        self.assertIn("the file was created (put back)", wrong[0])
+        self.assertFalse(absent.exists())
+
 
 class TheHelpers(unittest.TestCase):
     def test_no_test_sets_user_or_core_config_without_local(self):
