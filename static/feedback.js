@@ -146,10 +146,27 @@
   dialog.addEventListener('cancel', e => { e.stopPropagation(); if (busy) e.preventDefault(); });
   dialog.addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(); });
   el('feedback-form').addEventListener('input', invalidate);
+  // Pictures still being got ready: a preview waits for them.
+  let preparing = Promise.resolve();
+  // A pasted picture is kept as a PNG, JPEG, GIF or WebP: a HEIC or a TIFF
+  // (an iPhone or a Mac clipboard) is drawn again first, an untyped one
+  // typed by its bytes, one sent as HTML taken out (static/attach.js).
   el('feedback-description').addEventListener('paste', e => {
-    const files = attImages(e.clipboardData);
-    if (!files.length) return;
-    e.preventDefault(); invalidate();
+    const dt = e.clipboardData;
+    let files = attTake(dt, f => attLooksImage(f) || !f.type);
+    if (!files.length) files = attHtmlImage(dt);
+    if (files.length) {
+      e.preventDefault(); invalidate();
+      preparing = Promise.all(files.map(f => attPrepare(f).catch(() => f))).then(keepImages);
+    } else if (attSaysImage(dt) && !dt.getData('text/plain') && navigator.clipboard && navigator.clipboard.read) {
+      e.preventDefault();
+      preparing = attClipboardImages().then(got => Promise.all(got.map(attPrepare))).then(keepImages, err => status('No picture pasted: ' + err.message + '.'));
+    }
+  });
+  const keepImages = got => {
+    const files = got.filter(f => ATT_TYPES.includes(f.type));
+    if (!files.length) { status(got.length ? 'Only pictures can be kept here.' : 'No picture on the clipboard.'); return; }
+    invalidate();
     for (const file of files) {
       if (images.length >= 5 || file.size > 20 * 1024 * 1024) { status('Keep up to five images, at most 20 MB each.'); break; }
       const item = {url: URL.createObjectURL(file), name: 'screenshot.' + ({'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'}[file.type] || 'png')};
@@ -163,9 +180,11 @@
       button.onclick = () => { URL.revokeObjectURL(item.url); images.splice(images.indexOf(item), 1); figure.remove(); invalidate(); };
       figure.append(button); el('feedback-images').append(figure);
     }
-  });
+  };
   el('feedback-form').onsubmit = async e => {
     e.preventDefault(); if (busy) return;
+    await preparing;
+    if (busy) return;
     const current = ++revision; sending(true); status('Preparing preview…');
     try {
       const ua = navigator.userAgent;

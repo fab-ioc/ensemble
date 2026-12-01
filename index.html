@@ -14054,10 +14054,8 @@ function drShow(rv, box, root, file, text, keep) {
   // A file pasted into the comment box, or dropped on it, goes with the comment.
   box.onpaste = e => {
     if (!v.draft || !e.target.matches('.dcx textarea')) return;
-    const files = attFiles(e.clipboardData);
-    if (!files.length) return;
-    e.preventDefault();
-    drAtt(v, v.draft).add(files, true);
+    const d = v.draft;
+    attPasteInto(e, { add: (files, pasted) => drAtt(v, d).add(files, pasted) });
   };
   const onDcx = e => !!(v.draft && e.target.closest && e.target.closest('.dcx') && e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
   box.ondragover = e => { if (onDcx(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } };
