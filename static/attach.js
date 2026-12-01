@@ -32,11 +32,169 @@ function attTake(dt, only) {
   if (!out.length) for (const f of Array.from(dt.files || [])) if (f && (!only || only(f))) out.push(f);
   return out;
 }
+// A paste whose text is only a picture (<img src="data:image/...">), as some
+// apps put an image on the clipboard: that picture, as a File; else none.
+function attHtmlImage(dt) {
+  if (!dt || typeof dt.getData !== 'function') return [];
+  let html = '', text = '';
+  try { html = dt.getData('text/html') || ''; text = dt.getData('text/plain') || ''; } catch (e) { return []; }
+  const imgs = html.match(/<img\b[^>]*>/gi) || [];
+  if (imgs.length !== 1 || text.trim() || attHtmlWords(html)) return [];
+  const m = /\bsrc\s*=\s*["']?data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)/i.exec(imgs[0]);
+  if (!m || typeof atob !== 'function') return [];
+  try {
+    const bin = atob(m[2].replace(/\s+/g, '')), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return [new File([bytes], 'image', { type: m[1].toLowerCase() })];
+  } catch (e) { return []; }
+}
+// The words an HTML paste shows (tags, scripts, styles and spaces left out;
+// a paragraph, a line break, a row or an item starts a new line).
+const ATT_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'", '#160': ' ', '#xa0': ' ' };
+const attHtmlWords = html => String(html || '').replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, '')
+  .replace(/<!--[\s\S]*?-->/g, '').replace(/<br\b[^>]*>|<\/(p|div|li|tr|h[1-6]|blockquote|pre)\s*>/gi, '\n')
+  .replace(/<(td|th)\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, '')
+  .replace(/&(amp|lt|gt|quot|apos|nbsp|#39|#160|#xa0);/gi, (m, k) => ATT_ENT[k.toLowerCase()])
+  .split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).join('\n');
+// Whether some words are more than the files' own names (what a copy in Finder
+// or Explorer puts on the clipboard as text).
+function attWordsBeyond(text, files) {
+  const names = new Set((files || []).map(f => String((f && f.name) || '')));
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  return lines.length > 0 && !lines.every(l => names.has(l) || names.has(l.split(/[\\/]/).pop()));
+}
+// Whether a paste's plain text is worth keeping beside its files (copied cells,
+// a part of a document): the browser then pastes it as ever.
+function attPasteText(dt, files) {
+  try { return attWordsBeyond((dt && dt.getData && dt.getData('text/plain')) || '', files); } catch (e) { return false; }
+}
+// The words of a paste's HTML (a caption) when its plain text has none worth
+// keeping (empty, or only a file's name): a text box would paste only that
+// plain text, so these are put in by the page (attInsertText). '' when none.
+function attPasteCaption(dt, files) {
+  if (attPasteText(dt, files)) return '';
+  let words = '';
+  try { words = attHtmlWords(dt && dt.getData && dt.getData('text/html')); } catch (e) { return ''; }
+  return attWordsBeyond(words, files) ? words : '';
+}
+// Puts text into a text box where its caret is, as a paste would (undo keeps it
+// where the browser can).
+function attInsertText(field, text) {
+  if (!field || !text || !/^(TEXTAREA|INPUT)$/.test(field.tagName || '')) return;
+  if (field.focus) field.focus();
+  let done = false;
+  try { done = typeof document !== 'undefined' && typeof document.execCommand === 'function' && document.activeElement === field && document.execCommand('insertText', false, text); } catch (e) {}
+  if (done) return;
+  field.setRangeText(text, field.selectionStart, field.selectionEnd, 'end');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// Whether a paste says it holds an image although no file came with it (a
+// browser that lists the kind but hands nothing over): the clipboard can then
+// be read instead (attClipboardImages).
+const attSaysImage = dt => !!dt && Array.from(dt.types || []).some(t => t === 'Files' || /^image\//i.test(t));
+
+// What the first bytes of a file say it is: a MIME type, or ''.
+function attSniff(b) {
+  if (!b || b.length < 4) return '';
+  const at = (i, s) => s.split('').every((c, k) => b[i + k] === c.charCodeAt(0));
+  if (b[0] === 0x89 && at(1, 'PNG')) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (at(0, 'GIF8')) return 'image/gif';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if ((at(0, 'II') && b[2] === 42 && b[3] === 0) || (at(0, 'MM') && b[2] === 0 && b[3] === 42)) return 'image/tiff';
+  if (at(0, 'BM')) return 'image/bmp';
+  if (at(4, 'ftyp')) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]).toLowerCase();
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs)$/.test(brand)) return 'image/heic';
+    if (/^(mif1|msf1|heif)$/.test(brand)) return 'image/heif';
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  return '';
+}
+// Kinds of image the hub stores as a plain file and a browser other than
+// Safari cannot show: a paste, a drop or a pick of one is drawn again in the
+// page as a PNG (a screenshot, a scan) or a JPEG (a photo).
+const ATT_REDRAW = /^image\/(heic|heif|tiff|x-tiff|bmp|x-ms-bmp|avif)$/i;
+const ATT_PHOTO = /^image\/(heic|heif|avif)$/i;
+const attExtOf = type => ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' })[type] || '';
+// A file's own name with another extension ("IMG_1.HEIC" → "IMG_1.jpg").
+const attRenamed = (name, type) => (String(name || 'image').replace(/\.[A-Za-z0-9]{1,5}$/, '') || 'image') + attExtOf(type);
+// Whether a name already ends as a `type` should (".jpeg" is a JPEG's too).
+const attNameFits = (name, type) => !!name && (attExtOf(type) === '.jpg' ? /\.jpe?g$/i : new RegExp('\\' + attExtOf(type) + '$', 'i')).test(name);
+async function attHead(f) {
+  const part = f.slice(0, 16);
+  const buf = typeof part.arrayBuffer === 'function' ? await part.arrayBuffer() : await new Response(part).arrayBuffer();
+  return new Uint8Array(buf);
+}
+// The picture drawn on a canvas and saved as `type`; at most ~16 million
+// pixels (iOS's canvas limit), scaled down past that. Rejects when the
+// browser cannot read the picture.
+async function attRedraw(f, photo) {
+  const url = URL.createObjectURL(f);
+  try {
+    const img = await new Promise((ok, no) => {
+      const i = new Image();
+      i.onload = () => ok(i); i.onerror = () => no(new Error('this browser cannot read the picture'));
+      i.src = url;
+    });
+    let w = img.naturalWidth, h = img.naturalHeight;
+    if (!w || !h) throw new Error('the picture is empty');
+    const k = Math.min(1, Math.sqrt(16e6 / (w * h)));
+    w = Math.max(1, Math.floor(w * k)); h = Math.max(1, Math.floor(h * k));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    const blob = t => new Promise(ok => c.toBlob(ok, t, 0.9));
+    let b = await blob(photo ? 'image/jpeg' : 'image/png');
+    if (b && b.size > ATT_MAX && !photo) b = await blob('image/jpeg');
+    if (!b) throw new Error('the picture could not be saved');
+    return new File([b], attRenamed(f.name, b.type), { type: b.type });
+  } finally { try { URL.revokeObjectURL(url); } catch (e) {} }
+}
+// A file ready to upload, as the hub and the file view can show it: an image
+// whose type is missing or wrong gets the one its bytes say; a HEIC, HEIF,
+// AVIF, TIFF or BMP is drawn again as a PNG or a JPEG. Anything else, and an
+// image this browser cannot read, is the file as it came.
+async function attPrepare(f) {
+  if (!f || typeof f.slice !== 'function' || typeof File !== 'function') return f;
+  let kind = '';
+  try { kind = attSniff(await attHead(f)); } catch (e) { return f; }
+  if (ATT_TYPES.includes(kind))
+    return kind === f.type ? f : new File([f], attNameFits(f.name, kind) ? f.name : attRenamed(f.name, kind), { type: kind });
+  const type = kind || String(f.type || '').toLowerCase();
+  if (!ATT_REDRAW.test(type) || typeof document === 'undefined' || typeof Image !== 'function') return f;
+  try { return await attRedraw(f, ATT_PHOTO.test(type)); } catch (e) { return f; }
+}
+// The images on the system clipboard, read with navigator.clipboard.read():
+// what a phone's "Paste an image" does, since iOS offers no Paste in a text
+// box for a clipboard holding only a picture. Safari asks first with its own
+// "Paste" bubble. Call it straight from a tap or a click. Resolves the images
+// as Files (none when the clipboard holds no picture); rejects with words to
+// show when the browser cannot read it or the person declined.
+async function attClipboardImages() {
+  const clip = typeof navigator !== 'undefined' && navigator.clipboard;
+  if (!clip || typeof clip.read !== 'function') throw new Error('this browser cannot read pictures from the clipboard here');
+  let items;
+  try { items = await clip.read(); }
+  catch (e) { throw new Error(e && e.name === 'NotAllowedError' ? 'reading the clipboard was not allowed' : 'the clipboard could not be read'); }
+  const out = [];
+  for (const it of items || []) {
+    const t = (it.types || []).find(x => /^image\//i.test(x));
+    if (!t) continue;
+    const b = await it.getType(t);
+    const type = (b && b.type) || t;
+    out.push(new File([b], 'image' + (attExtOf(type) || '.' + (type.split('/')[1] || 'png')), { type }));
+  }
+  return out;
+}
+
 // Images only (PNG, JPEG, GIF, WebP): the feedback form keeps to those.
 const attImages = dt => attTake(dt, x => ATT_TYPES.includes(x.type));
 // Every file, of any kind. Text is not a file.
 const attFiles = dt => attTake(dt, null);
 const attIsImage = f => !!f && (ATT_TYPES.includes(f.type) || (!f.type && ATT_IMAGE_EXT.test(f.name || '')));
+// A picture, of a kind shown as is or drawn again (attPrepare): its chip is an image's.
+const attLooksImage = f => attIsImage(f) || (!!f && (ATT_REDRAW.test(f.type || '') || /\.(heic|heif|tiff?|bmp|avif)$/i.test(f.name || '')));
 
 // "2026-09-16 14.03.27 screenshot.png": what a pasted image is called.
 function attStampName(d, type) {
@@ -144,14 +302,24 @@ function attBox(room, changed) {
     list,
     add(files, pasted) {
       for (const f of files || []) {
-        const image = attIsImage(f);
+        const image = attLooksImage(f);
         const it = { id: 'att' + (++seq), label: attGivenName(f, pasted) || (image ? 'screenshot' : (f.name || 'file')), state: 'up', err: '', name: '', url: '', room: '',
                      size: f.size, image };
         it.preview = '';
-        if (image) { try { it.preview = URL.createObjectURL(f); } catch (e) {} }
+        if (attIsImage(f)) { try { it.preview = URL.createObjectURL(f); } catch (e) {} }
         list.push(it);
-        attUpload(room(), f, attGivenName(f, pasted)).then(res => {
-          Object.assign(it, res, { state: 'ok', label: res.name });
+        // A HEIC or TIFF is drawn again as a PNG or JPEG first (attPrepare).
+        attPrepare(f).then(g => {
+          if (g !== f && attIsImage(g) && list.includes(it)) {
+            if (it.preview) { try { URL.revokeObjectURL(it.preview); } catch (e) {} }
+            try { it.preview = URL.createObjectURL(g); } catch (e) { it.preview = ''; }
+            Object.assign(it, { size: g.size, image: true });
+            changed(box);
+          }
+          // Removed while it was got ready: never sent.
+          return list.includes(it) ? attUpload(room(), g, attGivenName(g, pasted)) : null;
+        }).then(res => {
+          if (res) Object.assign(it, res, { state: 'ok', label: res.name });
         }, e => {
           it.state = 'err'; it.err = (e && e.message) || 'not uploaded';
         }).then(() => { if (list.includes(it)) changed(box); });
@@ -198,12 +366,7 @@ function attBox(room, changed) {
 // Paste and drop on a box: files go to it (and nothing else happens); text
 // pastes as ever. `zone` takes drops, `field` pastes; either may be the same.
 function attWire(field, zone, box) {
-  if (field) field.addEventListener('paste', e => {
-    const files = attFiles(e.clipboardData);
-    if (!files.length) return;
-    e.preventDefault();
-    box.add(files, true);
-  });
+  if (field) field.addEventListener('paste', e => attPasteInto(e, box));
   if (zone) {
     zone.addEventListener('dragover', e => {
       const dt = e.dataTransfer;
@@ -217,6 +380,33 @@ function attWire(field, zone, box) {
       box.add(files, false);
     });
   }
+}
+
+// A paste on a box: its files (an image typed or not, a HEIC, a TIFF, any
+// file), else a picture that came as HTML, go to the box, and the paste goes
+// no further unless it also holds plain words (attPasteText; a caption only in its
+// HTML is put in by the page, attPasteCaption); a paste that says it holds an image but hands none over, and has no
+// words, reads the clipboard instead (Safari asks first); text pastes as ever. True when the
+// paste was taken.
+function attPasteInto(e, box) {
+  const dt = e && e.clipboardData;
+  let files = attFiles(dt);
+  if (!files.length) files = attHtmlImage(dt);
+  // Files and words together (cells copied from a spreadsheet, a part of a
+  // document): the files are attached and the words paste as ever.
+  // A caption only in the HTML (the plain text empty, or only the file's name):
+  // the page puts it in, as the box would paste only that plain text.
+  if (files.length) {
+    if (!attPasteText(dt, files)) { e.preventDefault(); attInsertText(e.target, attPasteCaption(dt, files)); }
+    box.add(files, true);
+    return true;
+  }
+  if (attSaysImage(dt) && !attPasteText(dt, []) && !attPasteCaption(dt, []) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
+    e.preventDefault();
+    attClipboardImages().then(got => { if (got.length) box.add(got, true); }, () => {});
+    return true;
+  }
+  return false;
 }
 
 // A picker for a box: opens the system's file chooser (several files, any
