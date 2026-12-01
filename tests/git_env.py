@@ -27,6 +27,7 @@ repo's shared config before each test and fails the test that changed it.
 import atexit
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -133,15 +134,24 @@ class ConfigGuard:
     A path that does not exist yet is remembered as absent: creating it is a
     change. A watched change is put back from the remembered bytes (branch.*
     keys keep their new values), under git's own config.lock; until that has
-    worked, every later check reports it again."""
+    worked, every later check reports it again. The put-back file keeps the
+    remembered file's mode."""
 
     def __init__(self, paths):
         self.files = {}
+        self.modes = {}
         for p in paths:
             if p and str(p).strip():
                 self.files.setdefault(Path(os.path.realpath(p)), None)
         for p in self.files:
-            self.files[p] = self._read(p)
+            self._remember(p)
+
+    def _remember(self, path):
+        self.files[path] = self._read(path)
+        try:
+            self.modes[path] = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            self.modes[path] = None
 
     @staticmethod
     def _read(path):
@@ -165,9 +175,9 @@ class ConfigGuard:
             after = _entries(path) if now is not None else {}
             changed = self._changed(data, before, now, after)
             if not changed:
-                self.files[path] = self._read(path)
+                self._remember(path)
                 continue
-            problem = self._put_back(path, data, before, after)
+            problem = self._put_back(path, data, before, after, self.modes.get(path))
             if not problem:
                 got = self._read(path)
                 if self._changed(data, before, got[0], got[1]):
@@ -179,7 +189,7 @@ class ConfigGuard:
                         ("the file was created" if data is None else "the file was deleted"))
                 wrong.append(f"{path}: {what} " + (f"(NOT put back: {problem})" if problem else "(put back)"))
             if not problem:   # else keep the old baseline: the next check reports it again
-                self.files[path] = self._read(path)
+                self._remember(path)
         return wrong
 
     @staticmethod
@@ -189,9 +199,9 @@ class ConfigGuard:
         return sorted(k for k in set(before) | set(after) if _watched(k) and before.get(k) != after.get(k))
 
     @staticmethod
-    def _put_back(path: Path, data, before, after):
-        """Puts the remembered bytes back, with the branch.* values as they are now.
-        Returns why it could not, or ''."""
+    def _put_back(path: Path, data, before, after, mode=None):
+        """Puts the remembered bytes back, with the branch.* values as they are now,
+        and the remembered mode. Returns why it could not, or ''."""
         lock = path.with_name(path.name + ".lock")
         if data is None:
             try:
@@ -203,11 +213,12 @@ class ConfigGuard:
             return ""
         fd = None
         try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             return f"{lock} is held"
         except OSError as e:
             return str(e)
+        owned = True   # once the lock is renamed over the config, its name may be another git's
         try:
             with os.fdopen(fd, "wb") as f:
                 fd = None
@@ -219,14 +230,16 @@ class ConfigGuard:
                     r = subprocess.run([GIT, "config", "-f", str(lock), *step], capture_output=True, env=env, timeout=30)
                     if r.returncode not in (0, 5) or (step[0] == "--add" and r.returncode):
                         raise OSError(f"git config {' '.join(step)}: {r.stderr.decode(errors='replace').strip()}")
+            os.chmod(lock, 0o644 if mode is None else mode)
             os.replace(lock, path)
+            owned = False
             return ""
         except (OSError, subprocess.SubprocessError) as e:
             return str(e) or type(e).__name__
         finally:
             if fd is not None:
                 os.close(fd)
-            if lock.exists():
+            if owned:
                 try:
                     lock.unlink()
                 except OSError:

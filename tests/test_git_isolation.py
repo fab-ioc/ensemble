@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import git_env
@@ -164,6 +165,34 @@ class TheGuard(ScratchRepo):
         self.assertIn("(put back)", again[0])
         self.assertEqual(config(self.cfg, "core.bare"), "false")
         self.assertEqual(guard.check(), [])
+
+    def test_the_put_back_config_keeps_its_mode(self):
+        os.chmod(self.cfg, 0o600)
+        guard = git_env.ConfigGuard([self.cfg])
+        git(self.main, "config", "--local", "core.bare", "true")
+        os.chmod(self.cfg, 0o644)
+        self.assertEqual(len(guard.check()), 1)
+        self.assertEqual(config(self.cfg, "core.bare"), "false")
+        self.assertEqual(self.cfg.stat().st_mode & 0o7777, 0o600)
+        self.cfg.unlink()
+        self.assertIn("(put back)", guard.check()[0])
+        self.assertEqual(self.cfg.stat().st_mode & 0o7777, 0o600, "a deleted config comes back with its mode")
+
+    def test_a_lock_taken_by_another_git_right_after_the_repair_is_left_alone(self):
+        guard = git_env.ConfigGuard([self.cfg])
+        git(self.main, "config", "--local", "core.bare", "true")
+        lock = self.cfg.with_name("config.lock")
+        replace = os.replace
+
+        def then_another_git_locks(src, dst):
+            replace(src, dst)
+            lock.write_text("held by another git\n", encoding="utf-8")
+
+        with unittest.mock.patch.object(git_env.os, "replace", then_another_git_locks):
+            wrong = guard.check()
+        self.assertIn("(put back)", wrong[0])
+        self.assertEqual(config(self.cfg, "core.bare"), "false")
+        self.assertEqual(lock.read_text(encoding="utf-8"), "held by another git\n", "the other git's lock is kept")
 
     def test_a_branch_change_beside_a_bad_one_is_kept_by_the_repair(self):
         guard = git_env.ConfigGuard([self.cfg])
