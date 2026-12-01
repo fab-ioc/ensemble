@@ -167,8 +167,8 @@ class InChrome(unittest.TestCase):
         main = base / "main-repo"
         main.mkdir()
         git(main, "init", "-q", "-b", "main")
-        git(main, "config", "user.email", "t@t")
-        git(main, "config", "user.name", "t")
+        git(main, "config", "--local", "user.email", "t@t")
+        git(main, "config", "--local", "user.name", "t")
         (main / "a.txt").write_text("start\n", encoding="utf-8")
         git(main, "add", "-A")
         git(main, "commit", "-q", "-m", "first")

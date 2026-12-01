@@ -116,7 +116,8 @@ def req(path, body=None, nav=False, timeout=30):
 
 
 def git(*args, cwd=None):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    where = ["-C", str(cwd)] if cwd else []
+    r = subprocess.run(["git", *where, *args], capture_output=True, text=True, encoding="utf-8")
     if r.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -208,6 +209,9 @@ def unit_of(pid: int) -> str:
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import git_env
+    git_env.isolate()   # no GIT_DIR from a bisect or hook, a git config of the run's own (#455)
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", action="store_true", help="the update changes the PTY host")
     ap.add_argument("--kill-one", action="store_true",
@@ -302,8 +306,8 @@ def main():
             return restart_only(args, rooms, before, old_pid, hub_pids, rlog, r0, ok_box)
         # The commit the banner offers.
         git("clone", "--quiet", "--branch", branch, str(up), str(work))
-        git("config", "user.email", "smoke@example.invalid", cwd=work)
-        git("config", "user.name", "smoke", cwd=work)
+        git("config", "--local", "user.email", "smoke@example.invalid", cwd=work)
+        git("config", "--local", "user.name", "smoke", cwd=work)
         if args.host:
             f = work / "backends" / "ptyrun.py"
             f.write_text(f.read_text(encoding="utf-8") + "\n# smoke: a PTY host change\n",

@@ -9,13 +9,29 @@ fails the test that made it (or the first test of a class whose setUpClass made
 it), puts the projects folder setting back, and names the new folders. Folders
 are never deleted here: a real project made during the run has a project.json
 and is not counted.
+
+Nor the project repo's git config (#455): git_env.isolate() strips the GIT_DIR
+and other GIT_* a `git bisect run`, `git rebase -x` or a hook hands the run, and
+gives git a global config of its own; the guard below fails a test that still
+changed the repo's shared .git/config (core.bare, [user], ...) and puts it back.
 """
 import contextlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # noqa: E402
+
+_LEAKED = git_env.isolate()
+_GIT_GUARD = git_env.ConfigGuard([
+    git_env.common_config(git_env.ROOT),
+    git_env.gitdir_config(_LEAKED.get("GIT_DIR")),
+    *os.environ.get("ENSEMBLE_TEST_GUARD_GIT_CONFIG", "").split(os.pathsep),
+])
 
 SETTINGS = Path.home() / ".ensemble" / "settings.json"
 _UNSET = object()
@@ -76,3 +92,22 @@ def _never_writes_the_persons_hub(request):
     if wrong:
         pytest.fail(f"{request.node.nodeid} wrote the person's own hub: " + "; ".join(wrong),
                     pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_writes_the_repos_git_config(request):
+    yield
+    wrong = _GIT_GUARD.check()
+    if wrong:
+        pytest.fail(f"{request.node.nodeid} wrote the project repo's git config (put back): "
+                    + "; ".join(wrong) + " - run git in a temp repo with git -C <tmp>, "
+                    "git config --local", pytrace=False)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """A write after the last test's check (a tearDownClass, a module's cleanup)."""
+    wrong = _GIT_GUARD.check()
+    if wrong:
+        sys.stderr.write("\nERROR: the test run wrote the project repo's git config (put back): "
+                         + "; ".join(wrong) + "\n")
+        session.exitstatus = 1

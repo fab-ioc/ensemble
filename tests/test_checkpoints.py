@@ -27,9 +27,9 @@ class Repo(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="cp-test-")
         git(self.root, "init", "-q", "-b", "main")
-        git(self.root, "config", "user.email", "t@t")
-        git(self.root, "config", "user.name", "t")
-        git(self.root, "config", "core.autocrlf", "false")
+        git(self.root, "config", "--local", "user.email", "t@t")
+        git(self.root, "config", "--local", "user.name", "t")
+        git(self.root, "config", "--local", "core.autocrlf", "false")
         self.write(".gitignore", "*.log\nbuild/\n")
         self.write("a.txt", "one\ntwo\n")
         self.write("b.txt", "bee\n")
@@ -295,8 +295,8 @@ class RestoreTest(Repo):
         root = tempfile.mkdtemp(prefix="cp-unborn-")
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         git(root, "init", "-q", "-b", "main")
-        git(root, "config", "user.email", "t@t")
-        git(root, "config", "user.name", "t")
+        git(root, "config", "--local", "user.email", "t@t")
+        git(root, "config", "--local", "user.name", "t")
         with open(os.path.join(root, "f.txt"), "w", encoding="utf-8") as f:
             f.write("f\n")
         checkpoints.take(root, ROOM)                     # 0: no commit yet
