@@ -151,8 +151,8 @@ class InChrome(unittest.TestCase):
         code = cls.code = base / "code"
         code.mkdir()
         git(code, "init", "-q", "-b", "main")
-        git(code, "config", "user.email", "t@t")
-        git(code, "config", "user.name", "t")
+        git(code, "config", "--local", "user.email", "t@t")
+        git(code, "config", "--local", "user.name", "t")
         (code / "a.txt").write_text("start\n", encoding="utf-8")
         git(code, "add", "-A")
         git(code, "commit", "-q", "-m", "first")

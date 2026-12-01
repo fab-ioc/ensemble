@@ -83,7 +83,7 @@ class BackupExcludes(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_longpaths_enabled_on_windows(self):
         self._run()
-        self.assertEqual((_git(self.root, "config", "core.longpaths").stdout or "").strip(), "true")
+        self.assertEqual((_git(self.root, "config", "--local", "core.longpaths").stdout or "").strip(), "true")
 
     def test_root_itself_is_not_nested(self):
         self._run()

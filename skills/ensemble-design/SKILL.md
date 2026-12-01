@@ -1382,6 +1382,11 @@ per page, so both docks' windows find their way back (the page's own `pdKeepPopK
   The tab row is `--touch-min` tall (plus its 1px rule) and scrolls sideways; the dock fills the
   height under the chrome (`--vv-h`). An open task's tabs sit straight under the bar (no gap, no
   border: `body.dp-docked main`), and its own `×` is gone (the bar's `←` closes it).
+- **Phone keyboard (#453):** iOS keeps the page's height and scrolls the visual viewport down to
+  the field. While a phone types, the page is pinned to the visible part (`html.vv-kbd body`, at
+  `--vv-top`, `--vv-h` tall; index.html and a /session page of its own): so the box sits right
+  above the keyboard. Nothing may size a chat from `--vv-h` without also following `--vv-top`, and
+  a phone keyboard test scrolls the visual viewport (`offsetTop`), not only shortens it.
 - **Keys** (the library's): F6 / Shift+F6 go between the stacks, the arrow keys along a stack's tabs;
   Tab reaches a stack's front tab only.
 

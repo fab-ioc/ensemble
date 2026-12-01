@@ -886,8 +886,8 @@ class InChrome(unittest.TestCase):
         def git(*a):
             subprocess.run(["git", "-C", str(code), *a], capture_output=True, check=True, encoding="utf-8")
         git("init", "-q")
-        git("config", "user.email", "t@example.com")
-        git("config", "user.name", "t")
+        git("config", "--local", "user.email", "t@example.com")
+        git("config", "--local", "user.name", "t")
         (code / "motor.py").write_text("".join(f"speed_{i} = {i}\n" for i in range(12)), encoding="utf-8")
         git("add", "motor.py")
         if (home / "Documents").resolve().is_relative_to(code.resolve()):

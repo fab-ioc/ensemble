@@ -270,7 +270,7 @@ class Commits(unittest.TestCase):
     """The branch's commits ahead of main, with their times (newest first)."""
 
     def git(self, *a, **env):
-        subprocess.run(["git", *a], cwd=self.repo, check=True, capture_output=True, encoding="utf-8",
+        subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True, encoding="utf-8",
                        env={**__import__("os").environ, **env})
 
     def test_counts_commits_ahead_with_their_times(self):
@@ -278,8 +278,8 @@ class Commits(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name)
         self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "t@example.com")
-        self.git("config", "user.name", "t")
+        self.git("config", "--local", "user.email", "t@example.com")
+        self.git("config", "--local", "user.name", "t")
         self.git("commit", "-q", "--allow-empty", "-m", "base")
         self.git("checkout", "-q", "-b", "feat")
         # A rebase gives every commit the same new committer time; the
