@@ -912,6 +912,22 @@
     color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
   .msg .from .thr-reply:hover { background:var(--hover); color:var(--fg); }
   .msg:not(:hover) .from .thr-reply:not(:focus-visible) { clip-path:inset(50%); }
+  /* #452: Make thread… beside it, in the same look. */
+  .msg .from .mk-thread { float:right; margin:-2px -4px 0 var(--s-200); padding:0 var(--s-100); background:transparent; border:none;
+    color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg .from .mk-thread:hover { background:var(--hover); color:var(--fg); }
+  .msg:not(:hover) .from .mk-thread:not(:focus-visible) { clip-path:inset(50%); }
+  .mk-thread:focus-visible, .mk-undo:focus-visible, .mk-wider:focus-visible, .mk-made a:focus-visible, #mk-back:focus-visible, #mk-close:focus-visible, .mk-row button:focus-visible {
+    outline:none; box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  /* Where messages were moved into a thread made afterwards: one quiet line,
+     the thread's title (the way in) and, for 10 minutes, Undo. */
+  .mk-undo { margin-left:6px; padding:0; background:transparent; border:none; border-radius:var(--r-100); color:var(--link); font:inherit; font-weight:500; cursor:pointer; }
+  .mk-undo:hover { text-decoration:underline; }
+  .mk-undo:disabled { color:var(--fg-muted); cursor:default; text-decoration:none; }
+  /* The top of such a thread: where it was made from. */
+  .mk-made { color:var(--fg-muted); font-size:var(--fs-200); line-height:16px; text-align:center; }
+  .mk-made a { border-radius:var(--r-100); color:var(--link); font-weight:500; text-decoration:none; }
+  .mk-made a:hover { text-decoration:underline; }
   /* The line under a thread's first message: its replies (the way in), who
      wrote, when, and where it stands. Unread: the "new" dot, the count at 600. */
   .thr-line, .thr-in { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200);
@@ -1055,6 +1071,57 @@
   #ts-back:hover, #ts-close:hover { background:var(--hover); color:var(--fg); }
   #thr-side:not(.layer) #ts-back, #thr-side.layer #ts-close { display:none; }
   #thr-side.layer #ts-back { min-height:var(--touch-min); }
+  /* #452: the picker of Make thread…, opened like a thread: beside the chat
+     on a wide screen, over it on a phone or a narrow window (.layer). */
+  #mk-side { flex:0 0 clamp(340px, 40%, 520px); display:flex; flex-direction:column; min-width:0; background:var(--surface); border-left:1px solid var(--border); }
+  #mk-side[hidden] { display:none; }
+  #mk-side.layer { position:fixed; inset:0; z-index:41; border-left:0; }
+  #mk-title { flex:1 1 auto; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; font-size:var(--fs-300, 14px); }
+  #mk-back, #mk-close { flex:0 0 auto; height:28px; padding:0 var(--s-200); background:transparent; border:1px solid transparent; border-radius:var(--r-200); color:var(--fg); font:inherit; cursor:pointer; }
+  #mk-close { width:28px; padding:0; font-size:18px; line-height:1; color:var(--fg-muted); }
+  #mk-back:hover, #mk-close:hover { background:var(--hover); color:var(--fg); }
+  #mk-side:not(.layer) #mk-back, #mk-side.layer #mk-close { display:none; }
+  #mk-body { flex:0 1 auto; min-height:0; overflow-y:auto; }
+  .mk-note { padding:var(--s-200) var(--s-300); border-bottom:1px solid var(--border); background:var(--surface-sunken); color:var(--fg-muted); font-size:var(--fs-200); line-height:16px; }
+  .mk-note b { color:var(--fg); font-weight:600; }
+  .mk-earlier, .mk-cut { padding:6px var(--s-300); border-bottom:1px solid var(--border); text-align:center; color:var(--fg-muted); font-size:var(--fs-100); line-height:16px; }
+  .mk-wider { padding:0; background:transparent; border:none; border-radius:var(--r-100); color:var(--link); font:inherit; font-size:var(--fs-200); font-weight:500; cursor:pointer; }
+  .mk-wider:hover { text-decoration:underline; }
+  .mk-wider:disabled { color:var(--fg-muted); cursor:default; text-decoration:none; }
+  .mk-pick { list-style:none; margin:0; padding:0; }
+  .mk-pick li { border-bottom:1px solid var(--border); }
+  .mk-pick li.on { background:var(--selected-bg); }
+  .mk-pick label { display:grid; grid-template-columns:18px minmax(0, 1fr); gap:var(--s-200); padding:6px var(--s-300); font-size:13px; line-height:18px; cursor:pointer; }
+  .mk-pick input { width:14px; height:14px; margin:2px 0 0; accent-color:var(--accent); cursor:pointer; }
+  .mk-meta { display:block; color:var(--fg-muted); font-size:var(--fs-200); }
+  .mk-meta .rl { height:18px; padding:0 6px; margin-right:2px; font-size:var(--fs-100); }
+  .mk-meta .rl.hub { padding:0; }
+  .mk-txt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+  .mk-why, .mk-here { display:inline-block; margin-left:4px; padding:0 4px; border-radius:var(--r-100); font-size:var(--fs-100); font-weight:600; line-height:16px; }
+  .mk-why { background:var(--c-progress-bg); color:var(--c-progress-fg); }
+  .mk-here { background:var(--c-discovery-bg); color:var(--c-discovery-fg); text-transform:uppercase; letter-spacing:.05em; }
+  .mk-foot { flex:0 0 auto; display:flex; flex-direction:column; gap:var(--s-200); padding:var(--s-300); border-top:1px solid var(--border); background:var(--surface); }
+  .mk-foot label { color:var(--fg-subtle); font-size:var(--fs-200); font-weight:600; }
+  #mk-name { height:32px; min-width:0; padding:0 var(--s-200); border:1px solid var(--border-strong); border-radius:var(--r-100); background:var(--surface); color:var(--fg); font:inherit; font-size:var(--fs-300, 14px); }
+  #mk-name:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  #mk-err { color:var(--c-danger-fg); font-size:var(--fs-200); line-height:16px; }
+  #mk-err[hidden] { display:none; }
+  .mk-row { display:flex; gap:var(--s-200); justify-content:flex-end; }
+  .mk-row button { height:24px; padding:0 var(--s-200); border:1px solid transparent; border-radius:var(--r-100); background:transparent; color:var(--fg-subtle); font:inherit; font-size:var(--fs-200); font-weight:500; cursor:pointer; }
+  .mk-row button:hover { background:var(--hover); color:var(--fg); }
+  .mk-row button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  .mk-row button.primary:hover { background:var(--accent); filter:brightness(1.08); }
+  .mk-row button:disabled, .mk-row button.primary:disabled { background:var(--surface); border-color:var(--border); color:var(--fg-muted); cursor:default; filter:none; }
+  @media (pointer:coarse) {
+    .msg .from .mk-thread { min-height:var(--touch-min); }
+    .msg:not(:hover) .from .mk-thread:not(:focus-visible) { clip-path:none; }
+    .mk-undo, .mk-wider, .mk-made a, #mk-back { min-height:var(--touch-min); }
+    .mk-pick label { min-height:var(--touch-min); align-items:start; }
+    .mk-pick input { width:20px; height:20px; }
+    .mk-pick label { grid-template-columns:22px minmax(0, 1fr); }
+    #mk-name { height:var(--touch-min); font-size:var(--fs-400); }
+    .mk-row button { height:var(--touch-min); padding:0 var(--s-300); }
+  }
   #ts-frame { flex:1 1 auto; min-height:0; width:100%; border:0; background:var(--bg); }
   /* The thread page inside that frame: the frame's head is its head. */
   body.side > header, body.side #info, body.side #agentcol { display:none; }
@@ -2139,6 +2206,17 @@
   <aside id="thr-side" hidden aria-label="Thread">
     <div class="ts-head"><button type="button" id="ts-back" title="Back to the chat">&lsaquo; Back</button><span id="ts-title">Thread</span><button type="button" id="ts-pen" class="thr-pen" title="Rename thread" aria-label="Rename thread" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3L5.5 13.5 2 14l.5-3.5z"/><path d="M9 4l3 3"/></svg></button><a id="ts-to-app" href="/" hidden aria-label="Open in Ensemble" title="Open this thread in Ensemble"><img src="/static/icons/favicon.svg" alt="" width="22" height="22"></a><button type="button" id="ts-close" title="Close the thread" aria-label="Close the thread">&times;</button></div>
     <iframe id="ts-frame" title="Thread" allow="microphone"></iframe>
+  </aside>
+  <!-- #452: Make thread… — the hub's picks among the main chat's messages, the person's choice. -->
+  <aside id="mk-side" hidden aria-label="Make a thread">
+    <div class="ts-head"><button type="button" id="mk-back" title="Back to the chat">&lsaquo; Back</button><span id="mk-title">Make a thread</span><button type="button" id="mk-close" title="Close without making a thread" aria-label="Close without making a thread">&times;</button></div>
+    <div id="mk-body"></div>
+    <div class="mk-foot">
+      <label for="mk-name">Thread title</label>
+      <input id="mk-name" type="text" maxlength="200" autocomplete="off" spellcheck="true">
+      <div id="mk-err" role="alert" hidden></div>
+      <div class="mk-row"><button type="button" id="mk-cancel">Cancel</button><button type="button" id="mk-go" class="primary" disabled>Make thread</button></div>
+    </div>
   </aside>
   <div id="agentcol"></div>
 </main>
@@ -5848,7 +5926,8 @@ function renderBubbles(items, opt = {}) {
   const ptBar = m => pointBarHtml(m, POINTS, href) + (m.joined || []).map(id => pointBarHtml({ id }, POINTS, href)).join('');
   // A balloon's own controls: Copy link, and in a PO chat's channel Reply in thread.
   const thr = typeof threadedView === 'function' && threadedView();
-  const actHtml = m => copyLinkHtml(m) + (thr ? replyInThreadHtml(m) : '');
+  // #452: floated right, the first is rightmost: Copy link, Reply in thread, Make thread… as drawn.
+  const actHtml = m => (thr ? makeThreadHtml(m) + replyInThreadHtml(m) : '') + copyLinkHtml(m);
   // The person's numbered points: a chip per item (pointItemsHtml).
   // An agent's asks: a card of quick answers in each one's place (askBodyHtml).
   const body = m => { if (m.from !== 'user') return askBodyHtml(m, POINTS, md, ptBar); const it = m.id ? pointItems(m.text) : null; return it ? pointItemsHtml(m, it, POINTS, href, md) : null; };
@@ -5875,6 +5954,7 @@ function renderBubbles(items, opt = {}) {
   const shown = sendsToShow(given);
   const due = shown.slice();
   const reacts = reactionsByMid(items, shown, md);
+  if (THREAD_MODE && !THR_BEFORE && THR_INFO && THR_INFO.made) rows.push(madeLineHtml(THR_INFO.made));
   if (tlist) rows.push(...threadListRows());
   else if (threadList) {
     const tids = THR_UNREAD.map(t => t.id).filter(t => t !== 'team:activity');
@@ -5885,7 +5965,7 @@ function renderBubbles(items, opt = {}) {
     if (THREAD_MODE && m.workLog) {
       if (!workLineShown) {
         workLineShown = true;
-        rows.push(`<button type="button" class="thr-work" data-key="thr-work:${workItems.length}:${WORK_LOG_OPEN ? 1 : 0}" data-last-mid="${esc(workLast.id || '')}" aria-expanded="${WORK_LOG_OPEN}"><strong>Work log · ${workItems.length} task reports and PO notes</strong><span class="preview">${esc(foldLine(workLast.text || ''))}</span></button>`);
+        rows.push(`<button type="button" class="thr-work" data-key="thr-work:${workItems.length}:${WORK_LOG_OPEN ? 1 : 0}" data-last-mid="${esc(workLast.id || '')}" aria-expanded="${WORK_LOG_OPEN}"><strong>Work log · ${workItems.length} task report${workItems.length === 1 ? '' : 's'} and PO notes</strong><span class="preview">${esc(foldLine(workLast.text || ''))}</span></button>`);
       }
       if (!WORK_LOG_OPEN) return;
     }
@@ -5908,6 +5988,8 @@ function renderBubbles(items, opt = {}) {
       rows.push(groupRowHtml(g, items, open));
       if (open) g.hidden.forEach(j => { shownNote(items[j]); rows.push(balloon(items[j], j)); });
     }
+    // #452: the first message moved into a thread made afterwards: one quiet line.
+    if (thr && !THREAD_MODE && m.moved && m.moved.thread) { rows.push(movedLineHtml(m)); return; }
     if (hiddenIn.has(i)) { if (quiet(m, i)) quietRows++; return; }
     if (plan[i] === 'line') {
       if (isCheckpoint(m)) { rows.push(cpLineHtml(m)); return; }
@@ -8526,7 +8608,7 @@ function thrDraw(roomTs, d = THR_VIEW) {
   {
     let items = THR_OLDER.concat((d && d.items) || []).map(t => Object.assign(soloItems([t], 's', SOLO_AGENT, 1)[0], { id: t.mid },
       t.thr ? { thr: t.thr } : {}, t.inThr ? { inThr: t.inThr } : {}, t.alsoIn ? { alsoIn: t.alsoIn } : {},
-      t.workLog ? { workLog: true } : {}, t.steps ? { steps: t.steps } : {}, t.open ? { open: true } : {}));
+      t.workLog ? { workLog: true } : {}, t.moved ? { moved: t.moved } : {}, t.steps ? { steps: t.steps } : {}, t.open ? { open: true } : {}));
     items.forEach(m => { if (m.from === 'user' && m.text) m.text = stripRefBlocks(m.text); });
     if (!THREAD_MODE) {
       // A question card in a thread is drawn there, not in the chat (#379).
@@ -9219,6 +9301,192 @@ function replyInThreadHtml(m) {
   if (!threadedView() || THREAD_MODE || !m || !m.id || m.id === 'task' || !/:/.test(m.id)) return '';
   return `<button type="button" class="thr-reply" data-mid="${esc(m.id)}" title="Reply to this message in a thread of its own">Reply in thread</button>`;
 }
+// ---- Make a thread afterwards (#452) ---------------------------------------
+// On a main-chat message of a PO chat, "Make thread…": the hub lists that
+// chat's messages from an hour before it (GET /api/room/thread/suggest), ticks
+// the ones about the same thing and says why; the person ticks or unticks and
+// makes the thread (POST /api/room/thread/make). Where they were, the chat
+// shows one quiet line with Undo for 10 minutes (/api/room/thread/unmake).
+let MK = null;              // the picker open: {mid, d, rows, pick, typed, busy, gen}
+const MK_UNDO_T = new Map(); // thread → the timer that takes its Undo away
+function makeThreadHtml(m) {
+  if (!threadedView() || THREAD_MODE || !m || !m.id || m.id === 'task' || !/:/.test(m.id) || m.moved) return '';
+  return `<button type="button" class="mk-thread" data-mid="${esc(m.id)}" title="Make a thread of this message and the ones about the same thing">Make thread…</button>`;
+}
+const mkPlural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function movedLineHtml(m) {
+  const v = m.moved, tid = String(v.thread), n = +v.n || 1;
+  const title = (THR_META[tid] && THR_META[tid].title) || 'the thread';
+  const left = ((+v.at || 0) + (+v.undoFor || 0)) * 1000 - Date.now();
+  // Undo goes at the end of its 10 minutes: drawn again then.
+  if (left > 0 && !MK_UNDO_T.has(tid)) MK_UNDO_T.set(tid, setTimeout(() => { MK_UNDO_T.delete(tid); renderThreaded(true); }, left + 500));
+  const undo = left > 0 ? `<button type="button" class="mk-undo" data-thr="${esc(tid)}" title="Put these messages back where they were">Undo</button>` : '';
+  return `<div class="rot-line mk-moved" role="note" data-mid="${esc(m.id || '')}" data-key="${esc(`mk-moved:${tid}:${n}:${left > 0 ? 1 : 0}:${title}`)}"><span>${mkPlural(n, 'message')} moved to thread <button type="button" class="thr-open" data-thr="${esc(tid)}">${esc(title)}</button>${undo}</span></div>`;
+}
+function madeLineHtml(v) {
+  const n = +v.n || 0;
+  return `<div class="mk-made" data-key="${esc(`mk-made:${n}:${v.at}`)}">Made from ${mkPlural(n, 'message')} of the <a href="/session?id=${encodeURIComponent(ROOM)}">main chat</a> · ${esc(hhmm(v.at))}</div>`;
+}
+async function mkUndo(btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  let r;
+  try { r = await sendJson('/api/room/thread/unmake', { roomId: ROOM, thread: btn.dataset.thr }); } catch (e) { r = { ok: false, status: 0 }; }
+  if (r.ok || r.status === 404) { renderThreaded(true); return; }
+  if (r.status === 400) { btn.textContent = 'too late to undo'; renderThreaded(true); return; }
+  btn.disabled = false;
+  btn.textContent = 'Undo (not done: try again)';
+}
+// The picker's rows: a card and the PO's words just before it are one row,
+// ticked together (the hub counts them as one message).
+function mkRows(items) {
+  const by = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
+  for (const it of items) {
+    if (used.has(it.id)) continue;
+    const ids = new Set([it.id, ...(it.with || []).filter(i => by.has(i) && !used.has(i))]);
+    ids.forEach(i => used.add(i));
+    const ms = items.filter(x => ids.has(x.id));
+    const head = ms.find(x => x.kind !== 'card') || ms[0];
+    const w = ms.find(x => x.why === 'picked') || ms.find(x => x.why && x.why !== 'with card') || ms.find(x => x.why);
+    out.push({ key: head.id, ids: ms.map(x => x.id), head, ticked: ms.some(x => x.ticked),
+               why: w ? (w.why === 'with card' ? 'card' : w.why) : '',
+               text: ms.map(x => x.kind === 'card' ? 'Ask: ' + x.text : x.text).join(' ') });
+  }
+  return out;
+}
+function mkWho(r) {
+  const k = r.head.kind;
+  if (k === 'human') return `<span class="rl person">${esc(CHAT_NAMES.operator || OPERATOR)}</span>`;
+  if (k === 'po' || k === 'card') return '<span class="rl po">PO</span>';
+  return `<span class="rl hub">${k === 'report' ? 'Report' : 'Hub'}</span>`;
+}
+const mkWhy = w => !w ? '' : w === 'picked' ? '<span class="mk-here">From here</span>' : `<span class="mk-why">${esc(w)}</span>`;
+// What the hub ticked and why, in a sentence.
+function mkSummary(rows) {
+  const hub = rows.filter(r => r.ticked);
+  if (hub.length <= 1) return `The hub ticked <b>only this message</b>: no other one here is about the same thing. Tick any that are.`;
+  const ws = new Set(hub.map(r => r.why)), parts = [];
+  const pts = [...ws].filter(w => /^P\d+[a-z]?$/.test(w));
+  if (pts.length) parts.push('the messages about ' + pts.map(p => `<b>${esc(p)}</b>`).join(', '));
+  if (ws.has('answer') || ws.has('reply')) parts.push('its answers');
+  if (ws.has('card')) parts.push('its card');
+  [...ws].filter(w => /^#\d+$/.test(w)).forEach(w => parts.push(`<b>${esc(w)}</b>`));
+  if (ws.has('quotes')) parts.push('the messages quoting it');
+  const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0] || '';
+  return `The hub ticked <b>${hub.length} of ${rows.length}</b>${list ? ': ' + list : ''}. Tick or untick any.`;
+}
+// The ticked rows: those listed now and those an earlier list showed (a
+// busy window lists only part of it: a tick stays when the list moves).
+const mkTicked = () => [...MK.known.keys()].filter(k => MK.pick.get(k));
+function mkErr(t) { const e = $('#mk-err'); if (e) { e.textContent = t || ''; e.hidden = !t; } }
+function mkCount() {
+  const go = $('#mk-go');
+  if (!go) return;
+  const n = MK && MK.d ? mkTicked().length : 0;
+  go.textContent = n ? `Make thread · ${mkPlural(n, 'message')}` : 'Make thread';
+  go.disabled = !n || !!(MK && MK.busy);
+}
+function mkPaint() {
+  const body = $('#mk-body');
+  if (!MK || !body) return;
+  const d = MK.d;
+  if (!d) { body.innerHTML = `<div class="mk-note">${esc(MK.err || 'The hub is reading the messages of the main chat…')}</div>`; mkCount(); return; }
+  const out = [`<div class="mk-note">${mkSummary(MK.rows)}</div>`,
+    `<div class="mk-earlier"><button type="button" class="mk-wider">Show an hour earlier</button> · from ${esc(hhmm(d.earlier))}</div>`];
+  if (d.cutBefore) out.push(`<div class="mk-cut">${mkPlural(d.cutBefore, 'earlier message')} not listed: too many to show at once.</div>`);
+  out.push('<ul class="mk-pick">' + MK.rows.map(r => {
+    const on = !!MK.pick.get(r.key);
+    return `<li${on ? ' class="on"' : ''}><label><input type="checkbox" data-k="${esc(r.key)}"${on ? ' checked' : ''}><span><span class="mk-meta">${mkWho(r)} ${esc(hhmm(r.head.ts))}${mkWhy(r.why)}</span><span class="mk-txt">${esc(r.text)}</span></span></label></li>`;
+  }).join('') + '</ul>');
+  if (d.cutAfter) out.push(`<div class="mk-cut">${mkPlural(d.cutAfter, 'later message')} not listed: too many to show at once.</div>`);
+  const listed = new Set(MK.rows.map(r => r.key)), away = mkTicked().filter(k => !listed.has(k)).length;
+  if (away) out.push(`<div class="mk-cut mk-away">${mkPlural(away, 'ticked message')} not listed now ${away === 1 ? 'stays' : 'stay'} ticked: ${away === 1 ? 'it goes' : 'they go'} into the thread too.</div>`);
+  body.innerHTML = out.join('');
+  mkCount();
+}
+// from: an earlier start ("Show an hour earlier"); the ticks the person
+// changed stay, a row new to the list comes with the hub's tick. fresh: the
+// list read again after a make was refused (only what is listed now counts).
+// A reply for a picker closed since, or for an older read, is dropped.
+async function mkLoad(from, fresh) {
+  const at = MK, gen = ++at.gen;
+  const w = $('#mk-body .mk-wider');
+  if (w) { w.disabled = true; w.textContent = 'Reading…'; }
+  let r;
+  try {
+    const res = await fetch('/api/room/thread/suggest?id=' + encodeURIComponent(ROOM) + '&mid=' + encodeURIComponent(at.mid) + (from != null ? '&from=' + encodeURIComponent(from) : ''));
+    r = { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+  } catch (e) { r = { ok: false, status: 0, data: null }; }
+  if (MK !== at || gen !== at.gen) return;
+  if (!r.ok || !r.data) {
+    const t = r.status === 404 ? 'This message cannot start a thread now: it is in a thread already, or no longer in the main chat.'
+      : 'The hub could not be reached: close this and try again.';
+    // A message that cannot start a thread: no list left to make one from.
+    if (at.d && r.status !== 404) { mkErr(t); if (w) { w.disabled = false; w.textContent = 'Show an hour earlier'; } }
+    else { at.d = null; at.rows = []; at.known = new Map(); at.err = t; mkErr(''); mkPaint(); }
+    return;
+  }
+  const d = r.data, rows = mkRows(d.items || []), was = at.pick;
+  if (fresh) at.known = new Map();
+  rows.forEach(x => at.known.set(x.key, x.ids));
+  at.pick = new Map([...at.known.keys()].map(k => [k, was.has(k) ? was.get(k) : rows.find(x => x.key === k).ticked]));
+  at.d = d; at.rows = rows;
+  if (!at.typed) $('#mk-name').value = d.title || '';
+  mkPaint();
+}
+function mkOpen(mid) {
+  const side = $('#mk-side');
+  if (!side || !mid) return;
+  MK = { mid, d: null, rows: [], known: new Map(), pick: new Map(), typed: false, busy: false, err: '', gen: 0 };
+  $('#mk-name').value = '';
+  mkErr('');
+  side.classList.toggle('layer', TS_NARROW.matches);
+  side.hidden = false;
+  mkPaint();
+  mkLoad(null);
+  (TS_NARROW.matches ? $('#mk-back') : $('#mk-name')).focus();
+}
+function mkClose() {
+  MK = null;
+  const side = $('#mk-side');
+  if (side) side.hidden = true;
+}
+async function mkMake() {
+  if (!MK || !MK.d || MK.busy) return;
+  const ids = mkTicked().flatMap(k => MK.known.get(k));
+  if (!ids.length) return;
+  const at = MK;
+  at.busy = true; mkErr(''); mkCount();
+  let r;
+  try { r = await sendJson('/api/room/thread/make', { roomId: ROOM, mid: at.mid, from: at.d.from, ids, title: $('#mk-name').value.trim() }); }
+  catch (e) { r = { ok: false, status: 0, data: { message: e.message } }; }
+  if (MK !== at) return;
+  at.busy = false;
+  if (r.ok) { mkClose(); renderThreaded(true); return; }
+  if (r.status === 404) {
+    // Some of them went into another thread meanwhile: the list read again.
+    mkErr('Some of these messages are in a thread now: the list was read again, check the ticks.');
+    mkLoad(at.d.from, true);
+    return;
+  }
+  mkErr('Not made: ' + ((r.data && r.data.message) || 'the hub could not be reached') + '.');
+  mkCount();
+}
+$('#mk-body').addEventListener('change', e => {
+  const c = e.target.closest && e.target.closest('input[data-k]');
+  if (!c || !MK) return;
+  MK.pick.set(c.dataset.k, c.checked);
+  c.closest('li').classList.toggle('on', c.checked);
+  mkCount();
+});
+$('#mk-body').addEventListener('click', e => { if (e.target.closest && e.target.closest('.mk-wider') && MK && MK.d && !e.target.disabled) mkLoad(MK.d.earlier); });
+$('#mk-name').addEventListener('input', () => { if (MK) MK.typed = true; });
+$('#mk-name').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); mkMake(); } });
+['#mk-back', '#mk-close', '#mk-cancel'].forEach(s => $(s).addEventListener('click', mkClose));
+$('#mk-go').addEventListener('click', mkMake);
+$('#mk-side').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); mkClose(); } });
+if (TS_NARROW.addEventListener) TS_NARROW.addEventListener('change', () => { const s = $('#mk-side'); if (s) s.classList.toggle('layer', TS_NARROW.matches); });
+// ---- Make a thread afterwards (#452): end ------------------------------------
 // The Threads toggle shows in a PO chat's channel.
 function showThreadsBtn() {
   const tv = $('#threads-view');
@@ -12875,6 +13143,12 @@ $('#msgs').addEventListener('click', e => {
   if (cl) { copyLink(cl); return; }
   const to = e.target.closest && e.target.closest('.thr-open');
   if (to) { openThread(to.dataset.thr, ''); return; }
+  const mkb = e.target.closest && e.target.closest('.mk-thread');
+  if (mkb) { mkOpen(mkb.dataset.mid); return; }
+  const mku = e.target.closest && e.target.closest('.mk-undo');
+  if (mku) { mkUndo(mku); return; }
+  const mkm = e.target.closest && e.target.closest('.mk-made a');
+  if (mkm) { const h = embedHost(); if (h) { e.preventDefault(); h.postMessage({ type: 'thread-back', roomId: ROOM }, location.origin); } return; }
   const tr = e.target.closest && e.target.closest('.thr-reply');
   if (tr) { const t = THR_META && Object.values(THR_META).find(x => x.root === tr.dataset.mid && x.id !== 'team:activity'); openThread(t ? t.id : '', t ? '' : tr.dataset.mid); return; }
   if (e.target.closest && e.target.closest('.thr-more-btn')) { thrLoadUp(); return; }
@@ -13022,7 +13296,7 @@ function openTaskFrom(a) {
 // the short tap's compatibility click. Activate only navigation controls from
 // a short, stationary touch; the capture listener eats a late native click.
 // Buttons that send or answer are deliberately outside this list.
-const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
+const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
 let TAP_PRESS = null, TAP_DONE = null;
 document.addEventListener('touchstart', e => {
   TAP_PRESS = null;

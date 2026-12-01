@@ -1239,6 +1239,17 @@ a thread shown in place has the box (picked, the project shown again, a task clo
 tab clicked: `wcPanelTarget('po-chat')`), and so does a thread tab brought to the front. Its frame is
 `iframe.po-thread`, never `.dp-session` / `.po-session`, so a balloon link (`sendGotoMsg`) goes to
 the chat, which opens the thread here.
+**Make thread… (#452)**: a main-chat balloon of a PO chat has a third header action, `button.mk-thread`, in
+Reply in thread's look (shown on hover/focus, always on a coarse pointer). It opens `aside#mk-side`, laid
+out like `#thr-side` (a column beside the chat; `.layer` over it on `TS_NARROW`, with Back): a
+`--surface-sunken` summary band (`.mk-note`, what the hub ticked and why), "Show an hour earlier · from
+HH:MM" (`.mk-wider`), the rows (`ul.mk-pick`, a real checkbox in a label; ticked `--selected-bg`; the
+reason as a `--c-progress-bg/-fg` lozenge, the message it was opened on as an uppercase "From here"
+`--c-discovery-bg/-fg` lozenge; a card and the PO's words before it are one row), and a foot with the
+title field, Cancel (subtle) and the primary "Make thread · N messages". Rows a busy window leaves out
+are said (`.mk-cut`). After it, the main chat shows one `.rot-line.mk-moved` ("N messages moved to
+thread ‹title›", the title a `.thr-open`, then a link-styled `.mk-undo` for 10 minutes), and the thread
+opens on a centred muted `.mk-made` line ("Made from N messages of the main chat · HH:MM").
 On a phone both are tabs of the one column, as everything is. **Still interim**: the PO's two (Switch agent, the PO's task) wait in
 its header's ⋯, marked `data-interim="dock-menu"`, until they follow the same hook. The Board's own **⤢** (`.pd-board-max`, beside its view
 switch) takes the whole width and gives it back. **No Panels ▾ on a computer** (#386; it was
