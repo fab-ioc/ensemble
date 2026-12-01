@@ -102,7 +102,8 @@ class MadeThreads(tp._World):
         status, out = self.make(ticked)        # Re P3 left in the main chat
         self.assertEqual(status, 200, out)
         tid = "m:" + self.m("Make the chart")
-        self.assertEqual((out["thread"], out["n"], out["title"]), (tid, 5, "Chart width"))
+        self.assertEqual((out["thread"], out["n"], out["title"]), (tid, 4, "Chart width"),
+                         "the card and the PO's words before it: one message")
         for restart in (False, True):
             idx = self.rebuild() if restart else threads.build(self.rid)
             th = idx["threads"][tid]
@@ -119,7 +120,7 @@ class MadeThreads(tp._World):
             for m in (self.m("Fix the login"), self.m("Re P2"), self.m("Re P3")):
                 self.assertIn(m, ch, "not ticked: where it was")
             moved = threads._turn(idx, self.m("Make the chart"))["moved"]
-            self.assertEqual((moved["thread"], moved["n"], moved["undoFor"]), (tid, 5, threads.MADE_UNDO_S))
+            self.assertEqual((moved["thread"], moved["n"], moved["undoFor"]), (tid, 4, threads.MADE_UNDO_S))
             self.assertNotIn("moved", threads._turn(idx, self.m("Make the chart"), tid))
         status, view = http_get(f"/api/room/thread?id={self.rid}&t={urllib.parse.quote(tid)}")
         self.assertEqual(status, 200, view)

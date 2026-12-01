@@ -360,6 +360,9 @@ def make(room_id: str, room: dict | None, seed: str, frm, ids, title, now: float
     if not mids:
         raise ValueError("tick at least one message")
     cards = [e["id"] for e in offered if e["id"] in ticked and e["kind"] == "card"]
+    # A card and the PO's words just before it are one balloon on the page:
+    # one message moved.
+    n = len(mids) + sum(1 for c in cards if not set(groups.get(c, ())) & set(mids))
     stay = {e["id"]: e["where"] for e in items if e["id"] not in ticked}
     tid = "m:" + mids[0]
     name = threads.clean_name(title or "")
@@ -372,12 +375,12 @@ def make(room_id: str, room: dict | None, seed: str, frm, ids, title, now: float
             raise NotOffered(tid if tid in side["made"] else sorted(ticked & taken)[0])
         prior = {k: side[k][tid] for k in ("names", "seen", "archived", "deleted") if tid in side[k]}
         side["made"][tid] = {"title": name, "at": now, "from": start, "mids": mids, "cards": cards,
-                             "stay": stay, "prior": prior}
+                             "n": n, "stay": stay, "prior": prior}
         for k in ("deleted", "archived", "names"):
             side[k].pop(tid, None)
         side["seen"][tid] = now
         threads._save_side(room_id, side)
-    return {"thread": tid, "n": len(mids) + len(cards), "title": name}
+    return {"thread": tid, "n": n, "title": name}
 
 
 def undo(room_id: str, tid: str, now: float | None = None) -> bool:

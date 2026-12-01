@@ -309,6 +309,9 @@ def _made_rec(v: dict) -> dict:
     return {"title": clean_name(v.get("title")), "at": _num(v.get("at")), "from": _num(v.get("from")),
             "mids": [m for m in v.get("mids") or [] if isinstance(m, str)],
             "cards": [c for c in v.get("cards") or [] if isinstance(c, str)],
+            # How many messages moved, a card with the PO's words before it
+            # counted once (as the page shows them).
+            "n": int(_num(v.get("n"))) or len(v.get("mids") or []) + len(v.get("cards") or []),
             "stay": {k: ("team" if w == "team" else "main") for k, w in stay.items() if isinstance(k, str)},
             # What the record held for the thread's id before (a name, a
             # read mark, …): Undo puts it back (review 1).
@@ -1190,7 +1193,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             if mt not in threads:
                 rec = made_rec[mt]
                 th = new(mt, r, rec.get("title") or _words(r["turn"].get("text") or "") or "Thread")
-                th["made"] = {"at": _num(rec.get("at")), "n": len(rec.get("mids") or ()) + len(rec.get("cards") or ())}
+                th["made"] = {"at": _num(rec.get("at")), "n": rec.get("n") or len(rec.get("mids") or ()) + len(rec.get("cards") or ())}
                 if rec.get("title"):
                     th["given"] = rec["title"]
                 chosen.add(mt)
