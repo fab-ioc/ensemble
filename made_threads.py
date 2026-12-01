@@ -27,6 +27,12 @@ PREVIEW = 200                   # what a row of the picker shows of a message
 TITLE_WORDS = 8                 # a suggested title: this many words at most
 _MSG_LINK = re.compile(r"[?&]msg=([0-9a-zA-Z:_.-]{4,80})")
 _WORD = re.compile(r"[a-z][a-z0-9'-]{3,}")
+# What a row of the picker leaves out of a message's words: a report's head
+# ("[report] completed from task 'T' (#453, fab): "), a hub line's "[kind] ",
+# and a card answer's 'Re "question": ' (the row shows the answer).
+_REPORT_HEAD = re.compile(r"\[report\] .+? from task '.*?' \([^\s,()]+, [^()]*?\): ")
+_HUB_HEAD = re.compile(r"\[[a-z][a-z ]*\] ")
+_CARD_ANSWER = re.compile(r"Re [“\"].*?[”\"]: +")
 _STOP = frozenset("""
 about above after again against also among another anything around because been before being below
 between both cannot could does doing done down during each either else even every from further have
@@ -246,6 +252,12 @@ def pick(items: list[dict], seed: str, led: dict) -> dict[str, str]:
             for g in groups.get(i, ()):
                 if g not in why:
                     why[g] = "card" if kinds[g] == "card" else "with card"
+                    # One balloon with the card: what its words name (the
+                    # task "#453" of "The JSON fix is #453.") is the subject's.
+                    before = len(subject)
+                    grow(facts[g])
+                    if len(subject) != before:
+                        subject_tasks()
     return why
 
 
@@ -296,7 +308,11 @@ def _row(e: dict, why: dict, groups: dict) -> dict:
         c = e["card"]
         text, who = (c.get("questions") or [c["text"]])[0], "card"
     else:
-        text, who = _text(e["rec"]), threads._who(e["rec"])
+        text, who = _text(e["rec"]).lstrip(), threads._who(e["rec"])
+        head = {"report": _REPORT_HEAD, "hub": _HUB_HEAD, "human": _CARD_ANSWER}.get(e["kind"])
+        m = head.match(text) if head else None
+        if m and text[m.end():].strip():
+            text = text[m.end():]
     text = " ".join(points.strip_point_lines(message_refs.strip_message_refs(text)).split())
     row = {"id": e["id"], "kind": e["kind"], "who": who, "ts": e["ts"], "where": e["where"],
            "text": text if len(text) <= PREVIEW else text[:PREVIEW - 1].rstrip() + "…",

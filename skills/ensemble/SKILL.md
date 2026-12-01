@@ -1248,6 +1248,14 @@ needed" or "Nothing needs you": open a plain acknowledgement that way. A reply t
 paragraph with `Re P12:` (it answers their ask), `Ask:` (see
 below), or address them, `To <their name>:` or `For you:`.
 
+**A thread made afterwards** (#452). The person can make a thread later from
+messages of your main chat (Make thread… on a message: the hub ticks the
+messages about the same thing, they pick). The messages are moved, not
+copied or rewritten: the main chat keeps one line where they were, and their
+points, cards and task reports now live in that thread, so your next answer
+on one of those points goes there like any answer in a thread. For ten
+minutes they can undo it, which puts the messages back in the main chat.
+
 **Answer your tasks in the task.** A task's `question` or `blocked` waits for
 you, not for the product owner. Answer it where the hub sees the answer: a line
 typed to the task's agent, an amendment of its spec (`ensemble_update_task`),

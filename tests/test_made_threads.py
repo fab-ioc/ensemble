@@ -224,3 +224,31 @@ class MadeThreads(tp._World):
         made_threads.undo(self.rid, tid)
         side = threads.load_side(self.rid)
         self.assertEqual((side["names"].get(tid), side["seen"].get(tid)), ("Named before", self.t0 + 15))
+
+    def test_the_po_words_joined_to_a_card_bring_their_task_and_rows_show_the_words(self):
+        t = self.t0
+        # The PO's words follow a message on another subject (no "reply"):
+        # only their card ticks them.
+        self.add("sid-1",
+                 tp.turn("user", "Rename the export button", t + 75),
+                 tp.turn("assistant", "The chart fix is #453.", t + 80),
+                 tp.turn("user", 'Re "Wide or narrow layout?": Wide, as drawn.', t + 90),
+                 tp.turn("user", "[report] completed from task 'Chart width' (#453, fab): "
+                                 "#453 completed: the chart is wider.", t + 100))
+        room = chatroom.get_room(self.rid, public=False)
+        room["messages"].append({"id": "c0ffee02", "from": "claude", "ts": t + 82, "text": "Which colour?",
+                                 "asks": [{"question": "Blue or green?"}], "points": ["P1"]})
+        chatroom.update_room(room)
+        self.mid = {self.text_of(idx, m): m for idx in [self.rebuild()] for m in idx["by_mid"]}
+        status, out = self.suggest(self.m("Make the chart"))
+        self.assertEqual(status, 200, out)
+        rows = {r["id"]: r for r in out["items"]}
+        self.assertEqual(rows["c0ffee02"]["with"], [self.m("The chart fix")])
+        self.assertEqual(rows[self.m("The chart fix")]["why"], "with card")
+        # "#453" is in the PO's words before the card, not in the card: the
+        # report of #453 is ticked all the same.
+        report = rows[self.m("[report]")]
+        self.assertEqual((report["ticked"], report["why"]), (True, "#453"))
+        # A row shows the words: no report head, no 'Re "question": '.
+        self.assertEqual(report["text"], "#453 completed: the chart is wider.")
+        self.assertEqual(rows[self.m("Re \"Wide")]["text"], "Wide, as drawn.")
