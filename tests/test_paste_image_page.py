@@ -12,7 +12,12 @@ run in Node; skipped without Node:
 * attPasteInto: files are taken; an HTML picture is taken; a paste that says
   it holds an image and hands none over reads the clipboard
   (navigator.clipboard.read, image types only); text is left alone;
-* attBox.add sends the converted file, and its chip is an image.
+* attBox.add sends the converted file, and its chip is an image; a chip
+  removed while its picture is got ready is never sent;
+* words beside a picture (copied cells) paste as ever, a Finder copy's file
+  name is not words; an HTML picture with a caption is left to the browser;
+* the diff comment box (index.html) takes the same paste and makes its box
+  only when a picture is taken.
 """
 from __future__ import annotations
 
@@ -24,11 +29,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ATTACH = (ROOT / "static" / "attach.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+INDEX = (ROOT / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
 NODE = shutil.which("node")
 
 JS = r"""
 const vm = require('vm');
-const { attach } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const { attach, index: INDEX } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const out = {};
 const sent = [];
 let canDraw = true;
@@ -101,8 +107,23 @@ ctx.B = { PNG, TIFF, HEIC };
                                                   { types: ['image/png'], getType: async () => new Blob([PNG], { type: 'image/png' }) }] };
   out.paste.saysRead = paste(Object.assign(html(''), { items: [], types: ['image/png'] }));
   out.paste.saysWithText = paste(Object.assign(html('', 'words'), { items: [], types: ['image/png', 'text/plain'] }));
+  // words beside a picture paste as ever; a file's own name (a Finder copy) is not words
+  out.paste.cells = paste(Object.assign(html('', 'a\tb\n1\t2'), { items: [], files: [new File([PNG], 'image.png', { type: 'image/png' })], types: ['Files', 'text/plain'] }));
+  out.paste.finder = paste(Object.assign(html('', 'plan.pdf'), { items: [], files: [new File(['%PDF'], 'plan.pdf', { type: 'application/pdf' })], types: ['Files', 'text/plain'] }));
+  out.paste.caption = paste(Object.assign(html(`<p>A caption</p><img src="data:image/png;base64,${png64}">`), { items: [], types: ['text/html'] }));
+  out.htmlWords = [run('attHtmlWords')('<style>p{}</style><!-- x --><img src=x>&nbsp;'), run('attHtmlWords')('<b>Hi</b>')];
   await new Promise(r => setTimeout(r, 10));
   out.added = added;
+  // the diff comment box (index.html): the same paste, its box made only when a picture is taken
+  const dcx = INDEX.slice(INDEX.indexOf('  box.onpaste = e => {'), INDEX.indexOf('  const onDcx = '));
+  ctx.dcxMade = 0; ctx.dcxAdded = [];
+  run(`var dcxBox = {}; var dcxV = { draft: { note: '' } };
+       var drAtt = (v, d) => { dcxMade++; return { add: (files, pasted) => dcxAdded.push([files.map(f => f.name), pasted]) }; };
+       (function (v, box) {` + dcx + `})(dcxV, dcxBox);`);
+  const dcxPaste = data => { const e = ev(data); e.target = { matches: s => s === '.dcx textarea' }; run('dcxBox.onpaste')(e); return e.prevented; };
+  out.dcx = { text: dcxPaste(Object.assign(html('', 'hello'), { items: [], types: ['text/plain'] })), madeAfterText: ctx.dcxMade,
+              pic: dcxPaste({ items: [], files: [new File([PNG], 'image', { type: '' })], types: ['Files'], getData: () => '' }) };
+  out.dcx.made = ctx.dcxMade; out.dcx.added = ctx.dcxAdded;
   ctx.navigator.clipboard = { read: async () => { const e = new Error('no'); e.name = 'NotAllowedError'; throw e; } };
   out.denied = await run('attClipboardImages')().then(() => '', e => e.message);
   ctx.navigator.clipboard = {};
@@ -117,6 +138,12 @@ ctx.B = { PNG, TIFF, HEIC };
   await new Promise(r => setTimeout(r, 30));
   out.sentBox = sent;
   out.chipAfter = run('({ image: box.list[0].image, state: box.list[0].state, preview: box.list[0].preview })');
+  // a chip removed while its picture is got ready is never sent
+  const before = sent.length;
+  run(`var box2 = attBox(() => 'room-1', () => {});`);
+  run(`box2.add([new File([B.HEIC], 'IMG_0004.HEIC', { type: 'image/heic' })], false); box2.remove(box2.list[0].id)`);
+  await new Promise(r => setTimeout(r, 30));
+  out.removedSent = sent.length - before;
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -126,7 +153,7 @@ ctx.B = { PNG, TIFF, HEIC };
 class PasteImagePage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        res = subprocess.run([NODE, "-e", JS], input=json.dumps({"attach": ATTACH}), capture_output=True,
+        res = subprocess.run([NODE, "-e", JS], input=json.dumps({"attach": ATTACH, "index": INDEX}), capture_output=True,
                              text=True, timeout=60)
         if res.returncode:
             raise AssertionError(res.stderr)
@@ -170,7 +197,23 @@ class PasteImagePage(unittest.TestCase):
             [[["image.png", "image/png"]], True],
             [[["image", "image/png"]], True],
             [[["image.png", "image/png"]], True],
+            [[["plan.pdf", "application/pdf"]], True],
+            [[["image.png", "image/png"]], True],   # the clipboard read, which comes last
         ])
+        # cells: the picture is taken and the words paste; a Finder copy's name is not words
+        self.assertEqual(p["cells"], [True, False])
+        self.assertEqual(p["finder"], [True, True])
+        # a picture with a caption is left to the browser
+        self.assertEqual(p["caption"], [False, False])
+        self.assertEqual(self.out["htmlWords"], ["", "Hi"])
+
+    def test_the_diff_comment_box(self):
+        d = self.out["dcx"]
+        self.assertEqual([d["text"], d["madeAfterText"]], [False, 0])
+        self.assertEqual([d["pic"], d["made"], d["added"]], [True, 1, [[["image"], True]]])
+
+    def test_a_chip_removed_while_got_ready_is_not_sent(self):
+        self.assertEqual(self.out["removedSent"], 0)
 
     def test_clipboard_errors_have_words(self):
         self.assertEqual(self.out["denied"], "reading the clipboard was not allowed")

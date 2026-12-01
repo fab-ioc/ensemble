@@ -39,7 +39,7 @@ function attHtmlImage(dt) {
   let html = '', text = '';
   try { html = dt.getData('text/html') || ''; text = dt.getData('text/plain') || ''; } catch (e) { return []; }
   const imgs = html.match(/<img\b[^>]*>/gi) || [];
-  if (imgs.length !== 1 || text.trim()) return [];
+  if (imgs.length !== 1 || text.trim() || attHtmlWords(html)) return [];
   const m = /\bsrc\s*=\s*["']?data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)/i.exec(imgs[0]);
   if (!m || typeof atob !== 'function') return [];
   try {
@@ -47,6 +47,18 @@ function attHtmlImage(dt) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return [new File([bytes], 'image', { type: m[1].toLowerCase() })];
   } catch (e) { return []; }
+}
+// The words an HTML paste shows (tags, scripts, styles and spaces left out).
+const attHtmlWords = html => String(html || '').replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, '')
+  .replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, '').replace(/&(nbsp|#160|#xa0);/gi, ' ').trim();
+// Whether a paste's text is worth keeping beside its files: some text, and not
+// only the files' own names (what a copy in Finder or Explorer puts there).
+function attPasteText(dt, files) {
+  let text = '';
+  try { text = (dt && dt.getData && dt.getData('text/plain')) || ''; } catch (e) { return false; }
+  const names = new Set((files || []).map(f => String((f && f.name) || '')));
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  return lines.length > 0 && !lines.every(l => names.has(l) || names.has(l.split(/[\\/]/).pop()));
 }
 // Whether a paste says it holds an image although no file came with it (a
 // browser that lists the kind but hands nothing over): the clipboard can then
@@ -276,9 +288,10 @@ function attBox(room, changed) {
             Object.assign(it, { size: g.size, image: true });
             changed(box);
           }
-          return attUpload(room(), g, attGivenName(g, pasted));
+          // Removed while it was got ready: never sent.
+          return list.includes(it) ? attUpload(room(), g, attGivenName(g, pasted)) : null;
         }).then(res => {
-          Object.assign(it, res, { state: 'ok', label: res.name });
+          if (res) Object.assign(it, res, { state: 'ok', label: res.name });
         }, e => {
           it.state = 'err'; it.err = (e && e.message) || 'not uploaded';
         }).then(() => { if (list.includes(it)) changed(box); });
@@ -342,15 +355,17 @@ function attWire(field, zone, box) {
 }
 
 // A paste on a box: its files (an image typed or not, a HEIC, a TIFF, any
-// file), else a picture that came as HTML, go to the box and the paste goes no
-// further; a paste that says it holds an image but hands none over reads the
+// file), else a picture that came as HTML, go to the box, and the paste goes
+// no further unless it also holds words (attPasteText); a paste that says it holds an image but hands none over reads the
 // clipboard instead (Safari asks first); text pastes as ever. True when the
 // paste was taken.
 function attPasteInto(e, box) {
   const dt = e && e.clipboardData;
   let files = attFiles(dt);
   if (!files.length) files = attHtmlImage(dt);
-  if (files.length) { e.preventDefault(); box.add(files, true); return true; }
+  // Files and words together (cells copied from a spreadsheet, a part of a
+  // document): the files are attached and the words paste as ever.
+  if (files.length) { if (!attPasteText(dt, files)) e.preventDefault(); box.add(files, true); return true; }
   if (attSaysImage(dt) && !(dt.getData && dt.getData('text/plain')) && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.read) {
     e.preventDefault();
     attClipboardImages().then(got => { if (got.length) box.add(got, true); }, () => {});

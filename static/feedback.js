@@ -73,6 +73,7 @@
   // Blank again: title, text, images, kind and preview. Name and the two
   // checkboxes are the sender's preferences and stay.
   function reset() {
+    pasteRound++;
     for (const item of images) URL.revokeObjectURL(item.url);
     images.length = 0; el('feedback-images').replaceChildren();
     el('feedback-title').value = ''; el('feedback-description').value = ''; el('feedback-kind').value = 'bug';
@@ -147,7 +148,17 @@
   dialog.addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(); });
   el('feedback-form').addEventListener('input', invalidate);
   // Pictures still being got ready: a preview waits for them.
-  let preparing = Promise.resolve();
+  // Pictures still being got ready, all of them: a Preview waits for them.
+  // Clear starts a new round (`pasteRound`): what an older one brings is dropped.
+  const preparing = new Set();
+  let pasteRound = 0;
+  const prepared = work => {
+    const round = pasteRound;
+    const p = work.then(got => { if (round === pasteRound) keepImages(got); },
+                        err => { if (round === pasteRound) status('No picture pasted: ' + err.message + '.'); })
+      .finally(() => preparing.delete(p));
+    preparing.add(p);
+  };
   // A pasted picture is kept as a PNG, JPEG, GIF or WebP: a HEIC or a TIFF
   // (an iPhone or a Mac clipboard) is drawn again first, an untyped one
   // typed by its bytes, one sent as HTML taken out (static/attach.js).
@@ -156,11 +167,13 @@
     let files = attTake(dt, f => attLooksImage(f) || !f.type);
     if (!files.length) files = attHtmlImage(dt);
     if (files.length) {
-      e.preventDefault(); invalidate();
-      preparing = Promise.all(files.map(f => attPrepare(f).catch(() => f))).then(keepImages);
+      // Words beside the pictures (copied cells) paste as ever.
+      if (!attPasteText(dt, files)) e.preventDefault();
+      invalidate();
+      prepared(Promise.all(files.map(f => attPrepare(f).catch(() => f))));
     } else if (attSaysImage(dt) && !dt.getData('text/plain') && navigator.clipboard && navigator.clipboard.read) {
       e.preventDefault();
-      preparing = attClipboardImages().then(got => Promise.all(got.map(attPrepare))).then(keepImages, err => status('No picture pasted: ' + err.message + '.'));
+      prepared(attClipboardImages().then(got => Promise.all(got.map(attPrepare))));
     }
   });
   const keepImages = got => {
@@ -183,7 +196,7 @@
   };
   el('feedback-form').onsubmit = async e => {
     e.preventDefault(); if (busy) return;
-    await preparing;
+    while (preparing.size) await Promise.all([...preparing]);
     if (busy) return;
     const current = ++revision; sending(true); status('Preparing preview…');
     try {
