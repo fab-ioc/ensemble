@@ -666,6 +666,7 @@ being asked.
   folder) inside a task folder: whatever later walks or cleans that folder
   reaches the real ones. If a link cannot be avoided, remove the link itself
   (`rmdir <link>`, never a recursive delete) before you report.
+- **Tests never touch the project repo's git config.** A test's git runs in a temp repo (`git -C <tmp>`, `git config --local`); never run tests under `git bisect run`, `git rebase -x` or a hook without unsetting `GIT_DIR` and the other `GIT_*` they export.
 
 ## The project roadmap
 
