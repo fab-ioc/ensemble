@@ -2178,6 +2178,8 @@
       <div class="ed-row">
         <details class="phone-compose-tools"><summary aria-label="Attach, add an ask, or chat filter">+</summary><div class="phone-tools-menu">
           <button type="button" data-phone-action="attach">Attach a file</button>
+          <!-- #454 (P501, P503): a phone gives a picture-only clipboard no Paste in a text box; this reads it. -->
+          <button type="button" data-phone-action="paste-image" hidden>Paste an image</button>
           <button type="button" data-phone-action="add-point">Add an ask</button>
           <button type="button" data-phone-action="mic">Dictate</button>
           <button type="button" data-phone-action="team-all">Team activity</button>
@@ -2361,6 +2363,7 @@ document.addEventListener('click', e => {
   if (!action) return;
   action.closest('details').open = false;
   if (action.dataset.phoneAction === 'team-all' && WORKSPACE_COMPOSE && wcTeamToggle()) return;
+  if (action.dataset.phoneAction === 'paste-image') { pasteImageFromClipboard(); return; }
   document.getElementById(action.dataset.phoneAction).click();
 });
 // The shared box under the chats (f0a5f87): its Team activity is the chat's on
@@ -2380,6 +2383,21 @@ function wcTeamToggle() {
   try { TEAM_ALL = localStorage.getItem('cd-chat-team') === '1'; } catch (e) {}
   showChatBar([], 0);
   return true;
+}
+// #454 (P501, P503): + › Paste an image reads the clipboard (Safari shows its
+// Paste bubble first) and attaches its pictures, as a paste would. The read
+// starts in the tap itself, as Safari asks. Offered where the clipboard can be read.
+(() => {
+  const item = document.querySelector('[data-phone-action="paste-image"]');
+  if (item) item.hidden = !(navigator.clipboard && typeof navigator.clipboard.read === 'function');
+})();
+function pasteImageFromClipboard() {
+  let got;
+  try { got = attClipboardImages(); } catch (e) { got = Promise.reject(e); }
+  got.then(files => {
+    if (files.length) { ATT.add(files, true); $('#input').focus(); }
+    else setText($('#hint'), 'No picture on the clipboard: copy one first, or use Attach a file.');
+  }, e => setText($('#hint'), 'No picture pasted: ' + ((e && e.message) || 'the clipboard could not be read') + '.'));
 }
 // Threads and Earlier messages: in the + menu whenever their buttons in the
 // chat's bar are offered (a phone has no such bar in a PO chat, #242).
