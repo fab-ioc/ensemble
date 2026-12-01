@@ -729,6 +729,8 @@
   body { margin:0; height:100vh; height:var(--vv-h, 100dvh); display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:13px system-ui,-apple-system,sans-serif;
          /* viewport-fit=cover: clear of an iPhone's notch held sideways; zero elsewhere (#243). */
          padding-left:env(safe-area-inset-left, 0px); padding-right:env(safe-area-inset-right, 0px); }
+  /* #453: with the iOS keyboard up the page is pinned to the visible part (script). */
+  html.vv-kbd body { position:fixed; left:0; right:0; top:var(--vv-top, 0px); overflow:hidden; }
   header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); flex:0 0 auto; }
   header h1 { font-size:14px; margin:0; }
   /* A chat in a tab of its own: the way into the app, at the same place (#308). */
@@ -2004,10 +2006,18 @@
   }
   @media not all and (pointer: coarse) {
     #compose { margin:0 var(--s-300) var(--s-200); grid-template-columns:minmax(0,1fr) auto; }
-    #compose #input { grid-column:1; grid-row:1; }
+    #compose #editor { grid-column:1; grid-row:1; }
     #compose .ed-row { grid-column:2; grid-row:1; }
     #compose #hint { grid-row:2; }
     #compose #thr-also-l { grid-row:3; min-height:0; }
+    /* #453: the To line is a row of its own above the words; placed after
+       the box's row, it put the words a row under the buttons, as wide as
+       the words' column less the buttons'. (The workspace's box has no To line.) */
+    body:not(.workspace-compose) #compose #compose-destination { grid-row:1; }
+    body:not(.workspace-compose) #compose #editor { grid-row:2; }
+    body:not(.workspace-compose) #compose:not(:has(.ed-pt)) .ed-row { grid-row:2; }
+    body:not(.workspace-compose) #compose #hint { grid-row:3; }
+    body:not(.workspace-compose) #compose:not(:has(.ed-pt)) #thr-also-l { grid-row:4; }
     #compose:has(.ed-pt) .ed-row { grid-column:1; grid-row:auto; }
     #compose:has(.ed-pt) #thr-also-l { grid-row:auto; }
     #ask-line, #ask-line .ask-link, #ask-line .ask-detail summary { min-height:28px; line-height:28px; }
@@ -2398,13 +2408,23 @@ for (const id of ['threads-view', 'earlier-threads']) {
 if (TOUCH && window.visualViewport) {
   // Set only while the visible viewport is shorter than the page (the iOS
   // keyboard); otherwise 100dvh, so a stale reading can never shorten the page.
+  // #453 (P502): iOS keeps the page's height and scrolls the visual viewport
+  // down to the field (offsetTop), and scrolling the page back does not undo
+  // that; so the page on its own (not in a frame) is pinned to the visible
+  // part (html.vv-kbd), its box right above the keyboard.
   const fitVisualViewport = () => {
     const root = document.documentElement.style;
-    if (visualViewport.height < window.innerHeight - 1) root.setProperty('--vv-h', Math.round(visualViewport.height) + 'px');
+    const kbd = visualViewport.height < window.innerHeight - 1;
+    if (kbd) root.setProperty('--vv-h', Math.round(visualViewport.height) + 'px');
     else root.removeProperty('--vv-h');
-    if (visualViewport.offsetTop > 0) window.scrollTo(0, 0);
+    const pin = kbd && window.top === window && Math.abs((visualViewport.scale || 1) - 1) < .01;
+    document.documentElement.classList.toggle('vv-kbd', pin);
+    if (pin) root.setProperty('--vv-top', Math.round(visualViewport.offsetTop) + 'px');
+    else root.removeProperty('--vv-top');
+    if (!pin && visualViewport.offsetTop > 0) window.scrollTo(0, 0);
   };
   visualViewport.addEventListener('resize', fitVisualViewport);
+  visualViewport.addEventListener('scroll', fitVisualViewport);
   fitVisualViewport();
 }
 // The dashboard sizes the chat to the keyboard only while a text field has
