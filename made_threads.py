@@ -288,7 +288,7 @@ def _view(room_id: str, room: dict | None, seed: str, frm):
     offered = [e for e in items if e["offer"]]
     if not any(e["id"] == seed for e in offered):
         raise NotOffered(seed)
-    return idx, items, offered[:threads.MADE_MAX], start
+    return idx, items, offered, start
 
 
 def _row(e: dict, why: dict, groups: dict) -> dict:
@@ -308,18 +308,32 @@ def _row(e: dict, why: dict, groups: dict) -> dict:
     return row
 
 
+def _shown(offered: list[dict], seed: str) -> tuple[int, int]:
+    """The rows the picker lists of a busy window (review 1): at most
+    ``MADE_MAX``, the picked message always among them, a third of them
+    before it."""
+    n = len(offered)
+    if n <= threads.MADE_MAX:
+        return 0, n
+    at = next(k for k, e in enumerate(offered) if e["id"] == seed)
+    lo = max(0, min(at - threads.MADE_MAX // 3, n - threads.MADE_MAX))
+    return lo, lo + threads.MADE_MAX
+
+
 def suggest(room_id: str, room: dict | None, seed: str, frm=None) -> dict:
     """What the picker shows for the message ``seed``: the window's
     messages, the hub's ticks and why, a title, and where an hour earlier
-    starts. ``NotOffered`` for a message it cannot start from."""
+    starts. ``cutBefore``/``cutAfter``: rows of a busy window not listed.
+    ``NotOffered`` for a message it cannot start from."""
     idx, items, offered, start = _view(room_id, room, seed, frm)
     led = points.load(room_id)
     why = pick(offered, seed, led)
     groups = _with(offered)
+    lo, hi = _shown(offered, seed)
     return {"seed": seed, "from": start, "earlier": start - threads.MADE_WIDEN_S,
             "title": _title(why, offered, led, seed),
-            "more": len([e for e in items if e["offer"]]) > len(offered),
-            "items": [_row(e, why, groups) for e in offered]}
+            "cutBefore": lo, "cutAfter": len(offered) - hi,
+            "items": [_row(e, why, groups) for e in offered[lo:hi]]}
 
 
 def make(room_id: str, room: dict | None, seed: str, frm, ids, title, now: float | None = None) -> dict:
@@ -351,10 +365,14 @@ def make(room_id: str, room: dict | None, seed: str, frm, ids, title, now: float
     name = threads.clean_name(title or "")
     with threads._LOCK:
         side = threads.load_side(room_id)
-        if tid in side["made"]:
-            raise NotOffered(tid)
+        # The record as it is now (review 1): a thread made meanwhile from
+        # an index this one was not built from may hold some of the ticks.
+        taken = {x for v in side["made"].values() for x in (v.get("mids") or []) + (v.get("cards") or [])}
+        if tid in side["made"] or ticked & taken:
+            raise NotOffered(tid if tid in side["made"] else sorted(ticked & taken)[0])
+        prior = {k: side[k][tid] for k in ("names", "seen", "archived", "deleted") if tid in side[k]}
         side["made"][tid] = {"title": name, "at": now, "from": start, "mids": mids, "cards": cards,
-                             "stay": stay}
+                             "stay": stay, "prior": prior}
         for k in ("deleted", "archived", "names"):
             side[k].pop(tid, None)
         side["seen"][tid] = now
@@ -376,7 +394,12 @@ def undo(room_id: str, tid: str, now: float | None = None) -> bool:
         if now - _num(rec.get("at")) > threads.MADE_UNDO_S + 60:
             raise ValueError("too late to undo")
         side["made"].pop(tid)
-        for k in ("names", "seen", "archived"):
-            side[k].pop(tid, None)
+        prior = rec.get("prior") or {}
+        for k in ("names", "seen", "archived", "deleted"):
+            # What the record held for the id before it was made, as it was.
+            if k in prior:
+                side[k][tid] = prior[k]
+            else:
+                side[k].pop(tid, None)
         threads._save_side(room_id, side)
     return True

@@ -179,3 +179,47 @@ class MadeThreads(tp._World):
         self.assertNotIn(self.m("An old chart"), [r["id"] for r in out["items"]])
         _, out = self.suggest(self.m("Make the chart"), out["from"] - 3 * 3600)
         self.assertIn(self.m("An old chart"), [r["id"] for r in out["items"]])
+
+    # Review 1.
+    def test_a_make_from_a_stale_index_does_not_take_messages_already_moved(self):
+        stale = threads.build(self.rid)
+        made_threads.make(self.rid, None, self.m("Make the chart"), None,
+                          [self.m("Make the chart"), self.m("Re P1")], "")
+        with mock.patch.object(threads, "build", return_value=stale):
+            with self.assertRaises(made_threads.NotOffered):
+                made_threads.make(self.rid, None, self.m("Re P1"), None, [self.m("Re P1"), self.m("Re P3")], "")
+            with self.assertRaises(made_threads.NotOffered):
+                made_threads.make(self.rid, None, self.m("Re P1"), None, [self.m("Re P1")], "")
+        self.assertEqual(list(threads.load_side(self.rid)["made"]), ["m:" + self.m("Make the chart")])
+
+    def test_an_answer_left_in_the_main_chat_still_answers_its_point_there(self):
+        before = threads.build(self.rid)["answered"]
+        self.assertEqual(before.get("P1"), [self.m("Re P1")])
+        made_threads.make(self.rid, None, self.m("Fix the login"), None,
+                          [self.m("Fix the login"), self.m("Re P2")], "")
+        idx = self.rebuild()
+        self.assertEqual(idx["answered"].get("P1"), [self.m("Re P1")])
+        self.assertIn(self.m("Re P1"), idx["channel"])
+
+    def test_a_busy_window_lists_the_picked_message(self):
+        with mock.patch.object(threads, "MADE_MAX", 3):
+            _, out = self.suggest(self.m("The chart legend"))
+            ids = [r["id"] for r in out["items"]]
+            self.assertEqual(len(ids), 3)
+            self.assertIn(self.m("The chart legend"), ids)
+            self.assertEqual(out["cutBefore"] + out["cutAfter"] + 3, 8)
+            # A tick of a row not listed is still one the window offers.
+            status, made = self.make([self.m("Make the chart"), self.m("The chart legend")],
+                                     seed=self.m("The chart legend"))
+            self.assertEqual(status, 200, made)
+
+    def test_undo_puts_back_a_name_and_read_mark_the_id_had(self):
+        tid = "m:" + self.m("Make the chart")
+        threads.rename(self.rid, tid, "Named before")
+        threads.mark_seen(self.rid, tid, self.t0 + 15)
+        made_threads.make(self.rid, None, self.m("Make the chart"), None, [self.m("Make the chart")], "New")
+        side = threads.load_side(self.rid)
+        self.assertNotIn(tid, side["names"])
+        made_threads.undo(self.rid, tid)
+        side = threads.load_side(self.rid)
+        self.assertEqual((side["names"].get(tid), side["seen"].get(tid)), ("Named before", self.t0 + 15))

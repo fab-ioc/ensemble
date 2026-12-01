@@ -305,10 +305,14 @@ def _made_rec(v: dict) -> dict:
     person left in the main chat or Team activity then (``stay``: {id:
     "main" | "team"})."""
     stay = v.get("stay") if isinstance(v.get("stay"), dict) else {}
+    prior = v.get("prior") if isinstance(v.get("prior"), dict) else {}
     return {"title": clean_name(v.get("title")), "at": _num(v.get("at")), "from": _num(v.get("from")),
             "mids": [m for m in v.get("mids") or [] if isinstance(m, str)],
             "cards": [c for c in v.get("cards") or [] if isinstance(c, str)],
-            "stay": {k: ("team" if w == "team" else "main") for k, w in stay.items() if isinstance(k, str)}}
+            "stay": {k: ("team" if w == "team" else "main") for k, w in stay.items() if isinstance(k, str)},
+            # What the record held for the thread's id before (a name, a
+            # read mark, …): Undo puts it back (review 1).
+            "prior": {k: prior[k] for k in ("names", "seen", "archived", "deleted") if k in prior}}
 
 
 def _save_side(room_id: str, side: dict) -> None:
@@ -1251,6 +1255,13 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             else:
                 if "m:" + mid not in threads:
                     new("m:" + mid, r, _words(r["turn"].get("text") or "") or "Thread")
+                if kind == "po":
+                    # Still the answer to its points' entries in the main
+                    # chat (review 1), as on the PO's own path below.
+                    for i in dict.fromkeys((r.get("re") or []) or (answers.get(mid, [])
+                                           + _point_mentions(r["turn"].get("text") or ""))):
+                        if i in threads and i not in chosen:
+                            answered.setdefault(i, []).append(mid)
                 last_input_work = kind not in ("human", "po")
                 last_via = False
             last = ""
