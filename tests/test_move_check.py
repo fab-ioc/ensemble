@@ -26,9 +26,9 @@ def git(repo, *args):
 def make_repo(path: Path) -> Path:
     path.mkdir(parents=True)
     git(path, "init", "-q", "-b", "main")
-    git(path, "config", "user.email", "t@example.invalid")
-    git(path, "config", "user.name", "t")
-    git(path, "config", "core.autocrlf", "false")
+    git(path, "config", "--local", "user.email", "t@example.invalid")
+    git(path, "config", "--local", "user.name", "t")
+    git(path, "config", "--local", "core.autocrlf", "false")
     (path / "a.py").write_text("print(1)\n")
     (path / "sub").mkdir()
     (path / "sub" / "b.txt").write_text("b\n")

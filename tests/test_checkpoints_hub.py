@@ -35,8 +35,8 @@ class CheckpointHub(Hub):
         self.main = Path(self.tmp.name) / "main-repo"
         self.main.mkdir()
         git(self.main, "init", "-q", "-b", "main")
-        git(self.main, "config", "user.email", "t@t")
-        git(self.main, "config", "user.name", "t")
+        git(self.main, "config", "--local", "user.email", "t@t")
+        git(self.main, "config", "--local", "user.name", "t")
         (self.main / "a.txt").write_text("one\n", encoding="utf-8")
         git(self.main, "add", "-A")
         git(self.main, "commit", "-q", "-m", "first")

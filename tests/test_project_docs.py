@@ -337,8 +337,8 @@ class TheLog(Tmp):
         self.repo = self.tmp / "r"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "t@example.com")
-        self.git("config", "user.name", "T")
+        self.git("config", "--local", "user.email", "t@example.com")
+        self.git("config", "--local", "user.name", "T")
         write(self.repo / "a.txt", "one\n")
         self.git("add", "."); self.git("commit", "-qm", "First")
         self.git("checkout", "-qb", "sess/x")
