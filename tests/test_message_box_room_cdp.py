@@ -4,8 +4,10 @@ At 1728x1117, 1440x900 and 390x844 (touch): the typed text takes at least 70%
 of each box's width, the conversation's state is said once (the dashboard's
 header for the PO, the pop-out's own header, or the chat's state line when no
 header of its room is on screen), a PO room's seats are all called PO (also an
-identity from before a switch), a task's seats keep their names, and Send does
-not move when the box takes focus or the words wrap. Screenshots go to
+identity from before a switch), a task's seats keep their names (labelled by
+role since #361, the name in the hover), and Send does not move when the box
+takes focus or the words wrap (on a computer the PO's box is the workspace's
+one Send box, #271). Screenshots go to
 $ENSEMBLE_SHOTS when set. Skipped without Node and Chrome.
 """
 from __future__ import annotations
@@ -82,9 +84,14 @@ const LOOK = room => `(() => {
     const c = doc.getElementById('compose');
     if (c && roomOf(win) === ${JSON.stringify(room)} && c.getBoundingClientRect().width > 0) {
       const inp = doc.getElementById('input');
-      out.boxes.push({ where, box: R(c), input: R(inp), share: R(inp).w / R(c).w, hint: doc.getElementById('hint').textContent,
+      // #367: a PO chat's box has the thread icon beside the words (only the person starts a thread).
+      const nt = doc.getElementById('new-thread'), thread = nt && !nt.hidden ? R(nt).w : 0;
+      // #361: a balloon's label is its seat's role; who sat in the seat is in its hover (.rl-pop).
+      const label = e => { const k = e.cloneNode(true); k.querySelectorAll('.rl-pop').forEach(p => p.remove()); return k.textContent.trim(); };
+      out.boxes.push({ where, box: R(c), input: R(inp), share: R(inp).w / R(c).w, thread, hint: doc.getElementById('hint').textContent,
         activity: !!doc.getElementById('activity'), placeholder: inp.placeholder,
-        whos: [...doc.querySelectorAll('#msgs .msg .who')].map(e => e.textContent.trim()),
+        whos: [...doc.querySelectorAll('#msgs .msg .who')].map(label),
+        pops: [...doc.querySelectorAll('#msgs .msg .who .rl-pop')].map(e => e.textContent.trim()),
         names: win.eval("[whoName('claude'), whoName('claude-2'), whoName('codex'), whoName('codex-2')]") });
     }
     for (const f of doc.querySelectorAll('iframe')) {
@@ -141,9 +148,14 @@ async function main() {
       await sleep(800);
       o.po = await evalIn(LOOK(A.po));
       o.poHead = await evalIn('(() => { const h = document.querySelector(".po-head, #po-panel .po-who"); return h ? h.textContent.replace(/\\s+/g, " ").trim() : ""; })()');
-      o.poHeadTip = await evalIn('(() => { const n = document.querySelector(".po-name"); return n ? n.title : ""; })()');
+      // #365 (P342): the header's violet PO label carries the tooltip (no longer .po-name).
+      o.poHeadTip = await evalIn('(() => { const n = document.querySelector(".po-head .rl.po, #po-panel .rl.po"); return n ? n.title : ""; })()');
       await shot('po');
-      o.poSend = await steady('pdChatFrame().contentWindow');
+      // #271: on a computer the workspace's one Send box (#workspace-compose-frame) is the PO's;
+      // the chat frame's own box is hidden there. A phone keeps the chat's own box.
+      const wcShown = await evalIn('(() => { const w = document.getElementById("workspace-compose"); return !!w && !w.hidden && w.getBoundingClientRect().width > 0; })()');
+      o.poSendIn = wcShown ? 'workspace' : 'chat';
+      o.poSend = await steady(wcShown ? 'document.getElementById("workspace-compose-frame").contentWindow' : 'pdChatFrame().contentWindow', 'po-typed');
       // 2. A task popped out: its own header says the state, its seats keep their names.
       await c.send('Page.navigate', { url: A.base + '/session?id=' + A.task }, sessionId);
       await until('typeof ROOM_OBJ !== "undefined" && !!ROOM_OBJ && document.querySelectorAll("#msgs .msg .who").length > 0 && document.getElementById("status").classList.contains("on")');
@@ -310,7 +322,10 @@ class MessageBoxRoom(unittest.TestCase):
                 with self.subTest(width=w, box=name):
                     boxes = o[name]["boxes"]
                     self.assertEqual(len(boxes), 1, boxes)
-                    self.assertGreaterEqual(boxes[0]["share"], 0.70, boxes[0])
+                    # #367 put the thread icon beside a PO chat's words: it takes its own
+                    # width from them (a phone's box: +, the icon and Send), nothing more.
+                    b = boxes[0]
+                    self.assertGreaterEqual((b["input"]["w"] + b.get("thread", 0)) / b["box"]["w"], 0.70, b)
                     self.assertFalse(boxes[0]["activity"], "no seat chip in the box")
                     self.assertNotIn("resume", boxes[0]["hint"])
                     self.assertNotIn("waiting", boxes[0]["hint"])
@@ -370,14 +385,17 @@ class MessageBoxRoom(unittest.TestCase):
                 self.assertIn("PO", o["poHead"])
                 self.assertNotIn("Motors", o["poHead"])
                 self.assertNotIn("claude", o["poHead"], "kind and model are in the tooltip")
-                self.assertEqual(o["poHeadTip"], "PO · claude opus")
+                # #365 (f71a7e9): the PO label's tooltip says who sits in the seat: kind, model and identity.
+                self.assertEqual(o["poHeadTip"], "PO · claude · opus · claude-2")
 
     def test_a_task_keeps_its_seat_names(self):
         for w, o in self._each():
             with self.subTest(width=w):
                 box = o["task"]["boxes"][0]
                 self.assertEqual(box["names"], ["claude", "claude-2", "codex", "codex-2"])
-                self.assertIn("claude", box["whos"])
+                # #361: a balloon is labelled by its seat's role; the seat's name is in the hover.
+                self.assertIn("engineer", box["whos"])
+                self.assertTrue(any("claude" in p for p in box["pops"]), box["pops"])
                 self.assertIn("Message the agents", box["placeholder"])
 
     def test_send_stays_put_on_focus_and_typing(self):
