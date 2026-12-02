@@ -684,3 +684,27 @@ def test_a_profile_only_or_search_only_run_without_slack_is_not_connected_not_a_
                                "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}]})
         result, _ = slack_reader.read_stream(lines, [query], "mcp__claude_ai_Slack__")
         assert result.errors[query.label].code == "no_tool"
+
+
+def test_state_cannot_grow_without_end(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({
+        "channels": [{"id": "C_FAKE", "name": "#project-chat"}], "threads": [], "personIds": ["U_PERSON"]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n| gone | Initiative Gone |\n")
+    (tmp_path / "state.json").write_text(json.dumps({
+        "pendingAsks": [{"key": f"slack:C_FAKE:17{i:08d}.000001", "who": "Morgan Example", "where": "#project-chat",
+                         "text": "misc", "url": ""} for i in range(260)],
+    }))
+    ctx = FakeCtx(tmp_path, [SimpleNamespace(ts="1800000000.000001", author="Morgan Example", text="gone away")])
+
+    router.check(ctx)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert len(state["pendingAsks"]) == 200                 # 260 queued, 5 asked, the 55 oldest dropped
+    assert any("oldest unmatched messages were dropped" in line for line in ctx.logs)
+    assert len(state["pending"]) == 1
+
+    ctx._messages = []
+    ctx.now += 15 * 86400
+    router.check(ctx)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["pending"] == []                           # its initiative never appeared: dropped after 14 days
+    assert any("dropped after 14 days" in line for line in ctx.logs)

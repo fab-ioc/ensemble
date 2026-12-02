@@ -122,6 +122,7 @@ def _recent(value, cutoff):
 
 
 FOLLOW = 14 * 86400          # a thread is followed this long after the person's last message in it
+MAX_PENDING_ASKS = 200       # unmatched messages waiting to be asked about; the oldest go first
 THREADS_PER_CHECK = 10       # thread reads in one check; the rest wait their turn
 
 
@@ -456,7 +457,7 @@ def check(ctx):
                 pending[key] = {
                     "key": key, "initiative": initiative, "who": author,
                     "where": where, "text": text[:4000], "channelId": channel_id,
-                    "url": url, "attempts": 1,
+                    "url": url, "attempts": 1, "at": now,
                 }
             elif is_bot or author_id in person_ids:
                 seen[key] = now
@@ -514,6 +515,9 @@ def check(ctx):
                 "url": item.get("url") or "",
             })
             seen[str(item.get("key"))] = now
+        elif now - _timestamp(item.setdefault("at", now)) > FOLLOW:
+            ctx.log(f"A message kept for {item.get('initiative')} was dropped after 14 days: that initiative never appeared on this hub")
+            seen[str(item.get("key"))] = now
         else:
             item["attempts"] = int(item.get("attempts", 0) or 0) + 1
             if item["attempts"] >= 3 and not item.get("noticeSent"):
@@ -536,7 +540,13 @@ def check(ctx):
     state["seen"] = dict(sorted(seen.items(), key=lambda pair: _timestamp(pair[1]))[-10000:])
     state["asked"] = dict(sorted(asked.items(), key=lambda pair: _timestamp(pair[1]))[-10000:])
     state["pending"] = remaining
-    state["pendingAsks"] = list(pending_asks.values())
+    queued = list(pending_asks.values())
+    if len(queued) > MAX_PENDING_ASKS:
+        ctx.log(f"{len(queued) - MAX_PENDING_ASKS} of the oldest unmatched messages were dropped from the queue (it keeps {MAX_PENDING_ASKS})")
+        for item in queued[:-MAX_PENDING_ASKS]:
+            state["seen"][str(item.get("key"))] = now      # dropped for good, not queued again
+        queued = queued[-MAX_PENDING_ASKS:]
+    state["pendingAsks"] = queued
     # A thread the Service found itself leaves the watch list once its time is over.
     for thread in list(watch.get("threads", [])) if isinstance(watch.get("threads"), list) else []:
         if isinstance(thread, dict) and thread.get("found") and thread.get("expiresAt") and _timestamp(thread["expiresAt"]) < now:

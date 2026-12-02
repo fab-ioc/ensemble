@@ -875,7 +875,7 @@ def parse_canvas(raw: str) -> dict:
     return {"title": tm.group("t") if tm else "", "threads": threads}
 
 
-def _flat(raw: str) -> tuple[str, dict]:
+def _flat_answer(raw: str) -> tuple[str, dict]:
     """(an answer's text whatever its wrapping, its JSON object or {})."""
     try:
         data = json.loads(raw)
@@ -889,7 +889,7 @@ def _flat(raw: str) -> tuple[str, dict]:
 _UID = r"[UW][A-Z0-9]{6,}"
 _USER_ID = re.compile(r"\buser[ _]?id\b\W{0,6}(" + _UID + r")\b", re.I)
 _ANY_USER = re.compile(r"\b(" + _UID + r")\b")
-_PERMALINK = re.compile(
+_ANSWER_PERMALINK = re.compile(
     r"https://([A-Za-z0-9.-]+)/archives/([CGD][A-Z0-9]{6,})/p(\d{10})(\d{6})(?:\?([^\s)>\]\"]*))?")
 _LINK_THREAD = re.compile(r"thread_ts=(\d{9,11}\.\d{6})")
 _THREAD_LINE = re.compile(r"\bthread[ _]?ts\b\W{0,6}(\d{9,11}\.\d{6})", re.I)
@@ -902,7 +902,7 @@ def parse_profile(raw: str) -> dict:
     connector on the hub machine): the id is the one a "User ID" label names,
     else the only user id in the answer. Two different ids and no label is not
     guessed at: it fails (``ParseError``)."""
-    text, _ = _flat(raw)
+    text, _ = _flat_answer(raw)
     m = _USER_ID.search(text)
     if m:
         return {"id": m.group(1)}
@@ -920,9 +920,9 @@ def parse_search(raw: str) -> dict:
     permalinks, from a block naming a conversation id and a message time. An
     answer with text but no hit and no "no results" is not taken as empty: it
     fails (``ParseError``)."""
-    text, data = _flat(raw)
+    text, data = _flat_answer(raw)
     hits, at = [], 0
-    for m in _PERMALINK.finditer(text):
+    for m in _ANSWER_PERMALINK.finditer(text):
         t = _LINK_THREAD.search(m.group(5) or "")
         who = _ANY_USER.findall(text[at:m.start()])
         hits.append({"channel_id": m.group(2), "ts": f"{m.group(3)}.{m.group(4)}",
