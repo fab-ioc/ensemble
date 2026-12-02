@@ -124,7 +124,8 @@ for (const [k, t] of Object.entries(cases)) out[k] = mdToHtml(t);
 // The hub had no picture at gone.png: the thumbnail gives way to the link.
 const srcOf = h => (h.match(/<img src="([^"]*)"/) || [])[1] || '';
 const gone = src => {
-  const link = { title: '' }, thumb = { removed: false, remove() { this.removed = true; } };
+  // #433 (8232f98): a soft link (file-soft) keeps its own title; this one is not soft.
+  const link = { title: '', classList: { contains: () => false } }, thumb = { removed: false, remove() { this.removed = true; } };
   const wrap = { querySelector: sel => sel === 'a.file-link' ? link : sel === 'a.att-thumb' ? thumb : null };
   pathThumbGone({ closest: sel => sel === '.path-img' ? wrap : null, getAttribute: a => a === 'src' ? src : null });
   return { title: link.title, removed: thumb.removed };
@@ -144,8 +145,9 @@ globalThis.cases = cases; globalThis.out = out;
 console.log(JSON.stringify(ctx.out));
 """
 
+# A path written bare in running text has data-bare="1" on its link before its class (#449, 2f0e1fb: its readable name).
 THUMB = re.compile(r'<span class="path-img"><a class="att-thumb" href="([^"]*)" target="_blank" rel="noopener" title="([^"]*)">'
-                   r'<img src="([^"]*)" alt="([^"]*)" loading="lazy" onerror="pathThumbGone\(this\)"></a><a href="([^"]*)" target="_blank" rel="noopener" class="file-link"[^>]*>')
+                   r'<img src="([^"]*)" alt="([^"]*)" loading="lazy" onerror="pathThumbGone\(this\)"></a><a href="([^"]*)" target="_blank" rel="noopener"(?: data-bare="1")? class="file-link"[^>]*>')
 
 
 def thumbs(html: str) -> list[dict]:
@@ -163,7 +165,10 @@ class PathImages(unittest.TestCase):
             js_const("esc"),
             block("// ---- Links in rendered text: begin shared block", "// ---- Links in rendered text: end shared block"),
             block("// ---- Numbered points: begin", "// ---- Numbered points: end"),
+            # The thread a file is opened from (#414): none here, the chat itself.
+            "const fileThread = () => '';",
             js_const("fileBase"), js_const("fileHref"),
+            js_function("hubFenceHtml"),   # mdToHtml draws a fence of hub addresses with it (P358, 78845d7)
             js_function("mdToHtml"), js_function("itemsHtml")])
         r = subprocess.run([NODE, "-e", JS], input=json.dumps({"code": code, "cases": CASES}), capture_output=True,
                            text=True, encoding="utf-8", timeout=120)
@@ -233,7 +238,7 @@ class PathImages(unittest.TestCase):
         self.assertEqual([x["path"] for x in thumbs(self.out["deepest"])], ["C:\\src\\lib\\src\\a.png", "C:\\src\\lib\\src\\b.png"])
         u = thumbs(self.out["unix"])
         self.assertEqual([x["path"] for x in u], ["/home/f/shots/a.png", "/home/f/shots/b.png"])
-        self.assertIn('href="/fileview?path=%2Fhome%2Ff%2Fshots%2Fc.md&room=room-aaaa0001&cwd=C%3A%5Ct" target="_blank" rel="noopener" class="file-link">.../shots/c.md</a>', self.out["unix"])
+        self.assertIn('href="/fileview?path=%2Fhome%2Ff%2Fshots%2Fc.md&room=room-aaaa0001&cwd=C%3A%5Ct" target="_blank" rel="noopener" data-bare="1" class="file-link">.../shots/c.md</a>', self.out["unix"])
         self.assertEqual([x["path"] for x in thumbs(self.out["folder"])], ["C:\\x\\shots\\a.png"], "a folder written in full counts")
         self.assertEqual([x["path"] for x in thumbs(self.out["dirbase"])], ["C:\\x\\shots\\a.png", "C:\\x\\shots\\deep\\b.png"])
         self.assertEqual([x["path"] for x in thumbs(self.out["textabbrev"])], ["C:\\x\\shots\\a.png", "C:\\x\\shots\\b.png"], "in running text too")
