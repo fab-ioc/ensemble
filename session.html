@@ -2112,14 +2112,15 @@
   .theme-dd-item.current .name { color: var(--selected-fg); font-weight: 600; }
   .theme-dd-item .star:focus-visible, .theme-dd-item .name:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
   @media (pointer: coarse) {
-    /* Nothing wider than the screen on a touch screen: iOS would zoom out for it (#295). */
-    html, body { overflow-x: hidden; max-width: 100vw; }
     .am-btn, .am-item, .theme-dd-item .star, .theme-dd-item .name { min-height: var(--touch-min); }
     .am-btn { height: auto; min-width: var(--touch-min); }
     .theme-dd-item .star { min-width: var(--touch-min); }
     .theme-dd-search { font-size: var(--fs-400); min-height: var(--touch-min); }
   }
   /* ---- Session actions: end shared block */
+  /* Nothing wider than the screen on a touch screen: iOS would zoom out for it (#295).
+     Outside the shared block: index.html has its own (test_session_actions' parity). */
+  @media (pointer: coarse) { html, body { overflow-x: hidden; max-width: 100vw; } }
   /* The line that says the page on disk is newer (see "Page update" in the
      script): one quiet strip over the top of the page, --surface on a border,
      the action a link. The same rule in index.html, session.html and fileview.html. */
