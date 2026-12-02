@@ -60,6 +60,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       latest: !document.getElementById('to-latest').hidden, fetched: ${sessionBytes} }))(${drawn})`);
     out.downs = 0;
     for (let i = 0; i < 20 && await ev('!!SOLO_WIN'); i++) { await ev(toEnd); out.downs += await ev('SOLO_DOWN ? 1 : 0'); await until('!SOLO_DOWN && !SOLO_FETCHING'); await sleep(80); }
+    // The join's redraw runs after SOLO_DOWN is cleared (and one asked for during a
+    // poll's draw waits for it, SOLO_AGAIN): under load it can still be drawing.
+    await until(`!SOLO_WIN && !SOLO_FETCHING && (d => d[d.length - 1] === 'now-sid:299')(${drawn})`, 20000).catch(() => {});
     // Each session's balloons in order, once (the reader at the window's top may have paged up into the one before).
     out.joined = await ev(`(d => ({ last: d[d.length - 1], win: !!SOLO_WIN, cut: soloCut(SOLO_HELD),
       now: d.filter(m => m.startsWith('now-sid:')).map(m => +m.split(':')[1]),
