@@ -119,6 +119,7 @@ import po_usage
 import due
 import issues
 import slack_channel
+import slack_join
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
 # An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
@@ -12019,7 +12020,16 @@ def build_projects() -> dict:
                         "changed": total_changed,
                         # #362: the pinned projects, in the person's order.
                         "pinned": [x for x in load_settings()["pinnedProjects"] if x in registered_ids],
-                        "projects": len([p for p in projects if p.get("registered")])}}
+                        "projects": len([p for p in projects if p.get("registered")]),
+                        # #459: this hub's join requests not let in yet (the left panel's pending rows)
+                        "joins": _slack_joins()}}
+
+
+def _slack_joins() -> list:
+    try:
+        return slack_join.joins()
+    except Exception:      # noqa: BLE001 — the projects list never fails for the pending rows
+        return []
 
 
 # ---- Workspace file browsing (read-only, scoped to projects + ~/cs) ----------
@@ -21561,6 +21571,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, built)
             return
+        if p == "/api/slack/join-card":
+            # #459: ?projectId&req: one join request's Inbox card in full
+            # (who asks, the documents that would go and those that stay).
+            if not experimental.enabled():
+                self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            q = parse_qs(u.query)
+            try:
+                c = slack_join.card(q.get("projectId", [""])[0], q.get("req", [""])[0])
+            except slack_channel.Refused as e:
+                self._send_json(404, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"card": c})
+            return
         if p == "/api/services":
             # #437: the Services this hub ships and how each stands; nothing while Experimental is off.
             if not experimental.enabled():
@@ -26088,9 +26112,48 @@ class Handler(BaseHTTPRequestHandler):
             if not experimental.enabled():
                 self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
-            ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
+            pid = str(data.get("projectId") or "")
+            before = slack_channel.sanitize((find_project(pid) or {}).get("slackChannel"))
+            ok, msg, ch = slack_channel.set_channel(pid, data.get("channel"))
+            if ok and ch and (not before or before.get("id") != ch.get("id")):
+                # #459: a new channel: the "you left" line goes, and the hubs
+                # already there are greeted (each side then knows the other).
+                if (find_project(pid) or {}).get("slackLeft"):
+                    _set_project_metas(pid, {"slackLeft": None})
+                slack_join.hello(pid)
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
+            return
+        if p in ("/api/slack/join", "/api/slack/join-cancel", "/api/slack/join-again",
+                 "/api/slack/join-answer", "/api/slack/leave"):
+            # #459: Join a collaboration ({channel}), Cancel request or Remove
+            # ({id}), Ask again ({id}), the Inbox card's Let in or Decline
+            # ({projectId, req, verdict: letin|decline, skip: [paths]}) and
+            # Leave ({projectId}). The person's own clicks: only the page.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                if p == "/api/slack/join":
+                    out = {"join": slack_join.request(data.get("channel"))}
+                elif p == "/api/slack/join-cancel":
+                    out = slack_join.cancel(str(data.get("id") or ""))
+                elif p == "/api/slack/join-again":
+                    out = {"join": slack_join.again(str(data.get("id") or ""))}
+                elif p == "/api/slack/join-answer":
+                    skip = data.get("skip") if isinstance(data.get("skip"), list) else []
+                    out = slack_join.answer(str(data.get("projectId") or ""), str(data.get("req") or ""),
+                                            str(data.get("verdict") or ""), [str(x) for x in skip][:500])
+                else:
+                    out = slack_join.leave(str(data.get("projectId") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, **out})
             return
         if p == "/api/slack/resume":
             # #434: {projectId}: the owner's Resume on the loop brake's row.

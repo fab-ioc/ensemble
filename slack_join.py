@@ -66,6 +66,7 @@ DOC_EXTS = (".md", ".markdown")
 KEEP_DONE_S = 30 * 86400    # an answered or withdrawn request is kept this long
 
 _JLOCK = threading.Lock()   # joins.json
+_RJ = threading.Lock()      # one read of the requests' threads at a time (a Let in sets up once)
 _SENDING: set[str] = set()  # answers being sent: (project id, req)
 
 
@@ -148,9 +149,9 @@ def _project_post(project_id: str, ch: dict, text: str, thread_ts: str = "") -> 
     return ts
 
 
-def _notice(room_id: str, text: str, kind: str, ch: dict, **extra) -> None:
+def _notice(room_id: str, body: str, kind: str, ch: dict, **extra) -> None:
     if room_id:
-        _d().chatroom.post_notice(room_id, sc.SENDER, text, {
+        _d().chatroom.post_notice(room_id, sc.SENDER, body, {
             "noticeKind": sc.NOTICE, "slack": {"kind": kind, "channel": ch["id"],
                                                "channelName": ch.get("name") or "", **extra}})
 
@@ -242,9 +243,9 @@ def request(text, now: float | None = None, background: bool = True) -> dict:
         _jsave(d)
     _log(f"asking to join through {_label(rec['channel'])} ({rec['id']})")
     if background:
-        threading.Thread(target=_send_request, args=(rec["id"],), daemon=True, name="slack-join").start()
+        threading.Thread(target=_send_request, args=(rec["id"], now), daemon=True, name="slack-join").start()
     else:
-        _send_request(rec["id"])
+        _send_request(rec["id"], now)
     with _JLOCK:
         return view(_jload()["joins"].get(rec["id"]) or rec)
 
@@ -260,7 +261,7 @@ def _jupdate(jid: str, **fields) -> dict | None:
         return copy.deepcopy(r)
 
 
-def _send_request(jid: str) -> None:
+def _send_request(jid: str, now: float) -> None:
     with _JLOCK:
         d = _jload()
         rec, prefix = copy.deepcopy(d["joins"].get(jid)), d["prefix"]
@@ -269,7 +270,7 @@ def _send_request(jid: str) -> None:
     text = f"{sc.hub_line(JOINING)}\n{control_line('join', {'req': rec['req']})}"
     try:
         ts, prefix = _write(rec["channel"], text, "", prefix)
-        _jupdate(jid, state="waiting", ts=ts, why="", lastTry=time.time())
+        _jupdate(jid, state="waiting", ts=ts, why="", lastTry=now)
         _log(f"join request {jid} posted")
     except slack_reader.ReadError as e:
         why = sc._clean(str(e))[:300]
@@ -339,13 +340,23 @@ def read_joins(now: float | None = None) -> list[str]:
         return []
     now = time.time() if now is None else now
     done = []
-    for rec in _due_joins(now):
-        try:
-            if _read_join(rec, now):
-                done.append(rec["id"])
-        except Exception as e:      # noqa: BLE001 — tried again at the next poll
-            _log(f"read of {rec['id']} failed: {str(e)[:200]}")
+    if not _RJ.acquire(blocking=False):
+        return done
+    try:
+        for rec in _due_joins(now):
+            try:
+                if _read_join(rec, now):
+                    done.append(rec["id"])
+            except Exception as e:      # noqa: BLE001 — tried again at the next poll
+                _log(f"read of {rec['id']} failed: {str(e)[:200]}")
+    finally:
+        _RJ.release()
     return done
+
+
+def due(now: float | None = None) -> bool:
+    """Whether a waiting request's thread is due a read (the progress loop asks each minute)."""
+    return bool(_due_joins(time.time() if now is None else now))
 
 
 def _answer_in(rec: dict, replies) -> tuple | None:
@@ -489,7 +500,7 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
     stays = [_words(s, 120) for s in (data.get("stays") or []) if isinstance(s, str)][:20]
     name = (_d().find_project(pid) or {}).get("name") or ""
     first = who["name"].split()[0] if who["name"] else "their"
-    parts = [f"You are in **{name}**. "
+    parts = [f"You are in {name}. "
              + (f"{len(arrived)} document{'s' if len(arrived) != 1 else ''} arrived" if arrived
                 else "No documents arrived")]
     if stays:
@@ -502,7 +513,8 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
                  "project's Code folder.")
     _notice(_d().find_project(pid).get("poRoomId") or "", f"**{who['name']}** let you in ({who['hub']}): {text}",
             "joined", ch, author=who["name"], hub={"name": who["hub"], "id": who["hubId"]},
-            text=text, docs=arrived, stays=stays, code=code)
+            text=text, docs=arrived, stays=stays, code=code,
+            docPaths=[os.path.join(docs_dir, *r.split("/")) for r in arrived])
     return pid
 
 
@@ -672,7 +684,8 @@ def inbox_rows() -> list[dict]:
         for jr in (st.get("joinReqs") or {}).values():
             if jr.get("state") not in ("open", "answering"):
                 continue
-            out.append({"projectId": p["id"], "project": p.get("name") or "", "req": jr["req"],
+            out.append({"projectId": p["id"], "roomId": sc._po_room(p), "project": p.get("name") or "",
+                        "req": jr["req"],
                         "name": jr.get("name") or "someone", "hub": jr.get("hub") or "",
                         "channel": sc._chan_label(ch, st), "at": jr.get("at") or 0,
                         "state": jr["state"], "why": jr.get("why") or ""})

@@ -146,9 +146,16 @@ _READING = threading.Lock()     # one read run at a time
 _LAST = 0.0
 # What a read keeps from the state as it is when it saves: sends, clicks and
 # deliver change these while a read runs.
-SHARED = ("queue", "lastWake", "posts", "ownPosts", "docs", "copies", "sentLog", "brake")
+SHARED = ("queue", "lastWake", "posts", "ownPosts", "docs", "copies", "sentLog", "brake",
+          "joinReqs", "peers")   # #459: a Let in, a Leave change these meanwhile
 _PO_BUSY: dict[str, bool] = {}  # PO room -> busy at the last look (a wake is idle -> busy)
 _WOKE: set[str] = set()         # project ids whose PO woke since their last read
+
+
+def _join():
+    """slack_join (#459), imported when first used: it imports this module."""
+    import slack_join
+    return slack_join
 
 
 def _log(msg: str) -> None:
@@ -241,7 +248,7 @@ def _fresh(ch: dict) -> dict:
     return {"channel": ch["id"], "since": ch["setAt"], "name": ch.get("name") or "",
             "lastTs": f"{ch['setAt']:.6f}", "seen": {}, "threads": {}, "canvases": {},
             "comments": {}, "ownPosts": [], "posts": {}, "docs": {}, "copies": {}, "sentLog": [], "brake": {},
-            "peers": {}, "prefix": "", "queue": [], "lastWake": 0.0,
+            "peers": {}, "joinReqs": {}, "prefix": "", "queue": [], "lastWake": 0.0,
             "page": {}, "readAt": {}, "tcur": {},
             "lastTry": 0.0, "lastOk": 0.0,
             "status": {"state": "new", "since": 0.0, "detail": "", "downNoticed": False}}
@@ -293,7 +300,11 @@ def status_of(project: dict) -> dict | None:
             "since": s.get("since") or 0.0, "lastOk": st["lastOk"], "lastTry": st["lastTry"],
             "name": ch.get("name") or st.get("name") or "",
             "paused": bool(st["brake"].get("on")),      # #434: the loop brake stopped posting
-            "collaborator": collaborator(st)}           # P510: "Share with <collaborator>…"
+            "collaborator": collaborator(st),           # P510: "Share with <collaborator>…"
+            # #459: the hubs connected through the channel ("Connected with …")
+            "peers": sorted(({"name": str(v.get("name") or ""), "hub": str(v.get("hub") or "")}
+                             for v in (st.get("peers") or {}).values() if isinstance(v, dict)),
+                            key=lambda v: (v["name"].lower(), v["hub"]))}
 
 
 def collaborator(st: dict) -> str:
@@ -819,7 +830,7 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         st["lastTry"] = now
         _save(pid, st)
     err, base = None, copy.deepcopy(st)
-    problems, chan_ans, canvases = [], {}, {}
+    problems, chan_ans, canvases, after = [], {}, {}, []
     try:
         queries = _queries_a(ch, st)
         res, prefix = slack_reader.run(queries, st["prefix"])
@@ -914,6 +925,10 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                 # canvas is not part of it: seen, shown nowhere.
                 st["seen"][it["key"]] = now
                 continue
+            if _join().on_control(project, ch, st, it, fh, now, after):
+                # #459: a join, an answer, a hello or a leave: handled, never shown as a row
+                st["seen"][it["key"]] = now
+                continue
             it["link"] = _permalink(it, ch)
             # A post another hub made for its person: shown as from that
             # person (the Slack author), with that hub, its hub line aside.
@@ -969,6 +984,8 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             st["page"] = {}
         st["seen"] = {k: v for k, v in st["seen"].items() if now - float(v) <= KEEP_SEEN_S}
         _save(pid, st)
+    if after:
+        _join().after_read(project, ch, after)
     if posted:
         _log(f"{len(posted)} new in {chan} posted to the PO chat")
     return posted
@@ -1943,6 +1960,13 @@ def maybe_tick(background: bool = True) -> None:
         _WOKE.clear()
         _PO_BUSY.clear()
         return             # #436: Slack is experimental: nothing is read, nothing wakes
+    if not _join().due(now):
+        pass
+    elif background:
+        # #459: the answers to this hub's join requests (no project yet), on a thread of their own
+        threading.Thread(target=_join().read_joins, args=(now,), daemon=True, name="slack-joins").start()
+    else:
+        _join().read_joins(now)
     projects = _projects()
     if not projects:
         return
