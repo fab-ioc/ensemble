@@ -131,6 +131,17 @@ let GROUP_OF_MID = new Map(), GAP_OF_MID = new Map(), GOTO_PART = '';
 const ibxPart = () => false, barePart = p => String(p || '');
 const landedMs = () => 2600;
 function ibxUnmark() {}
+// A chat, not a thread (0380333: a thread opens its work log for a link into it).
+const THREAD_MODE = false;
+// A PO chat's Hide team activity off (#402, 546fb67): a folded row is opened, not the team shown.
+let PO_TEAM = 'shown', TEAM_SHOWN_FOR = '';
+""" + js_function("poTeamOn") + js_function("poTeamHidden") + r"""
+// A page of its own, not in the dashboard's frame: no thread in place to leave or
+// to be covered by (P417, #396: 963e63c). The dashboard told how the link went
+// (#394, 182ac3b): no host here; where the balloon sits on screen is kept (not under test).
+const window = {}, STEP_ASKED = new Map(), embedHost = () => null, landKeepSet = () => {};
+let THR_ASKED = '';
+""" + "\n".join(js_function(n) for n in ("landOverThread", "landCovered", "gotoFail")) + r"""
 const setTimeout = () => 0;
 const clearTimeout = () => {};
 function showGotoNote() {}
@@ -228,6 +239,11 @@ class RoomMessageNotDrawn(unittest.TestCase):
                 "const out = { thread: null, note: null };",
                 "function openThread(t, m) { out.thread = m; }",
                 "function showGotoNote(s) { out.note = s; }",
+                # A chat, unfiltered (#304, 24b6405: a filter hiding it shows the whole chat
+                # first); the dashboard is told how the link went (#394's gotoFail/gotoDone).
+                "const THREAD_MODE = false, chatFiltered = () => false;",
+                "const STEP_ASKED = new Map(), embedHost = () => null;",
+                js_function("gotoFail"),   # and gotoDone after it, which tells no host here
                 js_function("thrNotShown"),
                 f"thrNotShown({view});",
                 "console.log(JSON.stringify(out));"]))
