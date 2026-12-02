@@ -87,9 +87,19 @@ def main() -> None:
     def again(path: str) -> dict:
         """#231: the same first read once more, asked with the ETag of the
         copy the browser keeps: a bodiless 304 while nothing changed."""
-        with urlopen(Request(base + path), timeout=120) as r:
-            etag = r.headers["ETag"]
-            r.read()
+        # Nothing changed: a PO room's thread index is built in the background
+        # on its first read (threads.ready), and the reads before it lands have
+        # no points.threads; the one after does, rightly a new body. A busy run
+        # was still building it here (both full runs of #456). Two reads in a
+        # row with one ETag: the room has settled.
+        etag, t0 = None, time.monotonic()
+        while time.monotonic() - t0 < 60:
+            with urlopen(Request(base + path), timeout=120) as r:
+                was, etag = etag, r.headers["ETag"]
+                r.read()
+            if etag == was:
+                break
+            time.sleep(0.2)
         try:
             with urlopen(Request(base + path, headers={"If-None-Match": etag}), timeout=120) as r:
                 return {"status": r.status, "bytes": len(r.read())}
