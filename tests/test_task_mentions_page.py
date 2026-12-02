@@ -9,7 +9,8 @@ at 1728 x 1117 and at 390 x 844 (touch):
   link to the same task that opens the same card;
 * `#2` and `KEY-2` as a whole code span are chips; `#111` (a colour) and a
   longer code span stay code;
-* "#140/#2" is a list (#2 a chip), "Documents/#30" and "S-03" stay text;
+* "#140/#2" is a list (#2 a chip), "Documents/#30" and "S-03" stay text; a
+  folder path ("Documents/#140/#142") is a file link, not chips (#433);
 * a deleted task's room id: its words as written, no link, Enter opens a card
   saying "(deleted)";
 * every chip opens the right task's card; nothing scrolls sideways.
@@ -98,7 +99,10 @@ async function main() {
       const center = async (sel) => evalIn(`(() => { const b = document.querySelector('${sel}').getClientRects()[0]; return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
       const press = async (sel) => {
         await evalIn(`document.querySelector('${sel}').scrollIntoView({ block: 'center' }); 0`);
-        await sleep(100);
+        // A scroll that stops near the end is put back at the end once it has
+        // settled (160 ms, #387 52be146), and a scroll closes an open card: the
+        // press comes after that, as a person's would.
+        await sleep(400);
         const { x, y } = await center(sel);
         if (mob) {
           await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }, sessionId);
@@ -126,6 +130,7 @@ async function main() {
       }
       // The deleted id: focus it, Enter opens its card; a click goes nowhere.
       await evalIn(`document.querySelector('#msgs a.tc-gone').focus(); 0`);
+      await sleep(400);     // the focus's own scroll settled (as above)
       await key('Enter', 'Enter', 13);
       o.gone = await evalIn(CARD);
       await key('Escape', 'Escape', 27);
@@ -266,8 +271,10 @@ class TaskMentionsInChat(unittest.TestCase):
             with self.subTest(width=w):
                 b = self.balloon(o, 3)
                 self.assertEqual(b["chips"], [], "a Markdown link's target is not a mention; a path stays a path")
-                self.assertEqual([lk["text"] for lk in b["links"]], ["open the task"], "the link keeps its words")
+                self.assertEqual([lk["text"] for lk in b["links"]], ["open the task", "Documents/#140/#142"],
+                                 "the link keeps its words; the folder path is a file link (#433, 8232f98)")
                 self.assertIn(self.two, b["links"][0]["href"])
+                self.assertTrue(b["links"][1]["href"].startswith("/fileview?path=Documents%2F%23140%2F%23142"), b["links"])
                 self.assertIn("Documents/#140/#142", b["text"])
                 b = self.balloon(o, 4)
                 self.assertEqual([(c["text"], c["task"]) for c in b["chips"]], [("#2", self.two)],
