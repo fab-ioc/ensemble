@@ -69,18 +69,83 @@ OPERATORS = frozenset({"|", "||", "&&", ";", "&", "\n", ";;", "|&"})
 # ``2>&1``, ``>&2``, ``&>``: a stream joined to another, not a command break.
 _FD_DUP_RE = re.compile(r"\d?>&\d|&>>?")
 _PATH_TOKEN_RE = re.compile(r"[\w.\-/\\:~]+\.[A-Za-z0-9]{1,6}\b")
-# Output sent to a file (``> f``, ``>> f``, ``2> f``, ``&> f``, ``>| f``), once
-# quotes, stream joins (``2>&1``) and ``/dev/null`` are taken out.
-_QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-_NO_FILE_RE = re.compile(r"\d*>&(?:\d+|-)|(?:\d+|&)?>>?\|?\s*/dev/null\b|\b2>\s*nul\b", re.I)
-_TO_FILE_RE = re.compile(r"(?<![-=<>])(?:\d+|&)?>")
-SEARCH_HEADS = re.compile(r"\b(find|ls|dir|tree|get-childitem|gci)\b", re.I)
+# Where output may go without writing a file: a stream (``>&2``, ``>&-``)
+# or the null device.
+NULL_SINKS = frozenset({"/dev/null", "nul", "$null"})
+# Commands that list or find files: about other files too, even when the line
+# names one the session edited.
+LISTING_WORDS = frozenset({"find", "fd", "ls", "dir", "tree", "get-childitem", "gci",
+                           "where", "which", "test-path", "resolve-path", "get-item"})
+# Commands that search the files they are given (or every file, given none).
+GREP_WORDS = frozenset({"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"})
+# Options of those that take the next word as their value.
+_VALUE_OPTIONS = frozenset({"-A", "-B", "-C", "-m", "-g", "-t", "-d", "--glob", "--type",
+                            "--include", "--exclude", "--max-count", "--context",
+                            "--after-context", "--before-context"})
+_PATTERN_OPTIONS = frozenset({"-e", "-f", "--regexp", "--file"})
+
+
+def _redirects(command: str) -> list[tuple[str, str]]:
+    """Every unquoted, unescaped output redirection of a shell line, as
+    (operator, target word unquoted): ``2> f`` -> (">", "f"), ``2>&1`` ->
+    (">&", "1"). Quoted or escaped ``>`` is text, not a redirection."""
+    out: list[tuple[str, str]] = []
+    i, n, quote = 0, len(command), ""
+    while i < n:
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                i += 1
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 1
+        elif ch == ">":
+            op = ">"
+            i += 1
+            while i < n and command[i] in ">|&":
+                op += command[i]
+                i += 1
+            while i < n and command[i] in " \t":
+                i += 1
+            word, wq = "", ""
+            while i < n:
+                c = command[i]
+                if wq:
+                    if c == wq:
+                        wq = ""
+                    else:
+                        word += c
+                elif c in "'\"":
+                    wq = c
+                elif c == "\\" and i + 1 < n:
+                    i += 1
+                    word += command[i]
+                elif c in " \t\n;|&<>()":
+                    break
+                else:
+                    word += c
+                i += 1
+            out.append((op, word))
+            continue
+        i += 1
+    return out
 
 
 def writes_file(command: str) -> bool:
-    """Whether a shell line sends output to a file: then it is not reading."""
-    bare = _NO_FILE_RE.sub(" ", _QUOTED_RE.sub("''", command or ""))
-    return bool(_TO_FILE_RE.search(bare))
+    """Whether a shell line sends output to a file: then it is not reading.
+    A stream join (``2>&1``, ``>&-``) or the null device is not a file."""
+    for op, target in _redirects(command or ""):
+        if op.endswith("&") and (target.isdigit() or target == "-"):
+            continue
+        if target.lower() in NULL_SINKS:
+            continue
+        return True
+    return False
 
 
 def _basename(path) -> str:
@@ -178,6 +243,71 @@ def path_targets(text: str) -> set[str]:
     return names
 
 
+def _is_file_word(word: str, cwd: str = "") -> bool:
+    name = _basename(word)
+    if not name or name in {".", ".."} or any(c in word for c in "*?[{"):
+        return False
+    full = os.path.join(cwd, word) if cwd and not os.path.isabs(word) else word
+    try:
+        if os.path.isdir(full):
+            return False
+        if os.path.isfile(full):
+            return True
+    except (OSError, ValueError):
+        pass
+    return bool(_PATH_TOKEN_RE.fullmatch(name)) and not word.endswith(("/", "\\"))
+
+
+def scoped_to_files(command: str, cwd: str = "") -> bool:
+    """Whether every search in a shell line looks only through files it names
+    (or, after a pipe, through its input): ``grep -n x a.py`` is, ``grep -rn x
+    a.py src/``, ``rg x`` and any listing (``find``, ``ls``) are not. Only such
+    a line can be work on the files it names."""
+    try:
+        segments = _segments(command)
+    except ValueError:
+        return False
+    for index, words in enumerate(segments):
+        while words and (words[0].lower() in PREFIX_WORDS or "=" in words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        head = re.split(r"[/\\]", words[0].lower())[-1]
+        rest = words[1:]
+        if head in {"git", "git.exe"}:
+            subs = [w for w in rest if not w.startswith("-")]
+            if subs and subs[0].lower() in {"ls-files", "ls-tree"}:
+                return False
+            if not (subs and subs[0].lower() == "grep"):
+                continue
+            head, rest = "grep", rest[rest.index(subs[0]) + 1:]
+        if head in LISTING_WORDS:
+            return False
+        if head not in GREP_WORDS:
+            continue
+        operands, pattern_given, skip = [], False, False
+        for word in rest:
+            if skip:
+                skip = False
+                continue
+            if word in _PATTERN_OPTIONS:
+                pattern_given = skip = True
+            elif word in _VALUE_OPTIONS:
+                skip = True
+            elif word == "--" or (word.startswith("-") and len(word) > 1):
+                continue
+            else:
+                operands.append(word)
+        files = operands if pattern_given else operands[1:]
+        if not files:
+            if index == 0:                  # no file: the whole folder (rg) or nothing
+                return False
+            continue                        # after a pipe: its input
+        if not all(_is_file_word(w, cwd) for w in files):
+            return False
+    return True
+
+
 def classify(tool: str, tool_input: dict, edited: set[str], cwd: str = "") -> tuple[str, set[str]]:
     """(kind, targets) of one tool call: kind is explore, neutral, edit or
     other (which ends a sweep). Reading or searching only files the session
@@ -205,7 +335,7 @@ def classify(tool: str, tool_input: dict, edited: set[str], cwd: str = "") -> tu
         if shell_kind(command) != "explore":
             return "other", set()
         targets = path_targets(command)
-        if targets and targets <= edited and not SEARCH_HEADS.search(command):
+        if targets and targets <= edited and scoped_to_files(command, cwd):
             return "neutral", set()
         return "explore", (targets - edited) or {command.strip().lower()[:80]}
     return "other", set()

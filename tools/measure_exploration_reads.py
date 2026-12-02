@@ -192,13 +192,7 @@ def search_target(inp: dict, cwd: str = "") -> str:
     return rn.search_target(inp, cwd)
 
 
-def _listing(command: Any) -> bool:
-    """A shell line that lists or finds files (``find``, ``ls``): about other
-    files too, even when it names an edited one."""
-    return bool(rn.SEARCH_HEADS.search(str(command or "")))
-
-
-def claude_class(tool: str, inp: dict, payload: Any) -> tuple[str, set[str]]:
+def claude_class(tool: str, inp: dict, payload: Any, cwd: str = "") -> tuple[str, set[str]]:
     """(class, target basenames) of one Claude tool call."""
     if bytool._has_image(payload):
         return "other", set()
@@ -206,7 +200,7 @@ def claude_class(tool: str, inp: dict, payload: Any) -> tuple[str, set[str]]:
         kind = "read part" if (inp.get("offset") or inp.get("limit")) else "read whole"
         return kind, {_basename(inp.get("file_path"))}
     if tool in {"Grep", "Glob"}:
-        return "search", {search_target(inp)}
+        return "search", {search_target(inp, cwd)}
     if tool in SHELL_TOOLS:
         command = str(inp.get("command") or "")
         kind = shell_class(command)
@@ -245,7 +239,7 @@ class Turn:
         self.when = when
         self.context = 0
         self.output = 0
-        self.calls: list[dict] = []   # {"cls", "targets", "bytes", "tool", "listing"}
+        self.calls: list[dict] = []   # {"cls", "targets", "bytes", "tool", "scoped"}
         self.after = 0                # model calls after this one, up to a compaction
 
 
@@ -304,7 +298,8 @@ def scan_claude(path: Path, agent_role: str, room: dict) -> Conversation:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     name = str(block.get("name") or "")
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    call = {"tool": name, "input": inp, "cls": "other", "targets": set(), "bytes": 0}
+                    call = {"tool": name, "input": inp, "cls": "other", "targets": set(), "bytes": 0,
+                            "cwd": str(row.get("cwd") or "")}
                     turn.calls.append(call)
                     by_call[str(block.get("id") or "")] = (turn, call)
                     if name in EDIT_TOOLS:
@@ -320,13 +315,16 @@ def scan_claude(path: Path, agent_role: str, room: dict) -> Conversation:
                 _, call = found
                 payload = block.get("content")
                 call["bytes"] = base._payload_bytes(payload)
-                call["cls"], call["targets"] = claude_class(call["tool"], call["input"], payload)
-                call["listing"] = _listing(call["input"].get("command"))
+                cwd = call.pop("cwd", "")
+                call["cls"], call["targets"] = claude_class(call["tool"], call["input"], payload, cwd)
+                # A line naming only edited files may still search elsewhere.
+                call["scoped"] = rn.scoped_to_files(str(call["input"].get("command") or ""), cwd)
         if not has_result and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             conv.events.append("user")
     for turn in by_request.values():
         for call in turn.calls:
             call.pop("input", None)
+            call.pop("cwd", None)
     conv.resolve()
     return conv
 
@@ -367,7 +365,7 @@ def scan_codex(path: Path, agent_role: str, room: dict) -> Conversation:
                 conv.edited |= edited
                 tool, _, commands = bytool.codex_tool(payload)
                 call = {"tool": tool, "cls": cls, "targets": targets, "bytes": 0,
-                        "listing": any(_listing(c) for c in commands or ())}
+                        "scoped": all(rn.scoped_to_files(c) for c in commands or ())}
                 turn.calls.append(call)
                 by_call[str(payload.get("call_id") or "")] = call
         elif item in bytool.CODEX_INPUT_ITEMS:
@@ -415,9 +413,9 @@ def _tok(nbytes: int) -> int:
 def price_sweep(run: list[Turn], edited: set[str], reader_base: int, answer: int) -> dict:
     calls = [c for t in run for c in t.calls if c["cls"] in EXPLORE]
     # Reading or searching only files the session edits stays in the parent
-    # (a folder listing never does: it is about other files too).
+    # (a listing, or a search of a folder besides, never does).
     kept = [c for c in calls if c["targets"] and c["targets"] <= edited
-            and not (c["cls"] == "search" and c.get("listing"))]
+            and c.get("scoped", True)]
     moved = [c for c in calls if c not in kept]
     kept_turns = sum(1 for t in run if any(c in kept for c in t.calls)
                      and all(c in kept or c["cls"] not in EXPLORE for c in t.calls))

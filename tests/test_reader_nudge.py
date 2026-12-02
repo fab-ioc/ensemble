@@ -70,6 +70,13 @@ class ShellKinds(unittest.TestCase):
                         "grep '>' a.py", 'grep "a > b" a.py', "cat a.py 2>&-", "dir 2>nul"):
             self.assertFalse(rn.writes_file(command), command)
         self.assertEqual(rn.shell_kind("grep x a.py 2>/dev/null"), "explore")
+        # Review 3, finding 2: whole redirection words, escapes and quotes.
+        for command in ("grep x a.py 2>/dev/null.txt", "grep x a.py 2>nul.log", "echo x >&out.txt",
+                        "grep x a.py 2>NUL.txt"):
+            self.assertTrue(rn.writes_file(command), command)
+        for command in ("grep a\\>b a.py", "grep x a.py 2>'/dev/null'", 'grep x a.py >"/dev/null"',
+                        "grep x a.py >&2", "grep -- '->' a.py"):
+            self.assertFalse(rn.writes_file(command), command)
 
 
 class Steps(unittest.TestCase):
@@ -131,6 +138,28 @@ class Steps(unittest.TestCase):
                                           "new_string": "b"}]})
         notes, state = self.run_calls([multi, ("Grep", {"pattern": "a", "path": "/r/hub.py"}),
                                        ("Grep", {"pattern": "b", "path": "/r/hub.py"}),
+                                       _read("/r/other.py")])
+        self.assertEqual(notes, [None] * 4)
+        self.assertEqual(state["run"], 1)
+
+    def test_a_search_of_an_edited_file_and_more_is_still_a_search(self):
+        # Review 3, finding 1: hub.py was edited, but src/ (or the whole tree) was searched.
+        edit = ("Edit", {"file_path": "/r/hub.py"})
+        for line in ("grep -rn {} hub.py src/", "rg {} hub.py .", "grep -n {} hub.py src"):
+            notes, state = self.run_calls([edit] + [_bash(line.format(p)) for p in "xyz"])
+            self.assertTrue(notes[3], line)
+            self.assertEqual(state["run"], 3)
+        for line in ("grep -n {} hub.py", "grep -c {} hub.py", "grep -A 3 {} hub.py",
+                     "grep -e {} hub.py", "cat hub.py | grep {}", "git grep -n {} -- hub.py"):
+            self.assertTrue(rn.scoped_to_files(line.format("x")), line)
+        for line in ("rg x", "git grep x", "grep x .", "find . -name hub.py", "ls hub.py",
+                     "git ls-files hub.py", "grep -rn x hub.py src/"):
+            self.assertFalse(rn.scoped_to_files(line), line)
+
+    def test_a_pattern_named_like_a_listing_is_not_a_listing(self):
+        # Review 3, finding 3: searching the edited file for "find" and "ls".
+        notes, state = self.run_calls([("Edit", {"file_path": "/r/hub.py"}),
+                                       _bash("grep -n find hub.py"), _bash("rg -n ls hub.py"),
                                        _read("/r/other.py")])
         self.assertEqual(notes, [None] * 4)
         self.assertEqual(state["run"], 1)

@@ -123,6 +123,12 @@ class ShellClass(unittest.TestCase):
             self.assertEqual(mer.shell_class(command), "other", command)
         for command in ("grep x a.py 2>/dev/null", "grep '>' a.py"):
             self.assertEqual(mer.shell_class(command), "search", command)
+        # Review 3, finding 2: a file named like the null device is a file;
+        # an escaped > and a quoted null device are not.
+        for command in ("grep x a.py 2>/dev/null.txt", "grep x a.py 2>nul.log"):
+            self.assertEqual(mer.shell_class(command), "other", command)
+        for command in ("grep a\\>b a.py", "grep x a.py 2>'/dev/null'"):
+            self.assertEqual(mer.shell_class(command), "search", command)
 
     def test_reads_searches_git_and_others(self):
         self.assertEqual(mer.shell_class("sed -n 1,40p dashboard.py"), "dump")
@@ -193,15 +199,42 @@ class EditsAndSearches(unittest.TestCase):
         self.assertEqual((priced["calls"], priced["keptCalls"], priced["movedCalls"]), (5, 3, 2))
 
     def test_a_codex_sweep_is_priced_from_its_recorded_calls(self):
-        # Codex calls keep no input: the listing flag is what pricing reads.
+        # Codex calls keep no input: the scoped flag is what pricing reads.
         turn = mer.Turn("1", None)
         turn.calls = [{"tool": "shell", "cls": "search", "targets": {"hub.py"}, "bytes": 900,
-                       "listing": False},
+                       "scoped": True},
                       {"tool": "shell", "cls": "search", "targets": {"hub.py"}, "bytes": 900,
-                       "listing": True},
+                       "scoped": False},
                       {"tool": "shell", "cls": "dump", "targets": {"other.py"}, "bytes": 900}]
         priced = mer.price_sweep([turn], {"hub.py"}, 15000, 600)
         self.assertEqual((priced["keptCalls"], priced["movedCalls"]), (1, 2))
+
+    def test_a_search_of_an_edited_file_and_a_folder_moves(self):
+        # Review 3, findings 1 and 3: a folder besides the edited file is a
+        # real search; a pattern that reads like a listing word is not a listing.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Transcript().user("You are 'claude', the engineer.")
+            t.call("Edit", {"file_path": "/r/hub.py", "old_string": "a", "new_string": "b"}, "ok")
+            for pattern in ("x", "y", "z"):
+                t.call("Bash", {"command": f"grep -rn {pattern} hub.py src/"}, "y" * 900)
+            t.call("Bash", {"command": "grep -n find hub.py"}, "y" * 900)
+            t.call("Bash", {"command": "grep -n ls hub.py"}, "y" * 900)
+            conv = mer.scan_claude(t.write(Path(tmp) / "s.jsonl"), "owner", {})
+        priced = mer.price_sweep(mer.sweeps(conv)[0], conv.edited, 15000, 600)
+        self.assertEqual((priced["calls"], priced["keptCalls"], priced["movedCalls"]), (5, 2, 3))
+
+    def test_a_relative_file_with_no_extension_uses_the_transcript_cwd(self):
+        # Review 3, finding 4: the scan runs elsewhere; the row's cwd places it.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Makefile").write_text("all:\n", encoding="utf-8")
+            t = Transcript().user("You are 'claude', the engineer.")
+            for pattern in ("a", "b", "c"):
+                t.call("Grep", {"pattern": pattern, "path": "Makefile"}, "y" * 900)
+            for row in t.rows:
+                row["cwd"] = tmp
+            conv = mer.scan_claude(t.write(Path(tmp) / "s.jsonl"), "owner", {})
+        targets = {frozenset(c["targets"]) for turn in mer.sweeps(conv)[0] for c in turn.calls}
+        self.assertEqual(targets, {frozenset({"makefile"})})
 
     def test_a_file_with_no_extension_is_one_target(self):
         # Review 2, finding 4.
