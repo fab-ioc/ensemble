@@ -88,10 +88,27 @@ task to `inreview`. A project's PO room and agents whose role is `planner` also
 get project/task administration tools. A cached client calling an unavailable
 tool is refused; it does not bypass the role check.
 
-**Read through the cheap reader** (P469; a task owner, not a reviewer). When
-your brief names it, hand the reading and summarising of files, docs, logs and
-long tool output to it and keep only its conclusions; read yourself only the
-lines you will edit or quote, and check a bullet before a change relies on it.
+**Rule: read through the cheap reader** (P505). Every agent the hub launches
+(task owners, reviewers, PO rooms, any other room; Claude and Codex) reads
+resources through the cheap reader, not with its own model: files, docs, task
+folders, logs and long tool output (save it to a file first), and every
+"where is X / how does Y work" sweep. Claude calls the Agent tool with
+`subagent_type: ensemble-reader:reader` (Haiku); Codex runs the
+`claude -p --model haiku` line its brief gives. `grep`, `sed` and `cat` in a
+shell are reading too. Keep only the reader's file:line conclusions, and check
+a bullet yourself before a change relies on it. The only exceptions:
+
+1. **The exact lines you are about to edit or quote**: read them yourself, just
+   before the edit.
+2. **For a reviewer, the diff under review**: read it yourself, in full. The
+   reader may gather the context around it (callers, other files, docs, logs),
+   but it never judges the change: the findings and the verdict are yours.
+
+The hub backs the rule with a reminder: after a few reads or searches in a row
+with no edit, a Claude agent is told in one line to hand the rest to the
+reader. It never blocks a call. Only when your brief names no reader (the
+`cheapReader` setting is off, or Claude is off for a Codex agent) do you read
+yourself.
 
 ## Reporting: `ensemble_report`
 
@@ -774,9 +791,9 @@ editing engine code, builds and tests are task work; in a code project the
 PO's own hands are for merging, restarting and deploying only. Trust the
 live usage head over any figure in the handover.
 
-**Read through the cheap reader** (P469). When your brief names it, a PO hands
-the reading of task folders, documents, logs and long tool output to it too,
-keeps only its conclusions, and reads itself only what it will edit or quote.
+**Read through the cheap reader** (P505): the rule under Orientation holds for
+a PO too. Task folders, documents, reports, logs and long tool output go to the
+reader; you read yourself only the lines you will edit or quote.
 
 **Your open cards stay open.** A question card waits in the CEO's Inbox until
 they answer it or close it: never post it again to bump it, not after a
