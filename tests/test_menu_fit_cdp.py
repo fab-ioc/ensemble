@@ -13,8 +13,10 @@ and every item's box is measured:
 
 at 1440x900 and 1728x1117 (light and dark) and 390x844 (the tab menu: a phone
 has no left panel or Dock ⋯ button). Each item has its natural height, lies inside the window,
-inside the menu and inside every clipping ancestor; a menu too tall for the
-room under its button opens upwards. In a 1000x420 window the row menu fits
+inside the menu and inside every clipping ancestor (scrolled into its view
+when the menu scrolls: #164 lets a Dock menu taller than its window scroll in
+it, and #395 Part 2 made a task tab's menu that tall at 1440x900); a menu too
+tall for the room under its button opens upwards. In a 1000x420 window the row menu fits
 the window and scrolls its list under its head, items still whole.
 
 Screenshots go to $ENSEMBLE_SHOTS when it is set. Skipped without Node or
@@ -60,7 +62,20 @@ const MEASURE = `((menu) => {
   const items = [...menu.querySelectorAll('button, [role^="menuitem"]')].filter(e => e.getClientRects().length);
   const mr = menu.getBoundingClientRect();
   const bad = [];
+  // #164 (244c2dd): a Dock menu taller than its window scrolls inside it (.dk-menu's max-height), and
+  // #395 Part 2 (9f031dd) made a task tab's menu taller than a 900px window. An item under or over a
+  // scroller in the menu (the menu itself, or the row menu's list) is measured scrolled into its view.
+  const scroller = el => { for (let p = el.parentElement; p; p = p.parentElement) { const cs = win.getComputedStyle(p);
+    if (/(auto|scroll)/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 1) return p; if (p === menu) break; } return null; };
+  const scrolled = [];
   for (const it of items) {
+    const sc = scroller(it);
+    if (sc) {
+      if (!scrolled.includes(sc)) scrolled.push(sc);
+      const sr = sc.getBoundingClientRect(), ir = it.getBoundingClientRect(), scs = win.getComputedStyle(sc);
+      const top = sr.top + (parseFloat(scs.borderTopWidth) || 0), bottom = sr.bottom - (parseFloat(scs.borderBottomWidth) || 0);
+      if (ir.bottom > bottom) sc.scrollTop += ir.bottom - bottom; else if (ir.top < top) sc.scrollTop -= top - ir.top;
+    }
     const r = it.getBoundingClientRect(), cs = win.getComputedStyle(it);
     const c = it.cloneNode(true);
     c.style.cssText = 'position:absolute;visibility:hidden;height:auto;min-height:0;max-height:none;flex:none;width:' + r.width + 'px';
@@ -76,6 +91,7 @@ const MEASURE = `((menu) => {
     }
     if (why.length) bad.push({ t: it.textContent.trim().slice(0, 40), why, r: box(r) });
   }
+  scrolled.forEach(sc => { sc.scrollTop = 0; });
   return { n: items.length, items: items.map(e => e.textContent.trim()), menu: box(mr), W: win.innerWidth, H: win.innerHeight, bad,
     inWin: mr.top >= -0.5 && mr.bottom <= win.innerHeight + 0.5 && mr.left >= -0.5 && mr.right <= win.innerWidth + 0.5,
     theme: document.documentElement.dataset.theme || '' };
