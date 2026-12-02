@@ -23,7 +23,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from backends import base, linux, macos, windows  # noqa: E402
+from backends import base, linux, macos  # noqa: E402
+windows = None
+if os.name == "nt":
+    from backends import windows  # noqa: E402  (loads kernel32)
 
 
 def _fresh(b) -> None:
@@ -43,13 +46,14 @@ class _Tmp(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.t = Path(self._tmp.name)
         # Nothing on PATH, and no editors.json, unless a test says so.
+        # (base.shutil is the shutil every backend uses: its which covers them all.)
         for p in (mock.patch.object(base.shutil, "which", lambda *_a, **_k: None),
-                  mock.patch.object(windows.shutil, "which", lambda *_a, **_k: None),
                   mock.patch.object(base, "EDITOR_MAP_FILE", self.t / "editors.json")):
             p.start()
             self.addCleanup(p.stop)
 
 
+@unittest.skipUnless(os.name == "nt", "the Windows backend loads kernel32")
 class WindowsFindsEditors(_Tmp):
     def setUp(self):
         super().setUp()

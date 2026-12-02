@@ -11897,7 +11897,7 @@ def _home_is_own(project: dict) -> bool:
     """Whether a project's recorded home may widen what the file APIs read
     (#450): it holds the project.json _make_home writes, with this project's
     id, and it is not a whole drive, the person's home folder or a folder
-    above it. A home recorded as /home/fab would otherwise open ~/.ssh."""
+    above it. A home recorded as /home/someone would otherwise open ~/.ssh."""
     home = project.get("home") or ""
     if not home or not os.path.isabs(home):
         return False
