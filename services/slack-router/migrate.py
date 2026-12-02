@@ -55,6 +55,10 @@ def _squash(text):
     return re.sub(r"\s+", " ", str(text)).strip().casefold()
 
 
+def _channel_key(value):
+    return str(value or "").strip().lstrip("#").casefold()
+
+
 def _row_line(line):
     line = line.strip()
     return line if line.startswith("|") else "| " + line.rstrip("|").strip() + " |"
@@ -331,23 +335,65 @@ def _own(setup: Path):
 
 
 def _preserved_plan_text(original, own, merged):
-    """Keep the person's document intact; edit selected clashes and append new rows."""
+    """Keep the document intact; edit selected clashes and insert imports at their old-map anchor."""
     lines = original.splitlines()
     own_by_key = {row["key"]: row for row in own if row.get("ok")}
-    replacements, additions = {}, []
+    replacements, additions, after = {}, [], {}
+    anchor = None
     for row in merged:
         before = own_by_key.get(row["key"])
-        if before is None:
-            additions.append(row)
-        elif row["raw"] != before["raw"]:
+        if before is not None:
+            anchor = row["key"]
+        else:
+            additions.append((anchor, row))
+        if before is not None and row["raw"] != before["raw"]:
             replacements[before["line"] - 1] = row["raw"]
     for index, value in replacements.items():
         if 0 <= index < len(lines):
             lines[index] = value
-    text = "\n".join(lines).rstrip("\n")
-    if additions:
-        rendered = _text([], additions).rstrip("\n")
-        text = (text + "\n\n" if text else "") + rendered
+
+    def new_table(rows):
+        return _text([], rows).rstrip("\n").splitlines()
+
+    insertions = {}
+    for key, row in additions:
+        if key is None:
+            after.setdefault(None, []).append(row)
+        else:
+            after.setdefault(key, []).append(row)
+    for key, rows in after.items():
+        if key is None:
+            continue
+        own_row = own_by_key.get(key)
+        if own_row is None:
+            continue
+        rendered, i = [], 0
+        while i < len(rows):
+            header = rows[i]["header"]
+            end = i + 1
+            while end < len(rows) and rows[end]["header"] == header:
+                end += 1
+            group = rows[i:end]
+            if header == own_row["header"]:
+                rendered.extend(row["raw"] for row in group)
+            else:
+                if rendered and rendered[-1] != "":
+                    rendered.append("")
+                rendered.extend(new_table(group))
+                rendered.append("")
+            i = end
+        if rendered:
+            insertions.setdefault(own_row["line"], []).extend(rendered)
+
+    placed = []
+    for number, line in enumerate(lines, 1):
+        placed.append(line)
+        placed.extend(insertions.get(number, []))
+    text = "\n".join(placed).rstrip("\n")
+    unanchored = after.get(None, [])
+    if unanchored:
+        rendered = new_table(unanchored)
+        text = (text + "\n\n" if text else "") + "\n".join(rendered)
     if not text:
         text = _text([], [])
     return text + "\n"
@@ -593,6 +639,7 @@ def old_routes(folder, initiatives=()):
     folder = Path(folder).expanduser()
     names = sorted({str(n) for n in initiatives if n}, key=len, reverse=True)
     routes, used = {}, []
+    channel_counts, unique_channel_route = {}, {}
     if not folder.is_dir():
         return routes, used
     for path in _files(folder, (".jsonl", ".log", ".ndjson", ".txt")):
@@ -615,9 +662,20 @@ def old_routes(folder, initiatives=()):
                 low = line.casefold()
                 route = next((n for n in names if n.casefold() in low), "")
             if ts and _TS.fullmatch(ts) and route:
-                routes[(channel, ts) if channel else ts] = route
+                if channel:
+                    routes[(channel, ts)] = route
+                    routes[(_channel_key(channel), ts)] = route
+                    channel_counts[ts] = channel_counts.get(ts, 0) + 1
+                    unique_channel_route[ts] = route
+                else:
+                    routes[ts] = route
         if len(routes) > before:
             used.append(str(path.relative_to(folder)))
+    for ts, count in channel_counts.items():
+        if count == 1:
+            routes[ts] = unique_channel_route[ts]
+        else:
+            routes.pop(ts, None)
     return routes, used
 
 
@@ -666,7 +724,9 @@ def compare(setup, since=0.0, limit=200):
         seen_messages.add(identity)
         new = str(entry.get("initiative") or "")
         if logged:
-            old = logged.get((channel, ts), logged.get(ts))
+            where = str(entry.get("where") or "")
+            old = (logged.get((channel, ts)) or logged.get((_channel_key(channel), ts))
+                   or logged.get((_channel_key(where), ts)) or logged.get(ts))
         else:
             old = check._route(str(entry.get("text") or ""), str(entry.get("where") or ""), old_rows) or ""
             if not old:

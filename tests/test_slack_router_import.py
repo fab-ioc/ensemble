@@ -167,11 +167,11 @@ def test_import_again_adds_new_rows_in_place_and_never_overwrites_a_row_changed_
         "Release",
         "Platform",          # the clash is left as it is here
         "Release",           # changed here: kept
+        "Partnerships",      # newly learned row stays at its old-map anchor
         "Release",
         "Platform",
-        "Partnerships",      # newly learned rows append after existing Slack Router routes
     ]
-    assert "learned later" in rows[6][0] and "hand made" in rows[0][0]
+    assert "learned later" in rows[4][0] and "hand made" in rows[0][0]
 
     taken = migrate.plan(old, setup, PROJECTS, take=[plan["clashes"][0]["key"]])
     migrate.apply(taken, now=1_800_000_200)
@@ -241,6 +241,24 @@ This note comes after the first table.
     routes = routed(setup)
     assert routes[0] == (["alpha | a"], "Platform")
     assert [row[0][0] for row in routes[:2]] == ["alpha | a", "beta"]
+
+
+def test_reimport_inserts_a_learned_specific_route_before_the_broader_anchor(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    (old / "routing-map.md").write_text(
+        "| Topic | Initiative |\n| --- | --- |\n| deploy | Release |\n| outage | Platform |\n")
+    projects = PROJECTS + [{"id": "p4", "name": "Billing"}]
+    migrate.apply(migrate.plan(old, setup, projects), now=1_800_000_000)
+    source = (old / "routing-map.md").read_text().replace(
+        "| outage | Platform |", "| outage billing | Billing |\n| outage | Platform |")
+    (old / "routing-map.md").write_text(source)
+
+    migrate.apply(migrate.plan(old, setup, projects), now=1_800_000_100)
+
+    rows = routed(setup)
+    topics = [row[0][0] for row in rows]
+    assert topics.index("outage billing") < topics.index("outage")
+    assert migrate.check._route("outage billing api", "#ops", rows) == "Billing"
 
 
 def test_a_folder_with_nothing_to_read_says_so(tmp_path):
@@ -367,6 +385,25 @@ def test_old_route_log_uses_channel_as_part_of_the_message_key(tmp_path):
     assert result["counts"]["same"] == 2 and result["counts"]["differ"] == 0
     assert {row["channel"]: row["old"] for row in result["rows"]} == {
         "C0BUILD001": "Release", "C0OTHER01": "Platform"}
+
+
+def test_old_route_log_matches_a_channel_name_to_the_message_location(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    (old / "data" / "routed.jsonl").write_text(
+        json.dumps({"channel": "ops", "ts": "1800000001.000100", "initiative": "Release"}) + "\n"
+        + json.dumps({"channel": "alerts", "ts": "1800000001.000100", "initiative": "Platform"}) + "\n")
+    _routes(setup, [("1800000001.000100", "release notes", "Release"),
+                    ("1800000001.000100", "platform update", "Platform")])
+    route_path = setup / "routes.jsonl"
+    rows = [json.loads(line) for line in route_path.read_text().splitlines()]
+    rows[0]["where"] = "#ops"
+    rows[1]["channel"], rows[1]["where"] = "C0OTHER01", "#alerts"
+    route_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    result = migrate.compare(setup)
+
+    assert result["counts"]["same"] == 2 and result["counts"]["notCompared"] == 0
 
 
 # ---------- through the hub: POST /api/services/action ----------
