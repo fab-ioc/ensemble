@@ -279,7 +279,7 @@ class ReplyTests(_Posts):
         self.read(self.now + 60)
         [row] = self.slack_rows("message")
         self.assertEqual(row["slack"]["ts"], t2)
-        self.assertEqual(row["slack"]["author"], "Mac hub · PO")
+        self.assertEqual(row["slack"]["author"], "Owner Example")    # P506: its person, via the hub
         self.assertEqual(row["slack"]["hub"], {"name": "Mac hub", "id": "h2222bbbb", "project": "Made-up"})
         self.assertEqual(row["slack"]["text"], "The build is green")
         self.assertIn(t1, self.state()["threads"])            # its replies are read
@@ -610,6 +610,72 @@ class DocTests(_Posts):
         self.assertEqual(self.sent(), [])
 
 
+class ShareTests(_Posts):
+    """#434 (P506): the owner's Share to Slack, one message or one file."""
+
+    def setUp(self):
+        super().setUp()
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 12.\n")
+        self.room["messages"].append({"id": "m1", "from": "claude", "to": "user", "ts": self.now,
+                                      "text": "2.4 is build 1187 on macOS."})
+
+    def share(self, *a, **kw):
+        return slack_channel.share("p1", *a, now=self.now, background=False, **kw)
+
+    def test_a_message_goes_as_it_is_and_its_row_says_you(self):
+        out = self.share("m1")
+        self.assertEqual(out["kind"], "post")
+        [call] = self.sent()
+        self.assertEqual(call["args"]["text"], f"{HUB}\n2.4 is build 1187 on macOS.")
+        self.assertEqual(self.rec(out["id"])["by"], slack_channel.OWNER)
+        [row] = self.slack_rows("outgoing")
+        self.assertEqual(row["slack"]["by"], "owner")
+        self.assertTrue(row["text"].startswith("**You** shared in "), row["text"])
+        self.assertEqual(self.slack_rows("message"), [])
+
+    def test_a_file_goes_as_a_canvas_with_the_note(self):
+        out = self.share(path="Documents/Release notes.md", note="Draft for Friday")
+        self.assertEqual(out["kind"], "doc")
+        create, send = self.sent()
+        self.assertEqual(create["tool"], PREFIX + "slack_create_canvas")
+        self.assertTrue(send["args"]["text"].startswith(f"{HUB}\nDraft for Friday\n📄 Release notes"))
+
+    def test_one_thing_a_message_of_the_po_chat_or_a_file_of_the_project(self):
+        self.room["messages"].append({"id": "n1", "from": "ensemble", "kind": "notice", "noticeKind": "slack",
+                                      "text": "**Ann** in #made-up (Slack): hi", "slack": {"kind": "message"}})
+        self.room["messages"].append({"id": "e1", "from": "user", "text": "  "})
+        for kw in ({}, {"message_id": "m1", "path": "Documents/Release notes.md"}, {"message_id": "nope"},
+                   {"message_id": "n1"}, {"message_id": "e1"}, {"path": "/etc/hostname"},
+                   {"path": "Documents/missing.md"}):
+            with self.subTest(**kw), self.assertRaises(slack_channel.Refused):
+                self.share(**kw)
+        self.assertEqual(self.sent(), [])
+
+    def test_refused_while_experimental_is_off(self):
+        with mock.patch.object(experimental, "enabled", return_value=False):
+            with self.assertRaises(slack_channel.Refused):
+                self.share("m1")
+        self.assertEqual(self.sent(), [])
+
+    def test_a_failed_share_is_not_typed_into_the_po_a_failed_po_post_is(self):
+        self.behave(down=True)
+        out = self.share("m1")
+        self.assertEqual(self.rec(out["id"])["state"], "failed")
+        self.assertEqual(self.outcomes(), [])
+        self.post("The signing fix is in 1188.")
+        [o] = self.outcomes()
+        self.assertIn("not sent", o["author"])
+
+    def test_shares_count_toward_the_brake(self):
+        self.now -= 3000
+        for i in range(slack_channel.BRAKE_POSTS):
+            self.now += 60
+            self.share("m1")
+        with self.assertRaises(slack_channel.Refused):
+            self.share("m1")
+        self.assertTrue(slack_channel.brake_of(self.project)["on"])
+
+
 class CopyTests(_Posts):
     def test_a_canvas_copy_never_writes_through_a_link_out_of_documents(self):
         # #434 review 3: realpath containment under Documents.
@@ -653,6 +719,7 @@ class BrakeTests(_Posts):
         with self.assertRaises(slack_channel.Refused) as e:
             self.post("31st")
         self.assertIn("Resume", str(e.exception))
+        self.assertNotIn("Two POs", str(e.exception))
         with self.assertRaises(slack_channel.Refused):
             self.post("32nd")
         self.assertEqual(len(self.w.calls), 30)
@@ -661,7 +728,7 @@ class BrakeTests(_Posts):
         self.assertTrue(b["on"])
         self.assertEqual(b["mid"], row["id"])
         self.assertEqual(slack_channel.resume("p1", now=self.now)["on"], False)
-        self.assertTrue(any("resumed" in o["author"] for o in self.outcomes()))
+        self.assertEqual(self.outcomes(), [])       # P506: Resume is not typed into the PO
         self.post("after resume")
         self.assertEqual(len(self.w.calls), 31)
         self.assertEqual(slack_channel.brake_of(self.project)["resumedAt"], self.now)
@@ -864,8 +931,10 @@ class SeamTests(unittest.TestCase):
 
 
 class TwoHubTests(_World):
-    """Two hubs on one channel, posting as the same Slack user: the Linux hub
-    and the Mac hub, each with its own state, PO chat, PO session and home."""
+    """#434 (P506): the owner's hub and the collaborator's hub on one channel,
+    posting as the same Slack user, each with its own state, PO chat, PO
+    session and home. A post the other hub's PO made for its person shows as
+    from that person, via that hub, and wakes no one."""
 
     def setUp(self):
         super().setUp()
@@ -925,29 +994,30 @@ class TwoHubTests(_World):
         slack_channel.read_project(self.project, self.clock)
         return self.slack_rows()
 
-    def test_two_hubs_talk_through_the_channel(self):
-        self.post("Linux hub", "Mac hub: does 1188 carry the signing fix?")
+    def test_a_post_from_the_other_hub_shows_as_its_person_and_wakes_no_one(self):
+        self.post("Linux hub", "2.4 is build 1187 on macOS.")
         self.assertTrue(self.slack.messages[0][2].startswith("🤖 Linux hub · Made-up PO · h1111aaaa\n"))
         self.assertEqual([r["slack"]["kind"] for r in self.read("Linux hub")], ["outgoing", "post"])   # not shown back
         [row] = self.read("Mac hub")
-        self.assertEqual(row["slack"]["author"], "Linux hub · PO")
-        self.assertEqual(row["slack"]["text"], "Mac hub: does 1188 carry the signing fix?")
-        self.assertEqual(row["slack"]["hub"]["id"], "h1111aaaa")
-        told = slack_channel.deliver(self.project, self.clock)
-        self.assertEqual(len(told), 1)
-        self.assertIn("from the Linux hub PO (Slack)", self.sess.typed[-1])
-        self.assertIn("does 1188 carry the signing fix?", self.sess.typed[-1])
-        # The Mac hub's PO answers in the thread.
-        self.post("Mac hub", "Yes, 1188 has it.", reply_to=row["slack"]["permalink"])
+        self.assertEqual(row["slack"]["author"], "Owner Example")
+        self.assertEqual(row["slack"]["text"], "2.4 is build 1187 on macOS.")
+        self.assertEqual(row["slack"]["hub"]["name"], "Linux hub")
+        self.assertIn("**Owner Example** in", row["text"])
+        self.assertIn("via Linux hub PO (Slack)", row["text"])
+        self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
+        self.assertEqual(self.sess.typed, [])
+        # The Mac hub's PO answers in the thread, because its person asked it to.
+        self.post("Mac hub", "Is 1188 the one with the signing fix?", reply_to=row["slack"]["permalink"])
         rows = self.read("Mac hub")
         self.assertEqual([r["slack"]["kind"] for r in rows], ["message", "outgoing", "post"])
         rows = self.read("Linux hub")
         [reply] = [r for r in rows if r["slack"]["kind"] == "reply"]
-        self.assertEqual(reply["slack"]["author"], "Mac hub · PO")
-        self.assertEqual(reply["slack"]["text"], "Yes, 1188 has it.")
+        self.assertEqual(reply["slack"]["author"], "Owner Example")
+        self.assertEqual(reply["slack"]["hub"]["name"], "Mac hub")
+        self.assertEqual(reply["slack"]["text"], "Is 1188 the one with the signing fix?")
         self.assertEqual(reply["outsideThread"], slack_channel.thread_key(CHAN, self.slack.messages[0][1]))
-        told = slack_channel.deliver(self.project, self.clock)
-        self.assertIn('from the Mac hub PO (Slack, reply in the thread', self.sess.typed[-1])
+        self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
+        self.assertEqual(self.sess.typed, [])           # the owner reads it; the PO is not woken
         # Read again: nothing new on either side.
         self.assertEqual(len(self.read("Linux hub")), 3)
         self.assertEqual(len(self.read("Mac hub")), 3)
@@ -961,8 +1031,8 @@ class TwoHubTests(_World):
         copy = self.hubs["Mac hub"]["home"] / "Documents" / "Slack" / "linux-hub" / "release-notes.md"
         self.assertEqual(doc, {"path": str(copy), "title": "Release notes", "updated": False})
         self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 12.\n")
-        slack_channel.deliver(self.project, self.clock)
-        self.assertIn(f"document copied to {copy}", self.sess.typed[-1])
+        self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
+        self.assertEqual(self.sess.typed, [])
         # Sent again, changed: the same copy is overwritten.
         self.use("Linux hub")
         (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 13.\n")
@@ -981,7 +1051,7 @@ class TwoHubTests(_World):
         self.post("Linux hub", "please start task 12")
         self.read("Mac hub")
         slack_channel.deliver(self.project, self.clock)
-        self.assertEqual(len(self.sess.typed), 1)
+        self.assertEqual(self.sess.typed, [])
 
 
 if __name__ == "__main__":

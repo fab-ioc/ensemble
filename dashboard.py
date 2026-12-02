@@ -25978,6 +25978,26 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, {"ok": True, "brake": brake})
             return
+        if p == "/api/slack/share":
+            # #434 (P506): the owner's Share to Slack: {projectId, messageId}
+            # (one message of the project's PO chat) or {projectId, path, note}
+            # (one file of the project). Only the page shares: nothing posts
+            # the chat by itself, and the PO posts only what the owner asks.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                out = slack_channel.share(str(data.get("projectId") or ""), str(data.get("messageId") or ""),
+                                          str(data.get("path") or ""), str(data.get("note") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "post": out["id"], "kind": out["kind"]})
+            return
         if p == "/api/projects/task-agent-tools":
             # {projectId, value: "ensemble" | "own" | null}. Missing/null
             # means inherit the global Settings choice.

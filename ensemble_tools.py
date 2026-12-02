@@ -765,28 +765,30 @@ PO_MESSAGE_TOOLS = [
 ]
 PO_MESSAGE_TOOL_NAMES = frozenset(t["name"] for t in PO_MESSAGE_TOOLS)
 
-# Offered only to a project's PO (#434, GitHub issue 75, step 2, revised): a
-# post in the project's Collaboration channel, a pipe between hubs, with no click.
+# Offered only to a project's PO (#434, GitHub issue 75, step 2, P506): a post
+# in the project's Collaboration channel, only what the owner asked for.
 SLACK_TOOLS = [
     {
         "name": "ensemble_slack_post",
         "description": (
-            "Post in your project's Collaboration channel (in Slack), a pipe between hubs: the other "
-            "hub's PO reads it there and answers. A new message, a reply in a Slack thread (replyTo: the "
-            "Open in Slack link of a message the hub showed you), or a document (document: a file in the "
-            "project home; Markdown goes over as a canvas with a post linking it, sent again it replaces "
-            "the canvas; other files cannot be uploaded: the post names them). It goes out at once, with "
-            "no click; your row in the chat shows Sent with its link, or why it was not sent, and you are "
-            "told when it fails. The hub puts its line (🤖 hub · project PO · id) first; do not write one. "
-            "Answer only what needs an answer; never post only to acknowledge or thank. Past 30 posts in "
-            "an hour the hub stops posting until the owner clicks Resume."
+            "Post in your project's Collaboration channel (in Slack), where the owner works with a "
+            "collaborator, a person. Post ONLY what the owner asked you to post, and exactly that: never on "
+            "your own, never the conversation, never a summary they did not ask for. What comes from the "
+            "channel shows in your chat for the owner and does not need an answer from you: answer in the "
+            "channel only when the owner asks you to. A new message, a reply in a Slack thread (replyTo: the "
+            "Open in Slack link of a message the hub showed), or a document (document: a file in the project "
+            "home; Markdown goes over as a canvas with a post linking it, sent again it replaces the canvas; "
+            "other files cannot be uploaded: the post names them). It goes out at once; your row in the "
+            "chat shows Sent with its link, or why it was not sent, and you are told when it fails. The hub "
+            "puts its line (🤖 hub · project PO · id) first; do not write one. Past 30 posts in an hour the "
+            "hub stops posting until the owner clicks Resume."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "text": {"type": "string",
-                         "description": "The post, for the other hub's PO. With document it goes with the "
-                                        "document (may be empty)."},
+                         "description": "The post, as the owner asked for it. With document it goes with "
+                                        "the document (may be empty)."},
                 "replyTo": {"type": "string",
                             "description": "A reply: the Slack link (Open in Slack) or the time of the "
                                            "message or reply it answers, as the hub showed it to you."},

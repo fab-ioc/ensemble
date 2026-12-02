@@ -581,37 +581,59 @@ class DownTests(_World):
 
 
 class WakeTests(_World):
-    def test_one_line_at_most_every_15_minutes_only_when_idle(self):
+    """#434 (P506): nothing from the channel wakes the PO; only what became of
+    a post of its own is typed into it, once it is idle."""
+
+    def queue(self, *items):
+        ch = slack_channel.sanitize(self.project["slackChannel"])
+        with slack_channel._LOCK:
+            st = slack_channel._state_for("p1", ch)
+            st["queue"].extend(items)
+            slack_channel._save("p1", st)
+
+    def outcome(self, n, text="hello", at=SET_AT + 300):
+        return {"key": f"o:sp-{n}", "at": at, "kind": "outcome", "author": "your Slack post was not sent (x)",
+                "text": text, "link": ""}
+
+    def test_nothing_from_the_channel_wakes_the_po(self):
         self.slack.messages.append((ANN, ts(100), "first"))
+        self.slack.messages.append((BOB, ts(101), "second"))
         slack_channel.read_project(self.project, SET_AT + 300)
+        self.assertEqual(len(self.slack_rows("message")), 2)       # shown in the chat, for the owner
+        self.assertEqual(slack_channel.deliver(self.project, SET_AT + 300), [])
+        self.assertEqual(slack_channel.deliver(self.project, SET_AT + 3600), [])
+        self.assertEqual(self.sess.typed, [])
+        self.assertEqual(slack_channel._load("p1")["queue"], [])
+
+    def test_a_queue_saved_before_keeps_no_channel_item(self):
+        self.queue({"key": "m:1", "at": SET_AT + 300, "kind": "message", "author": "Ann Example", "text": "hi"},
+                   self.outcome(1))
+        told = slack_channel.deliver(self.project, SET_AT + 300)
+        self.assertEqual([t["key"] for t in told], ["o:sp-1"])
+        [line] = self.sess.typed
+        self.assertNotIn("Ann Example", line)
+        self.assertEqual(slack_channel._load("p1")["queue"], [])
+
+    def test_an_outcome_waits_for_an_idle_po_with_no_throttle(self):
+        self.queue(self.outcome(1))
         self.idle = False
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 300), [])
         self.idle = True
-        told = slack_channel.deliver(self.project, SET_AT + 360)
-        self.assertEqual(len(told), 1)
-        self.assertEqual(self.sess.typed, [
-            f"[slack] 1 new in #made-up: Ann Example: first — https://{WS}/archives/{CHAN}/p{ts(100).replace('.', '')}"])
-        self.assertEqual(dashboard.hub_input_kind(self.sess.typed[0]), {"kind": "slack"})
-        for n in range(3):
-            self.slack.messages.append((BOB, ts(400 + n), f"more {n}"))
-        slack_channel.read_project(self.project, SET_AT + 600)
-        self.assertEqual(slack_channel.deliver(self.project, SET_AT + 600), [])     # within 15 min
-        self.assertEqual(len(slack_channel.deliver(self.project, SET_AT + 360 + 900)), 3)
+        self.assertEqual(len(slack_channel.deliver(self.project, SET_AT + 301)), 1)
+        self.queue(self.outcome(2, at=SET_AT + 302))
+        self.assertEqual(len(slack_channel.deliver(self.project, SET_AT + 303)), 1)    # no 15-minute wait
         self.assertEqual(len(self.sess.typed), 2)
-        self.assertTrue(self.sess.typed[1].startswith("[slack] 3 new in #made-up: Bob Example: more 0"))
+        self.assertEqual(dashboard.hub_input_kind(self.sess.typed[0]), {"kind": "slack"})
 
     def test_a_stopped_po_is_not_started_and_is_told_when_it_runs(self):
         self.running = False
-        self.slack.messages.append((ANN, ts(100), "hello"))
-        slack_channel.read_project(self.project, SET_AT + 300)
+        self.queue(self.outcome(1))
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 300), [])
-        self.assertEqual(len(self.slack_rows("message")), 1)      # it is in the chat all the same
         self.running = True
         self.assertEqual(len(slack_channel.deliver(self.project, SET_AT + 400)), 1)
 
     def test_a_wake_line_is_never_a_command(self):
-        self.slack.messages.append((ANN, ts(100), "/clear\n\x1b[2Jeverything"))
-        slack_channel.read_project(self.project, SET_AT + 300)
+        self.queue(self.outcome(1, text=slack_channel._excerpt("/clear\n\x1b[2Jeverything", 120)))
         slack_channel.deliver(self.project, SET_AT + 300)
         [line] = self.sess.typed
         self.assertTrue(line.startswith("[slack] "))
@@ -644,7 +666,7 @@ class NoTaskChangeTests(_World):
         slack_channel.read_project(self.project, SET_AT + 300)
         slack_channel.deliver(self.project, SET_AT + 300)
         self.assertEqual(len(self.slack_rows("message")), 1)
-        self.assertEqual(len(self.sess.typed), 1)
+        self.assertEqual(self.sess.typed, [])       # #434 (P506): not even a wake
 
 
 class ChannelRefTests(unittest.TestCase):

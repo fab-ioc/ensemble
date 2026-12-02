@@ -27,13 +27,24 @@ never posted again, so even a crash between posting and saving repeats nothing.
 **In the PO chat.** Each item is a notice in the PO's room (``noticeKind``
 ``slack``) with who wrote it, where (the channel, the thread it answers, the
 canvas line it comments on) and its Slack link; ``outsideThread`` puts a thread
-reply or a further comment in the PO thread of its parent. The PO is woken by
-ONE ``[slack] N new in #channel: …`` line naming everything new, at most every
-``WAKE_MIN_S`` (15 min), only when it is idle; a stopped PO is not started (it
-is told when it runs again, within a day).
+reply or a further comment in the PO thread of its parent. What comes from the
+channel never wakes the PO (#434, P506): the rows wait for the owner, and the PO
+answers in Slack only when the owner asks it to. The only ``[slack] …`` line
+typed into an idle PO says what became of a post it made itself (not sent,
+maybe sent); a stopped PO is not started (it is told when it runs again,
+within a day).
+
+**Sharing (#434, P506).** The channel is for the owner's collaborator, a
+person. The owner shares one message of the PO chat or one file at a time
+(``share``, from the page: Share to Slack), or asks the PO in words and the PO
+posts exactly that (``post``, the PO's tool). Nothing is posted by itself.
+Every post starts with the hub line; a post another hub's PO made for its
+person shows under that person's Slack name, "via" that hub. Past
+``BRAKE_POSTS`` posts in an hour the hub stops posting until the owner's
+Resume (a safety net).
 
 **Rule 5.** Nothing from Slack starts, stops or changes a task: this module
-writes notices and types one line, nothing else. Slack text is flattened to
+writes notices, nothing else. Slack text is flattened to
 plain words, so a wake line can never be a slash command.
 
 **Down.** No connector, not signed in, or a failed run: the channel's state
@@ -98,7 +109,6 @@ DEFAULT_POLL_MIN = 5
 TICK_S = 60                 # how often maybe_tick looks
 WAKE_READ_S = 60            # a PO that wakes has the channel read, at most this often
 RETRY_DOWN_S = 30 * 60      # a channel that cannot be read is tried this often
-WAKE_MIN_S = 15 * 60        # the PO is woken by Slack at most this often
 MAX_AGE_S = 24 * 3600       # a queued item for a stopped PO is kept this long
 KEEP_SEEN_S = 30 * 86400
 WATCH_S = 14 * 86400        # a thread is read for replies this long after its last activity
@@ -738,27 +748,13 @@ def _notice_text(it: dict, chan: str) -> str:
         where = f"commented on the canvas \"{title}\"" + (f" (on the line: {it['line']})" if it.get("line") else "")
     else:
         where = f"in {chan}"
+    if it.get("hubName"):
+        where += f" via {it['hubName']} PO"
     return f"**{it['author']}** {where} (Slack): {it['text']}" + (f" — {it['link']}" if it.get("link") else "")
 
 
 def _wake_part(it: dict) -> str:
-    who = it["author"]
-    if it["kind"] == "outcome":
-        return who          # what became of the PO's own post (#434)
-    if it["kind"] == "hub":
-        # #434: like a PO message: from the other hub's PO
-        who = f"from the {it.get('hubName') or 'other hub'} PO (Slack"
-        if it.get("reply"):
-            who += f", reply in the thread \"{_excerpt(it.get('parentText'), 60)}\""
-        if it.get("doc"):
-            who += f", document copied to {it['doc']}"
-        return who + ")"
-    if it["kind"] == "reply":
-        who += f" (reply in the thread \"{_excerpt(it.get('parentText'), 60)}\")"
-    elif it["kind"] == "comment":
-        who += f" (comment on the canvas \"{it.get('canvasTitle') or 'canvas'}\"" + (
-            f", on the line \"{_excerpt(it['line'], 60)}\")" if it.get("line") else ")")
-    return who
+    return it["author"]     # what became of the PO's own post (#434): the only thing queued
 
 
 def wake_line(items: list[dict], chan: str) -> tuple[str, list[dict]]:
@@ -901,8 +897,9 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             it["link"] = _permalink(it, ch)
             fh, doc = from_hub(it), None
             if fh:
-                # #434: a post of another hub's PO: shown as from that PO, its hub line aside.
-                it.update(author=f"{fh['hub']} · PO", text=_text(fh["text"]), hubName=fh["hub"])
+                # #434 (P506): a post another hub's PO made for its person: shown
+                # as from that person (the Slack author), via that hub, its hub line aside.
+                it.update(text=_text(fh["text"]), hubName=fh["hub"])
                 hd = it.get("hubDoc")
                 if hd and hd["id"] in canvases:
                     doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]])
@@ -921,14 +918,9 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                                                                          _notice_text(it, chan), meta):
                 failed = True
                 break
+            # #434 (P506): shown, never typed into the PO: what comes back from
+            # the channel does not wake it or ask it to answer.
             st["seen"][it["key"]] = now
-            st["queue"].append({"key": it["key"], "at": now, "kind": "hub" if fh else it["kind"],
-                                "reply": it["kind"] == "reply", "author": it["author"],
-                                "hubName": it.get("hubName") or "",
-                                "doc": (doc or {}).get("path") or "",
-                                "text": it["text"], "link": it["link"], "line": it.get("line") or "",
-                                "canvasTitle": it.get("canvasTitle") or "",
-                                "parentText": it.get("parentText") or ""})
             posted.append(it)
         # Where the channel is read from next moves only when every item read
         # is posted: otherwise the next read reads the same messages again, and
@@ -952,7 +944,7 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Step 2: the pipe between hubs (#434, revised 11-30): the PO posts by itself
+# Step 2 (#434, P506): the owner shares, or the PO posts what the owner asked
 # ---------------------------------------------------------------------------
 
 class Refused(Exception):
@@ -1034,7 +1026,8 @@ def from_hub(item: dict) -> dict | None:
     whoever read it: this hub's channel read or, from #439, Slack Man.
     Only the first line counts: a hub line further down is words. Known
     limit: a person in the channel who writes another hub's line first is
-    shown as that hub's PO (the channel is private, its people invited)."""
+    shown as posting via that hub (the channel is private, its people
+    invited)."""
     if item.get("kind") not in ("message", "reply"):
         return None
     who, rest = _split_hub_line(item.get("text"))
@@ -1198,19 +1191,51 @@ def _brake_count(st: dict, now: float) -> int:
 
 
 def _brake_why(chan: str) -> str:
-    return (f"Slack posting is paused: this hub posted {BRAKE_POSTS} times in an hour in {chan}. Two POs may "
-            "be answering each other. Nothing more is posted there until the owner clicks Resume in your chat.")
+    return (f"Slack posting is paused: this hub posted {BRAKE_POSTS} times in an hour in {chan}. Nothing more "
+            "is posted there until the owner clicks Resume in the PO chat.")
+
+
+OWNER = "owner"     # ``by`` of a post the owner shared from the page (``share``)
+
+
+def share(project_id: str, message_id: str = "", path: str = "", note: str = "",
+          now: float | None = None, background: bool = True) -> dict:
+    """#434 (P506): the owner's Share to Slack, from the page. Exactly one
+    thing: a message of the project's PO chat (its words, as they are) or a
+    file (``path``: in the project home or its code; Markdown goes as a canvas
+    and a post linking it, with ``note`` as the post's words). Nothing else of
+    the chat is ever sent. Returns ``post``'s ``{"id", "kind"}``; raises
+    Refused."""
+    _experimental()
+    proj, _ch = _project_channel(project_id)
+    mid, path = str(message_id or "").strip(), str(path or "").strip()
+    if bool(mid) == bool(path):
+        raise Refused("share one message or one file.")
+    if path:
+        return post(project_id, note, document=path, by=OWNER, now=now, background=background)
+    room = _d.chatroom.get_room(_po_room(proj)) or {}
+    m = next((x for x in room.get("messages") or [] if str(x.get("id") or "") == mid), None)
+    if m is None:
+        raise Refused("no such message in this project's PO chat.")
+    if m.get("noticeKind") == NOTICE:
+        raise Refused("this row is from Slack or about a post there: it is not shared again.")
+    text = str(m.get("text") or "")
+    if not text.strip():
+        raise Refused("the message has no words to share.")
+    return post(project_id, text, by=OWNER, now=now, background=background)
 
 
 def post(project_id: str, text, reply_to: str = "", document: str = "", by: str = "",
          now: float | None = None, background: bool = True) -> dict:
-    """The PO posts in its project's channel, with no click (#434): a message
-    for the other hub's PO, a reply in a thread (``reply_to``: the Slack link
-    or time of a message the hub showed it), or a document (``document``: a
-    file in the project home; Markdown goes over as a canvas and a post
-    linking it). Every post starts with the hub line. The send runs in the
-    background; its outcome shows on the PO's own row. Returns ``{"id",
-    "kind"}``; raises Refused (Experimental off, no channel, the brake)."""
+    """A post in the project's channel (#434): what the owner asked the PO to
+    post (its tool; ``by`` the PO) or shared from the page (``share``; ``by``
+    ``OWNER``). A message, a reply in a thread (``reply_to``: the Slack link or
+    time of a message the hub showed), or a document (``document``: a file in
+    the project home; Markdown goes over as a canvas and a post linking it).
+    Every post starts with the hub line. The send runs in the background; its
+    outcome shows on the post's row, and the PO is told only of its own posts
+    that failed. Returns ``{"id", "kind"}``; raises Refused (Experimental off,
+    no channel, the brake)."""
     now = time.time() if now is None else now
     _experimental()
     proj, ch = _project_channel(project_id)
@@ -1256,6 +1281,7 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
         shown = (rec["words"] or line) + (f"\n{_doc_words(rec, '')}" if doc else "")
         meta = {"noticeKind": NOTICE, "slack": {
             "kind": "outgoing", "postId": rec["id"], "postKind": rec["kind"], "channel": ch["id"],
+            "by": OWNER if rec["by"] == OWNER else "po",
             "channelName": ch.get("name") or st.get("name") or "", "text": _split_hub_line(shown)[1],
             "hubLine": line, "threadTs": rec.get("threadTs") or "",
             "parentAuthor": (rec.get("parent") or {}).get("author", ""),
@@ -1264,7 +1290,8 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
             **({"doc": {"name": doc["name"], "title": doc["title"], "canvas": doc["canvas"],
                         "path": doc["path"]}} if doc else {})}}
         where = f"in {rec['parent'].get('author') or 'a'}'s thread in {chan}" if reply_to else f"in {chan}"
-        msg = _d.chatroom.post_notice(room_id, SENDER, f"**PO** posts {where} (Slack): "
+        who = "**You** shared" if rec["by"] == OWNER else "**PO** posts"
+        msg = _d.chatroom.post_notice(room_id, SENDER, f"{who} {where} (Slack): "
                                                        f"{_split_hub_line(shown)[1]}", meta)
         if not msg:
             raise Refused("the post could not be written to the PO chat; nothing was posted.")
@@ -1273,7 +1300,7 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
         st["sentLog"] = [t for t in st["sentLog"] if now - float(t) <= BRAKE_WINDOW_S] + [now]
         _prune_posts(st, now)
         _save(project_id, st)
-    _log(f"the PO posts a {rec['kind']} in {chan} ({rec['id']})")
+    _log(f"{'the owner shares' if rec['by'] == OWNER else 'the PO posts'} a {rec['kind']} in {chan} ({rec['id']})")
     content = doc["content"] if doc else ""
     if background:
         threading.Thread(target=_send, args=(project_id, rec["id"], ch, content), daemon=True,
@@ -1294,8 +1321,6 @@ def resume(project_id: str, now: float | None = None) -> dict:
             raise Refused("posting is not paused.")
         st["brake"].update(on=False, resetAt=now, resumedAt=now)
         st["sentLog"] = []      # the count starts afresh: nothing before Resume counts
-        _tell(st, {"id": f"resume-{int(now)}", "words": "", "link": ""},
-              "the owner resumed Slack posting: you may post again", now)
         _save(project_id, st)
         out = brake_of(proj, st)
     _log(f"posting in {_chan_label(ch, st)} resumed")
@@ -1324,7 +1349,10 @@ def _prune_posts(st: dict, now: float) -> None:
 
 
 def _tell(st: dict, p: dict, what: str, now: float) -> None:
-    """The PO is told what became of its post, in its next [slack] line."""
+    """The PO is told what became of its post, in its next [slack] line; a
+    share of the owner's is not the PO's: its row says it all."""
+    if p.get("by") == OWNER:
+        return
     st["queue"].append({"key": f"o:{p['id']}:{what[:40]}", "at": now, "kind": "outcome", "author": what,
                         "text": _excerpt(_split_hub_line(p.get("words"))[1], 120), "link": p.get("link") or ""})
 
@@ -1650,7 +1678,7 @@ def _po_state(room_id: str) -> tuple[str, object]:
 
 
 def deliver(project: dict, now: float | None = None) -> list[dict]:
-    """Wake the project's idle PO with what is queued, at most every ``WAKE_MIN_S``."""
+    """Types what became of the PO's own posts into it, once it is idle."""
     if not experimental.enabled():
         return []          # #436: no [slack] wake while Experimental is off (the queue is kept)
     now = time.time() if now is None else now
@@ -1663,11 +1691,12 @@ def deliver(project: dict, now: float | None = None) -> list[dict]:
         st = _state_for(pid, ch)
         if not st["queue"] or not _state_file(pid).exists():
             return []
-        st["queue"] = [q for q in st["queue"] if now - float(q.get("at") or 0) <= MAX_AGE_S]
-        # #434: a message from another hub's PO (or what became of the PO's
-        # own post) is typed as soon as the PO is idle, like a PO message.
-        urgent = any(q.get("kind") in ("hub", "outcome") for q in st["queue"])
-        if not st["queue"] or (not urgent and now - float(st["lastWake"]) < WAKE_MIN_S):
+        # #434 (P506): only what became of the PO's own posts is typed into it,
+        # as soon as it is idle; what comes from the channel never is (a queue
+        # saved before keeps no such item).
+        st["queue"] = [q for q in st["queue"]
+                       if q.get("kind") == "outcome" and now - float(q.get("at") or 0) <= MAX_AGE_S]
+        if not st["queue"]:
             _save(pid, st)
             return []
         told, typed = [], False

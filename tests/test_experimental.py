@@ -101,6 +101,15 @@ class SlackOffTests(_World):
         self.addCleanup(p.stop)
         self.slack.messages.append((ANN, ts(100), "made-up news"))
 
+    def queue_outcome(self, at=SET_AT + 300):
+        """#434 (P506): only what became of a post of the PO's own is queued."""
+        ch = slack_channel.sanitize(self.project["slackChannel"])
+        with slack_channel._LOCK:
+            st = slack_channel._state_for("p1", ch)
+            st["queue"].append({"key": "o:sp-1", "at": at, "kind": "outcome",
+                                "author": "your Slack post was not sent (x)", "text": "hello", "link": ""})
+            slack_channel._save("p1", st)
+
     def off_states(self):
         yield "not on the list", False, {"experimental": True}
         yield "switch off", True, {}
@@ -125,12 +134,15 @@ class SlackOffTests(_World):
         self.allowed, self.settings = True, {"experimental": True}
         self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 300)), 1)
         self.assertEqual(len(self.slack_rows()), 1)
+        self.assertEqual(slack_channel.deliver(self.project, SET_AT + 360), [])    # P506: the channel wakes no one
+        self.queue_outcome()
         self.assertEqual(len(slack_channel.deliver(self.project, SET_AT + 360)), 1)
         self.assertEqual(len(self.sess.typed), 1)
 
     def test_what_was_queued_waits_while_off_and_comes_when_on(self):
         self.settings = {"experimental": True}
         slack_channel.read_project(self.project, SET_AT + 300)
+        self.queue_outcome()
         self.settings = {}
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 360), [])
         self.assertEqual(self.sess.typed, [])
@@ -184,7 +196,7 @@ class SlackOffTests(_World):
         with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=off_after_first):
             slack_channel.read_project(self.project, SET_AT + 300)
         self.assertEqual(len(self.slack_rows()), 1)
-        self.assertEqual(len(self.state()["queue"]), 1)
+        self.assertEqual(self.state()["queue"], [])         # P506: nothing from the channel is queued
         # On again: the second row comes, the first is not posted twice.
         self.settings = {"experimental": True}
         slack_channel.read_project(self.project, SET_AT + 360)
@@ -216,6 +228,7 @@ class SlackOffTests(_World):
     def test_a_wake_is_not_typed_once_the_switch_went_off(self):
         self.settings = {"experimental": True}
         slack_channel.read_project(self.project, SET_AT + 300)
+        self.queue_outcome()
         real = slack_channel._po_state
 
         def off_while_looking(room_id):
@@ -304,6 +317,28 @@ class HubTests(Hub):
                     st, body = self.req("POST", "/api/slack/resume", {"projectId": self.ed})
                 self.assertEqual((st, body["error"]), (403, "experimental_off"))
                 resume.assert_not_called()
+
+    def test_share_is_page_only_and_refuses_while_off(self):
+        # #434 (P506): the owner's Share to Slack.
+        body = {"projectId": self.ed, "messageId": "m1"}
+        for allowed, on, page, err in ((False, True, True, "experimental_off"), (True, False, True, "experimental_off"),
+                                       (True, True, False, "page_only")):
+            with self.subTest(allowed=allowed, on=on, page=page):
+                self.allowed, self.page = allowed, page
+                dashboard.save_settings({"experimental": on})
+                with mock.patch.object(dashboard.slack_channel, "share") as share:
+                    st, out = self.req("POST", "/api/slack/share", body)
+                self.assertEqual((st, out["error"]), (403, err))
+                share.assert_not_called()
+        self.allowed, self.page = True, True
+        dashboard.save_settings({"experimental": True})
+        with mock.patch.object(dashboard.slack_channel, "share", return_value={"id": "sp-1", "kind": "post"}) as share:
+            st, out = self.req("POST", "/api/slack/share", body)
+        self.assertEqual((st, out), (200, {"ok": True, "post": "sp-1", "kind": "post"}))
+        share.assert_called_once_with(self.ed, "m1", "", "")
+        with mock.patch.object(dashboard.slack_channel, "share", side_effect=slack_channel.Refused("no.")):
+            st, out = self.req("POST", "/api/slack/share", {"projectId": self.ed, "path": "a.md", "note": "n"})
+        self.assertEqual((st, out["error"], out["message"]), (400, "refused", "no."))
 
     def test_only_a_person_on_the_list_may_set_the_switch(self):
         st, body = self.req("PUT", "/api/settings", {"experimental": True})
