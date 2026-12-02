@@ -394,6 +394,21 @@ class DownTests(_Posts):
         self.assertIn("may be in Slack", self.outcomes()[0]["author"])
         self.assertTrue(slack_channel.posts_of(self.project)[p["id"]]["unsure"])
 
+    def test_a_maybe_sent_row_never_names_slack_nor_sends_anyone_there(self):
+        # #459 (a #434 leftover): the words people see on a Maybe sent row.
+        whys = []
+        for b in ({"slack_error": "Error: request to the Slack connector timed out"}, {"no_answer": True},
+                  {"skip_hook": True}, {"garble": True}):
+            self.behave(**b)
+            whys.append(self.failed(self.post(), "Maybe sent")["why"])
+        self.behave()
+        with mock.patch.object(slack_reader, "sent_of", side_effect=ValueError("odd answer")):
+            whys.append(self.failed(self.post(), "Maybe sent")["why"])
+        for why in whys:
+            self.assertNotIn("slack", why.lower())
+            self.assertNotIn("look in", why.lower())
+            self.assertIn("Ask your collaborator", why)
+
     def test_a_cost_that_is_not_a_number_does_not_fail_a_sent_post(self):
         self.behave(cost="bad")
         self.assertEqual(self.rec(self.post()["id"])["state"], "sent")
@@ -428,7 +443,7 @@ class MaybeSentTests(_Posts):
         self.behave(skip_hook=True)
         p = DownTests.failed(self, self.post(), "Maybe sent")
         self.assertTrue(p["unsure"])
-        self.assertIn("check did not see", p["why"])
+        self.assertIn(slack_channel.UNSURE_WHY, p["why"])
         self.assertIn(p["ts"], self.state()["ownPosts"])     # never shown back as a guest's
         self.assertEqual(self.state()["sentLog"], [self.now])
 

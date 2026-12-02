@@ -159,3 +159,41 @@ vm.runInContext('refreshRoom()', context).then(() => {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlackPollTests(unittest.TestCase):
+    def test_the_room_poll_skips_the_channel_block_while_experimental_is_off(self):
+        # #459 (a #434 leftover): with Experimental off the poll neither scans the
+        # projects for a channel nor asks slack_channel for its rows.
+        import experimental
+        import slack_channel
+        rid = "room-5a5a5a5a"
+        proj = {"id": "p1", "name": "P", "poRoomId": rid, "slackChannel": {"id": "C0123456789", "setAt": 1.0}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(chatroom, "ROOMS_DIR", Path(tmp)), \
+                patch.object(dashboard, "_annotate_room_liveness", side_effect=lambda room, **_: room), \
+                patch.object(dashboard, "checkpoint_list", return_value=[]), \
+                patch.object(dashboard, "room_po_id", return_value=""), \
+                patch.object(dashboard, "make_po_verdict", return_value={}), \
+                patch.object(dashboard, "make_po_answer", return_value={}), \
+                patch.object(slack_channel, "posts_of", return_value={"q1": {"state": "sent"}}) as posts, \
+                patch.object(slack_channel, "brake_of", return_value=None), \
+                patch.object(slack_channel, "share_info", return_value=None):
+            chatroom._INDEX.clear()
+            chatroom._CHANGES.clear()
+            chatroom._write({"id": rid, "title": "test", "messages": [], "participants": [], "updatedAt": 1})
+            server = dashboard.HubServer(("127.0.0.1", 0), dashboard.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_port}/api/room?id={rid}"
+            counts = {}
+            for on in (False, True):
+                with patch.object(experimental, "enabled", return_value=on), \
+                        patch.object(dashboard, "load_projects", return_value=[proj]) as lp:
+                    with urlopen(url, timeout=5) as response:
+                        out = json.loads(response.read())
+                counts[on] = lp.call_count
+                self.assertEqual("slackPosts" in out, on)
+            self.assertEqual(posts.call_count, 1)
+            self.assertEqual(counts[True] - counts[False], 1)    # the scan itself is skipped

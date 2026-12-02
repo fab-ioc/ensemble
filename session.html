@@ -9308,6 +9308,20 @@ function slackRowHtml(m, lines = [], nested = []) {
   return `<div class="msg slack ${parts.cls}${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${esc(parts.key)}:${lk}:${esc(nk)}" data-from="ensemble">`
     + `<div class="from">${parts.from}</div>` + parts.body + lines.join('') + under + '</div>';
 }
+// #459: a join's rows: who let whom in (or declined), who left, and on the
+// joining hub what arrived. The person is a lozenge, as on a shared row.
+function slJoinParts(m, s, at) {
+  const mine = !!s.mine, hub = (s.hub && s.hub.name) || '', from = mine ? '' : (hub ? hub + ' · ' : '');
+  // As drawn: "You | let Dana Reyes in · Mac hub"; another hub's answer: "let Dana Reyes (Mac hub) in".
+  const who2 = s.toName || 'someone', th = s.toHub ? (mine ? ' · ' + s.toHub : ' (' + s.toHub + ')') : '';
+  const note = s.kind === 'joined' ? from + 'let you in'
+    : s.kind === 'left' ? from + 'left the collaboration'
+    : from + (s.verdict === 'letin' ? 'let ' + who2 + (mine ? ' in' + th : th + ' in') : 'declined ' + who2 + th);
+  const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.author || 'Someone')}</span>`;
+  const docs = (Array.isArray(s.docPaths) ? s.docPaths : []).map((p, i) => slChipHtml(String(p), String((s.docs || [])[i] || String(p).split('/').pop()))).join('');
+  return { cls: mine ? 'sl-out' : 'sl-in', from: who + `<span class="rl-note">${esc(note)}</span>${at}`,
+           body: (s.text ? `<div class="sl-text">${esc(s.text)}</div>` : '') + docs, key: '' };
+}
 // A row's parts by what it is: this hub's, the other hub's, or one from
 // before #434 (a person typing in the channel, a Service's hand-off).
 function slParts(m, s, at, nested) {
@@ -9320,6 +9334,7 @@ function slParts(m, s, at, nested) {
     return { cls: 'sl-out', from: `<span class="rl hub">Sent from this hub</span>${at}${st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : ''}`,
              body: `<div class="sl-body">${esc(slWords(s))}</div>`, key: p ? p.state : '' };
   }
+  if (s.kind === 'joined' || s.kind === 'joinAnswer' || s.kind === 'left') return slJoinParts(m, s, at);
   if (s.hub && s.hub.name) return slInParts(m, s, at, nested);
   // #437: a Service's hand-off (slack.service) is drawn by the same row: its
   // where is the Service and what it names; any https link opens (a Service

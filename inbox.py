@@ -66,7 +66,10 @@ def bind(dashboard_module) -> None:
 
 
 CACHE_S = 2.0                   # the page polls every ten seconds; many tabs share one result
-KIND_ORDER = {"answer": 0, "check": 1, "waiting": 2}
+KIND_ORDER = {"answer": 0, "join": 0, "check": 1, "waiting": 2}   # join: #459
+# The Inbox's groups: a request to join (#459) is a question for you, counted with them.
+COUNTED = ("answer", "check", "waiting")
+STAGE = {"join": "answer"}
 DROPPED_MAX = 400               # debug: at most this many dropped candidates listed
 DEBUG_DAYS = 14                 # debug: asks left out are listed back to this many days
 
@@ -325,7 +328,7 @@ def _read_threads(th_mod, rid: str) -> None:
 
 
 def _empty(now: float, error: str = "") -> dict:
-    out = {"rows": [], "count": 0, "counts": {k: 0 for k in KIND_ORDER}, "generatedAt": now}
+    out = {"rows": [], "count": 0, "counts": {k: 0 for k in COUNTED}, "generatedAt": now}
     if error:
         out["error"] = error
     return out
@@ -488,6 +491,29 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
         failed("attention", e)
         snap = {}
 
+    # 3b. #459: someone asks to join a collaboration this hub is in (Needs
+    #     your answer): one row per open request, in the project's PO chat's
+    #     place; it goes once any hub already in answers.
+    try:
+        import slack_join
+        joins = slack_join.inbox_rows()
+    except Exception as e:      # noqa: BLE001
+        failed("join requests", e)
+        joins = []
+    for j in joins:
+        s = by_room.get(j.get("roomId") or "")
+        if not s:
+            continue
+        try:
+            who = j["name"] + (f" ({j['hub']})" if j.get("hub") else "")
+            row(s, "join", "slack:join", "", f"join:{j['req']}", f"{who} asks to join {j['project']}",
+                j.get("at"), reason="Asks to join the collaboration", id_=f"join:{j['projectId']}:{j['req']}",
+                join={"projectId": j["projectId"], "req": j["req"], "name": j["name"], "hub": j.get("hub") or "",
+                      "channel": j.get("channel") or "", "state": j.get("state") or "open",
+                      "why": j.get("why") or ""})
+        except Exception as e:      # noqa: BLE001
+            failed("join request", e, s.get("id", ""))
+
     # 4. Finished reports nobody has looked at (Ready for your check).
     for rid, rep in (snap.get("reported") or {}).items():
         s = by_room.get(rid)
@@ -586,7 +612,9 @@ def _acts(o: dict) -> None:
     (Done: the room's ``dealtAt``, POST /api/attention/done, until it is
     new again)."""
     o["open"] = "message" if o.get("mid") else "chat"
-    if o.get("kind") == "check":
+    if o.get("kind") == "join":
+        o["dismiss"] = "answer"     # #459: closed only by Let in or Decline (here or on another hub)
+    elif o.get("kind") == "check":
         o["dismiss"] = "done"
     elif o.get("kind") == "answer" and o.get("mid") and isinstance(o.get("n"), int):
         o["dismiss"] = "close"
@@ -640,9 +668,10 @@ def _filter(full: dict, project_id: str = "", debug: bool = False) -> dict:
                                     "source": ",".join(r.get("sources") or []),
                                     "why": f"another project ({r['project'] or r['projectId'] or 'none'})"})
         rows = [r for r in rows if r["projectId"] == project_id]
-    counts = {k: 0 for k in KIND_ORDER}
+    counts = {k: 0 for k in COUNTED}
     for r in rows:
-        counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        k = STAGE.get(r["kind"], r["kind"])
+        counts[k] = counts.get(k, 0) + 1
     out = {**{k: v for k, v in full.items() if k not in ("dropped",)},
            "rows": rows, "count": len(rows), "counts": counts}
     if debug:

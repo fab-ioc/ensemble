@@ -176,6 +176,21 @@ class Scope(_World):
         self.assertTrue({"ensemble_message_po", "ensemble_read_message"} <= self.names(self.opten))
         self.assertFalse({"ensemble_message_po", "ensemble_read_message"} & self.names(self.task))
 
+    def test_the_slack_tool_is_listed_only_when_on_and_the_project_has_a_channel(self):
+        # #459 (a #434 leftover): ensemble_slack_post is not listed to every PO.
+        import experimental
+        po = next(p for p in self.projects if p.get("poRoomId") == self.opten)
+        with mock.patch.object(experimental, "enabled", return_value=True):
+            self.assertNotIn("ensemble_slack_post", self.names(self.opten))      # no channel
+            po["slackChannel"] = {"id": "C0123456789", "setAt": 1.0}
+            self.assertIn("ensemble_slack_post", self.names(self.opten))
+            self.assertNotIn("ensemble_slack_post", self.names(self.task))       # not a PO
+        with mock.patch.object(experimental, "enabled", return_value=False):
+            self.assertNotIn("ensemble_slack_post", self.names(self.opten))      # Experimental off
+            # Still callable from a list read before: it refuses with its plain reason.
+            err = self.refused(self.opten, "ensemble_slack_post", text="x")
+            self.assertIn(experimental.REFUSAL[:30], err)
+
     def test_a_task_is_refused(self):
         err = self.refused(self.task, "ensemble_message_po", projectId="Dock", text="x")
         self.assertIn("only for a project's PO", err)

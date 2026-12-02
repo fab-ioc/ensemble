@@ -119,6 +119,7 @@ import po_usage
 import due
 import issues
 import slack_channel
+import slack_join
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
 # An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
@@ -7748,6 +7749,11 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                       # Its Slack channel, set by hand (#431, slack_channel.py).
                       **({"slackChannel": slack_channel.sanitize(meta.get("slackChannel"))}
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
+                      # #459: when this hub left its collaboration, and the code
+                      # address a joined project came with.
+                      **({"slackLeft": slack_left_of(meta)} if slack_left_of(meta) else {}),
+                      **({"collabCode": str(meta["collabCode"])[:300]}
+                         if isinstance(meta.get("collabCode"), str) and meta["collabCode"] else {}),
                       # The built-in Service it is (#437, service_hub.py), set by the hub only.
                       **({"service": meta["service"]}
                          if service_hub.NAME_RE.match(str(meta.get("service") or "")) else {}),
@@ -7828,6 +7834,54 @@ def _folder_taken(folder: str, taken: set[str]) -> bool:
 
 
 NEW_CODE_SUBFOLDER = "code"
+
+
+def slack_left_of(meta: dict) -> dict | None:
+    """#459: when this hub left its collaboration, from project.json; None
+    for a missing or bad value (never stops the project list loading)."""
+    v = meta.get("slackLeft") if isinstance(meta, dict) else None
+    if not isinstance(v, dict):
+        return None
+    try:
+        at = float(v.get("at") or 0)
+    except (TypeError, ValueError):
+        return None
+    if at != at or at in (float("inf"), float("-inf")):
+        return None
+    return {"at": at, "name": str(v.get("name") or "")[:80]}
+
+
+def make_joined_project(name: str) -> str:
+    """#459: the project a joined collaboration is set up as: a documents
+    project in a fresh folder under the projects root, with a PO chat that
+    is not started (no PO is woken; it starts when its person writes in it).
+    Returns its id; raises RuntimeError."""
+    base = str(PROJECTS_ROOT / project_folder_name(name))
+    home, n = base, 2
+    while os.path.exists(home) or closed_project_on_folder(home) is not None:
+        home = f"{base}-{n}"
+        n += 1
+    ok, proj, msg = register_project(home, name, "documents", reopen=False)
+    if not ok:
+        raise RuntimeError(msg)
+    pid = proj["id"]
+    set_project_kind(pid, "documents")
+    project = find_project(pid) or proj
+    work = po_work_folder(project)
+    room = chatroom.create_room(f"{name} PO"[:120], [{"identity": "claude", "agent": "claude"}])
+    rid = room["id"]
+    full = chatroom.get_room(rid, public=False)
+    full.update(cwd=work, mode="solo", launched=False, projectId=pid, sharedCwd=True,
+                spec=made_po_charter(project), workspace={"mode": "inplace"})
+    part = chatroom.agent_participants(full)[0]
+    part["cwd"] = work
+    part["madePoAt"] = time.time()
+    chatroom.update_room(full)
+    assign_session_project(rid, pid)
+    ok, msg = set_project_po(pid, rid)
+    if not ok:
+        raise RuntimeError(msg)
+    return pid
 
 
 def new_project_folders(name: str, projects: list[dict] | None = None) -> tuple[str, str]:
@@ -11979,7 +12033,16 @@ def build_projects() -> dict:
                         "changed": total_changed,
                         # #362: the pinned projects, in the person's order.
                         "pinned": [x for x in load_settings()["pinnedProjects"] if x in registered_ids],
-                        "projects": len([p for p in projects if p.get("registered")])}}
+                        "projects": len([p for p in projects if p.get("registered")]),
+                        # #459: this hub's join requests not let in yet (the left panel's pending rows)
+                        "joins": _slack_joins()}}
+
+
+def _slack_joins() -> list:
+    try:
+        return slack_join.joins()
+    except Exception:      # noqa: BLE001 — the projects list never fails for the pending rows
+        return []
 
 
 # ---- Workspace file browsing (read-only, scoped to projects + ~/cs) ----------
@@ -21521,6 +21584,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, built)
             return
+        if p == "/api/slack/join-card":
+            # #459: ?projectId&req: one join request's Inbox card in full
+            # (who asks, the documents that would go and those that stay).
+            # The page's own read only, like the POSTs (it lists file names).
+            if not self._page_read_ok():
+                self._send_json(403, {"error": "page_only", "message": "Only the dashboard page can show this."})
+                return
+            if not experimental.enabled():
+                self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            q = parse_qs(u.query)
+            try:
+                c = slack_join.card(q.get("projectId", [""])[0], q.get("req", [""])[0])
+            except slack_channel.Refused as e:
+                self._send_json(404, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"card": c})
+            return
         if p == "/api/services":
             # #437: the Services this hub ships and how each stands; nothing while Experimental is off.
             if not experimental.enabled():
@@ -21682,8 +21763,10 @@ class Handler(BaseHTTPRequestHandler):
             # #434: the state of each Slack post the PO made (its rows are
             # notices, which do not change; the state lives in slack_channel),
             # and the loop brake's row.
+            # #459: nothing to show while Experimental is off: the projects
+            # are not even looked at on each poll.
             slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
-                               and pj.get("slackChannel")), None)
+                               and pj.get("slackChannel")), None) if experimental.enabled() else None
             if slack_proj:
                 try:
                     out["slackPosts"] = slack_channel.posts_of(slack_proj)
@@ -26046,9 +26129,48 @@ class Handler(BaseHTTPRequestHandler):
             if not experimental.enabled():
                 self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
-            ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
+            pid = str(data.get("projectId") or "")
+            before = slack_channel.sanitize((find_project(pid) or {}).get("slackChannel"))
+            ok, msg, ch = slack_channel.set_channel(pid, data.get("channel"))
+            if ok and ch and (not before or before.get("id") != ch.get("id")):
+                # #459: a new channel: the "you left" line goes, and the hubs
+                # already there are greeted (each side then knows the other).
+                if (find_project(pid) or {}).get("slackLeft"):
+                    _set_project_metas(pid, {"slackLeft": None})
+                slack_join.hello(pid)
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
+            return
+        if p in ("/api/slack/join", "/api/slack/join-cancel", "/api/slack/join-again",
+                 "/api/slack/join-answer", "/api/slack/leave"):
+            # #459: Join a collaboration ({channel}), Cancel request or Remove
+            # ({id}), Ask again ({id}), the Inbox card's Let in or Decline
+            # ({projectId, req, verdict: letin|decline, skip: [paths]}) and
+            # Leave ({projectId}). The person's own clicks: only the page.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                if p == "/api/slack/join":
+                    out = {"join": slack_join.request(data.get("channel"))}
+                elif p == "/api/slack/join-cancel":
+                    out = slack_join.cancel(str(data.get("id") or ""))
+                elif p == "/api/slack/join-again":
+                    out = {"join": slack_join.again(str(data.get("id") or ""))}
+                elif p == "/api/slack/join-answer":
+                    skip = data.get("skip") if isinstance(data.get("skip"), list) else []
+                    out = slack_join.answer(str(data.get("projectId") or ""), str(data.get("req") or ""),
+                                            str(data.get("verdict") or ""), [str(x) for x in skip][:500])
+                else:
+                    out = slack_join.leave(str(data.get("projectId") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, **out})
             return
         if p == "/api/slack/resume":
             # #434: {projectId}: the owner's Resume on the loop brake's row.
