@@ -284,7 +284,7 @@ def test_one_source_failure_does_not_block_other_channel_handoff(tmp_path):
     class PartialCtx(FakeCtx):
         def read_slack(self, queries, *, prefix=""):
             self.reads += 1
-            good, bad = queries
+            good, bad = queries[:2]
             return SimpleNamespace(
                 answers={good.label: {"messages": [SimpleNamespace(ts="1800000000.000001", author="Morgan Example", text="ship it")]}},
                 errors={bad.label: SimpleNamespace(code="channel_not_found", __str__=lambda self: "missing")},
@@ -336,7 +336,7 @@ def test_configured_person_post_is_watched_for_fourteen_days(tmp_path):
     assert "ask" not in response
     watch = json.loads((tmp_path / "watchlist.json").read_text())
     assert watch["threads"][0]["ts"] == "1800000000.000001"
-    assert watch["threads"][0]["expiresAt"] == ctx.now + 14 * 86400
+    assert abs(watch["threads"][0]["expiresAt"] - (ctx.now + 14 * 86400)) < 1
 
 
 def test_recorded_detailed_channel_answer_flows_through_read_stream(tmp_path):
@@ -425,3 +425,209 @@ def test_full_page_without_cursor_moves_on_instead_of_rereading(tmp_path):
     assert saved["lastTs"]["C_FAKE"] == "1800000099.000001"
     assert saved["pages"] == {}
     assert any("without a cursor" in line for line in ctx.logs)
+
+
+# ---------- who the person is, and the threads they are in ----------
+
+def _stream(prefix, tools, queries, answers):
+    """A made-up Claude run: its first line, one call per query that has an answer, the answers."""
+    import slack_reader
+
+    lines = [json.dumps({"type": "system", "subtype": "init", "tools": [prefix + t for t in tools],
+                         "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}]})]
+    for i, q in enumerate(queries):
+        if q.label not in answers:
+            continue
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": f"t{i}", "name": prefix + slack_reader.TOOL_FOR[q.kind], "input": q.args}]}}))
+        lines.append(json.dumps({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": f"t{i}",
+            "content": [{"type": "text", "text": json.dumps(answers[q.label])}]}]}}))
+    lines.append(json.dumps({"type": "result", "subtype": "success", "total_cost_usd": 0.001}))
+    return lines
+
+
+class ConnectorCtx(FakeCtx):
+    """Stand-in connector: every read goes through the real ``read_stream``."""
+    TOOLS = ["slack_read_channel", "slack_read_thread", "slack_read_user_profile", "slack_search_public_and_private"]
+
+    def __init__(self, directory, tools=None):
+        super().__init__(directory, [])
+        self.tools = self.TOOLS if tools is None else tools
+        self.asked = []
+        self.search = {"results": "No results found."}
+        self.profile = {"result": "Name: Morgan Example\nUser ID: U0PERSON1\nTitle: Engineer"}
+        self.threads = {}
+
+    def read_slack(self, queries, *, prefix=""):
+        import slack_reader
+
+        self.reads += 1
+        self.asked.append([(q.kind, dict(q.args)) for q in queries])
+        answers = {}
+        for q in queries:
+            if slack_reader.TOOL_FOR[q.kind] not in self.tools:
+                continue
+            if q.kind == "profile":
+                answers[q.label] = self.profile
+            elif q.kind == "search":
+                answers[q.label] = self.search
+            elif q.kind == "thread":
+                answers[q.label] = {"messages": self.threads.get(q.args["message_ts"], "")}
+            else:
+                answers[q.label] = {"messages": "Channel: #project-chat (C0CHANNEL1)\n"}
+        return slack_reader.read_stream(_stream("mcp__claude_ai_Slack__", self.tools, queries, answers),
+                                        queries, "mcp__claude_ai_Slack__")
+
+
+def _hit(ts, thread_ts="", channel="C0OTHER001"):
+    link = f"https://acme.slack.com/archives/{channel}/p{ts.replace('.', '')}"
+    if thread_ts:
+        link += f"?thread_ts={thread_ts}&cid={channel}"
+    return f"### Result\nChannel: #elsewhere ({channel})\nFrom: Morgan Example (U0PERSON1)\nPermalink: {link}\nText: made-up words\n"
+
+
+def test_person_is_looked_up_once_then_their_threads_are_found_by_search(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({"channels": [], "threads": []}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+    ctx = ConnectorCtx(tmp_path)
+    replied, started = "1799990000.000100", "1799995000.000200"
+    ctx.search = {"results": _hit(replied, thread_ts="1799980000.000001") + "\n" + _hit(started)}
+
+    router.check(ctx)       # looks the person up
+    router.check(ctx)       # searches their messages
+    router.check(ctx)       # reads the threads found
+
+    assert [kind for kind, _ in ctx.asked[0]] == ["profile"]
+    assert ctx.asked[1][0][0] == "search" and ctx.asked[1][0][1]["query"].startswith("from:<@U0PERSON1> after:")
+    assert sum(kind == "profile" for call in ctx.asked for kind, _ in call) == 1
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["person"]["id"] == "U0PERSON1"
+    threads = {t["ts"]: t for t in json.loads((tmp_path / "watchlist.json").read_text())["threads"]}
+    assert set(threads) == {"1799980000.000001", started}       # one they only replied in, one they started
+    assert abs(threads["1799980000.000001"]["expiresAt"] - (float(replied) + 14 * 86400)) < 1
+    assert threads[started]["workspace"] == "acme.slack.com" and threads[started]["found"] == "search"
+    assert sorted(a["message_ts"] for kind, a in ctx.asked[2] if kind == "thread") == sorted(threads)
+
+
+def test_watch_list_person_id_overrides_the_lookup(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({"channels": [], "threads": [], "personIds": ["U0CHOSEN01"]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+    ctx = ConnectorCtx(tmp_path)
+
+    router.check(ctx)
+
+    assert [kind for kind, _ in ctx.asked[0]] == ["search"]
+    assert ctx.asked[0][0][1]["query"].startswith("from:<@U0CHOSEN01> ")
+
+
+def test_without_the_search_tool_the_gap_is_logged_and_channel_threads_still_found(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({
+        "channels": [{"id": "C0CHANNEL1", "name": "#project-chat"}], "threads": [], "personIds": ["U0PERSON1"]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+    ctx = ConnectorCtx(tmp_path, tools=["slack_read_channel", "slack_read_thread"])
+
+    router.check(ctx)
+    router.check(ctx)
+
+    assert any("Known limit" in line and "message search" in line for line in ctx.logs)
+    assert [kind for kind, _ in ctx.asked[1]] == ["channel"]        # not asked again for a day
+    ctx.now += 86400 + 1
+    router.check(ctx)
+    assert "search" in [kind for kind, _ in ctx.asked[2]]
+
+
+def test_an_already_followed_thread_is_extended_not_added_twice_and_old_hits_are_dropped(tmp_path):
+    root = "1799980000.000001"
+    (tmp_path / "watchlist.json").write_text(json.dumps({
+        "channels": [], "personIds": ["U0PERSON1"],
+        "threads": [{"channelId": "C0OTHER001", "ts": root, "name": "kept by hand", "expiresAt": 1_799_990_000}]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+    ctx = ConnectorCtx(tmp_path)
+    ctx.search = {"results": _hit("1799999000.000100", thread_ts=root) + "\n" + _hit("1700000000.000100")}
+
+    router.check(ctx)
+
+    threads = json.loads((tmp_path / "watchlist.json").read_text())["threads"]
+    assert len(threads) == 1 and threads[0]["name"] == "kept by hand" and "found" not in threads[0]
+    assert abs(threads[0]["expiresAt"] - (1799999000 + 14 * 86400)) < 1
+
+
+def test_search_and_profile_answers_in_an_unknown_layout_fail_instead_of_guessing():
+    import slack_reader
+
+    assert slack_reader.parse_search(json.dumps({"results": "No results found."}))["hits"] == []
+    for parse, raw in ((slack_reader.parse_search, json.dumps({"results": "something else entirely"})),
+                       (slack_reader.parse_profile, json.dumps({"result": "U0AAAAAA1 and U0BBBBBB2"}))):
+        try:
+            parse(raw)
+        except slack_reader.ParseError:
+            continue
+        raise AssertionError("an unknown layout must not be read as an answer")
+
+
+def test_search_and_profile_are_read_tools_and_no_write_tool_is_allowed():
+    import slack_reader
+
+    cmd = slack_reader.build_command("claude", "p__", [
+        slack_reader.Query("a", "profile", {}), slack_reader.Query("b", "search", {"query": "x"})])
+    allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
+    assert allowed == ["p__slack_read_user_profile", "p__slack_search_public_and_private"]
+    assert not any(slack_reader.is_write_tool(slack_reader.short_name(t)) for t in allowed)
+    denied = cmd[cmd.index("--disallowedTools") + 1]
+    assert all("p__" + t in denied for t in slack_reader.WRITE_TOOLS)
+
+
+def test_full_thread_page_without_cursor_does_not_hide_the_unread_replies(tmp_path):
+    root = "1799980000.000001"
+    (tmp_path / "watchlist.json").write_text(json.dumps({
+        "channels": [], "personIds": ["U_PERSON"],
+        "threads": [{"channelId": "C_FAKE", "ts": root, "name": "#project-chat", "expiresAt": 1_900_000_000}]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n| release | Initiative One |\n")
+    replies = [SimpleNamespace(ts=f"17999900{i:02d}.000001", author="Morgan Example", text=f"release {i}")
+               for i in range(60)]
+
+    class ThreadCtx(FakeCtx):
+        window = slice(40, 60)      # Slack answers with the newest replies and says there are more
+
+        def read_slack(self, queries, *, prefix=""):
+            self.reads += 1
+            answer = {"parent": None, "replies": replies[self.window], "more": True, "next": ""}
+            return SimpleNamespace(answers={queries[0].label: answer}, errors={}, tokens=1, cost=0.0), prefix
+
+    ctx = ThreadCtx(tmp_path, [])
+    first = router.check(ctx)
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert len(first["handoffs"]) == 20
+    assert state["threadLast"] == {}                    # not marked as handled up to the newest reply
+    ctx.window = slice(0, 60)
+    ctx.now += 120
+    second = router.check(ctx)
+    assert sorted(h["text"] for h in second["handoffs"]) == sorted(f"release {i}" for i in range(40))
+
+
+def test_a_source_that_keeps_failing_alone_is_named_once_the_others_answer(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({
+        "channels": [{"id": "C_BAD", "name": "#other-chat"}], "threads": [], "personIds": ["U_PERSON"]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+
+    class DownCtx(FakeCtx):
+        def read_slack(self, queries, *, prefix=""):
+            answers = {q.label: {"messages": []} for q in queries if "C_BAD" not in q.label and q.kind == "channel"}
+            errors = {q.label: SimpleNamespace(code="channel_not_found") for q in queries if "C_BAD" in q.label}
+            return SimpleNamespace(answers=answers, errors=errors, tokens=0, cost=0.0), prefix
+
+    ctx = DownCtx(tmp_path, [])
+    for _ in range(3):
+        try:
+            router.check(ctx)
+        except RuntimeError:
+            continue
+        raise AssertionError("every source failed: the check must fail")
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["sourceFailures"]["channel:C_BAD"] == 3        # kept across failed checks
+    watch = json.loads((tmp_path / "watchlist.json").read_text())
+    watch["channels"].append({"id": "C_GOOD", "name": "#project-chat"})
+    (tmp_path / "watchlist.json").write_text(json.dumps(watch))
+    response = router.check(ctx)
+    assert "cannot read #other-chat after 4 checks" in response["ask"]

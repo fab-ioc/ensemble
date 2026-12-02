@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import slack_reader
@@ -120,6 +121,37 @@ def _recent(value, cutoff):
     return _timestamp(value) >= cutoff
 
 
+FOLLOW = 14 * 86400          # a thread is followed this long after the person's last message in it
+THREADS_PER_CHECK = 10       # thread reads in one check; the rest wait their turn
+SEARCH_PAGES = 5             # pages of one search round
+
+
+def _sub(parent, key):
+    if not isinstance(parent.get(key), dict):
+        parent[key] = {}
+    return parent[key]
+
+
+def _follow(watch, state, channel_id, root, name, expires, found, workspace=""):
+    """Follow a thread until ``expires``, or extend one already followed. True when the watch list changed."""
+    label = f"thread:{channel_id}:{root}"
+    if not isinstance(watch.get("threads"), list):
+        watch["threads"] = []
+    for thread in watch["threads"]:
+        if isinstance(thread, dict) and str(thread.get("channelId")) == channel_id and str(thread.get("ts")) == root:
+            if _timestamp(thread.get("expiresAt") or state["threadExpiry"].get(label)) >= expires:
+                return False
+            thread["expiresAt"] = expires
+            state["threadExpiry"][label] = expires
+            return True
+    entry = {"channelId": channel_id, "ts": root, "name": name, "expiresAt": expires, "found": found}
+    if workspace:
+        entry["workspace"] = workspace
+    watch["threads"].append(entry)
+    state["threadExpiry"][label] = expires
+    return True
+
+
 def _thread_queries(watch, now, state):
     out = []
     expiry_by_thread = state.setdefault("threadExpiry", {})
@@ -149,7 +181,10 @@ def _thread_queries(watch, now, state):
             out.append((f"thread:{channel_id}:{ts}", slack_reader.Query(
                 label=label, kind="thread", args=args
             ), str(thread.get("name") or channel_id)))
-    return out
+    # Many followed threads must not make one check large: those mid-page first,
+    # then the ones not read for longest.
+    out.sort(key=lambda item: (item[0] not in pages, _timestamp(polls.get(item[0], 0))))
+    return out[:THREADS_PER_CHECK]
 
 
 def check(ctx):
@@ -177,7 +212,7 @@ def check(ctx):
     for key, default in (("lastTs", {}), ("seen", {}), ("asked", {}), ("pending", []),
                          ("pendingAsks", []), ("pages", {}), ("threadPages", {}),
                          ("threadExpiry", {}), ("threadPoll", {}), ("threadLast", {}), ("sourceFailures", {}),
-                         ("sourceNotices", {})):
+                         ("sourceNotices", {}), ("person", {}), ("discovery", {})):
         if key not in state:
             state[key] = default
         elif not isinstance(state[key], type(default)):
@@ -221,13 +256,40 @@ def check(ctx):
             and (c.get("workspace") or c.get("team"))
         ), thread_entry)
         query_meta[label] = {"kind": "thread", "source": label, "oldest": str(query.args["message_ts"])}
-    if not queries:
+
+    # Who the person is, and the threads they are in: a personIds entry in the watch
+    # list wins; otherwise the signed-in user's id is looked up once and kept. Their
+    # own recent messages are then searched for: every hit's thread is followed.
+    override = [str(x) for x in watch.get("personIds", []) if x] if isinstance(watch.get("personIds"), list) else []
+    cached = str(state["person"].get("id") or "")
+    person_ids = set(override or ([cached] if cached else []))
+    disc = state["discovery"]
+    no_tool, search_last, search_pages = _sub(disc, "noTool"), _sub(disc, "last"), _sub(disc, "pages")
+    discovery = []
+    if not person_ids:
+        if _timestamp(no_tool.get("profile")) + 86400 <= now:
+            discovery.append(slack_reader.Query(label="discover:profile", kind="profile", args={}))
+    elif _timestamp(no_tool.get("search")) + 86400 <= now:
+        for pid in sorted(person_ids)[:3]:
+            page = search_pages.get(pid) if isinstance(search_pages.get(pid), dict) else {}
+            since = _timestamp(search_last.get(pid)) or now - FOLLOW
+            # Slack's after: takes a day, so ask from two days before and drop what is not new.
+            text = page.get("query") or f"from:<@{pid}> after:{time.strftime('%Y-%m-%d', time.gmtime(since - 2 * 86400))}"
+            args = {"query": text, "limit": 20, "sort": "timestamp", "sort_dir": "desc"}
+            if page.get("cursor"):
+                args["cursor"] = page["cursor"]
+            discovery.append(slack_reader.Query(label=f"discover:search:{pid}", kind="search", args=args))
+    for key in [k for k in search_last if k not in person_ids]:
+        search_last.pop(key, None)
+        search_pages.pop(key, None)
+
+    if not queries and not discovery:
         if not state["pending"] and not state["pendingAsks"]:
             return None
 
-    if queries:
+    if queries or discovery:
         try:
-            result, prefix = ctx.read_slack(queries, prefix=str(state.get("prefix") or ""))
+            result, prefix = ctx.read_slack(queries + discovery, prefix=str(state.get("prefix") or ""))
         except slack_reader.ReadError as error:
             if error.prefix:
                 state["prefix"] = error.prefix
@@ -236,12 +298,16 @@ def check(ctx):
     else:
         result, prefix = (None, str(state.get("prefix") or ""))
     state["prefix"] = prefix
-    errors = result.errors if result else {}
+    all_errors = result.errors if result else {}
+    errors = {label: error for label, error in all_errors.items() if not label.startswith("discover:")}
+    for label, error in errors.items():
+        ctx.log(f"{label}: {error.code}: {error}")
+        state["sourceFailures"][label] = int(state["sourceFailures"].get(label, 0) or 0) + 1
     if errors and len(errors) == len(queries):
-        for label, error in result.errors.items():
-            ctx.log(f"{label}: {error.code}: {error}")
+        # Every source failed: the hub's Service down notice tells the person. The streaks
+        # are kept, so a source still failing once the others recover is named at once.
         _save_state(state_path, state)
-        raise RuntimeError("Slack read incomplete: " + ", ".join(result.errors))
+        raise RuntimeError("Slack read incomplete: " + ", ".join(errors))
     if result:
         ctx.log(f"Slack read usage: {result.tokens} tokens; ${result.cost:.6f}/check vs $0.0015 target")
     seen = state["seen"] if isinstance(state["seen"], dict) else {str(k): now for k in state["seen"]}
@@ -257,9 +323,7 @@ def check(ctx):
     handoffs, asks, service_notices = [], [], []
     failed_labels = set(errors)
     for label, error in errors.items():
-        ctx.log(f"{label}: {error.code}: {error}")
-        streak = int(state["sourceFailures"].get(label, 0) or 0) + 1
-        state["sourceFailures"][label] = streak
+        streak = state["sourceFailures"][label]
         if streak >= 3 and not state["sourceNotices"].get(label):
             service_notices.append(f"Slack Router cannot read {locations.get(label, label)} after {streak} checks ({error.code}). Check the watch list.")
             state["sourceNotices"][label] = True
@@ -268,8 +332,57 @@ def check(ctx):
             state["sourceFailures"].pop(query.label, None)
             state["sourceNotices"].pop(query.label, None)
 
-    person_ids = {str(x) for x in watch.get("personIds", []) if x}
     watch_changed = False
+    names = {str(c.get("id")): str(c.get("name") or c.get("id")) for c in watch.get("channels", []) if isinstance(c, dict)}
+    for query in discovery:
+        error = all_errors.get(query.label)
+        answer = result.answers.get(query.label) if result else None
+        if error is not None:
+            if getattr(error, "code", "") == "no_tool":
+                no_tool[query.kind] = now
+                ctx.log("Known limit: the Slack connector has no " + (
+                    "message search, so only threads the person starts on a watched channel are found"
+                    if query.kind == "search" else
+                    "profile lookup, so the person is not known; add personIds to the watch list") + ". Tried again in a day.")
+            else:
+                ctx.log(f"{query.label}: {getattr(error, 'code', 'error')}: {error}")
+            continue
+        if not isinstance(answer, dict):
+            continue
+        no_tool.pop(query.kind, None)
+        if query.kind == "profile":
+            if answer.get("id"):
+                state["person"] = {"id": str(answer["id"]), "at": now}
+                person_ids.add(str(answer["id"]))
+                ctx.log("The person's Slack id was looked up and kept")
+            continue
+        pid = query.label.rsplit(":", 1)[-1]
+        hits = [h for h in answer.get("hits") or [] if isinstance(h, dict) and h.get("channel_id") and h.get("ts")]
+        authors = {str(h.get("author_id")) for h in hits if h.get("author_id")}
+        if authors and pid not in authors and not override:
+            # The search for this id answered with someone else's messages: the id changed.
+            ctx.log("The search no longer answers for the kept Slack id; it is looked up again")
+            state["person"] = {}
+            search_pages.pop(pid, None)
+            continue
+        page = search_pages.get(pid) if isinstance(search_pages.get(pid), dict) else {}
+        since = _timestamp(search_last.get(pid)) or now - FOLLOW
+        newest = max(_timestamp(page.get("newest")), since)
+        for hit in hits:
+            at = _timestamp(hit["ts"])
+            if at <= since or at + FOLLOW < now:
+                continue
+            newest = max(newest, at)
+            cid = str(hit["channel_id"])
+            root = str(hit.get("thread_ts") or hit["ts"])
+            if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search", str(hit.get("workspace") or "")):
+                watch_changed = True
+        count = int(page.get("n", 0) or 0) + 1
+        if answer.get("next") and answer.get("more") is not False and count < SEARCH_PAGES:
+            search_pages[pid] = {"cursor": str(answer["next"]), "newest": newest, "n": count, "query": query.args["query"]}
+        else:
+            search_pages.pop(pid, None)
+            search_last[pid] = newest
     for query in queries:
         if query.label in failed_labels:
             continue
@@ -293,7 +406,10 @@ def check(ctx):
                 newest_ts = ts
             if query.kind == "thread" and _timestamp(ts) <= thread_done:
                 continue
-            if key in seen or key in pending:
+            if key in seen:
+                seen[key] = now  # still being read: keep it in the dedupe history
+                continue
+            if key in pending:
                 continue
             where = locations.get(query.label, query.label)
             text = str(get("text") or "")
@@ -313,19 +429,17 @@ def check(ctx):
             is_bot = bool(get("bot", False))
             thread_root = str(query.args.get("message_ts") or get("thread_ts") or ts)
             if query.kind == "channel" and author_id and author_id in person_ids:
-                if not any(str(t.get("channelId")) == channel_id and str(t.get("ts")) == ts for t in watch.get("threads", []) if isinstance(t, dict)):
-                    watch.setdefault("threads", []).append({
-                        "channelId": channel_id, "ts": ts, "name": where,
-                        "expiresAt": now + 14 * 86400,
-                    })
-                    state["threadExpiry"][f"thread:{channel_id}:{ts}"] = now + 14 * 86400
+                if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",
+                           str(channel_entries.get(channel_id, {}).get("workspace") or "")):
                     watch_changed = True
             elif query.kind == "thread" and author_id and author_id in person_ids:
                 for thread in watch.get("threads", []):
                     if isinstance(thread, dict) and str(thread.get("channelId")) == channel_id and str(thread.get("ts")) == thread_root:
-                        thread["expiresAt"] = now + 14 * 86400
-                        state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = now + 14 * 86400
-                        watch_changed = True
+                        until = max(_timestamp(ts) + FOLLOW, _timestamp(thread.get("expiresAt")))
+                        if until != _timestamp(thread.get("expiresAt")):
+                            thread["expiresAt"] = until
+                            state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = until
+                            watch_changed = True
             if target:
                 url = _message_url(channel_entries.get(channel_id, {}), channel_id, ts, thread_root)
                 handoffs.append({
@@ -378,9 +492,11 @@ def check(ctx):
                 state["threadPages"][query.label] = {"cursor": next_cursor, "newest": newest_ts}
             else:
                 if has_more:
+                    # Replies past this page were not read: do not mark the thread as
+                    # handled up to here; the dedupe history covers what was read.
                     ctx.log(f"{query.label}: Slack reported more replies without a cursor; the thread is read again at its next poll")
                 state["threadPages"].pop(query.label, None)
-                if _timestamp(newest_ts) > thread_done:
+                if not has_more and _timestamp(newest_ts) > thread_done:
                     state["threadLast"][query.label] = newest_ts
                 delay = 60 if ctx.in_hours else 900
                 state.setdefault("threadPoll", {})[query.label] = now + delay
@@ -419,6 +535,14 @@ def check(ctx):
     state["asked"] = dict(sorted(asked.items(), key=lambda pair: _timestamp(pair[1]))[-10000:])
     state["pending"] = remaining
     state["pendingAsks"] = list(pending_asks.values())
+    # A thread the Service found itself leaves the watch list once its time is over.
+    for thread in list(watch.get("threads", [])) if isinstance(watch.get("threads"), list) else []:
+        if isinstance(thread, dict) and thread.get("found") and thread.get("expiresAt") and _timestamp(thread["expiresAt"]) < now:
+            watch["threads"].remove(thread)
+            label = f"thread:{thread.get('channelId', '')}:{thread.get('ts', '')}"
+            for key in ("threadExpiry", "threadPoll", "threadLast", "threadPages"):
+                state[key].pop(label, None)
+            watch_changed = True
     if watch_changed:
         watch_path.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _save_state(state_path, state)
