@@ -5,9 +5,10 @@ On a PO screen a file opened from the Files tree is a closable panel of the
 dock (``file:<path>``, titled with the file's name, its path the tooltip, the
 path bar over its viewer): the first beside the conversation, the next ones
 tabs of the file panel last shown; the Files pane keeps the tree alone. A
-task's chat opens as a panel of its own (``chat:<room>``, "#12 Title") from
-the middle's ⋯ (Open in new panel, which moves the task out of the middle),
-from a Ctrl/⌘ click or a middle click on its row; its ⋯ holds the task's
+task's chat is a panel of its own (``chat:<room>``, "#12 Title"): since #386
+a plain click on a task of a project with a PO opens it as a tab of its own
+after the PO's (the task panel in it, with the tab's chat page); a Ctrl/⌘
+click or a middle click on its row opens it beside; its ⋯ holds the task's
 actions. Both kinds survive a reload in their kept places (``cd-ws-panels``,
 ``cd-chat-panels``), can be split, moved and closed as any panel, and on a
 phone are tabs of the one column. A chat panel polls its room every 10 s
@@ -22,14 +23,16 @@ folder:
   has no tab row and no viewer; one split under the conversation stays there
   (the middle keeps only the tools out); × on a tab closes it; a reload
   brings the two back where they were;
-* the middle's ⋯ › Open in new panel moves the task out into a chat panel;
-  Ctrl+click and a middle click on rows open two more; each frame is its
-  room's chat (a message said in it reaches its room and shows in it);
-  a plain click on another row takes the middle, the panels stay; a plain
-  click on a panelled task reveals its panel;
+* a plain click on a row opens the task as a tab of the PO's stack (#386),
+  its ⋯ the task's actions (no Open in new panel: it is one); × closes it and
+  the task, a click opens it again with its chat page; the PO's tab in front
+  closes the task, its tab stays; Ctrl+click and a middle click on rows open
+  two more beside; each frame is its room's chat (a message said in it
+  reaches its room and shows in it); a plain click on another row opens it
+  in its tab, the panels stay; a plain click on a panelled task opens it there;
 * requests per minute (/api/room, /api/ptys, /api/live) with one chat and
-  with four: the three chat panels nobody types in poll at a fifth of the
-  rate (the numbers go in the report);
+  with four: the chat panels nobody types in poll at a fifth of the rate
+  (the numbers go in the report);
 * a phone (390×844): the panels are tabs of the one column; no sideways scroll.
 Screenshots go to $ENSEMBLE_SHOTS when it is set. Skipped without Node or Chrome.
 """
@@ -97,8 +100,11 @@ const STATE = `(() => {
     side: box(ws.querySelector('.wsp-side')), wsp: box(ws), tree: ws.querySelectorAll('.wsp-tree .wse.file').length } : null;
   const panels = [...document.querySelectorAll('#po-dock .wfp')].map(el => ({ bar: !!el.querySelector('.wsp-bar'), crumbs: [...el.querySelectorAll('.wsc-list li')].map(li => li.textContent),
     frame: !!el.querySelector('iframe.wsp-frame.on'), note: el.querySelector('.wsp-note').textContent, own: (el.querySelector('.wsp-own') || {}).href || '' }));
-  const mid = PD.els['po-chat'].querySelector('iframe.dp-session');
-  return { rt, tabs, files, panels, chat: box(PD.els['po-chat']), where, sid: SELECTED_SID || null, task: pdTask(), middleRoom: mid ? mid.dataset.room : null,
+  // #386: the open task is in its own tab (pdTabNow): the task panel there, and its chat frame.
+  const dp = pdDpEl(), tf = dp && dp.querySelector('iframe.dp-session');
+  return { rt, tabs, files, panels, chat: box(PD.els['po-chat']), where, sid: SELECTED_SID || null, task: pdTask(), tabNow: pdTabNow(),
+    open: SELECTED_SID ? (rowBySid(SELECTED_SID) || {}).roomId || null : null, taskIn: dp && dp.closest('.pd-chat-x') ? dp.closest('.pd-chat-x').dataset.room : null,
+    taskRoom: tf ? tf.dataset.room : null, taskSrc: tf ? tf.getAttribute('src') : null, frames: document.querySelectorAll('iframe.dp-session').length,
     detailFrames: document.querySelectorAll('#detail-panel iframe.dp-session').length, poOff: PO_PANEL.classList.contains('pd-off'),
     poFrame: !!pdChatFrame() && PO_PANEL.parentNode === PD.els['po-chat'], saved: { ws: localStorage.getItem('cd-ws-panels'), chats: localStorage.getItem('cd-chat-panels') },
     vw: innerWidth, scrollW: document.documentElement.scrollWidth, narrow: d.narrow(), fly: d.flyOpen(),
@@ -133,7 +139,8 @@ async function main() {
   const go = (p, proj, keep) => p.evalIn(`(() => { if (!${!!keep}) { try { ['cd-list-dock', 'cd-list-dock-axis', 'cd-tool-strip', 'cd-tool-open', 'cd-phone-tabs', 'cd-ws-panels', 'cd-chat-panels'].forEach(k => localStorage.removeItem(k));
       Object.keys(localStorage).filter(k => k.startsWith('cd-ws:')).forEach(k => localStorage.removeItem(k)); } catch (e) {} }
     SW_DONE_OPEN = true; SELECTED_PROJECT = ${JSON.stringify(proj)}; PROJECT_TAB = 'tasks'; SB_DEST = ''; renderRows(); return 0; })()`);
-  const pdReady = p => p.until('!!PD.dock && document.body.classList.contains("po-dock") && !!SW_EL.querySelector(".sw-row") && PD.restored && !!PD.els.workspace.querySelector(".wsp-tree .wse.file[data-path]")', 30000);
+  // (A phone's list is a pane over the conversation since #307: no rows drawn on a PO's screen.)
+  const pdReady = (p, phone) => p.until('!!PD.dock && document.body.classList.contains("po-dock") && ' + (phone ? '' : '!!SW_EL.querySelector(".sw-row") && ') + 'PD.restored && !!PD.els.workspace.querySelector(".wsp-tree .wse.file[data-path]")', 30000);
   const row = r => `.sw-row[data-room="${r}"]`;
   const tool = id => `#po-dock .dk-strip-btn[data-dk-auto="${id}"]`;
   const fid = name => `[...PD.rt.keys()].find(k => k.startsWith('file:') && k.endsWith(${JSON.stringify(name.toLowerCase())}))`;
@@ -146,7 +153,9 @@ async function main() {
   const HEAD = '#po-dock .dk-stack:has(> .dk-body > .pd-chat:not(.pd-chat-x))';
   const MENU = `(() => { const m = document.querySelector('.dk-menu.dk-options'); if (!m) return null;
     return { app: [...m.querySelectorAll('[data-dk-app]')].map(b => b.textContent), items: [...m.querySelectorAll('[data-dk-menu]')].map(b => b.dataset.dkMenu) }; })()`;
-  const PICK = label => `(() => { const b = [...document.querySelectorAll('.dk-menu.dk-options [data-dk-app]')].find(x => x.textContent.startsWith(${JSON.stringify(label)})); if (!b) return false; b.click(); return true; })()`;
+  // Esc in the open menu closes it (Dock listens on the menu; an Esc on the
+  // page with a task's tab in front closes the task, #386).
+  const MENU_ESC = `(() => { const m = document.querySelector('.dk-menu.dk-options'); if (m) m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 0; })()`;
   const chatFrame = r => `(() => { const e = PD.rt.get('chat:' + ${JSON.stringify(r)}); return e && e.el.querySelector('iframe.dp-session'); })()`;
   const chatDrawn = r => `(() => { const f = ${chatFrame(r)}; try { return !!f && f.contentWindow.eval('typeof CHAT_DRAWN !== typeof void 0 && CHAT_DRAWN') === true; } catch (e) { return false; } })()`;
   const [TA, TB, TC, TD] = A.tasks;
@@ -190,31 +199,31 @@ async function main() {
     await p.until(FILE_ON('a.md') + ' && ' + FILE_ON('b.py'), 20000); await sleep(800);
     out.reloaded = await p.evalIn(STATE);
     await p.shot('150-reloaded-1440');
-    // The task in the middle, then its ⋯ › Open in new panel: out it goes, as a panel.
+    // #386: a plain click on a task of a project with a PO opens it as a tab of
+    // its own, after the PO's (a tab of the PO's stack), the task panel in it.
+    const TASK_IN = r => `!!SELECTED_SID && pdTabNow() && PD.rt.has('chat:' + ${JSON.stringify(r)}) && (pdDpEl().querySelector('iframe.dp-session') || {}).dataset?.room === ${JSON.stringify(r)}`;
     await p.click(row(TA));
-    await p.until('!!SELECTED_SID && pdTask() && !!PD.els["po-chat"].querySelector("iframe.dp-session")', 15000); await sleep(600);
-    await p.click(`${HEAD} [data-dk-act="menu"]`); await sleep(300);
-    out.menu = await p.evalIn(MENU);
-    out.picked = await p.evalIn(PICK('Open in new panel'));
-    await p.until(`PD.rt.has('chat:' + ${JSON.stringify(TA)}) && !SELECTED_SID`, 10000); await sleep(600);
+    await p.until(TASK_IN(TA), 15000); await sleep(600);
     out.chatA = await p.evalIn(STATE);
     await p.shot('150-chat-panel-1440');
-    // × on the panel, then A's row: the middle shows A with its own chat page
-    // (the pane forgot the room when the page left with the panel).
+    // Its ⋯: the task's actions, no Open in new panel (it is one already).
+    await p.click(`#po-dock .dk-stack:has(> .dk-body > .pd-chat-x[data-room="${TA}"]) [data-dk-act="menu"]`); await sleep(300);
+    out.menu = await p.evalIn(MENU);
+    await p.evalIn(MENU_ESC); await sleep(300);
+    // × on the tab, then A's row: the tab and the task are back, with A's chat page
+    // (the tab's page went with the tab).
     {
       const cidA = 'chat:' + TA, xA = `#po-dock .dk-tab-wrap.on > .dk-tab-x[data-dk-close="${cidA}"]`;
       await p.evalIn(`PD.dock.activate(${JSON.stringify(cidA)}); 0`); await sleep(300);
       await p.click(xA); await sleep(500);
       if (await p.evalIn(`PD.rt.has(${JSON.stringify(cidA)})`)) { await p.click(xA); await sleep(500); }
-      out.backA = { gone: !(await p.evalIn(`PD.rt.has(${JSON.stringify(cidA)})`)) };
+      out.backA = { gone: !(await p.evalIn(`PD.rt.has(${JSON.stringify(cidA)})`)), closedSid: await p.evalIn('SELECTED_SID || null') };
       await p.click(row(TA));
-      await p.until(`SELECTED_SID && pdTask() && (PD.els["po-chat"].querySelector("iframe.dp-session") || {}).dataset?.room === ${JSON.stringify(TA)}`, 15000); await sleep(600);
+      await p.until(TASK_IN(TA), 15000); await sleep(600);
       Object.assign(out.backA, await p.evalIn(STATE));
-      out.backA.frameSrc = await p.evalIn(`(PD.els["po-chat"].querySelector("iframe.dp-session") || {}).src || ''`);
-      // Out again, as before, for the rest.
-      await p.click(`${HEAD} [data-dk-act="menu"]`); await sleep(300);
-      await p.evalIn(PICK('Open in new panel'));
-      await p.until(`PD.rt.has(${JSON.stringify(cidA)}) && !SELECTED_SID`, 10000); await sleep(600);
+      // The PO's tab in front (Esc): the task closes, its tab stays, a chat panel for the rest.
+      await p.evalIn('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); 0');
+      await p.until(`PD.rt.has(${JSON.stringify(cidA)}) && !SELECTED_SID && PD.dock.frontOf('po-chat') === 'po-chat'`, 10000); await sleep(600);
       out.chatA2 = await p.evalIn(STATE);
     }
     // Ctrl+click and a middle click on rows: two more.
@@ -226,10 +235,10 @@ async function main() {
     // The chat panel's ⋯: the task's actions, no Open in new panel.
     await p.click(`#po-dock .dk-stack:has(> .dk-body > .pd-chat-x[data-room="${TB}"]) [data-dk-act="menu"]`); await sleep(300);
     out.chatMenu = await p.evalIn(MENU);
-    await p.evalIn('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); 0'); await sleep(200);
-    // A plain click on a fourth row takes the middle; the panels stay.
+    await p.evalIn(MENU_ESC); await sleep(200);
+    // A plain click on a fourth row opens it in a tab of its own (#386); the panels stay.
     await p.click(row(TC));
-    await p.until(`!!SELECTED_SID && pdTask() && (PD.els["po-chat"].querySelector("iframe.dp-session") || {}).dataset?.room === ${JSON.stringify(TC)}`, 15000); await sleep(600);
+    await p.until(TASK_IN(TC), 15000); await sleep(600);
     out.third = await p.evalIn(STATE);
     await p.shot('150-four-chats-1440');
     // Each panel is its room's chat: said in it, a line reaches its room and shows in it.
@@ -263,33 +272,41 @@ async function main() {
     out.rate.four = [Date.now()];
     await sleep(12000);
     out.rate.four.push(Date.now());
-    // A plain click on a panelled task reveals its panel; the middle keeps its task.
+    // A plain click on a panelled task opens it in its panel, brought to the front (#386); the other tabs stay.
     await p.evalIn(`PD.dock.activate('chat:' + ${JSON.stringify(TB)}); 0`); await sleep(200);
-    await p.click(row(TA)); await sleep(600);
+    await p.click(row(TA));
+    await p.until(TASK_IN(TA), 15000); await sleep(600);
     out.revealA = await p.evalIn(STATE);
     // Hidden behind a tab: the chat there polls every 30 s (its frame knows from
     // the host's class). D is a tab of B's stack (the row had no room for it).
     await p.evalIn(`PD.dock.activate('chat:' + ${JSON.stringify(TD)}); 0`); await sleep(300);
     out.offScreen = await p.evalIn(`(() => { const f = ${chatFrame(TB)}; try { return { off: f.contentWindow.chatOffScreen(), slow: f.contentWindow.chatSlow(), cls: !!f.closest('.dk-off') }; } catch (e) { return String(e); } })()`);
     out.offScreen.state = await p.evalIn(STATE);
-    // The task leaves the middle (C): the PO's chat, off screen till now and
-    // polling every 30 s, is told it is shown and catches up at once.
-    await p.evalIn(`(() => { const w = pdChatFrame().contentWindow; w.__shown = 0; w.addEventListener('message', e => { if (e.data && e.data.ensemble === 'shown') w.__shown++; }); return 0; })()`);
-    out.poWake = { before: await p.evalIn('({ off: PO_PANEL.classList.contains("pd-off"), task: pdTask() })') };
-    await p.evalIn('closeDetail(); 0');
-    await p.until('!PO_PANEL.classList.contains("pd-off") && !pdTask()', 10000); await sleep(400);
-    out.poWake.after = await p.evalIn('({ off: PO_PANEL.classList.contains("pd-off"), shown: pdChatFrame().contentWindow.__shown, poFrame: !!pdChatFrame() && PO_PANEL.parentNode === PD.els["po-chat"] })');
+    // The open task's tab in front of the PO's (A again): the PO's chat is off
+    // screen, polling every 30 s; Esc brings the PO's tab back (#386): the task
+    // closes and the PO's chat, on screen again, polls at once.
+    await p.click(row(TA));
+    await p.until(TASK_IN(TA) + ` && PD.dock.frontOf('po-chat') === 'chat:' + ${JSON.stringify(TA)}`, 15000); await sleep(600);
+    await p.evalIn(`(() => { const w = pdChatFrame().contentWindow; w.__polls = []; const f0 = w.fetch;
+      w.fetch = (u, o) => { if (String(u).startsWith('/api/room?')) w.__polls.push(Date.now()); return f0(u, o); }; return 0; })()`);
+    out.poWake = { before: await p.evalIn('({ off: pdChatFrame().contentWindow.chatOffScreen(), task: pdTask(), front: PD.dock.frontOf("po-chat") })') };
+    const t0 = Date.now();
+    await p.evalIn('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); 0');
+    await p.until('!pdTask() && PD.dock.frontOf("po-chat") === "po-chat"', 10000); await sleep(3000);
+    out.poWake.after = await p.evalIn(`({ off: pdChatFrame().contentWindow.chatOffScreen(), polls: pdChatFrame().contentWindow.__polls.map(t => t - ${t0}), tabA: PD.rt.has('chat:' + ${JSON.stringify(TA)}),
+      poFrame: !!pdChatFrame() && PO_PANEL.parentNode === PD.els["po-chat"] })`);
     // Show in Workspace on a panelled task (A; the IDE action off the hub):
-    // the task comes back to the middle, its panel closes, its Files tool
-    // comes out — nobody else's.
+    // the task opens in its tab (#386: its one chat page), its Files tool
+    // comes out — nobody else's; the other chat panels stay.
     await p.evalIn(`openWorkspaceTab(ALL_ROWS.find(r => r.roomId === ${JSON.stringify(TA)}).sessionId); 0`);
-    await p.until(`!PD.rt.has('chat:' + ${JSON.stringify(TA)}) && pdTask() && (PD.els["po-chat"].querySelector("iframe.dp-session") || {}).dataset?.room === ${JSON.stringify(TA)}`, 15000); await sleep(600);
-    out.showInWs = await p.evalIn(`({ middleRoom: (PD.els["po-chat"].querySelector("iframe.dp-session") || {}).dataset?.room, files: pdToolOn('workspace'), forTask: PD.els.workspace.classList.contains('pd-for-task'),
+    await p.until(TASK_IN(TA) + ` && pdToolOn('workspace')`, 15000); await sleep(600);
+    out.showInWs = await p.evalIn(`({ open: (rowBySid(SELECTED_SID) || {}).roomId, taskIn: (pdDpEl().closest('.pd-chat-x') || {}).dataset?.room, frames: document.querySelectorAll('iframe.dp-session[data-room="' + ${JSON.stringify(TA)} + '"]').length,
+      files: pdToolOn('workspace'), forTask: PD.els.workspace.classList.contains('pd-for-task'),
       chats: [...PD.rt.values()].filter(e => e.kind === 'chat').map(e => e.room).sort(), saved: localStorage.getItem('cd-chat-panels') })`);
     await p.close();
     // A phone: the panels are tabs of the one column.
     const ph = await page(390, 844, true);
-    await go(ph, A.proj, true); await pdReady(ph); await sleep(1200);
+    await go(ph, A.proj, true); await pdReady(ph, true); await sleep(1200);
     out.phone = await ph.evalIn(STATE);
     await ph.shot('150-phone-390');
     // The tab the person left on (Board) is the one a reload opens on; a
@@ -297,11 +314,11 @@ async function main() {
     await ph.evalIn('PD.dock.activate("board"); 0'); await sleep(400);
     out.phoneReload = { left: await ph.evalIn('PD.dock.frontOf("po-chat")') };
     try { await ph.evalIn('location.reload(); 0'); } catch (e) {}
-    await sleep(1500); await ph.ready(); await go(ph, A.proj, true); await pdReady(ph); await sleep(800);
+    await sleep(1500); await ph.ready(); await go(ph, A.proj, true); await pdReady(ph, true); await sleep(800);
     out.phoneReload.board = await ph.evalIn('PD.dock.frontOf("po-chat")');
     await ph.evalIn(`PD.dock.activate('chat:' + ${JSON.stringify(TB)}); 0`); await sleep(400);
     try { await ph.evalIn('location.reload(); 0'); } catch (e) {}
-    await sleep(1500); await ph.ready(); await go(ph, A.proj, true); await pdReady(ph); await sleep(800);
+    await sleep(1500); await ph.ready(); await go(ph, A.proj, true); await pdReady(ph, true); await sleep(800);
     out.phoneReload.chat = await ph.evalIn('PD.dock.frontOf("po-chat")');
     await ph.close();
   } finally {
@@ -423,7 +440,8 @@ class FilesAndChatsAsPanels(unittest.TestCase):
         self.assertGreater(f[0]["box"]["x"], g["chat"]["x"] + g["chat"]["w"] - 1, "at its right")
         self.assertEqual([e["front"] for e in f], [False, False, True], "the last opened in front")
         tabs = {t["id"]: t for t in g["tabs"] if t["id"].startswith("file:")}
-        self.assertEqual(sorted(t["text"] for t in tabs.values()), ["a.md", "b.py", "c.txt"], "a tab is the file's name")
+        # #447 (3f87bcc): a tab is the file's readable name: a.md's heading ("# A"), else its name.
+        self.assertEqual(sorted(t["text"] for t in tabs.values()), ["A", "b.py", "c.txt"], "a tab is the file's readable name")
         for e in f:
             self.assertIn(e["path"].rsplit("\\", 1)[-1].rsplit("/", 1)[-1], tabs[e["id"]]["title"], "its tooltip is the path")
             self.assertNotEqual(tabs[e["id"]]["title"], tabs[e["id"]]["text"])
@@ -462,50 +480,60 @@ class FilesAndChatsAsPanels(unittest.TestCase):
         self.assertEqual(len(r["panels"]), 2)
         self.assertTrue(all(pnl["frame"] for pnl in r["panels"]), "each viewer loaded again")
 
-    def test_open_in_new_panel_moves_the_task_out_of_the_middle(self):
-        m = self.got["menu"]
-        self.assertTrue(m and m["app"] and m["app"][0] == "Open in new panel", m)
-        self.assertTrue(self.got["picked"])
+    def test_a_task_opens_as_a_tab_after_the_po(self):
+        # #386: a plain click on a task of a project with a PO opens it as a tab
+        # of its own in the PO's stack, the task panel in it with the tab's chat.
         g = self.got["chatA"]
         chats = [e for e in g["rt"] if e["kind"] == "chat"]
         self.assertEqual([e["room"] for e in chats], [self.tasks[0]])
-        self.assertIsNone(g["sid"], "the middle has no task")
-        self.assertTrue(g["poFrame"], "the middle shows the PO's chat again")
-        self.assertEqual(g["detailFrames"], 0, "the middle's chat page went with the task: one page per task polls")
-        self.assertNotEqual(chats[0]["where"], g["where"]["po-chat"], "beside the conversation")
-        self.assertGreater(chats[0]["box"]["x"], g["chat"]["x"] + g["chat"]["w"] - 1, "at its right")
+        self.assertTrue(g["tabNow"] and g["task"], "the task is open, in its tab")
+        self.assertEqual(g["open"], self.tasks[0])
+        self.assertEqual(g["taskIn"], self.tasks[0], "the task panel is in the task's tab")
+        self.assertEqual(g["taskRoom"], self.tasks[0], "with the task's chat")
+        self.assertEqual(g["frames"], 1, "one chat page for the task: the tab's, lent to the task panel")
+        self.assertEqual(g["detailFrames"], 1)
+        self.assertEqual(chats[0]["where"], g["where"]["po-chat"], "a tab of the PO's stack")
+        self.assertTrue(chats[0]["front"], "in front")
+        tab_ids = [t["id"] for t in g["tabs"]]
+        self.assertEqual(tab_ids[:2], ["po-chat", chats[0]["id"]], "after the PO's tab, which stays first")
         tab = next(t for t in g["tabs"] if t["id"] == chats[0]["id"])
         self.assertEqual(tab["text"], "Brakes that squeal", "named after the task (a numbered task says #12 first)")
         self.assertTrue(tab["x"], "closable")
+        m = self.got["menu"]
+        self.assertTrue(m and m["app"], m)
+        self.assertNotIn("Open in new panel", m["app"], "the task's tab is a panel already")
+        self.assertIn("Rename…", m["app"])
 
-    def test_a_task_back_in_the_middle_after_its_panel_closes_has_its_chat(self):
-        # Open in new panel took the middle's chat page with the task; × on the
-        # panel, then the row: the middle shows the task with a new chat page
-        # of its own, not the task's header over an empty pane.
+    def test_a_tab_closed_and_opened_again_has_its_chat(self):
+        # × on the task's tab closes it and the task; the row opens the tab
+        # again with a chat page of its own, not the task's header over an
+        # empty pane.
         g = self.got["backA"]
-        self.assertTrue(g["gone"], "the × closed the chat panel")
-        self.assertEqual([e for e in g["rt"] if e["kind"] == "chat"], [], "no chat panel left")
-        self.assertIsNotNone(g["sid"], "the task is in the middle")
-        self.assertEqual(g["middleRoom"], self.tasks[0], "with its own chat page")
-        self.assertEqual(g["detailFrames"], 1)
-        self.assertIn("/session?id=" + self.tasks[0], g["frameSrc"])
-        # Out again: the same panel as the first time.
+        self.assertTrue(g["gone"], "the × closed the tab")
+        self.assertIsNone(g["closedSid"], "and the task with it")
+        self.assertEqual([e["room"] for e in g["rt"] if e["kind"] == "chat"], [self.tasks[0]], "the tab is back")
+        self.assertEqual(g["open"], self.tasks[0])
+        self.assertEqual(g["taskRoom"], self.tasks[0], "with its own chat page")
+        self.assertIn("/session?id=" + self.tasks[0], g["taskSrc"])
+        # The PO's tab in front: the task closes, its tab stays.
         g2 = self.got["chatA2"]
         chats = [e for e in g2["rt"] if e["kind"] == "chat"]
         self.assertEqual([e["room"] for e in chats], [self.tasks[0]])
-        self.assertIsNone(g2["sid"]); self.assertEqual(g2["detailFrames"], 0)
+        self.assertIsNone(g2["sid"])
+        self.assertTrue(g2["poFrame"], "the PO's chat is in its tab")
 
     def test_ctrl_click_and_a_middle_click_open_more_and_their_menu_is_the_tasks(self):
         g = self.got["chats"]
         chats = [e for e in g["rt"] if e["kind"] == "chat"]
         self.assertEqual([e["room"] for e in chats], [self.tasks[0], self.tasks[1], self.tasks[3]])
-        self.assertIsNone(g["sid"], "a Ctrl+click and a middle click open no task in the middle")
+        self.assertIsNone(g["sid"], "a Ctrl+click and a middle click open no task")
         a, b, d = chats
         # Each new chat goes beside the chat panel last shown while the row has
         # room for one more (its minimum, 360, after what the row needs and a
         # bar), else it is a tab of that panel's stack: the rule, checked
-        # against the room there was as each opened.
-        before = self.got["chatA"]
+        # against the room there was as each opened. (A is a tab of the PO's
+        # stack, #386: B goes beside it, or into that stack.)
+        before = self.got["chatA2"]
         self.assertGreater(before["need"], 0)
         fits_b = before["avail"] - before["need"] - 5 >= 360
         if fits_b:
@@ -523,33 +551,44 @@ class FilesAndChatsAsPanels(unittest.TestCase):
             self.assertIn(label, m["app"])
         self.assertIn("close", m["items"], "Dock's own Close")
 
-    def test_a_plain_click_takes_the_middle_and_a_panelled_task_reveals_its_panel(self):
+    def test_a_plain_click_opens_a_tab_and_a_panelled_task_opens_in_its_panel(self):
+        # #386: a plain click opens the task in a tab of its own; the panels stay.
         g = self.got["third"]
-        self.assertEqual(g["middleRoom"], self.tasks[2])
-        self.assertTrue(g["task"])
-        self.assertEqual(sorted(e["room"] for e in g["rt"] if e["kind"] == "chat"), sorted([self.tasks[0], self.tasks[1], self.tasks[3]]), "the panels stay")
+        self.assertEqual((g["open"], g["taskIn"], g["taskRoom"]), (self.tasks[2],) * 3)
+        self.assertTrue(g["task"] and g["tabNow"])
+        c = next(e for e in g["rt"] if e["room"] == self.tasks[2])
+        self.assertEqual(c["where"], g["where"]["po-chat"], "a tab of the PO's stack")
+        self.assertEqual(sorted(e["room"] for e in g["rt"] if e["kind"] == "chat"), sorted(self.tasks), "the panels stay")
         r = self.got["revealA"]
-        self.assertEqual(r["middleRoom"], self.tasks[2], "the middle keeps its task")
+        self.assertEqual((r["open"], r["taskIn"]), (self.tasks[0], self.tasks[0]), "the panelled task opens in its panel")
         a = next(e for e in r["rt"] if e["room"] == self.tasks[0])
         self.assertTrue(a["front"] and a["visible"], "the panel came to the front")
+        self.assertEqual(sorted(e["room"] for e in r["rt"] if e["kind"] == "chat"), sorted(self.tasks), "the other tabs stay")
 
     def test_each_panel_is_its_rooms_chat(self):
         s = self.got["said"]
         for r in (self.tasks[0], self.tasks[1], self.tasks[3]):
             self.assertEqual(s[r], {"typed": True, "sent": True, "inRoom": True, "shown": True, "others": True}, r)
 
-    def test_the_po_chat_catches_up_when_the_task_leaves_the_middle(self):
+    def test_the_po_chat_catches_up_when_its_tab_comes_back(self):
+        # #386: the open task's tab in front of the PO's puts the PO's chat out
+        # of sight; Esc brings the PO's tab back, the task's tab stays.
         w = self.got["poWake"]
-        self.assertEqual(w["before"], {"off": True, "task": True}, "with a task in the middle the PO's chat is out of sight")
+        self.assertEqual(w["before"], {"off": True, "task": True, "front": "chat:" + self.tasks[0]},
+                         "with the task's tab in front the PO's chat is out of sight")
         self.assertFalse(w["after"]["off"])
-        self.assertTrue(w["after"]["poFrame"], "the PO's chat is the middle again")
-        self.assertGreaterEqual(w["after"]["shown"], 1, "and was told so: it polls now, not in 30 s")
+        self.assertTrue(w["after"]["poFrame"], "the PO's chat is in its tab")
+        self.assertTrue(w["after"]["tabA"], "the task's tab stays")
+        # (On screen again it polls at its next 2 s tick, not at the off-screen rate.)
+        self.assertTrue([t for t in w["after"]["polls"] if t < 2500], f"it polls now, not in 30 s: {w['after']['polls']}")
 
-    def test_show_in_workspace_on_a_panelled_task_brings_it_to_the_middle(self):
+    def test_show_in_workspace_on_a_panelled_task_opens_it_in_its_tab(self):
+        # #386: the task opens in its tab, which holds its one chat page.
         g = self.got["showInWs"]
-        self.assertEqual(g["middleRoom"], self.tasks[0], "the task is the middle's")
-        self.assertEqual(g["chats"], sorted([self.tasks[1], self.tasks[3]]), "its panel closed (one chat per task)")
-        self.assertEqual(json.loads(g["saved"]), [self.tasks[1], self.tasks[3]], "and is not remembered")
+        self.assertEqual((g["open"], g["taskIn"]), (self.tasks[0], self.tasks[0]), "the task is open in its tab")
+        self.assertEqual(g["frames"], 1, "one chat page for the task")
+        self.assertEqual(g["chats"], sorted(self.tasks), "the chat panels stay")
+        self.assertEqual(sorted(json.loads(g["saved"])), sorted(self.tasks), "and are remembered")
         self.assertTrue(g["files"], "its Files tool is out")
         self.assertTrue(g["forTask"], "showing the task's files, not the project's")
 
@@ -583,9 +622,9 @@ class FilesAndChatsAsPanels(unittest.TestCase):
         total = lambda w: sum(self.per_minute(w, p) for p in ("/api/room?", "/api/ptys", "/api/live"))
         self.assertGreater(rooms(one), 15, f"the one chat polls its room every 2 s: {rooms(one):.0f}/min")
         mid = self.per_minute(four, "/api/room?id=" + self.tasks[2])
-        self.assertGreater(mid, 15, f"the middle's chat polls every 2 s: {mid:.0f}/min")
+        self.assertGreater(mid, 15, f"the open task's chat (in its tab, #386) polls every 2 s: {mid:.0f}/min")
         seen = {e["room"]: e for e in self.got["third"]["rt"] if e["kind"] == "chat"}
-        for r in (self.tasks[0], self.tasks[1], self.tasks[3]):
+        for r in (self.tasks[0], self.tasks[1], self.tasks[3]):   # (A behind C's tab in the PO's stack, #386)
             rate = self.per_minute(four, "/api/room?id=" + r)
             self.assertLessEqual(rate, 12, f"a chat panel nobody types in polls every 10 s: {rate:.0f}/min")
             # (One behind a tab polls every 30 s: in a 12 s window maybe not at all.)
@@ -599,8 +638,14 @@ class FilesAndChatsAsPanels(unittest.TestCase):
         g = self.got["phone"]
         self.assertTrue(g["narrow"])
         rt = g["rt"]
-        # (A's chat came back to the middle: two chats and two files remain.)
-        self.assertEqual(sorted(e["kind"] for e in rt), ["chat", "chat", "file", "file"])
+        # (#386, 6bb8a5c: the four tasks' chats are kept, a phone keeps the
+        # middle: a task it opens there, the one open last (A) when the page
+        # restores it, is not a panel; every other is. Two files.)
+        self.assertEqual(sorted(e["kind"] for e in rt if e["kind"] != "chat"), ["file"] * 2)
+        chats = [e["room"] for e in rt if e["kind"] == "chat"]
+        self.assertIn(g["open"], (None, self.tasks[0]))
+        self.assertNotIn(g["open"], chats, "the open task is in the middle, not a panel")
+        self.assertEqual(sorted(chats + ([g["open"]] if g["open"] else [])), sorted(self.tasks), "every task's chat kept")
         self.assertEqual({e["where"] for e in rt} | {g["where"]["po-chat"]}, {"root"}, "every panel a tab of the one column")
         self.assertEqual(g["scrollW"], g["vw"], "no sideways scroll")
 
