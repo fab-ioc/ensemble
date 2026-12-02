@@ -1265,6 +1265,21 @@ class TwoHubTests(_World):
         finally:
             experimental.enabled = lambda: True
 
+    def test_a_project_without_a_channel_offers_no_share_and_hides_none(self):
+        # #434 (P511, review 4): a file in a project with no collaboration
+        # channel gets no "Share with…"; such a project listed first does not
+        # hide the project that holds the same file and has a channel.
+        self.use("Linux hub")
+        src = self.home / "Documents" / "Release notes.md"
+        src.write_text("# Release notes\n")
+        bare = {"id": "p0", "name": "No channel", "poRoomId": "room-po", "slackChannel": ""}
+        self.projects.insert(0, bare)
+        self.assertEqual(slack_channel.file_share(str(src))["projectId"], "p1")
+        self.assertIsNone(slack_channel.share_info(bare))
+        self.project["slackChannel"] = "  "
+        self.assertIsNone(slack_channel.file_share(str(src)))
+        self.assertIsNone(slack_channel.share_info(self.project))
+
     def test_no_slack_item_touches_a_task(self):
         for name in ("start_task", "stop_task", "update_task", "set_task_status", "move_task"):
             if hasattr(dashboard, name):

@@ -1471,6 +1471,8 @@ def file_share(path: str) -> dict | None:
         if not any(_inside(real, r) for r in roots):
             continue
         ch = sanitize(proj.get("slackChannel"))
+        if not ch:             # _projects() already leaves these out; kept local, as in share_info()
+            continue
         with _LOCK:
             st = _state_for(proj["id"], ch)
             cp = next((c for c in st["copies"].values()
