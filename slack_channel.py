@@ -366,11 +366,18 @@ def flatten(text) -> str:
     return s
 
 
+_CONTROL_NEAR = re.compile("\u21c4[ \t*_]*ensemble\\b")
+
+
 def _text(text) -> str:
-    """A Slack message's words as kept in the PO chat: plain, lines kept."""
+    """A Slack message's words as kept in the PO chat: plain, lines kept.
+    A #459 control post (never shown) keeps its whole length: its data is cut
+    short otherwise and cannot be read."""
     lines = [_clean(ln) for ln in flatten(text).splitlines()]
     s = "\n".join(lines).strip()
     s = re.sub(r"\n{3,}", "\n\n", s)
+    if len(s) > TEXT_MAX and _CONTROL_NEAR.search(s[:600]):
+        return s[:200000]
     return s if len(s) <= TEXT_MAX else s[:TEXT_MAX].rstrip() + "…"
 
 

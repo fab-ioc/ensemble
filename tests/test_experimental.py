@@ -355,6 +355,20 @@ class HubTests(Hub):
         self.assertEqual((st, out["error"]), (403, "page_only"))
         rp.assert_not_called()
 
+    def test_the_join_card_is_the_pages_own_read(self):
+        # #459 merge check: GET /api/slack/join-card, page-only like the join POSTs.
+        self.allowed = True
+        dashboard.save_settings({"experimental": True})
+        path = f"/api/slack/join-card?projectId={self.ed}&req=r0123456789"
+        with mock.patch.object(dashboard.slack_join, "card", return_value={"req": "r0123456789"}) as card:
+            with mock.patch.object(dashboard.Handler, "_page_read_ok", return_value=False):
+                st, out = self.req("GET", path)
+            self.assertEqual((st, out["error"]), (403, "page_only"))
+            card.assert_not_called()
+            with mock.patch.object(dashboard.Handler, "_page_read_ok", return_value=True):
+                st, out = self.req("GET", path)
+            self.assertEqual((st, out), (200, {"card": {"req": "r0123456789"}}))
+
     def test_only_a_person_on_the_list_may_set_the_switch(self):
         st, body = self.req("PUT", "/api/settings", {"experimental": True})
         self.assertEqual(st, 403, body)

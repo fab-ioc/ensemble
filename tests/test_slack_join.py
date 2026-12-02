@@ -7,6 +7,8 @@ Every id, name and text here is made up: the repo is public."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -282,6 +284,129 @@ class JoinTests(tsp.TwoHubTests):
         self.assertEqual((st["peers"], after), ({}, []))
         [row] = slack_join.inbox_rows()
         self.assertEqual(row["hub"], "Mac hub")
+
+    # -- #459 merge check ---------------------------------------------------
+
+    def answer_in_join(self, verb, data, hub=tsp.HUB):
+        """A reply in the latest join request's thread, as a hub writes it."""
+        parent = self.slack.messages[-1]
+        _, replies = self.slack.threads.get((CHAN, parent[1]), (parent, []))
+        t = f"{SET_AT + 950 + len(self.slack.messages) + len(replies):.6f}"
+        self.slack.threads[(CHAN, parent[1])] = (parent, replies + [(tsp.ME, t,
+                                                 f"{hub}\n{slack_join.control_line(verb, data)}")])
+
+    def test_a_set_up_that_stops_is_never_tried_again(self):
+        # (1) It raises once the project is made: one project, the request failed, no second one.
+        self.ask()
+        self.member_reads("Linux hub")
+        self.let_in("Linux hub")
+        with mock.patch.object(dashboard, "_set_project_metas", side_effect=RuntimeError("disk full")):
+            self.assertEqual(len(self.joiner_reads()), 1)
+        self.assertEqual(self.made, ["Made-up"])
+        [j] = slack_join.joins()
+        self.assertEqual(j["state"], "failed")
+        self.assertIn("Not set up", j["why"])
+        self.joiner_reads()
+        self.joiner_reads()
+        self.assertEqual(self.made, ["Made-up"])
+
+    def test_a_set_up_stops_when_its_project_id_cannot_be_written(self):
+        # (1) The request's save fails right after the project is made: the
+        # set-up stops there, and no later poll makes another one.
+        self.ask()
+        self.member_reads("Linux hub")
+        self.let_in("Linux hub")
+        real = slack_join._jsave
+
+        def jsave(d):
+            if any(r.get("projectId") for r in d["joins"].values()):
+                return False
+            return real(d)
+        with mock.patch.object(slack_join, "_jsave", side_effect=jsave):
+            self.joiner_reads()
+            self.joiner_reads()
+        self.joiner_reads()
+        self.assertEqual(self.made, ["Made-up"])
+        self.assertEqual(self.projects[0].get("slackChannel"), None)     # stopped before anything else
+
+    def test_a_crafted_let_in_is_refused_cleanly(self):
+        # (2) Wrong types or a NUL in a path: nothing is made, the request says why.
+        bad = [{"docs": "Plan.md"}, {"docs": [{"id": "FAAAAAAAAA", "path": "a\x00.md"}]},
+               {"docs": [{"id": 7, "path": "a.md"}]}, {"members": ["h1111aaaa"]},
+               {"members": [{"id": "h3333cccc", "name": 5}]}, {"stays": [1]}, {"stays": "x"},
+               {"project": "Made-up"}, {"project": {"name": ["x"]}}]
+        for extra in bad:
+            with self.subTest(extra=extra):
+                self.ask()
+                self.answer_in_join("letin", {"req": self.last_req(), "to": "h2222bbbb", **extra})
+                self.assertEqual(len(self.joiner_reads()), 1)
+                [j] = [x for x in slack_join.joins() if x["state"] == "failed"]
+                self.assertIn("could not be read", j["why"])
+                self.assertEqual(self.made, [])
+                slack_join.cancel(j["id"], background=False)
+
+    def last_req(self):
+        return slack_join.control_of(slack_channel._split_hub_line(self.slack.messages[-1][2])[1])[1]["req"]
+
+    def test_a_let_in_with_many_documents_is_read_and_never_a_row(self):
+        # (3) Past 8000 characters of data (and past a row's 4000): still a control post.
+        for i in range(40):
+            self.doc("Linux hub", f"chapter-{i:02d}-" + "x" * 150 + ".md", f"# {i}\n")
+        self.ask()
+        self.member_reads("Linux hub")
+        self.member_reads("Windows hub")
+        self.let_in("Linux hub")
+        letin = [t for _, replies in self.slack.threads.values() for _, _, t in replies]
+        self.assertGreater(max(len(t) for t in letin), 8000)
+        reqs = self.member_reads("Windows hub")
+        self.assertEqual([r["state"] for r in reqs.values()], ["answered"])
+        self.assertEqual([r for r in self.slack_rows() if r["slack"].get("kind") not in ("joinAnswer",)], [])
+        self.joiner_reads()
+        self.assertEqual(self.made, ["Made-up"])
+        self.assertEqual(len(list((self.hubs["Mac hub"]["home"] / "Documents").glob("chapter-*.md"))), 40)
+        # A control post cut short or broken is dropped, never a row.
+        self.use("Windows hub")
+        cut = f"{tsp.HUB}\n" + slack_join.control_line("letin", {"req": "r0123456789"})[:-6] + "!!"
+        self.slack.messages.append((tsp.ME, f"{SET_AT + 990:.6f}", cut))
+        self.member_reads("Windows hub")
+        self.assertEqual([r for r in self.slack_rows() if r["slack"].get("kind") not in ("joinAnswer",)], [])
+
+    def test_hellos_count_in_the_hours_posts(self):
+        # (4) With the hour's 30 posts used, no hello and no hello back.
+        self.use("Linux hub")
+        ch = slack_channel.sanitize(self.project["slackChannel"])
+        with slack_channel._LOCK:
+            st = slack_channel._state_for("p1", ch)
+            st["sentLog"] = [time.time()] * slack_channel.BRAKE_POSTS
+            slack_channel._save("p1", st)
+        slack_join.hello("p1", background=False)
+        self.assertEqual(self.controls(), [])
+        self.use("Windows hub")
+        slack_join.hello("p1", background=False)
+        self.member_reads("Linux hub")
+        self.assertEqual([v for v, _ in self.controls()], ["hello"])     # no hello back
+        self.use("Windows hub")
+        with slack_channel._LOCK:
+            n = len(slack_channel._state_for("p1", ch)["sentLog"])
+        self.assertEqual(n, 1)                                            # the hello counted
+
+    def test_the_inbox_reads_requests_without_the_channel_lock(self):
+        # (5) A long channel read holds the lock: the Inbox does not wait for it.
+        self.ask()
+        self.member_reads("Linux hub")
+        out = []
+        with slack_channel._LOCK:
+            t = threading.Thread(target=lambda: out.append(slack_join.inbox_rows()), daemon=True)
+            t.start()
+            t.join(5)
+        self.assertEqual(len(out[0]), 1)
+
+    def test_a_bad_left_time_never_stops_the_project_list(self):
+        # (6)
+        for v in ({"at": "soon"}, {"at": [1]}, {"at": "nan"}, {"at": "inf"}, "x", None):
+            with self.subTest(v=v):
+                self.assertIsNone(dashboard.slack_left_of({"slackLeft": v}))
+        self.assertEqual(dashboard.slack_left_of({"slackLeft": {"at": "5", "name": "Sam"}}), {"at": 5.0, "name": "Sam"})
 
     def test_both_sides_greet_once_and_never_loop(self):
         self.use("Linux hub")

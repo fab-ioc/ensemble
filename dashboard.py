@@ -7751,9 +7751,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
                       # #459: when this hub left its collaboration, and the code
                       # address a joined project came with.
-                      **({"slackLeft": {"at": float(meta["slackLeft"].get("at") or 0),
-                                        "name": str(meta["slackLeft"].get("name") or "")[:80]}}
-                         if isinstance(meta.get("slackLeft"), dict) else {}),
+                      **({"slackLeft": slack_left_of(meta)} if slack_left_of(meta) else {}),
                       **({"collabCode": str(meta["collabCode"])[:300]}
                          if isinstance(meta.get("collabCode"), str) and meta["collabCode"] else {}),
                       # The built-in Service it is (#437, service_hub.py), set by the hub only.
@@ -7836,6 +7834,21 @@ def _folder_taken(folder: str, taken: set[str]) -> bool:
 
 
 NEW_CODE_SUBFOLDER = "code"
+
+
+def slack_left_of(meta: dict) -> dict | None:
+    """#459: when this hub left its collaboration, from project.json; None
+    for a missing or bad value (never stops the project list loading)."""
+    v = meta.get("slackLeft") if isinstance(meta, dict) else None
+    if not isinstance(v, dict):
+        return None
+    try:
+        at = float(v.get("at") or 0)
+    except (TypeError, ValueError):
+        return None
+    if at != at or at in (float("inf"), float("-inf")):
+        return None
+    return {"at": at, "name": str(v.get("name") or "")[:80]}
 
 
 def make_joined_project(name: str) -> str:
@@ -21574,6 +21587,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/slack/join-card":
             # #459: ?projectId&req: one join request's Inbox card in full
             # (who asks, the documents that would go and those that stay).
+            # The page's own read only, like the POSTs (it lists file names).
+            if not self._page_read_ok():
+                self._send_json(403, {"error": "page_only", "message": "Only the dashboard page can show this."})
+                return
             if not experimental.enabled():
                 self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return

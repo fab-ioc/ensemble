@@ -58,7 +58,10 @@ import slack_reader
 ARROW = "⇄"
 VERBS = ("join", "letin", "decline", "cancel", "hello", "hello-back", "left")
 _CTL = re.compile(r"^[ \t*_]*" + ARROW + r"[ \t]*ensemble[ \t]+(?P<verb>[a-z-]{2,16})"
-                  r"(?:[ \t]+(?P<data>[A-Za-z0-9+/=]{0,8000}))?[ \t*_]*$")
+                  r"(?:[ \t]+(?P<data>[A-Za-z0-9+/=]*))?[ \t*_]*$")
+# A post that starts as a control post is one, even when it cannot be read
+# (cut short, crafted): never shown as a shared row (#459 merge check).
+_CTL_HEAD = re.compile(r"^[ \t*_]*" + ARROW + r"[ \t]*ensemble\b")
 JOINING = "joining"         # the project part of a join request's hub line: there is no project yet
 MAX_DOCS = 40               # documents sent with one Let in
 MAX_LISTED = 200            # files looked at in a Documents folder for the card
@@ -102,6 +105,12 @@ def control_of(body) -> tuple[str, dict] | None:
         except (ValueError, UnicodeDecodeError):
             return None
     return (m.group("verb"), data) if isinstance(data, dict) else None
+
+
+def looks_control(body) -> bool:
+    """Whether a hub post's body starts as a control post (read or not)."""
+    s = str(body or "").replace("\r\n", "\n").lstrip("\n").split("\n", 1)[0]
+    return bool(_CTL_HEAD.match(s) or _CTL_HEAD.match(sc._plain(s)))
 
 
 def _words(v, n: int = 120) -> str:
@@ -178,15 +187,30 @@ def _jload() -> dict:
     return d
 
 
-def _jsave(d: dict) -> None:
+def _jsave(d: dict) -> bool:
     f = _joins_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(d, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        return True
     except OSError as e:
         _log(f"cannot save the join requests: {e}")
+        return False
+
+
+def _jmark(jid: str, **fields) -> None:
+    """A step of the set-up written down before the next one is taken; raises
+    OSError when it could not be saved, which stops the set-up."""
+    with _JLOCK:
+        d = _jload()
+        r = d["joins"].get(jid)
+        if r is None:
+            raise OSError("the request is gone")
+        r.update(fields)
+        if not _jsave(d):
+            raise OSError("the join requests could not be saved")
 
 
 def _project_on(channel_id: str) -> dict | None:
@@ -241,7 +265,7 @@ def request(text, now: float | None = None, background: bool = True) -> dict:
                "answer": {}, "lastTry": 0.0, "projectId": ""}
         d["joins"][rec["id"]] = rec
         _jsave(d)
-        _SENDING.add(rec["id"])     # from now on Cancel waits for the send
+        _REQ_SENDING.add(rec["id"])     # from now on Cancel waits for the send
     _log(f"asking to join through {_label(rec['channel'])} ({rec['id']})")
     if background:
         threading.Thread(target=_send_request, args=(rec["id"], now), daemon=True, name="slack-join").start()
@@ -279,7 +303,7 @@ def _settle(jid: str, **fields) -> dict | None:
         return copy.deepcopy(r)
 
 
-_SENDING: set[str] = set()      # requests whose send runs now in this process (under _JLOCK)
+_REQ_SENDING: set[str] = set()  # requests whose send runs now in this process (under _JLOCK)
 
 
 def _send_request(jid: str, now: float) -> None:
@@ -290,15 +314,15 @@ def _send_request(jid: str, now: float) -> None:
             if rec and rec["state"] == "cancelling":
                 d["joins"].pop(jid)     # cancelled before its send began: nothing to take back
                 _jsave(d)
-            _SENDING.discard(jid)
+            _REQ_SENDING.discard(jid)
             return
-        _SENDING.add(jid)
+        _REQ_SENDING.add(jid)
     text = f"{sc.hub_line(JOINING)}\n{control_line('join', {'req': rec['req']})}"
     try:
         return _send_and_settle(jid, rec, text, now, prefix)
     finally:
         with _JLOCK:
-            _SENDING.discard(jid)
+            _REQ_SENDING.discard(jid)
 
 
 def _send_and_settle(jid: str, rec: dict, text: str, now: float, prefix: str) -> None:
@@ -339,7 +363,7 @@ def cancel(jid: str, background: bool = True) -> dict:
         rec = d["joins"].get(str(jid or ""))
         if rec is None or rec.get("state") == "cancelling":
             raise sc.Refused("no such request.")
-        if rec.get("state") == "sending" and rec["id"] in _SENDING:
+        if rec.get("state") == "sending" and rec["id"] in _REQ_SENDING:
             # #459 review 1: its send is under way; the sender takes it back
             # once the post is there (or drops it if the post fails).
             rec["state"] = "cancelling"
@@ -447,7 +471,14 @@ def _read_join(rec: dict, now: float) -> bool:
         _jupdate(rec["id"], state="declined", answer=who)
         _log(f"{rec['id']} declined by {who['hub']}")
         return True
-    ids = [str(x.get("id") or "") for x in data.get("docs") or [] if isinstance(x, dict)][:MAX_DOCS]
+    bad = _bad_letin(data)
+    if bad:
+        # #459 merge check: a crafted or broken Let in sets nothing up.
+        _jupdate(rec["id"], state="failed", answer=who,
+                 why=f"Not set up: the answer from {who['hub']} could not be read ({bad}).")
+        _log(f"{rec['id']}: Let in from {who['hub']} refused: {bad}")
+        return True
+    ids = [str(x.get("id") or "") for x in data.get("docs") or []][:MAX_DOCS]
     ids = [i for i in ids if re.fullmatch(r"F[A-Z0-9]{8,}", i)]
     canvases = {}
     if ids:
@@ -458,7 +489,19 @@ def _read_join(rec: dict, now: float) -> bool:
             _jsave(d)
     if not experimental.enabled():
         return False
-    pid = set_up(rec, data, who, canvases, now)
+    # #459 merge check: written down before anything is made, and never
+    # tried again from here ("settingUp" is not "waiting"): one project at most.
+    try:
+        _jmark(rec["id"], state="settingUp", answer=who)
+    except OSError as e:
+        _log(f"{rec['id']}: not set up, the request could not be marked: {e}")
+        return False
+    try:
+        pid = set_up(rec, data, who, canvases, now, made=lambda pid: _jmark(rec["id"], projectId=pid))
+    except Exception as e:      # noqa: BLE001 — stopped: never set up twice
+        _log(f"{rec['id']}: set-up stopped: {str(e)[:200]}")
+        _jupdate(rec["id"], state="failed", why=f"Not set up: {sc._clean(str(e))[:200]}")
+        return True
     _jupdate(rec["id"], state="joined", answer=who, projectId=pid)
     _log(f"{rec['id']} let in by {who['hub']}: project {pid}")
     return True
@@ -468,10 +511,35 @@ def _read_join(rec: dict, now: float) -> bool:
 # Setting the project up from what arrived
 # ---------------------------------------------------------------------------
 
+def _bad_letin(data: dict) -> str:
+    """Why a Let in's data cannot be used (its shape), or ""."""
+    proj = data.get("project", {})
+    if not isinstance(proj, dict) or any(not isinstance(proj.get(k, ""), str) for k in ("name", "colour", "code")):
+        return "project"
+    docs = data.get("docs", [])
+    if not isinstance(docs, list) or len(docs) > 1000:
+        return "docs"
+    for x in docs:
+        if not isinstance(x, dict) or not isinstance(x.get("id", ""), str) \
+                or not isinstance(x.get("path", ""), str) or "\x00" in x.get("path", ""):
+            return "docs"
+    members = data.get("members", [])
+    if not isinstance(members, list) or any(
+            not isinstance(m, dict) or any(not isinstance(m.get(k, ""), str) for k in ("id", "name", "hub"))
+            for m in members):
+        return "members"
+    stays = data.get("stays", [])
+    if not isinstance(stays, list) or any(not isinstance(s, str) for s in stays):
+        return "stays"
+    return ""
+
+
 def _safe_rel(path) -> str:
     """A document's path as sent, kept only when it is a plain relative
     Markdown path inside Documents (not in Shared/)."""
-    p = str(path or "").replace("\\", "/").strip().lstrip("/")
+    if not isinstance(path, str) or "\x00" in path:
+        return ""
+    p = path.replace("\\", "/").strip().lstrip("/")
     parts = [x for x in p.split("/") if x not in ("", ".")]
     if not parts or any(x == ".." or x.startswith(".") for x in parts) or parts[0].lower() == "shared":
         return ""
@@ -490,13 +558,15 @@ def _free_name(name: str) -> str:
     return out
 
 
-def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
+def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=None) -> str:
     """The joined project, from what arrived: a documents project with its
     name and colour, the channel set, its documents in Documents, the members
     known as the channel's peers, and a PO chat whose first row says who let
     you in. Returns the project's id."""
     proj_in = data.get("project") if isinstance(data.get("project"), dict) else {}
     pid = _d().make_joined_project(_free_name(proj_in.get("name") or ""))
+    if made:
+        made(pid)               # raises when it could not be written down: stop here
     proj = _d().find_project(pid)
     colour = str(proj_in.get("colour") or "")
     metas = {}
@@ -523,8 +593,10 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
             missing.append(rel)
             continue
         path = os.path.join(docs_dir, *rel.split("/"))
-        real = os.path.realpath(path)
-        if os.path.commonpath([root, real]) != root:
+        try:
+            if os.path.commonpath([root, os.path.realpath(path)]) != root:
+                continue
+        except ValueError:
             continue
         _, body = sc._split_hub_line(canvases[fid])
         try:
@@ -535,7 +607,7 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
             durable.write_tmp(tmp, body if body.endswith("\n") else body + "\n")
             os.replace(tmp, path)
             arrived.append(rel)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             _log(f"{rel} not written: {e}")
             missing.append(rel)
     ch = metas["slackChannel"]
@@ -579,7 +651,7 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
     that is not a control post."""
     ctl = control_of(fh["text"])
     if not ctl:
-        return False
+        return looks_control(fh["text"])    # cut short or crafted: dropped, never a row
     verb, data = ctl
     if not _same_author(st, fh["id"], it.get("authorId")):
         # #459 review 1: a hub id is bound to the Slack person first seen
@@ -655,9 +727,25 @@ def _prune_reqs(st: dict, now: float) -> None:
                       if v.get("state") in ("open", "answering") or now - float(v.get("at") or 0) <= KEEP_DONE_S}
 
 
+def _brake_take(project_id: str, ch: dict, now: float | None = None) -> bool:
+    """A hello (or hello back) counts in the hour's posts like a share
+    (#434's brake): False, and nothing posted, once the hour is full."""
+    now = time.time() if now is None else now
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        if st["brake"].get("on") or sc._brake_count(st, now) >= sc.BRAKE_POSTS:
+            return False
+        st["sentLog"] = [t for t in st["sentLog"] if now - float(t) <= sc.BRAKE_WINDOW_S] + [now]
+        sc._save(project_id, st)
+    return True
+
+
 def after_read(project: dict, ch: dict, after: list) -> None:
     """The posts a read asked for (a hello back), sent once it saved."""
     for verb, thread in after:
+        if not _brake_take(project["id"], ch):
+            _log(f"{verb} not posted: the hour's posts are used up")
+            continue
         try:
             _project_post(project["id"], ch, f"{sc.hub_line(project.get('name') or '')}\n{control_line(verb)}",
                           thread)
@@ -675,6 +763,9 @@ def hello(project_id: str, background: bool = True) -> None:
         return
 
     def go():
+        if not _brake_take(project_id, ch):
+            _log("hello not posted: the hour's posts are used up")
+            return
         try:
             _project_post(project_id, ch, f"{sc.hub_line(proj.get('name') or '')}\n{control_line('hello')}")
         except Exception as e:      # noqa: BLE001 — the others learn this hub from its first share
@@ -748,8 +839,7 @@ def inbox_rows() -> list[dict]:
         ch = sc.sanitize(p.get("slackChannel"))
         if not ch or not sc._po_room(p):
             continue
-        with sc._LOCK:
-            st = sc._load(p["id"])
+        st = sc._load(p["id"])     # a whole file (atomic replace): no lock to wait on
         if not st or st.get("channel") != ch["id"]:
             continue
         for jr in (st.get("joinReqs") or {}).values():
