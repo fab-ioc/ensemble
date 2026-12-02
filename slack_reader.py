@@ -47,7 +47,13 @@ DEFAULT_PREFIX = "mcp__claude_ai_Slack__"
 READ_CHANNEL = "slack_read_channel"
 READ_THREAD = "slack_read_thread"
 READ_CANVAS = "slack_read_canvas"
-TOOL_FOR = {"channel": READ_CHANNEL, "thread": READ_THREAD, "canvas": READ_CANVAS}
+READ_PROFILE = "slack_read_user_profile"
+SEARCH = "slack_search_public_and_private"
+TOOL_FOR = {"channel": READ_CHANNEL, "thread": READ_THREAD, "canvas": READ_CANVAS,
+            "profile": READ_PROFILE, "search": SEARCH}
+# Reads a caller can do without: a connector that lacks the tool fails that one
+# read (``no_tool``), not the run.
+OPTIONAL_KINDS = {"profile", "search"}
 READ_TOOLS = set(TOOL_FOR.values())
 
 # Slack tools that change something in Slack: never allowed, always refused by name.
@@ -62,11 +68,11 @@ WRITE_TOOLS = [
 # Other read tools this step does not use: refused too, so a run stays small.
 UNUSED_TOOLS = [
     "slack_get_reactions", "slack_list_channel_members", "slack_list_user_channels",
-    "slack_read_file", "slack_read_user_profile", "slack_search_channels", "slack_search_emojis",
-    "slack_search_public", "slack_search_public_and_private", "slack_search_users",
+    "slack_read_file", "slack_search_channels", "slack_search_emojis",
+    "slack_search_public", "slack_search_users",
 ]
 # A Slack tool whose name says it changes something. Checked on every tool a
-# run reports it has; the three read tools above are the only exceptions.
+# run reports it has; the read tools above are the only exceptions.
 WRITE_WORDS = re.compile(
     r"send|draft|schedule|post|add|create|update|edit|delete|remove|upload|invite|join|leave|"
     r"kick|archive|rename|set|pin|react|write|mark", re.I)
@@ -98,12 +104,14 @@ class ReadError(Exception):
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
     did (the caller keeps it, so the next run names the right tools)."""
 
-    def __init__(self, reason: str, code: str = "error", raw: str = "", prefix: str = ""):
+    def __init__(self, reason: str, code: str = "error", raw: str = "", prefix: str = "", tokens: int = 0, cost: float = 0.0):
         super().__init__(reason)
         self.code = code
         self.raw = raw
         self.prefix = prefix
         self.sent = None     # a write Slack took although it was not checked (code unsure)
+        self.tokens = tokens
+        self.cost = cost
 
 
 class ParseError(Exception):
@@ -113,7 +121,7 @@ class ParseError(Exception):
 @dataclass
 class Query:
     label: str
-    kind: str          # channel | thread | canvas
+    kind: str          # channel | thread | canvas | profile | search
     args: dict
 
 
@@ -130,7 +138,8 @@ class Message:
 class Result:
     answers: dict = field(default_factory=dict)    # label -> parsed answer
     raw: dict = field(default_factory=dict)        # label -> the tool's text
-    errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | unreadable)
+    errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | unreadable | no_tool)
+    tokens: int = 0
     cost: float = 0.0
 
 
@@ -268,7 +277,14 @@ def check_init(init: dict, queries=(), used: str = DEFAULT_PREFIX) -> str:
     if writes:
         raise ReadError("the Claude run had Slack write tools, which must be refused: " + ", ".join(writes),
                         "write_tool", prefix=used)
-    if any(used + TOOL_FOR[q.kind] not in tools for q in queries):
+    missing = [q for q in queries if used + TOOL_FOR[q.kind] not in tools]
+    # An optional read's tool may be absent from a connected Slack (that read then
+    # fails alone, ``no_tool``); with no Slack tool and no connected Slack server
+    # in the run, it is the connector that is absent, as for any other read.
+    connected = any(t.startswith(used) for t in tools) or any(
+        "slack" in str(s.get("name") or "").lower() and str(s.get("status")) == "connected"
+        for s in init.get("mcp_servers") or [] if isinstance(s, dict))
+    if any(q.kind not in OPTIONAL_KINDS for q in missing) or (missing and not connected):
         e = _not_connected(init)
         e.prefix = used
         raise e
@@ -280,14 +296,24 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
     events = _events(lines)
     init = next((e for e in events if _is_init(e)), None)
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    usage = (final or {}).get("usage") or {}
+    tokens = sum(int(usage.get(k) or 0) for k in (
+        "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"
+    ))
+    cost = float((final or {}).get("total_cost_usd") or 0)
     if init is None:
         why = _final_error(final)
         if re.search(r"log ?in|logged in|auth", why, re.I):
-            raise ReadError(f"Claude is not signed in ({why})", "not_signed_in")
-        raise ReadError(why or "Claude did not start (no first line in its output)")
+            raise ReadError(f"Claude is not signed in ({why})", "not_signed_in", tokens=tokens, cost=cost)
+        raise ReadError(why or "Claude did not start (no first line in its output)", tokens=tokens, cost=cost)
     found = check_init(init, queries, prefix or DEFAULT_PREFIX)
-    res = Result(cost=float((final or {}).get("total_cost_usd") or 0))
-    calls, unplanned, left = {}, [], list(queries)
+    res = Result(tokens=tokens, cost=cost)
+    tools = set(init.get("tools") or [])
+    for q in queries:
+        if q.kind in OPTIONAL_KINDS and found + TOOL_FOR[q.kind] not in tools:
+            res.errors[q.label] = ReadError(
+                f"Claude's Slack connector has no {TOOL_FOR[q.kind]} tool", "no_tool")
+    calls, unplanned, left = {}, [], [q for q in queries if q.label not in res.errors]
     for e in events:
         if e.get("type") != "assistant":
             continue
@@ -303,7 +329,7 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
                 calls[c.get("id")] = q
     if unplanned:
         raise ReadError("Haiku made calls it was not asked for: " + "; ".join(unplanned)[:400],
-                        "unplanned_call")
+                        "unplanned_call", tokens=tokens, cost=cost)
     for e in events:
         content = (e.get("message") or {}).get("content") if e.get("type") == "user" else None
         for c in content if isinstance(content, list) else ():
@@ -328,7 +354,8 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
     missing = [q.label for q in queries if q.label not in res.answers and q.label not in res.errors]
     if missing:
         why = _final_error(final)
-        raise ReadError("these Slack reads got no answer: " + ", ".join(missing) + (f" ({why})" if why else ""))
+        raise ReadError("these Slack reads got no answer: " + ", ".join(missing) + (f" ({why})" if why else ""),
+                        tokens=tokens, cost=cost)
     return res, found
 
 
@@ -848,7 +875,75 @@ def parse_canvas(raw: str) -> dict:
     return {"title": tm.group("t") if tm else "", "threads": threads}
 
 
-PARSE = {"channel": parse_channel, "thread": parse_thread, "canvas": parse_canvas}
+def _flat_answer(raw: str) -> tuple[str, dict]:
+    """(an answer's text whatever its wrapping, its JSON object or {})."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = raw
+    if isinstance(data, dict):
+        return "\n".join(v if isinstance(v, str) else json.dumps(v) for v in data.values()), data
+    return (data if isinstance(data, str) else json.dumps(data)), {}
+
+
+_UID = r"[UW][A-Z0-9]{6,}"
+_USER_ID = re.compile(r"\buser[ _]?id\b\W{0,6}(" + _UID + r")\b", re.I)
+_ANY_USER = re.compile(r"\b(" + _UID + r")\b")
+_ANSWER_PERMALINK = re.compile(
+    r"https://([A-Za-z0-9.-]+)/archives/([CGD][A-Z0-9]{6,})/p(\d{10})(\d{6})(?:\?([^\s)>\]\"]*))?")
+_LINK_THREAD = re.compile(r"thread_ts=(\d{9,11}\.\d{6})")
+_THREAD_LINE = re.compile(r"\bthread[ _]?ts\b\W{0,6}(\d{9,11}\.\d{6})", re.I)
+_NO_HITS = re.compile(r"\b(?:no|0)\s+(?:results?|messages?|matches)\b", re.I)
+
+
+def parse_profile(raw: str) -> dict:
+    """slack_read_user_profile, asked without a user: {"id": the signed-in
+    person's Slack user id}. **Its layout has not been seen yet** (no Slack
+    connector on the hub machine): the id is the one a "User ID" label names,
+    else the only user id in the answer. Two different ids and no label is not
+    guessed at: it fails (``ParseError``)."""
+    text, _ = _flat_answer(raw)
+    m = _USER_ID.search(text)
+    if m:
+        return {"id": m.group(1)}
+    ids = list(dict.fromkeys(_ANY_USER.findall(text)))
+    if len(ids) != 1:
+        raise ParseError(f"the profile answer names no single user id: {text[:200]!r}")
+    return {"id": ids[0]}
+
+
+def parse_search(raw: str) -> dict:
+    """slack_search_public_and_private: {"hits": [{"channel_id", "ts",
+    "thread_ts", "workspace", "author_id"}], "next", "more"}. **Its layout
+    has not been seen yet**: a hit is read from its permalink, which holds the
+    conversation, the message time and, for a reply, its thread; without
+    permalinks, from a block naming a conversation id and a message time. An
+    answer with text but no hit and no "no results" is not taken as empty: it
+    fails (``ParseError``)."""
+    text, data = _flat_answer(raw)
+    hits, at = [], 0
+    for m in _ANSWER_PERMALINK.finditer(text):
+        t = _LINK_THREAD.search(m.group(5) or "")
+        who = _ANY_USER.findall(text[at:m.start()])
+        hits.append({"channel_id": m.group(2), "ts": f"{m.group(3)}.{m.group(4)}",
+                     "thread_ts": t.group(1) if t else "", "workspace": m.group(1),
+                     "author_id": who[-1] if who else ""})
+        at = m.end()
+    if not hits:
+        for block in re.split(r"\n\s*\n|^(?:===|---|###).*$", text, flags=re.M):
+            conv, ts = _CONV.search(block), _TS.search(block)
+            if conv and ts:
+                t, who = _THREAD_LINE.search(block), _ANY_USER.search(block)
+                hits.append({"channel_id": conv.group(1), "ts": ts.group(1),
+                             "thread_ts": t.group(1) if t else "", "workspace": "",
+                             "author_id": who.group(1) if who else ""})
+    if not hits and text.strip() and not _NO_HITS.search(text) and data.get("results") != "":
+        raise ParseError(f"the search answer has no hit the hub recognises: {text[:200]!r}")
+    return {"hits": hits, **page_of(data)}
+
+
+PARSE = {"channel": parse_channel, "thread": parse_thread, "canvas": parse_canvas,
+         "profile": parse_profile, "search": parse_search}
 
 
 def link_for(workspace: str, channel_id: str, ts: str, thread_ts: str = "") -> str:
