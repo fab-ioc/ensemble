@@ -20515,7 +20515,8 @@ function ldpPaint() {
 // the pointer or the keyboard is in the list (ldpHeld's rule). Unfolded
 // projects are kept in localStorage 'cd-ldp-open'. A click picks a project and
 // leaves its fold alone; a double-click (or a double tap) folds or unfolds it.
-var LDT = { open: null, data: new Map(), busy: new Set(), inAt: 0, timer: 0 };
+// gen: per project, bumped by a delete (#461): a read begun before it is stale.
+var LDT = { open: null, data: new Map(), busy: new Set(), gen: new Map(), inAt: 0, timer: 0 };
 var LDT_KEY = 'cd-ldp-open', LDT_N = 5, LDT_POLL_MS = 15000;
 function ldtOpenSet() {
   if (!LDT.open) {
@@ -20563,6 +20564,7 @@ async function ldtFetch(pid) {
   const room = ldtRoom(pid);
   if (!room || LDT.busy.has(pid)) return;
   LDT.busy.add(pid);
+  const gen = LDT.gen.get(pid) || 0;
   const pj = projectById(pid), po = pj && poRowOf(pj);
   const was = LDT.data.get(pid);
   const d = { list: was ? was.list : null, err: false, at: Date.now(),
@@ -20576,6 +20578,8 @@ async function ldtFetch(pid) {
     else d.err = true;
   } catch (e) { d.err = true; }
   LDT.busy.delete(pid);
+  // #461 review 1: a thread was deleted while this read was out: it may still list it; read again.
+  if ((LDT.gen.get(pid) || 0) !== gen) return ldtFetch(pid);
   const had = ldtCan(pid);
   LDT.data.set(pid, d);
   // None after all: the caret goes (and the group with it).
@@ -20843,6 +20847,8 @@ async function ldtDelete(pid, tid) {
   } catch (e) {}
   if (!okd) { toast('Not deleted: ' + (out.message || out.error || 'the hub did not answer. Try again.'), 5000, 'err'); return; }
   // The row goes at once: out of what was read, and the group drawn though the pointer is on it.
+  // A read already out answers from before the delete: it is dropped and made again (ldtFetch).
+  LDT.gen.set(pid, (LDT.gen.get(pid) || 0) + 1);
   const d = LDT.data.get(pid);
   if (d && d.list) d.list = d.list.filter(x => x.id !== tid);
   // On screen: the chat goes back to Main; a tab of it closes.

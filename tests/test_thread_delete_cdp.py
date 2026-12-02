@@ -16,6 +16,8 @@ Checked:
 * Delete on the thread shown in the chat: its row goes, the next row has the
   focus, All 7 threads… and the chat's Threads chip say 6, the chat goes back to Main, a toast says it,
   the hub no longer lists it, and a new read does not bring it back;
+* a list read begun before the delete and answered after it does not bring
+  the row back (review 1);
 * the page threw nothing.
 """
 from __future__ import annotations
@@ -115,6 +117,13 @@ STEPS = _JS[:_JS.index('  const out={};')] + r"""
     await sleep(300);
     const ALL = `document.querySelector('${GROUP} > .ldp-tall .ldp-name').textContent`;
     out.allBefore = await ev(ALL);
+    // Review 1: a list read begun before the delete answers after it: held here, let go once the row went.
+    await ev(`(() => { const f0 = window.fetch; let held = false; window.__f0 = f0; window.__got = false;
+      window.fetch = function (u) { const p = f0.apply(this, arguments); const s = String(u);
+        if (held || !s.includes('/api/room/channel') || !s.includes('threads=1') || !s.includes(${JSON.stringify(A.po)})) return p;
+        held = true; return p.then(r => { window.__got = true; return new Promise(res => { window.__rel = () => res(r); }); }); };
+      LDT.busy.delete(${P}); window.__read = ldtFetch(${P}); return 0; })()`);
+    await until(`window.__got`, 'the read before');
     p = await at(`${L(k2)} .ldp-tmenu`);
     await click(p.x, p.y);
     await until(`!!LDP_MENU`, 'menu to delete');
@@ -122,6 +131,7 @@ STEPS = _JS[:_JS.index('  const out={};')] + r"""
     await until(vis('#cf-ok'), 'confirm to delete');
     p = await at('#cf-ok'); await click(p.x, p.y);
     await until(`!document.querySelector('${L(k2)}')`, 'row gone');
+    await ev(`(async () => { window.__rel(); await window.__read; window.fetch = window.__f0; return 0; })()`);
     await sleep(300);
     out.after = await ev(`({keys: [...document.querySelectorAll('${GROUP} > .ldp-tline')].map(e => e.dataset.ldpTkey.slice(2)), all: ${ALL},
       focus: (document.activeElement.closest('.ldp-tline') || document.activeElement).dataset.ldpTkey || '',
