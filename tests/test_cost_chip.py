@@ -36,6 +36,8 @@ log.chips = [
 const ATTENTION_BY_ROOM = new Map(), ATTN_LABEL = {}, SELECTED_PROJECT = '';
 const prioIcon = () => '<i class="prio-ico"></i>', prioOf = () => 3, taskStateChip = () => '<span class="run">Idle</span>';
 const cardAgents = () => '', fmtAgo = () => '1m', taskNoHtml = () => '';
+const boardOpenSet = () => new Set(), cardKey = r => r.roomId;   // #316: every card closed
+const cexpHtml = () => '', cardBriefHtml = () => '', paceHoldHtml = () => '';
 log.card = cardHtml({ roomId: 'room-1', sessionId: 's1', label: 'Codex task', projectName: 'P', updatedAt: 0,
                       cost: 0, costTokens: T({ input: 120000, output: 30000, cacheRead: 1200000 }) }, 60);
 log.cardPriced = cardHtml({ roomId: 'room-2', sessionId: 's2', label: 'Claude task', updatedAt: 0, cost: 2.5, costTokens: T({ input: 9 }) }, 60);
@@ -96,11 +98,12 @@ class CostChip(unittest.TestCase):
         self.assertNotIn("ccost", self.r["cardNone"], "nothing used, nothing shown")
 
     def test_the_persons_points_are_quiet_words_on_the_card(self):
-        self.assertIn('<span class="cpts" title="Needs you: 2 new answers. '
-                      'Open the chat to see them.">2 new</span>', self.r["cardPts"])
+        # #394: a delivered answer is one "to check" (it was "new").
+        self.assertIn('<span class="cpts" title="Needs you: 2 answers to check. '
+                      'Open the chat to see them.">2 to check</span>', self.r["cardPts"])
         self.assertNotIn("cpts", self.r["cardNone"])
-        self.assertEqual(self.r["pts"], ["", "", "", "2 new", "1 decision · 2 to try · 3 new"],
-                         "only what waits on the person; a hub from before Needs you: answered is new")
+        self.assertEqual(self.r["pts"], ["", "", "", "2 to check", "1 decision · 2 to try · 3 to check"],
+                         "only what waits on the person; a hub from before Needs you: answered is to check")
         self.assertIn(".cpts { font-size: var(--fs-100); color: var(--fg-muted);", INDEX)
 
     def test_the_row_and_the_card_use_it(self):
