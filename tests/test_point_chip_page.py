@@ -34,7 +34,11 @@ async function main() {
       };
       const until = async expr => { for (let i=0;i<160;i++) { if(await ev(expr)) return; await sleep(150); } throw Error('timeout '+expr+' '+await ev('document.body.innerText.slice(-1600)')); };
       const press = async (sel, clicks=1) => {
-        const p = await ev(`(() => {const a=document.querySelector(${JSON.stringify(sel)}); a.scrollIntoView({block:'center'}); const b=a.getBoundingClientRect(); return {x:b.x+b.width/2,y:b.y+b.height/2};})()`);
+        // Aimed where the element stays: measured again after two frames until it has not moved.
+        const at = `(() => {const a=document.querySelector(${JSON.stringify(sel)}); a.scrollIntoView({block:'center'}); const b=a.getBoundingClientRect(); return {x:b.x+b.width/2,y:b.y+b.height/2};})()`;
+        const frames = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))';
+        let p = await ev(at);
+        for (let i = 0; i < 20; i++) { await ev(frames); const q = await ev(at); if (q.x === p.x && q.y === p.y) break; p = q; }
         if (mob) { await send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[p]}); await send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]}); }
         else for (const type of ['mousePressed','mouseReleased']) await send('Input.dispatchMouseEvent', {type,...p,button:'left',clickCount:clicks});
         await sleep(100);
@@ -43,6 +47,10 @@ async function main() {
       await send('Page.navigate', {url:A.base+'/session?room='+room});
       await until(`typeof CHAT_DRAWN !== 'undefined' && CHAT_DRAWN && document.querySelectorAll('#msgs .point-chip').length >= 2`);
       await until("document.querySelectorAll('#msgs li .point-chip').length >= 2 && document.querySelectorAll('#msgs strong .point-chip').length >= 2");
+      // The PO room's own point is drawn under the person's balloon once the
+      // ledger is in, after the chips: that moves every balloon below it down
+      // (a press aimed before it lands on the PO's header under load).
+      if (room === A.room) await until("!!document.querySelector('#msgs .msg.user.has-under .pt-under [data-pt-id=\"P291\"]')");
       const a = "#msgs .point-chip[data-ref-msg='"+A.mid+"']";
       await press(a);
       await until("!!document.querySelector('.task-card')");
