@@ -6,7 +6,10 @@ box's answer recorded on its card and typed to the agent as the card's
 Comment would be, taken back when the send is refused, and Undo."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -25,6 +28,49 @@ from test_points import _World, http, turn  # noqa: E402
 from test_po_chat_clean import NODE, NOUN, SRC, fold_block  # noqa: E402
 
 PICK = "Ask (pick any): Which export formats?\n- CSV\n- JSON\n- XML"
+
+# A card answered through the hub shows the room's points, and that view reads
+# the chat's cards in a thread of its own (asks.warm_cards), which lists every
+# Claude transcript (dashboard.PROJ_DIR, worked out from HOME when dashboard is
+# imported). Unisolated, it listed the person's own ~/.claude/projects, printed
+# a line for each session held in two folders, and a thread still printing as
+# the run ended aborted it (exit 134). The module gets a home and a transcripts
+# folder of its own, and each test waits for its card reads before its files go.
+_HOME: tempfile.TemporaryDirectory | None = None
+_ENV_BEFORE: dict = {}
+_PATCHES: list = []
+
+
+def _join_cards():
+    """The background reads of cards (asks.warm_cards) end before the test's
+    files and patches go, as tests/test_needs_you.py does."""
+    for t in threading.enumerate():
+        if t.name.startswith("cards-"):
+            t.join(10)
+
+
+def setUpModule():
+    global _HOME, _ENV_BEFORE
+    _HOME = tempfile.TemporaryDirectory()
+    _ENV_BEFORE = dict(os.environ)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = _HOME.name
+    home = Path(_HOME.name)
+    (home / ".claude" / "projects").mkdir(parents=True)
+    _PATCHES[:] = [mock.patch.object(dashboard, "HOME", home),
+                   mock.patch.object(dashboard, "PROJ_DIR", home / ".claude" / "projects")]
+    for p in _PATCHES:
+        p.start()
+
+
+def tearDownModule():
+    _join_cards()
+    for p in reversed(_PATCHES):
+        p.stop()
+    _PATCHES.clear()
+    os.environ.clear()
+    os.environ.update(_ENV_BEFORE)
+    if _HOME is not None:
+        _HOME.cleanup()
 
 
 class TheMarker(unittest.TestCase):
@@ -58,6 +104,10 @@ class TheMarker(unittest.TestCase):
 
 
 class _Cards(_World):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_join_cards)
+
     def _resume(self, sent):
         def resume(h, room, text="", to="", key="", quiet=False):
             sent.append((text, to, key))
