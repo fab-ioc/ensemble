@@ -174,7 +174,19 @@ class BigTreeBareNames(Hub):
         super().setUp()
         file_refs.forget_indexes()
         self.addCleanup(file_refs.forget_indexes)
-        for p in (mock.patch.object(file_refs, "MAX_ENTRIES", 4000),):
+        # The walk stops at the cap wherever the folder's listing has got to:
+        # in name order on Windows (NTFS), in hash order on Linux (ext4). Walked
+        # in name order here on every system, so the files the test finds
+        # (pkg0, pkg1, pkg2) are within the cap and sigma.yml is not.
+        real_walk = file_refs.fslinks.walk
+
+        def walk_by_name(top, *a, **k):
+            for d, dirs, files in real_walk(top, *a, **k):
+                dirs.sort()
+                files.sort()
+                yield d, dirs, files
+        for p in (mock.patch.object(file_refs, "MAX_ENTRIES", 4000),
+                  mock.patch.object(file_refs.fslinks, "walk", walk_by_name)):
             p.start(); self.addCleanup(p.stop)
         self.code = Path(dashboard.find_project(self.ed)["path"]) / "src"
         for i in range(self.FILES):
@@ -195,7 +207,9 @@ class BigTreeBareNames(Hub):
 
     def test_answers_and_an_expired_index_answers_without_walking(self):
         cold, got = self.check()
-        self.assertEqual(got, [True, True, False])
+        # null: not found before the walk was cut short at the cap, so not
+        # known missing (#450 review 2, ff46884)
+        self.assertEqual(got, [True, True, None])
         self.assertEqual(self.check({"ctx": [[self.rid, str(self.code)]], "items": [["Mod5.java", 0]]})[1], [True])
         self.assertEqual(self.check({"ctx": [[self.rid, str(self.code)]], "items": [["sigma-real.yml", 0]]})[1], [True])
         self.assertLess(cold, 2.0)
