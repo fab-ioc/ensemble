@@ -11,8 +11,10 @@ test_tool_strip.py, with real mouse clicks:
   menu, a second puts the tool back;
 * the press Dock cannot see (the frame already had focus when the tool opened)
   still puts it back, through the relay and Dock's closeFly();
-* Send in the conversation sends on the first click while a tool is out, and
-  the tool goes back.
+* Send sends on the first click while a tool is out, and the tool goes back.
+  Since #271 the box is the workspace's one Send box (#workspace-compose-frame,
+  a session.html of its own that relays its clicks the same way), not the
+  conversation's: the chat frame's own box is hidden there.
 
 Skipped without Node or Chrome.
 """
@@ -48,10 +50,12 @@ async function main() {
         await press(x, y);
       };
       const CHAT = '#po-panel iframe.po-session:not([hidden])';
+      // #271: the workspace's one Send box, aimed at the chat last picked.
+      const BOX = '#workspace-compose-frame';
       // A point in the conversation's messages (not its composer, nor a control
       // on a balloon: an answer's Comment adds a point to the box), or one of its own elements.
-      const inChat = async (inner) => {
-        const [x, y] = await evalIn(`(() => { const f = document.querySelector(${JSON.stringify(CHAT)}), a = f.getBoundingClientRect();
+      const inChat = async (inner, frame = CHAT) => {
+        const [x, y] = await evalIn(`(() => { const f = document.querySelector(${JSON.stringify(frame)}), a = f.getBoundingClientRect();
           const e = ${inner ? `f.contentDocument.querySelector(${JSON.stringify(inner)})` : 'null'};
           if (!e) {
             const m = f.contentDocument.querySelector('#msgs').getBoundingClientRect();
@@ -85,7 +89,8 @@ async function main() {
       await open('changes'); r.opened = await state();
       await inChat(); await sleep(400); r.chat = await state();
       // A click on the tool's own content keeps it; then the conversation.
-      await click('#po-dock .dk-strip-btn[data-dk-auto="points"]'); await until('PD.dock.flyOpen() === "points"', 5000); await sleep(300);
+      // (The Points tool left the strip in #311: the Spec tool stands in.)
+      await click('#po-dock .dk-strip-btn[data-dk-auto="spec"]'); await until('PD.dock.flyOpen() === "spec"', 5000); await sleep(300);
       await click('#po-dock .dk-flyout.open .dk-body'); await sleep(400); r.own = await state();
       await inChat(); await sleep(400); r.chatAfterOwn = await state();
       // The ⋯ menu: the first click closes only the menu, the second puts the tool back.
@@ -99,16 +104,18 @@ async function main() {
       await evalIn('PD.dock.openFly("spec"); 0'); await sleep(400); r.focusedOpen = await state();
       await inChat(); await sleep(400); r.focusedChat = await state();
       // Send on the first click while a tool is out: a draft typed in, the tool opened, Send.
-      await evalIn(`(() => { const w = document.querySelector(${JSON.stringify(CHAT)}).contentWindow;
+      // The box is the workspace's (#271), not the conversation's own (hidden there).
+      await until(`document.getElementById('workspace-compose')?.hidden === false && document.querySelector(${JSON.stringify(BOX)})?.contentDocument?.getElementById('send')?.disabled === false`, 20000);
+      await evalIn(`(() => { const w = document.querySelector(${JSON.stringify(BOX)}).contentWindow;
         w.eval(\`tick=()=>{}; refresh=async()=>{}; window.__sent=[]; const old=window.fetch;
           window.fetch=(url,opt)=>{if(String(url)==='/api/room/resume' && opt?.method==='POST'){
             window.__sent.push(JSON.parse(opt.body));return Promise.resolve(new Response(JSON.stringify({send:null}),{status:200,headers:{'Content-Type':'application/json'}}));}
             return old(url,opt);};\`); return 0; })()`);
-      await inChat('#input'); await sleep(200);
+      await inChat('#input', BOX); await sleep(200);
       await c.send('Input.insertText', { text: 'First click with a tool out' }, sessionId); await sleep(300);
       await open('changes'); r.sendOpen = await state();
-      await inChat('#send'); await sleep(500);
-      r.send = { ...(await state()), sent: await evalIn(`document.querySelector(${JSON.stringify(CHAT)}).contentWindow.__sent.map(s => s.text)`) };
+      await inChat('#send', BOX); await sleep(500);
+      r.send = { ...(await state()), sent: await evalIn(`document.querySelector(${JSON.stringify(BOX)}).contentWindow.__sent.map(s => s.text)`) };
       await c.send('Target.closeTarget', { targetId });
     }
   } finally {
@@ -157,7 +164,7 @@ class FrameClick(unittest.TestCase):
 
     def test_a_click_on_the_tool_s_own_content_keeps_it(self):
         for g in self.sizes():
-            self.assertEqual(g["own"]["fly"], "points", g)
+            self.assertEqual(g["own"]["fly"], "spec", g)
 
     def test_the_first_click_closes_only_the_tool_s_menu(self):
         for g in self.sizes():
