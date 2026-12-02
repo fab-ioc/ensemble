@@ -26,6 +26,25 @@ GIT = shutil.which("git")
 PROBE = os.environ.get("ENSEMBLE_GIT_PROBE", "")
 
 
+def setUpModule():
+    """Isolates git the way conftest.py does under pytest (#455): `python -m unittest`
+    loads no conftest, so without this the run keeps the person's global config
+    (their identity), no GIT_CONFIG_NOSYSTEM and no ceiling above the repo. The
+    environment is put back after the module, so the other modules of a unittest
+    run see the one they were started with."""
+    global _ENV_BEFORE
+    _ENV_BEFORE = dict(os.environ)
+    git_env.isolate()
+
+
+def tearDownModule():
+    os.environ.clear()
+    os.environ.update(_ENV_BEFORE)
+
+
+_ENV_BEFORE: dict = {}
+
+
 def git(repo, *args, env=None):
     return subprocess.run([GIT, "-C", str(repo), *args], capture_output=True, text=True,
                           encoding="utf-8", env=env, check=True).stdout.strip()
