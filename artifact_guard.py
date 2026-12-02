@@ -4,8 +4,8 @@ or doc unless the CEO asked for one (rule P171, enforced by P469).
 Claude Code's own system prompt tells Claude to publish Artifacts on its own
 initiative, so the rule in the brief and the skill is not enough. The hub
 registers this script in the ``--settings`` file of every PO room and every
-task agent (owner and reviewers; not adopted sessions, not the person's own
-terminals) for the tools that publish to claude.ai (``GUARDED_NAMES``,
+task agent (owner and reviewers; a PO room adopted from history too, #458;
+not other adopted sessions, not the person's own terminals) for the tools that publish to claude.ai (``GUARDED_NAMES``,
 ``GUARDED_PREFIXES``). For each such call:
 
 * A read-only call (``READ_ONLY``: ``Artifact`` with action ``read`` or

@@ -3753,9 +3753,10 @@ def _hub_task_room(room: dict) -> bool:
 
 
 def _po_room(room: dict) -> bool:
-    """Whether ``room`` is a project's PO room (not one adopted from history)."""
-    if room.get("adopted"):
-        return False
+    """Whether ``room`` is a project's PO room (``poRoomId`` in project.json),
+    whether the hub created it or it was adopted from history (#458): either
+    way it launches with the PO settings and the claude.ai guard. A person's
+    own adopted session that no project names as its PO is not one."""
     rid = str(room.get("id") or "").strip()
     return bool(rid) and rid in _po_room_ids(load_projects())
 
@@ -4023,8 +4024,9 @@ def _usage_claude_settings(guard: bool = False) -> Path:
     """The launch-only Claude settings file for agents that are not a task's
     (PO rooms, adopted sessions): the usage status line, the attention
     hooks and the reader reminder (reader_nudge.py, silent unless the launch
-    gives the reader). ``guard`` (a PO room): also the claude.ai guard, in a
-    file of its own, so an adopted session never gets it."""
+    gives the reader). ``guard`` (a PO room, adopted or not): also the
+    claude.ai guard, in a file of its own, so an adopted session that is not
+    a PO never gets it."""
     hooks = _agent_hooks()
     if guard:
         hooks.setdefault("PreToolUse", []).insert(0, _artifact_guard_hook())
@@ -4153,7 +4155,8 @@ def _reader_task(room: dict, role: str) -> bool:
     through it (P505): task owners and reviewers, PO rooms, ad-hoc rooms and
     sessions adopted from history; a reviewer reads the diff itself (its
     brief says so). Until P505 it was owners and PO rooms only, and a PO room
-    adopted from history (``_po_room`` is false for one) got no reader."""
+    adopted from history (``_po_room`` was false for one until #458) got no
+    reader."""
     return bool(load_settings().get("cheapReader", True))
 
 
@@ -4172,7 +4175,8 @@ def _rtk_task_wiring(room: dict, agent_key: str,
     Claude gets: the usage status line and the attention hooks; for a task
     agent (owner or reviewer, not a PO room or an adopted session) also the
     read cap, and the RTK hook when the task is in the RTK pilot; for a task
-    agent and a PO room the claude.ai guard (artifact_guard.py). The
+    agent and a PO room (adopted from history too, #458) the claude.ai guard
+    (artifact_guard.py). The
     environment is RTK's, for covered tasks only. The brief is what the agent
     is told at launch: RTK's line when covered, and for Codex how to get at
     shell output its cap cut (a brief is the first prompt's business, so a
