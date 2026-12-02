@@ -40,6 +40,10 @@ def _table(path: Path, ctx=None):
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
+    return _table_lines(lines, ctx)
+
+
+def _table_lines(lines, ctx=None):
     rows = []
     headers = None
     for number, line in enumerate(lines, 1):
@@ -108,6 +112,18 @@ def _save_state(path, state):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
+
+
+def _log_routes(path, entries, keep=5000):
+    """Append this check's routing decisions; the file keeps the newest ``keep``."""
+    try:
+        old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        lines = (old + [json.dumps(e, ensure_ascii=False) for e in entries])[-keep:]
+        temp = path.with_suffix(".jsonl.tmp")
+        temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        pass
 
 
 def _timestamp(value):
@@ -320,7 +336,7 @@ def check(ctx):
         str(item.get("key")): item for item in state["pendingAsks"]
         if isinstance(item, dict) and item.get("key")
     }
-    handoffs, asks, service_notices = [], [], []
+    handoffs, asks, service_notices, routed = [], [], [], []
     failed_labels = set(errors)
     for label, error in errors.items():
         streak = state["sourceFailures"][label]
@@ -430,6 +446,11 @@ def check(ctx):
             author = str(get("author") or "someone")[:80]
             author_id = str(get("author_id") or get("authorId") or "")
             is_bot = bool(get("bot", False))
+            if not is_bot and author_id not in person_ids:
+                # What this router decided, for the comparison with an old one (migrate.py).
+                routed.append({"ts": ts, "channel": channel_id, "who": author, "where": where,
+                               "text": text[:120], "at": now,
+                               "initiative": str((target or {}).get("name") or initiative or "")})
             thread_root = str(query.args.get("message_ts") or get("thread_ts") or ts)
             if query.kind == "channel" and author_id and author_id in person_ids:
                 if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",
@@ -558,6 +579,8 @@ def check(ctx):
     if watch_changed:
         watch_path.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _save_state(state_path, state)
+    if routed:
+        _log_routes(Path(ctx.dir) / "routes.jsonl", routed)
     response = {"handoffs": handoffs}
     if asks:
         response["ask"] = "\n".join(asks)
