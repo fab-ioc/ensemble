@@ -139,8 +139,9 @@ class WhoWritesToWhom(unittest.TestCase):
         # #361: one label by role; in a PO's room every message is between the
         # person and the PO, so the header names no recipient.
         # Review 1: a report's label is its sender's role; the task (and a review's round) quiet beside it.
-        self.assertEqual(self.r["head"][0], '<span class="who rl engineer">engineer</span><span class="rl-note">#26</span>')
-        self.assertEqual(self.r["head"][3], '<span class="who rl reviewer">reviewer</span><span class="rl-note">#26 · review 1</span>')
+        # #401 (5152c21): a task's agents carry its colour, from its number (26 % 5 + 1), drawn only in Chat as a log.
+        self.assertEqual(self.r["head"][0], '<span class="who rl engineer" data-tc="2">engineer</span><span class="rl-note">#26</span>')
+        self.assertEqual(self.r["head"][3], '<span class="who rl reviewer" data-tc="2">reviewer</span><span class="rl-note">#26 · review 1</span>')
         self.assertEqual(self.r["head"][1], '<span class="who rl hub hub-who">Hub</span>')
         self.assertEqual(self.r["head"][2], '<span class="who rl person">sam</span>')
         self.assertNotIn("@", "".join(self.r["head"]))
@@ -255,7 +256,8 @@ class RoleLabels(unittest.TestCase):
                                        ' <span class="to">→ <b>engineer</b></span>')
         self.assertEqual(t["designer"], '<span class="who rl other">designer</span> <span class="to">→ <b>you</b></span>')
         self.assertEqual(t["stranger"], '<span class="who rl other">qwen</span> <span class="to">→ <b>you</b></span>', "no role known: its name")
-        self.assertEqual(self.r["labels"]["wasReviewer"], {"cls": "reviewer", "text": "reviewer"})
+        # #401 (5152c21): an agent's label carries its task's number for the colour; none known here.
+        self.assertEqual(self.r["labels"]["wasReviewer"], {"cls": "reviewer", "text": "reviewer", "tno": 0})
         self.assertEqual(self.r["labels"]["notice"], {"cls": "outside", "text": "CI (webhook)", "note": "outside line"},
                          "an outside line kept as a notice is the outside sender's, not the person's or the hub's")
         self.assertTrue(t["notice"].startswith('<span class="who rl outside">CI (webhook)</span><span class="rl-note">outside line</span>'))
@@ -269,8 +271,9 @@ class RoleLabels(unittest.TestCase):
             '<span class="who rl po" data-po-name="Dock">Dock PO</span>',
             # A task's report is its sender's role, the task beside it: in a room, and as a transcript's hub input.
             '<span class="who rl reviewer">reviewer</span><span class="rl-note">0804cfef</span>',
-            '<span class="who rl reviewer">reviewer</span><span class="rl-note">#60 · review 2</span>',
-            '<span class="who rl engineer">engineer</span><span class="rl-note">#60</span>',
+            # #401 (5152c21): a numbered task's colour (60 % 5 + 1); a room id has no number, so none.
+            '<span class="who rl reviewer" data-tc="1">reviewer</span><span class="rl-note">#60 · review 2</span>',
+            '<span class="who rl engineer" data-tc="1">engineer</span><span class="rl-note">#60</span>',
         ])
         self.assertNotIn("→", "".join(self.r["po"]))
         self.assertEqual(self.r["poTo"], "")
@@ -483,6 +486,8 @@ class WhileThePageRedraws(unittest.TestCase):
         code += "\nfunction withCheckpoints(items) { return items; }\nconst isCheckpoint = () => false;\n"
         # A chat, not a thread (#246's work log folds only in a thread).
         code += "const THREAD_MODE = false;\n"
+        # A PO chat's Hide team activity (#402, 546fb67): off, team activity shown.
+        code += "let PO_TEAM = 'shown', TEAM_SHOWN_FOR = '';\n" + js_function(SRC, "poTeamOn") + js_function(SRC, "poTeamHidden")
         out = subprocess.run([NODE, "-e", RENDER_JS], input=json.dumps({"code": code}), capture_output=True,
                              text=True, encoding="utf-8", timeout=60)
         if out.returncode != 0:
