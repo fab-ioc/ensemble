@@ -6155,7 +6155,8 @@ const SPACED_NAME_RE = new RegExp("^[\\w#][\\w#&(),'. -]*\\.(?:" + BARE_EXT + ')
 const REL_PATH_SPACED_RE = /^(?:\.\.?[\\\/]|…[\\\/])?[\w.#&(),'-]+[\\\/](?:[\w.#&(),'-]+(?: [\w.#&(),'-]+)*[\\\/])*[\w.#&(),'-]+(?: [\w.#&(),'-]+)*\.\w{1,8}$/;
 const looksFilePath = (s, spaced) => {
   const t = splitLine((s || '').trim()).path;
-  if (!fileExtOk(t) || notOneName(t)) return false;
+  // A flag is no name ("-Dsandbox.archive/-Dsandbox.day", the #199 audit).
+  if (!fileExtOk(t) || notOneName(t) || /^-/.test(t)) return false;
   if (ABS_PATH_RE.test(t)) return /\S+\.\w{1,8}$/.test(t);
   if (spaced) return REL_PATH_SPACED_RE.test(t) || BARE_RE.test(t);
   return /^(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}$/.test(t) || BARE_RE.test(t);
@@ -6511,6 +6512,7 @@ function linkify(t, keep) {
       return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
+    if (rel != null && /^-/.test(rel)) return m;   // a flag, never a path
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
     if (/\.\w{1,8}$/.test(s.path)) {
       if (!fileExtOk(s.path) || (win != null && !winPathSure(win))) return m;
