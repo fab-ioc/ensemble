@@ -1551,6 +1551,22 @@ A hub update replaces these files only: the person's setup, and a
 are. A sample for tests is in `tests/services/sample/`; the hub's own code is
 `service_hub.py`.
 
+**Slack Router.** The shipped `services/slack-router/` Service reads through
+the person's Slack connector using `ctx.read_slack(queries)`. That method uses
+`slack_reader`'s read-only tool allowlist and adds the run's tokens and cost to
+the Service's daily usage. Its setup is in
+`~/.ensemble/services/slack-router/`: `watchlist.json`, `routing.md` and
+`state.json`; the hub keeps check logs under `_hub/checks.jsonl`. Each routing
+table row has a `Match` and an `Initiative`. Matching is plain code, case
+insensitive, and first row wins. The initiative is its exact project name or
+id. Routed rows go to that project's PO with author, location, message and
+Open in Slack. A message with no matching row asks Slack Router's PO once;
+read or connector failures are Service failures and use the normal down and
+recovery notices. The PO can edit `routing.md`; copying it exports the same
+portable Markdown table. `watchlist.json` can list channels, threads (followed
+for 14 days), and on-call mentions with their target initiative. Slack Router
+never posts to Slack.
+
 ## The hub is not yours to restart
 
 The Ensemble hub (the `Ensemble` scheduled task, a `python`/`pythonw` process
