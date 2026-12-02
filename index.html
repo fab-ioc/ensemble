@@ -4453,11 +4453,26 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp-tall .ldp-name { text-decoration: underline; }
   .ldp-tall:hover { color: var(--fg); }
   .ldp-tnote { cursor: default; }
+  /* #461 (GitHub issue 81, as drawn): a thread row's ⋯ takes its age's place while the
+     pointer rests on the row, the row is focused or its menu is open. */
+  .ldp-tline { position: relative; display: flex; min-width: 0; }
+  .ldp-tmenu { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 24px; height: 20px; padding: 0; border: 0; border-radius: var(--r-200);
+    background: var(--surface); color: var(--fg-subtle); font: inherit; line-height: 1; cursor: pointer; opacity: 0; pointer-events: none; }
+  .ldp-tline:hover .ldp-tmenu, .ldp-tline:has(> .ldp-trow:focus-visible) .ldp-tmenu, .ldp-tmenu:focus-visible, .ldp-tmenu[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+  .ldp-tline:hover .ldp-age, .ldp-tline:has(> .ldp-trow:focus-visible) .ldp-age, .ldp-tline:has(> .ldp-tmenu:focus-visible, > .ldp-tmenu[aria-expanded="true"]) .ldp-age { visibility: hidden; }
+  .ldp-tmenu:hover { background: var(--hover); color: var(--fg); }
+  .ldp-tline:hover > .ldp-trow, .ldp-tline:has(> .ldp-tmenu[aria-expanded="true"]) > .ldp-trow { background: var(--hover); }
+  .ldp-tmenu[aria-expanded="true"] { color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .ldp-tmenu:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
+  .pm-thr .ldp-tmenu { display: none; }
+  .dcm .ov-item kbd { float: right; margin-left: var(--s-300); font: inherit; font-size: var(--fs-100); color: var(--fg-muted); }
+  .cf-warn strong { font-weight: 600; }
+  .cf-warn { margin: -8px 0 18px; padding: 6px 8px; border-radius: var(--r-200); background: var(--c-warning-bg); color: var(--c-warning-fg); font-size: var(--fs-200); line-height: 16px; }
   .ldp-thr:empty { display: none; }
   .ldp-lifted .ldp-thr { pointer-events: none; }
   /* The phone's switcher: the current project's rows under it, 44px each. */
   #proj-menu .pm-thr { margin: 0 var(--s-100) var(--s-100) 22px; }
-  #proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tnote { min-height: var(--touch-min); font-size: var(--fs-200); }
+  #proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tline > .ldp-trow, #proj-menu .pm-thr > .ldp-tnote { min-height: var(--touch-min); font-size: var(--fs-200); }
   #proj-menu .pm-thr > .ldp-tall, #proj-menu .pm-thr > .ldp-tnote { font-size: var(--fs-100); }
   body.pin-dragging, body.pin-dragging * { cursor: grabbing !important; user-select: none; }
   .ibx-title.ibx-title-listed { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -20481,7 +20496,8 @@ function ldpPaint() {
 // the pointer or the keyboard is in the list (ldpHeld's rule). Unfolded
 // projects are kept in localStorage 'cd-ldp-open'. A click picks a project and
 // leaves its fold alone; a double-click (or a double tap) folds or unfolds it.
-var LDT = { open: null, data: new Map(), busy: new Set(), inAt: 0, timer: 0 };
+// gen: per project, bumped by a delete (#461): a read begun before it is stale.
+var LDT = { open: null, data: new Map(), busy: new Set(), gen: new Map(), inAt: 0, timer: 0 };
 var LDT_KEY = 'cd-ldp-open', LDT_N = 5, LDT_POLL_MS = 15000;
 function ldtOpenSet() {
   if (!LDT.open) {
@@ -20529,6 +20545,7 @@ async function ldtFetch(pid) {
   const room = ldtRoom(pid);
   if (!room || LDT.busy.has(pid)) return;
   LDT.busy.add(pid);
+  const gen = LDT.gen.get(pid) || 0;
   const pj = projectById(pid), po = pj && poRowOf(pj);
   const was = LDT.data.get(pid);
   const d = { list: was ? was.list : null, err: false, at: Date.now(),
@@ -20542,6 +20559,8 @@ async function ldtFetch(pid) {
     else d.err = true;
   } catch (e) { d.err = true; }
   LDT.busy.delete(pid);
+  // #461 review 1: a thread was deleted while this read was out: it may still list it; read again.
+  if ((LDT.gen.get(pid) || 0) !== gen) return ldtFetch(pid);
   const had = ldtCan(pid);
   LDT.data.set(pid, d);
   // None after all: the caret goes (and the group with it).
@@ -20598,12 +20617,37 @@ function ldtRowEl(pid, key, w) {
   b.className = 'ldp-trow';
   b.setAttribute('data-ldp-trow', w.main ? '' : w.id);
   b.innerHTML = '<span class="ldp-tdot" aria-hidden="true"></span><span class="ldp-name"></span><span class="ldp-n" hidden></span><span class="ldp-age"></span>';
-  return b;
+  if (w.main) return b;
+  // #461: a thread's row and its ⋯ (Open, Open as a tab, Delete thread…) in one line;
+  // the line is the group's child that holds the key. The ⋯ is no Tab stop: the row
+  // opens the same menu with Shift+F10 or the menu key, and Delete asks at once.
+  b.removeAttribute('data-ldp-tkey');
+  const line = document.createElement('div');
+  line.className = 'ldp-tline';
+  line.setAttribute('data-ldp-tkey', key);
+  const m = document.createElement('button');
+  m.type = 'button'; m.className = 'ldp-tmenu'; m.tabIndex = -1;
+  m.setAttribute('data-ldp-tmenu', w.id);
+  m.setAttribute('data-ldp-tpid', pid);
+  m.setAttribute('aria-haspopup', 'menu');
+  m.setAttribute('aria-expanded', 'false');
+  m.textContent = '⋯';
+  line.append(b, m);
+  return line;
 }
+// The row button of a group's child: itself, or the button in a thread's line (#461).
+const ldtBtn = e => e && (e.classList.contains('ldp-tline') ? e.querySelector('.ldp-trow') : e);
 const ldtSet = (el, k, v) => { if (el && el[k] !== v) el[k] = v; };
 const ldtAttr = (el, k, v) => { if (!el) return; if (v == null || v === false) { if (el.hasAttribute(k)) el.removeAttribute(k); } else if (el.getAttribute(k) !== String(v)) el.setAttribute(k, String(v)); };
 // One row brought up to date, touching only what changed.
 function ldtRowSet(b, w, shown, pname) {
+  const line = b.classList.contains('ldp-tline') ? b : null;
+  b = ldtBtn(b);
+  if (line) {
+    const m = line.querySelector('.ldp-tmenu'), t = w.title || 'A thread';
+    ldtAttr(m, 'aria-label', 'Actions for ' + t);
+    ldtAttr(m, 'title', 'Actions for ' + t);
+  }
   const name = b.querySelector('.ldp-name');
   if (w.note) { ldtSet(name, 'textContent', w.note); return; }
   if (w.all != null) {
@@ -20709,6 +20753,104 @@ function ldtPick(b, tab) {
   const tid = b.getAttribute('data-ldp-trow');
   ldtOpen(pid, tid, { tab: tab && !!tid, title: b.querySelector('.ldp-name')?.textContent || '' });
 }
+// ---- #461 (GitHub issue 81, as drawn): delete a thread from its row ------------
+// A thread row's ⋯ (or a right click, Shift+F10, the menu key) opens Open · Open as
+// a tab · Delete thread…; the Delete key asks at once. Delete is the hub's one
+// thread delete (POST /api/room/threads, action delete: the chat's Threads list's),
+// which takes the thread's balloons out of the lists and the chat and keeps the
+// transcript, the points, files and tasks. Offered on every thread (the hub has no
+// "unused"), never on Main chat or All N threads…; a thread in use (an open question
+// in it, or a running task that reports in it) is offered with an amber line.
+function ldtThread(pid, tid) {
+  const d = LDT.data.get(pid);
+  return (d && d.list && d.list.find(t => t.id === tid)) || null;
+}
+// The task row a thread's `task` ref (#27, ED-27) names, in this project.
+function ldtTaskRow(pid, ref) {
+  const m = /^(?:#|([A-Za-z][A-Za-z0-9]*)-)(\d+)$/.exec(String(ref || '').trim());
+  if (!m) return null;
+  const no = +m[2];
+  let key = '';
+  try { key = (projectById(pid).key || '').toUpperCase(); } catch (e) {}
+  if (m[1] && m[1].toUpperCase() !== key) return null;
+  return ALL_ROWS.find(x => x.roomId && x.no === no && (x.projectId || '') === pid) || null;
+}
+function ldtMenu(dots, pid, tid, rect) {
+  const t = ldtThread(pid, tid), title = (t && t.title) || dots.closest('.ldp-tline')?.querySelector('.ldp-name')?.textContent || 'A thread';
+  const it = (act, label, extra) => `<button type="button" role="menuitem" class="ov-item dcm-item" data-act="${act}"${extra || ''}>${label}</button>`;
+  ldpMenuOpen(dots, rect, 'Actions for ' + title, `<div class="dcm-head">${esc(title)}</div>`
+    + it('open', 'Open')
+    + it('tab', 'Open as a tab <kbd>Ctrl/⌘-click</kbd>')
+    + '<div class="dcm-rule" role="separator"></div>'
+    + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="delete" aria-haspopup="dialog">Delete thread…</button>`,
+  '[data-ldp-tmenu]', item => {
+    const a = item.dataset.act;
+    ldpMenuClose();
+    if (a === 'delete') ldtDelete(pid, tid);
+    else ldtOpen(pid, tid, { tab: a === 'tab', title });
+    return true;
+  });
+}
+function ldtDaysAgo(ts) {
+  const a = thrAge(ts);
+  return !a ? '' : a === 'today' ? 'today' : a === '1 d' ? 'yesterday' : a.replace(' d', ' days ago');
+}
+async function ldtDelete(pid, tid) {
+  const room = ldtRoom(pid), t = ldtThread(pid, tid);
+  if (!room || !t) return;
+  const title = t.title || 'A thread', n = (t.replies || 0) + 1;
+  let pname = '';
+  try { pname = projectById(pid).name || ''; } catch (e) {}
+  const last = ldtDaysAgo(t.updatedAt || t.lastAt);
+  const warn = [];
+  const q = t.openQuestions || 0;
+  if (q) warn.push([`${q} open question${q === 1 ? '' : 's'}`, ` in it ${q === 1 ? 'goes' : 'go'} back to the main chat and ${q === 1 ? 'stays' : 'stay'} in the Inbox until you answer ${q === 1 ? 'it' : 'them'}.`]);
+  const tr = t.task ? ldtTaskRow(pid, t.task) : null;
+  if (tr && tr.isLive) warn.push([`${taskNoText(tr)} is running`, ' and reports here. The task is not touched; its next report starts the thread again.']);
+  const back = document.activeElement;
+  const ok = await showConfirmDialog({
+    title: `Delete the thread “${title}”?`,
+    message: `Its ${n} message${n === 1 ? '' : 's'} leave${n === 1 ? 's' : ''} the thread list and the ${pname ? pname + ' ' : ''}PO chat.`
+      + (last ? ` Last message ${last}.` : '')
+      + '\n\nKept: the transcript, your points, files and tasks. A new message in it later starts it again.',
+    warn, confirmLabel: 'Delete thread', danger: true });
+  if (!ok) { if (back && back.isConnected) back.focus(); return; }
+  // Where the focus goes after: the next row of its group, else the one before.
+  const line = document.querySelector(`#ld-projs [data-ldp-thr="${CSS.escape(pid)}"] > [data-ldp-tkey="${CSS.escape('t:' + tid)}"]`);
+  const sib = line && (line.nextElementSibling || line.previousElementSibling);
+  const sibKey = sib && sib.getAttribute('data-ldp-tkey');
+  let out = {}, okd = false;
+  try {
+    const r = await fetch('/api/room/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: room, action: 'delete', threads: [tid] }) });
+    out = await r.json().catch(() => ({}));
+    okd = r.ok && Array.isArray(out.threads);
+  } catch (e) {}
+  if (!okd) { toast('Not deleted: ' + (out.message || out.error || 'the hub did not answer. Try again.'), 5000, 'err'); return; }
+  // The row goes at once: out of what was read, and the group drawn though the pointer is on it.
+  // A read already out answers from before the delete: it is dropped and made again (ldtFetch).
+  LDT.gen.set(pid, (LDT.gen.get(pid) || 0) + 1);
+  const d = LDT.data.get(pid);
+  if (d && d.list) d.list = d.list.filter(x => x.id !== tid);
+  // On screen: the chat goes back to Main; a tab of it closes.
+  const shown = ldtShown(pid);
+  if (shown.has(tid)) { try { thrMain(room); } catch (e) {} }
+  for (const [id, e] of [...PD.rt]) {
+    if (e.kind === 'thread' && e.room === room && (e.tid === tid || e.wcAlias === tid)) { try { PD.dock.removePanel(id); } catch (err) {} }
+  }
+  // The chat's own lists (its Threads filter, thread ▾) read again.
+  const f = PO_PANEL.querySelector(`iframe.po-session[data-room="${CSS.escape(room)}"]`);
+  try { f && f.contentWindow && f.contentWindow.threadsChanged && f.contentWindow.threadsChanged([tid]); } catch (e) {}
+  const g = document.querySelector(`#ld-projs [data-ldp-thr="${CSS.escape(pid)}"]`);
+  if (g) ldtPaint(g, false);
+  ldtPaintAll();
+  if (g && sibKey) {
+    const to = g.querySelector(`:scope > [data-ldp-tkey="${CSS.escape(sibKey)}"]`);
+    const btn = ldtBtn(to) || g.querySelector('.ldp-trow');
+    if (btn) btn.focus();
+  }
+  toast(`Deleted the thread “${title}”.`, 3000, 'ok');
+}
 // The phone's project switcher (#307): the current project's rows under its row there, 44px each.
 // Drawn at once from what was read (review 1: not at the next tick), and kept under
 // the row a search shows (`g`: the group the search took out of its list).
@@ -20749,6 +20891,13 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
     if (jb && box.contains(jb)) { e.stopPropagation(); joinPageOpen(jb.getAttribute('data-ldp-join')); return; }
     const c = e.target.closest('[data-ldp-car]');
     if (c && box.contains(c)) { e.stopPropagation(); const pid = c.getAttribute('data-ldp-car'); ldtSetOpen(pid, !ldtIsOpen(pid)); return; }
+    const tm = e.target.closest('[data-ldp-tmenu]');   // #461: a thread row's ⋯
+    if (tm && box.contains(tm)) {
+      e.stopPropagation();
+      if (LDP_MENU && LDP_MENU.btn === tm) { ldpMenuClose(); return; }
+      ldtMenu(tm, tm.getAttribute('data-ldp-tpid'), tm.getAttribute('data-ldp-tmenu'), tm.getBoundingClientRect());
+      return;
+    }
     const t = e.target.closest('.ldp-trow');
     if (t && box.contains(t)) { e.stopPropagation(); ldtPick(t, e.ctrlKey || e.metaKey); }
   }, true);
@@ -20763,8 +20912,26 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   // The keyboard tree (the drawing's mark 7): ↑/↓ move over the rows, → unfolds a
   // project (again: its first thread), ← folds it (on a thread: back to its
   // project), Enter opens, Ctrl/⌘+Enter opens a thread as a tab.
+  // #461: a right click, Shift+F10 or the menu key on a thread row opens its menu
+  // (at the pointer, or under its ⋯ from the keyboard).
+  box.addEventListener('contextmenu', (e) => {
+    const t = e.target.closest && e.target.closest('.ldp-tline');
+    const m = t && box.contains(t) && t.querySelector('[data-ldp-tmenu]');
+    if (!m) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const kb = !(e.button === 2 && (e.clientX || e.clientY));
+    const rect = kb ? m.getBoundingClientRect() : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+    ldtMenu(m, m.getAttribute('data-ldp-tpid'), m.getAttribute('data-ldp-tmenu'), rect);
+  }, true);
   box.addEventListener('keydown', (e) => {
     const t = e.target;
+    // #461: Delete on a focused thread row asks to delete it.
+    if (e.key === 'Delete' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && t.matches && t.matches('.ldp-tline > .ldp-trow')) {
+      e.preventDefault();
+      ldtDelete(t.getAttribute('data-ldp-tpid'), t.getAttribute('data-ldp-trow'));
+      return;
+    }
     if (e.altKey || e.shiftKey || !t.matches || !t.matches('.ldp-row, .ldp-trow, .ldp-more')) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key !== 'Enter') return;
@@ -20820,7 +20987,8 @@ function ldpMenuOpen(b, rect, label, html, dotsSel, act) {
   docsMenuPlace(el, rect);
   const dots = b.matches(dotsSel) ? b : (b.closest('.ldp-item') || b).querySelector(dotsSel);
   if (dots) dots.setAttribute('aria-expanded', 'true');
-  const away = e => { if (!(e.target && e.target.nodeType === 1 && el.contains(e.target))) ldpMenuClose(); };
+  // A press on its own ⋯ leaves it to that ⋯'s click, which closes it (#461: else it opened again).
+  const away = e => { if (!(e.target && e.target.nodeType === 1 && (el.contains(e.target) || (dots && dots.contains(e.target))))) ldpMenuClose(); };
   const key = e => { if (e.key === 'Escape') { e.preventDefault(); const f = dots; ldpMenuClose(); if (f) f.focus(); } };
   document.addEventListener('pointerdown', away, true);
   document.addEventListener('scroll', away, { capture: true, passive: true });
@@ -30284,12 +30452,15 @@ async function renameSession(sid, label) {
 }
 
 // Confirmation modal: returns true on confirm, false on cancel/dismiss.
-function showConfirmDialog({title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false}) {
+// `warn`: lines said in the amber "needs you" pair under the message (#461);
+// a line given as [lead, rest] has its lead in bold.
+function showConfirmDialog({title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false, warn = []}) {
   return new Promise(resolve => {
     const dlg = pdModal();
     dlg.innerHTML = `
       <h3>${esc(title)}</h3>
       <p style="color: var(--fg-subtle); margin: 6px 0 18px; font-size: 13px; line-height: 1.55; white-space: pre-wrap;">${esc(message)}</p>
+      ${(warn || []).map(w => `<div class="cf-warn">${Array.isArray(w) ? `<strong>${esc(w[0])}</strong>${esc(w[1])}` : esc(w)}</div>`).join('')}
       <div class="actions" style="justify-content: flex-end; margin-bottom: 0;">
         <button id="cf-cancel" class="secondary">${esc(cancelLabel)}</button>
         <button id="cf-ok"${danger ? ' style="background: var(--c-danger-fg); color: white;"' : ''}>${esc(confirmLabel)}</button>
