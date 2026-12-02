@@ -574,7 +574,11 @@ class Endpoint(unittest.TestCase):
 
     def test_a_body_nested_too_deep_is_bad_json(self):
         deep = b"[" * 8000 + b"]" * 8000
-        self.assertEqual(self.send(deep), (400, {"error": "bad_json"}))
+        # A Python whose json gives up at that depth answers bad_json; 3.14's
+        # parses it, and the list is no hook payload: bad_payload. A 400 either way.
+        code, body = self.send(deep)
+        self.assertEqual(code, 400, body)
+        self.assertIn(body.get("error"), ("bad_json", "bad_payload"), body)
         self.assertEqual(self.send(self.payload("Stop"))[0], 200)      # and the hub still answers
 
     def test_unknown_events_and_agents_are_tolerated(self):

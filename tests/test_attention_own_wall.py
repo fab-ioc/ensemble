@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import attention  # noqa: E402
+import dashboard  # noqa: E402,F401  — binds attention to it (permission_mode), as the hub does
 
 FINDING = ("4. **Medium — the login-notice exemption hides real authentication failures.** "
            "Thus each of “OAuth token has expired · run /login to renew”, “Not logged in · "

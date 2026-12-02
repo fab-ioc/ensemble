@@ -27,6 +27,12 @@ class _FakeHandler:
     _start_or_resume_room_now = dashboard.Handler._start_or_resume_room_now
     _resume_room = dashboard.Handler._resume_room
     _start_review = dashboard.Handler._start_review
+    _review_limit_check = dashboard.Handler._review_limit_check
+
+    def _rotate_lost_seats(self, room_full, restart):
+        # The fixtures' seats have no conversation file on disk: here none is
+        # lost (the rotation of a lost one is test_lost_sessions').
+        return {}
 
     def __init__(self):
         self.launched = []
