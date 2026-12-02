@@ -41,6 +41,13 @@ from tests import test_middle  # noqa: E402
 from tests.test_middle import CHROME, NODE  # noqa: E402
 
 HEAD = test_middle.CDP_JS[:test_middle.CDP_JS.index("// Where the middle is")]
+# A mouse and hover, as a computer's: today's headless Chrome reports neither
+# ((hover: none), (pointer: none)), so TaskCard's fine() check (#152) kept the
+# rest card from ever opening. The same flag as #337's list dock tests; the
+# phone below still emulates touch.
+_FLAG = "'--disable-gpu', "
+assert _FLAG in HEAD
+HEAD = HEAD.replace(_FLAG, _FLAG + "'--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4', ")
 TITLE = "Brakes that squeal on a long descent after rain"
 
 CDP_JS = HEAD + r"""
@@ -62,6 +69,19 @@ async function main() {
       const shot = async name => { if (!A.shots) return; const { data } = await c.send('Page.captureScreenshot', { format: 'png' }, s); fs.writeFileSync(path.join(A.shots, `left-bar-card-${width}-${name}.png`), Buffer.from(data, 'base64')); };
       await c.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.ensListDocked = true;' }, s);   // the task list docked, as before #306 hid it on a computer
       await c.send('Page.navigate', { url: A.base + '/' }, s);
+      if (touch) {
+        // Since #307 a phone's home is a conversation and its task list a pane
+        // of its own: a tap on the project switcher, then on its Task list.
+        const tapOn = async sel => {
+          const q = `document.querySelector(${JSON.stringify(sel)})`;
+          await until(`!!${q} && ${q}.getBoundingClientRect().width > 0`);
+          const b = await ev(`(() => { const r = ${q}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+          await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x, y: b.y, id: 1 }] }, s); await sleep(60);
+          await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, s); await sleep(400);
+        };
+        await tapOn('#proj-switch');
+        await tapOn('#proj-menu [data-ph-list]');
+      }
       const TK = `document.querySelector('#sw-list .sw-tk[data-room="${A.task}"]')`;
       R.listed = await until(`!!${TK}`);
       if (!R.listed) { R.list = await ev(`document.querySelector('#sw-list').innerHTML.slice(0, 3000)`); continue; }
