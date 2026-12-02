@@ -46,6 +46,7 @@ sys.path.insert(0, str(ROOT))
 
 import chatroom  # noqa: E402
 import dashboard  # noqa: E402
+import experimental  # noqa: E402
 import points  # noqa: E402
 from tests.test_page_update import CHROME  # noqa: E402
 from tests import chrome_profile  # noqa: E402
@@ -336,6 +337,7 @@ class ProjectSettingsInChrome(unittest.TestCase):
         root.mkdir()
         (base / "transcripts").mkdir()
         (base / "cs").mkdir()
+        (state / "settings.json").write_text(json.dumps({experimental.SETTING: True}), encoding="utf-8")
         cls.patches = [
             mock.patch.object(dashboard, "PROJECTS_ROOT", root),
             mock.patch.object(dashboard, "DASHBOARD_DIR", state),
@@ -351,6 +353,10 @@ class ProjectSettingsInChrome(unittest.TestCase):
             mock.patch.object(dashboard.Handler, "_agent_peer", lambda h: ""),
             mock.patch.object(dashboard.Handler, "log_message", lambda *a, **k: None),
             mock.patch.object(points, "mark_seen", lambda *a, **k: []),
+            # #436 (a2fd35c): the Collaboration channel row shows only while
+            # Experimental is on, for a person on its list; on here whoever
+            # runs the tests (the switch is in the settings file below).
+            mock.patch.object(experimental, "allowed", lambda: True),
             mock.patch.dict(os.environ, {"CODEX_HOME": str(base / "codex")}),
         ]
         for p in cls.patches:
@@ -478,7 +484,7 @@ class ProjectSettingsInChrome(unittest.TestCase):
         self.assertEqual(d["choice"], "square")
         self.assertEqual(d["up"], "Upload image…")
         self.assertEqual(d["img"], "none yet")
-        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO", "Slack"])
+        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO", "Collaboration"])
         self.assertIn("its tasks are", d["sets"][1])
         self.assertTrue(d["sets"][3].startswith("PO claude"), d["sets"])
         self.assertEqual((d["sample"]["w"], d["sample"]["h"]), (22, 22))
