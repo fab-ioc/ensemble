@@ -387,6 +387,33 @@ class SoftLinks(unittest.TestCase):
         self.assertTrue(r["the folder /home/sam/dev."].count('tabindex="-1"') == 1)
 
 
+@unittest.skipUnless(NODE, "node is not installed")
+class FlagsAreNoPaths(unittest.TestCase):
+    """#456 (PO 2): text that starts with a dash is a flag, never a file name,
+    in a code span or bare in running text, in all three pages; a path that
+    starts with ./ (or has a dash inside a name) still links."""
+    PLAIN = ["`-Dsandbox.archive/-Dsandbox.day`", "`-foo/bar.txt`", "-foo/bar.txt", "see -foo/bar.txt here"]
+    LINKED = {"`./foo/bar.txt`": "./foo/bar.txt", "see ./foo/bar.txt here": "./foo/bar.txt",
+              "`foo/-bar.txt`": "foo/-bar.txt"}
+
+    def test_a_leading_dash_is_plain_text_in_all_three_pages(self):
+        cases = self.PLAIN + list(self.LINKED)
+        for name, src in PAGES.items():
+            with self.subTest(page=name):
+                out = subprocess.run([NODE, "-e", JS % shared_block(src), "http://hub-host:8765/"],
+                                     input=json.dumps(cases), capture_output=True, text=True,
+                                     encoding="utf-8", timeout=60)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                r = json.loads(out.stdout)
+                for c in self.PLAIN:
+                    self.assertEqual(hrefs(r[c]), [], f"{name}: {c!r} -> {r[c]}")
+                    self.assertNotIn("file-link", r[c], f"{name}: {c!r}")
+                self.assertEqual(r["`-Dsandbox.archive/-Dsandbox.day`"],
+                                 '<code class="ic">-Dsandbox.archive/-Dsandbox.day</code>', name)
+                for c, want in self.LINKED.items():
+                    self.assertEqual([viewer_path(h)[0] for h in hrefs(r[c])], [want], f"{name}: {c!r} -> {r[c]}")
+
+
 class SoftLinkStyle(unittest.TestCase):
     def test_each_page_styles_a_soft_link_as_text(self):
         # In the page's own <style>: a rule after </html> is never applied.
