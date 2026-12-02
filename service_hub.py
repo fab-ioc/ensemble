@@ -517,6 +517,24 @@ class Ctx:
     def projects(self) -> list[dict]:
         return _others()
 
+    def read_slack(self, queries, *, prefix: str = ""):
+        """Run the read-only Slack check and include its usage in this check."""
+        if self.runs >= 1:
+            raise ModelError("a check makes one model run at most")
+        if not experimental.enabled():
+            raise ModelError(experimental.REFUSAL)
+        self.runs += 1
+        import slack_reader
+        try:
+            result, prefix = slack_reader.run(queries, prefix=prefix)
+        except slack_reader.ReadError as err:
+            self.tokens += int(getattr(err, "tokens", 0) or 0)
+            self.cost += float(getattr(err, "cost", 0) or 0)
+            raise
+        self.tokens += int(result.tokens or 0)
+        self.cost += float(result.cost or 0)
+        return result, prefix
+
     def model(self, prompt: str, *, system: str = "", timeout: int = MODEL_TIMEOUT_S,
               extra_args=()) -> str:
         if self.runs >= 1:

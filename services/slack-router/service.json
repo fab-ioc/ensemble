@@ -1,0 +1,13 @@
+{
+  "title": "Slack Router",
+  "description": "Reads watched Slack conversations and routes messages to project POs.",
+  "schedule": {
+    "everyS": 60,
+    "outsideEveryS": 900,
+    "hours": {
+      "days": [1, 2, 3, 4, 5],
+      "from": "08:00",
+      "to": "19:00"
+    }
+  }
+}

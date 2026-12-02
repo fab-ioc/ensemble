@@ -94,11 +94,13 @@ class ReadError(Exception):
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
     did (the caller keeps it, so the next run names the right tools)."""
 
-    def __init__(self, reason: str, code: str = "error", raw: str = "", prefix: str = ""):
+    def __init__(self, reason: str, code: str = "error", raw: str = "", prefix: str = "", tokens: int = 0, cost: float = 0.0):
         super().__init__(reason)
         self.code = code
         self.raw = raw
         self.prefix = prefix
+        self.tokens = tokens
+        self.cost = cost
 
 
 class ParseError(Exception):
@@ -126,6 +128,7 @@ class Result:
     answers: dict = field(default_factory=dict)    # label -> parsed answer
     raw: dict = field(default_factory=dict)        # label -> the tool's text
     errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | unreadable)
+    tokens: int = 0
     cost: float = 0.0
 
 
@@ -275,13 +278,18 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
     events = _events(lines)
     init = next((e for e in events if _is_init(e)), None)
     final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    usage = (final or {}).get("usage") or {}
+    tokens = sum(int(usage.get(k) or 0) for k in (
+        "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"
+    ))
+    cost = float((final or {}).get("total_cost_usd") or 0)
     if init is None:
         why = _final_error(final)
         if re.search(r"log ?in|logged in|auth", why, re.I):
-            raise ReadError(f"Claude is not signed in ({why})", "not_signed_in")
-        raise ReadError(why or "Claude did not start (no first line in its output)")
+            raise ReadError(f"Claude is not signed in ({why})", "not_signed_in", tokens=tokens, cost=cost)
+        raise ReadError(why or "Claude did not start (no first line in its output)", tokens=tokens, cost=cost)
     found = check_init(init, queries, prefix or DEFAULT_PREFIX)
-    res = Result(cost=float((final or {}).get("total_cost_usd") or 0))
+    res = Result(tokens=tokens, cost=cost)
     calls, unplanned, left = {}, [], list(queries)
     for e in events:
         if e.get("type") != "assistant":
@@ -298,7 +306,7 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
                 calls[c.get("id")] = q
     if unplanned:
         raise ReadError("Haiku made calls it was not asked for: " + "; ".join(unplanned)[:400],
-                        "unplanned_call")
+                        "unplanned_call", tokens=tokens, cost=cost)
     for e in events:
         content = (e.get("message") or {}).get("content") if e.get("type") == "user" else None
         for c in content if isinstance(content, list) else ():
@@ -323,7 +331,8 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
     missing = [q.label for q in queries if q.label not in res.answers and q.label not in res.errors]
     if missing:
         why = _final_error(final)
-        raise ReadError("these Slack reads got no answer: " + ", ".join(missing) + (f" ({why})" if why else ""))
+        raise ReadError("these Slack reads got no answer: " + ", ".join(missing) + (f" ({why})" if why else ""),
+                        tokens=tokens, cost=cost)
     return res, found
 
 
