@@ -23,6 +23,7 @@ import tests.test_slack_posts as tsp
 
 _ENABLED = experimental.enabled
 LINK = f"https://{WS}/archives/{CHAN}"
+SAM = ("U000TEST05", "Sam Example")        # the third hub's person (P515)
 
 
 def setUpModule():
@@ -39,7 +40,8 @@ class JoinTests(tsp.TwoHubTests):
         d = self.dir / "h3333cccc"
         (d / "home" / "Documents").mkdir(parents=True)
         self.hubs["Windows hub"] = {
-            "settings": {"hubId": "h3333cccc", "hubName": "Windows hub"}, "state": d / "state", "home": d / "home",
+            "settings": {"hubId": "h3333cccc"}, "person": SAM, "machine": "Windows",
+            "state": d / "state", "home": d / "home",
             "sess": type(self.sess)(),
             "room": {"id": "room-po", "messages": [], "participants": self.room["participants"]}}
         base = dict(self.project)
@@ -126,7 +128,7 @@ class JoinTests(tsp.TwoHubTests):
         self.assertEqual([j["state"] for j in slack_join.joins()], ["waiting"])
         reqs = self.member_reads("Linux hub")
         [jr] = reqs.values()
-        self.assertEqual((jr["state"], jr["name"], jr["hub"]), ("open", "Owner Example", "Mac hub"))
+        self.assertEqual((jr["state"], jr["name"], jr["hub"]), ("open", "Dana Example", "Mac hub"))
         self.assertEqual(self.slack_rows(), [])              # never shown as a shared row
         [row] = slack_join.inbox_rows()
         self.assertEqual((row["project"], row["hub"], row["roomId"]), ("Made-up", "Mac hub", "room-po"))
@@ -165,7 +167,8 @@ class JoinTests(tsp.TwoHubTests):
         self.assertEqual(mine["slack"]["verdict"], "letin")
         self.assertTrue(mine["slack"]["mine"])
         self.assertEqual(slack_join.inbox_rows(), [])        # the card closed
-        self.assertEqual(slack_channel.status_of(self.project)["peers"], [{"name": "Owner Example", "hub": "Mac hub"}])
+        self.assertEqual(slack_channel.status_of(self.project)["peers"],
+                         [{"name": "Dana Example", "hub": "Mac hub", "label": "Dana Example"}])
         with self.assertRaises(slack_channel.Refused):
             slack_join.answer("p1", jr["req"], "decline", now=self.clock, background=False)
         # The joiner reads its answer and sets the project up.
@@ -179,11 +182,14 @@ class JoinTests(tsp.TwoHubTests):
         self.assertFalse((mac_docs / "Private.md").exists())
         [row] = self.slack_rows("joined")
         self.assertEqual(row["slack"]["author"], "Owner Example")
+        self.assertEqual(row["slack"]["who"], "Owner Example")             # P515: let in by its person
+        self.assertTrue(row["text"].startswith("**Owner Example** let you in: You are in Made-up."), row["text"])
         self.assertEqual(row["slack"]["hub"]["name"], "Linux hub")
         self.assertEqual(sorted(row["slack"]["docs"]), ["Plan.md", "notes/Risks.md"])
         self.assertIn("1 file stay", row["slack"]["text"])
         self.assertEqual(slack_join.joins(), [])             # shown as its project now
-        self.assertEqual(slack_channel.status_of(pj)["peers"], [{"name": "Owner Example", "hub": "Linux hub"}])
+        self.assertEqual(slack_channel.status_of(pj)["peers"],
+                         [{"name": "Owner Example", "hub": "Linux hub", "label": "Owner Example"}])
         self.assertEqual(self.sess.typed, [])
         # Read again: nothing set up twice.
         self.assertEqual(self.joiner_reads(), [])
@@ -200,9 +206,9 @@ class JoinTests(tsp.TwoHubTests):
         self.assertEqual(reqs[req["req"]]["answer"]["hub"], "Windows hub")
         self.assertEqual(slack_join.inbox_rows(), [])
         [row] = self.slack_rows("joinAnswer")
-        self.assertEqual(row["text"], "**Owner Example** let Owner Example (Mac hub) in (Windows hub)")
-        self.assertEqual(slack_channel.status_of(self.project)["peers"],
-                         [{"name": "Owner Example", "hub": "Mac hub"}])
+        self.assertEqual(row["text"], "**Sam Example** let Dana Example in")
+        self.assertEqual((row["slack"]["who"], row["slack"]["toWho"]), ("Sam Example", "Dana Example"))
+        self.assertEqual([p["label"] for p in slack_channel.status_of(self.project)["peers"]], ["Dana Example"])
         # The Windows hub sent its members: the joiner knows both hubs.
         self.joiner_reads()
         hubs = sorted(p["hub"] for p in slack_channel.status_of(self.projects[0])["peers"])
@@ -416,10 +422,11 @@ class JoinTests(tsp.TwoHubTests):
         self.member_reads("Windows hub")
         verbs = [v for v, _ in self.controls()]
         self.assertEqual(verbs, ["hello", "hello-back"])
-        self.assertEqual(slack_channel.status_of(self.project)["peers"], [{"name": "Owner Example", "hub": "Linux hub"}])
+        self.assertEqual(slack_channel.status_of(self.project)["peers"],
+                         [{"name": "Owner Example", "hub": "Linux hub", "label": "Owner Example"}])
         self.use("Linux hub")
         self.assertEqual(slack_channel.status_of(self.project)["peers"],
-                         [{"name": "Owner Example", "hub": "Windows hub"}])
+                         [{"name": "Sam Example", "hub": "Windows hub", "label": "Sam Example"}])
         self.assertEqual(self.slack_rows(), [])
 
     def test_leave_tells_the_others_and_keeps_the_copy(self):
@@ -435,8 +442,47 @@ class JoinTests(tsp.TwoHubTests):
         self.assertTrue(mine["slack"]["mine"])
         self.member_reads("Linux hub")
         [row] = self.slack_rows("left")
-        self.assertEqual(row["text"], "**Owner Example** left the collaboration (Windows hub)")
+        self.assertEqual(row["text"], "**Sam Example** left the collaboration")
         self.assertEqual(slack_channel.status_of(self.project)["peers"], [])
+
+    def test_one_person_joining_from_a_second_hub_is_told_apart_by_the_machine(self):
+        """P515: the same person, already in on Linux, joins from a Mac: the
+        card, the rows and Connected with add the machine; another person's
+        hub stays the name alone."""
+        self.hubs["Mac hub"]["person"] = tsp.ME
+        self.use("Linux hub")
+        slack_join.hello("p1", background=False)
+        self.member_reads("Linux hub")                  # its own hello back: its person is known
+        self.ask()
+        self.member_reads("Linux hub")
+        [row] = slack_join.inbox_rows()
+        self.assertEqual(row["who"], "Owner Example · Mac")
+        self.assertEqual(slack_join.card("p1", row["req"])["who"], "Owner Example · Mac")
+        self.let_in("Linux hub")
+        [mine] = self.slack_rows("joinAnswer")
+        self.assertEqual(mine["text"].split(":")[0], "**You** let Owner Example · Mac in")
+        self.assertEqual(mine["slack"]["toWho"], "Owner Example · Mac")
+        self.assertEqual([p["label"] for p in slack_channel.status_of(self.project)["peers"]], ["Owner Example · Mac"])
+        self.joiner_reads()
+        pj = self.projects[0]
+        [row] = self.slack_rows("joined")
+        self.assertEqual(row["slack"]["who"], "Owner Example · Linux")
+        self.assertTrue(row["text"].startswith("**Owner Example · Linux** let you in: "), row["text"])
+        self.assertEqual(slack_channel.status_of(pj)["peers"],
+                         [{"name": "Owner Example", "hub": "Linux hub", "label": "Owner Example · Linux"}])
+        # Sam, on the Windows hub, sees one hub of Sam's and two of Owner Example's.
+        self.member_reads("Windows hub")
+        self.use("Windows hub")
+        slack_join.hello("p1", background=False)
+        self.member_reads("Linux hub")
+        self.joiner_reads()
+        self.member_reads("Mac hub")
+        self.member_reads("Windows hub")
+        labels = sorted(p["label"] for p in slack_channel.status_of(self.project)["peers"])
+        self.assertEqual(labels, ["Owner Example · Linux", "Owner Example · Mac"])
+        self.use("Linux hub")
+        labels = sorted(p["label"] for p in slack_channel.status_of(self.project)["peers"])
+        self.assertEqual(labels, ["Owner Example · Mac", "Sam Example"])
 
     def test_the_inbox_shows_one_join_row(self):
         self.ask()
@@ -448,7 +494,7 @@ class JoinTests(tsp.TwoHubTests):
                 mock.patch.object(inbox, "_task_states", return_value=lambda *a: ("", "")):
             rows = [r for r in inbox._build_all(now=self.clock)["rows"] if r["kind"] == "join"]
         [r] = rows
-        self.assertEqual(r["line"], "Owner Example (Mac hub) asks to join Made-up")
+        self.assertEqual(r["line"], "Dana Example asks to join Made-up")      # P515: the person, no hub name
         self.assertEqual(r["join"]["projectId"], "p1")
 
     def test_nothing_while_experimental_is_off(self):

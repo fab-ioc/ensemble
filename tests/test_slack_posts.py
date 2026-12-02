@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -128,13 +129,17 @@ WRITE_STAND_IN = textwrap.dedent('''\
 HUB_ID, HUB_NAME = "h1111aaaa", "Linux hub"
 HUB = f"🤖 {HUB_NAME} · Made-up PO · {HUB_ID}"
 OTHER = "🤖 Mac hub · Made-up PO · h2222bbbb"
-ME = ("U000TEST01", "Owner Example")       # the Slack user both hubs post as
+ME = ("U000TEST01", "Owner Example")       # the Slack user this hub posts as
+DANA = ("U000TEST04", "Dana Example")      # the other hub's person, in the two-hub tests
 
 
 class _Posts(_World):
     def setUp(self):
         super().setUp()
-        self.settings.update(hubId=HUB_ID, hubName=HUB_NAME)
+        self.settings.update(hubId=HUB_ID)
+        p = mock.patch.object(slack_channel, "machine", return_value="Linux")   # HUB: "Linux hub" on any computer
+        p.start()
+        self.addCleanup(p.stop)
         self.home = self.dir / "home"
         (self.home / "Documents").mkdir(parents=True)
         for name, fn in (("project_home", lambda proj, create=True: str(self.home)),
@@ -626,7 +631,7 @@ class DocTests(_Posts):
         (self.home / "shot.png").write_bytes(b"\x89PNG")
         self.post("The new screen", document="shot.png")
         [send] = self.sent()
-        self.assertEqual(send["args"]["text"], f"{HUB}\nThe new screen\n📎 shot.png stays on Linux hub: "
+        self.assertEqual(send["args"]["text"], f"{HUB}\nThe new screen\n📎 shot.png stays on its owner's hub: "
                                                "only Markdown files can be shared.")
 
     def test_a_file_outside_the_home_or_missing_is_refused(self):
@@ -898,7 +903,7 @@ class SeamTests(unittest.TestCase):
     (#439: Slack Man); mark puts the hub line first."""
 
     def setUp(self):
-        p = mock.patch.object(dashboard, "load_settings", return_value={"hubId": HUB_ID, "hubName": HUB_NAME})
+        p = mock.patch.object(dashboard, "load_settings", return_value={"hubId": HUB_ID})
         p.start()
         self.addCleanup(p.stop)
 
@@ -941,13 +946,51 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(slack_channel.mark("hi", HUB), f"{HUB}\nhi")
         self.assertEqual(slack_channel.mark(f"\n{OTHER}\n\nhi\n", HUB), f"{HUB}\nhi")
         self.assertEqual(slack_channel.mark(OTHER, HUB), HUB)
-        self.assertEqual(slack_channel.hub_line("A · B"), f"🤖 {HUB_NAME} · A - B PO · {HUB_ID}")
+        self.assertEqual(slack_channel.hub_line("A · B"),
+                         f"🤖 {slack_channel.machine()} hub · A - B PO · {HUB_ID}")
 
-    def test_hub_name_setting(self):
-        self.assertEqual(slack_channel.clean_hub_name("  Studio   Mac "), "Studio Mac")
-        self.assertEqual(slack_channel.clean_hub_name(""), slack_channel.default_hub_name())
-        for bad in ("a · b", "x" * 41, 3, "🤖 hub"):
-            self.assertIsNone(slack_channel.clean_hub_name(bad))
+    def test_the_hub_line_names_the_machine_never_a_hub_name(self):
+        """P515: a hub has no name; its line carries its machine kind where a
+        hub name was, the words an older hub sent by default ("Mac hub"), so
+        either side reads the other's line: an old hub's (default or own
+        name) is read as before, and a new line matches the old pattern."""
+        for system, kind in (("Darwin", "Mac"), ("Linux", "Linux"), ("Windows", "Windows"), ("FreeBSD", "Linux")):
+            with mock.patch.object(slack_channel.platform, "system", return_value=system):
+                line = slack_channel.hub_line("Made-up")
+            self.assertEqual(line, f"🤖 {kind} hub · Made-up PO · {HUB_ID}")
+            who, _ = slack_channel._split_hub_line(f"{line}\nhi")
+            self.assertEqual((who["hub"], slack_channel.machine_of(who["hub"])), (f"{kind} hub", kind))
+        # The line an older hub sends: its default name, or the name it was given.
+        for old, kind in (("🤖 Mac hub · Made-up PO · h2222bbbb", "Mac"),
+                          ("*:robot_face: Windows hub · Made-up PO · h2222bbbb*", "Windows"),
+                          ("🤖 Studio · Made-up PO · h2222bbbb", "Studio")):
+            who, rest = slack_channel._split_hub_line(f"{old}\nhi")
+            self.assertEqual((who["id"], slack_channel.machine_of(who["hub"]), rest), ("h2222bbbb", kind, "hi"))
+        # The older hubs' own pattern, as #434 shipped it, reads the new line.
+        old_re = re.compile(r"^[ \t*_]*(?:\U0001F916|:robot_face:)[ \t]*(?P<hub>[^·\n]{1,40}?)[ \t]*·[ \t]*"
+                            r"(?P<project>[^\n]{0,120}?)[ \t]+PO[ \t]*·[ \t]*(?P<id>h[0-9a-f]{8})[ \t*_]*$")
+        m = old_re.match(slack_channel.hub_line("Made-up"))
+        self.assertEqual((m.group("hub"), m.group("project"), m.group("id")),
+                         (f"{slack_channel.machine()} hub", "Made-up", HUB_ID))
+        self.assertFalse(hasattr(slack_channel, "hub_name"))
+
+    def test_a_hub_is_shown_by_its_person_with_the_machine_only_for_two(self):
+        """P515: one hub of a person: the name alone; a person with two hubs
+        on the channel (two peers, or a peer and this hub): the machine added."""
+        st = {"peers": {"h2222bbbb": {"name": "Dana Example", "hub": "Mac hub"},
+                        "h3333cccc": {"name": "Sam Example", "hub": "Studio"}}}
+        self.assertEqual(slack_channel.peer_label(st, "h2222bbbb", "Dana Example", "Mac hub"), "Dana Example")
+        st["peers"]["h4444dddd"] = {"name": "Dana  example", "hub": "Linux hub"}
+        self.assertEqual(slack_channel.peer_label(st, "h2222bbbb", "Dana Example", "Mac hub"), "Dana Example · Mac")
+        self.assertEqual(slack_channel.peer_label(st, "h4444dddd", "Dana  example", "Linux hub"),
+                         "Dana example · Linux")
+        self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example")
+        st["selfName"] = "Sam Example"          # this hub's person has another hub: an old one named Studio
+        self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example · Studio")
+        self.assertEqual(slack_channel.peer_label(st, "h5555eeee", "", "Windows hub"), "Windows")
+        self.assertEqual(slack_channel.peer_label(st, "h5555eeee", "", ""), "someone")
+        slack_channel.note_self(st, "someone")
+        self.assertEqual(st["selfName"], "Sam Example")
 
     def test_reply_thread(self):
         top = {"kind": "message", "ts": "1795000501.000100", "author": "Ann", "text": "hi",
@@ -1017,19 +1060,22 @@ class PageRowTests(unittest.TestCase):
 
     def test_what_the_other_hub_shared(self):
         html = self.row({"kind": "message", "author": "Dana", "text": "Friday works", "hub": {"name": "Mac hub"}})
-        self.assertIn('<span class="rl outside">Dana</span><span class="rl-note">Mac hub · shared with you</span>', html)
+        self.assertIn('<span class="rl outside">Dana</span><span class="rl-note">shared with you</span>', html)
+        two = self.row({"kind": "message", "author": "Dana", "who": "Dana · Linux", "text": "x", "hub": {"name": "Linux hub"}})
+        self.assertIn('<span class="rl outside">Dana · Linux</span><span class="rl-note">shared with you</span>', two)
+        self.assertNotIn("Linux hub", two)
         self.assertIn('class="sl-reply-btn" data-mid="m1"', html)
         self.assertNotIn("Slack", html)
         doc = self.row({"kind": "message", "author": "Dana", "text": "", "hub": {"name": "Mac hub"},
                         "doc": {"path": "/h/Documents/Shared/Mac hub/Plan.md"}})
-        self.assertIn("Mac hub · shared a file", doc)
+        self.assertIn('<span class="rl-note">shared a file</span>', doc)
         self.assertIn(">Plan.md</a>", doc)
         self.assertIn("Copied to <code>Documents/Shared/Mac hub/</code>", doc)
         no_channel = self.row({"kind": "message", "author": "Dana", "text": "t", "hub": {"name": "Mac hub"}}, room=None)
         self.assertNotIn("sl-reply-btn", no_channel)
         comment = self.row({"kind": "message", "author": "Dana", "text": "Say Friday", "hub": {"name": "Mac hub"},
                             "fileComment": {"name": "Release notes.md"}, "line": "Ships Monday"})
-        self.assertIn("Mac hub · comment on Release notes.md", comment)
+        self.assertIn('<span class="rl-note">comment on Release notes.md</span>', comment)
         mine = self.row({"kind": "outgoing", "by": "owner", "postId": "q1", "parentAuthor": "Sam",
                          "text": "💬 on “Ships Monday”: Say Friday",
                          "fileComment": {"name": "Release notes.md", "line": "Ships Monday"}})
@@ -1074,9 +1120,11 @@ class FileViewAndSettingsTests(unittest.TestCase):
         btn = FILEVIEW[FILEVIEW.index('id="out-collab"'):]
         self.assertNotIn("Slack", btn[:btn.index("</button>")])
 
-    def test_settings_names_the_hub(self):
-        self.assertIn('<input type="text" id="pref-hub-name"', INDEX)
-        self.assertIn("setPref('hubName'", INDEX)
+    def test_settings_has_no_hub_name(self):
+        # P515: a hub is shown by its person's name; nobody types a hub name.
+        self.assertNotIn("pref-hub-name", INDEX)
+        self.assertNotIn("hubName", INDEX)
+        self.assertNotIn(">Hub name<", INDEX)
 
 
 class TwoHubTests(_World):
@@ -1088,11 +1136,14 @@ class TwoHubTests(_World):
     def setUp(self):
         super().setUp()
         self.hubs = {}
-        for name, hid in (("Linux hub", "h1111aaaa"), ("Mac hub", "h2222bbbb")):
+        # P515: a hub has no name of its own; each is its person's (the Slack
+        # user it posts as) on its machine, the hub part of its line.
+        for name, hid, person in (("Linux hub", "h1111aaaa", ME), ("Mac hub", "h2222bbbb", DANA)):
             d = self.dir / hid
             (d / "home" / "Documents").mkdir(parents=True)
             self.hubs[name] = {
-                "settings": {"hubId": hid, "hubName": name}, "state": d / "state", "home": d / "home",
+                "settings": {"hubId": hid}, "person": person, "machine": name.split()[0],
+                "state": d / "state", "home": d / "home",
                 "sess": type(self.sess)(),
                 "room": {"id": "room-po", "messages": [], "participants": self.room["participants"]}}
         for name, fn in (("project_home", lambda proj, create=True: str(self.home)),
@@ -1103,12 +1154,17 @@ class TwoHubTests(_World):
         p = mock.patch.object(slack_reader, "write", side_effect=self.write)
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(slack_channel, "machine", side_effect=lambda: self.machine)
+        p.start()
+        self.addCleanup(p.stop)
         self.n = 0
         self.clock = SET_AT + 1000
+        self.person, self.machine = ME, "Linux"
 
     def use(self, name):
         h = self.hubs[name]
         self.settings, self.room, self.sess, self.home = h["settings"], h["room"], h["sess"], h["home"]
+        self.person, self.machine = h["person"], h["machine"]
         dashboard.DASHBOARD_DIR = h["state"]          # the patch of _World puts it back
         self.restart()
 
@@ -1120,9 +1176,9 @@ class TwoHubTests(_World):
             if call.thread_ts:
                 parent = next(m for m in self.slack.messages if m[1] == call.thread_ts)
                 _, replies = self.slack.threads.get((CHAN, call.thread_ts), (parent, []))
-                self.slack.threads[(CHAN, call.thread_ts)] = (parent, replies + [(ME, t, call.text)])
+                self.slack.threads[(CHAN, call.thread_ts)] = (parent, replies + [(self.person, t, call.text)])
             else:
-                self.slack.messages.append((ME, t, call.text))
+                self.slack.messages.append((self.person, t, call.text))
             return slack_reader.Sent(ts=t, link=slack_reader.link_for(WS, CHAN, t, call.thread_ts),
                                      guarded=True), prefix or PREFIX
         if call.tool == slack_reader.CREATE_CANVAS:
@@ -1149,9 +1205,10 @@ class TwoHubTests(_World):
         self.assertEqual([r["slack"]["kind"] for r in self.read("Linux hub")], ["outgoing", "post"])   # not shown back
         [row] = self.read("Mac hub")
         self.assertEqual(row["slack"]["author"], "Owner Example")
+        self.assertEqual(row["slack"]["who"], "Owner Example")          # P515: one hub: the name alone
         self.assertEqual(row["slack"]["text"], "2.4 is build 1187 on macOS.")
         self.assertEqual(row["slack"]["hub"]["name"], "Linux hub")
-        self.assertTrue(row["text"].startswith("**Owner Example** shared with you (Linux hub): 2.4 is"), row["text"])
+        self.assertTrue(row["text"].startswith("**Owner Example** shared with you: 2.4 is"), row["text"])
         self.assertNotIn("Slack", row["text"].split(" — ")[0])          # P510
         self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
         self.assertEqual(self.sess.typed, [])
@@ -1161,7 +1218,7 @@ class TwoHubTests(_World):
         self.assertEqual([r["slack"]["kind"] for r in rows], ["message", "outgoing", "post"])
         rows = self.read("Linux hub")
         [reply] = [r for r in rows if r["slack"]["kind"] == "reply"]
-        self.assertEqual(reply["slack"]["author"], "Owner Example")
+        self.assertEqual(reply["slack"]["author"], "Dana Example")
         self.assertEqual(reply["slack"]["hub"]["name"], "Mac hub")
         self.assertEqual(reply["slack"]["text"], "Is 1188 the one with the signing fix?")
         self.assertEqual(reply["outsideThread"], slack_channel.thread_key(CHAN, self.slack.messages[0][1]))
@@ -1171,13 +1228,65 @@ class TwoHubTests(_World):
         self.assertEqual(len(self.read("Linux hub")), 3)
         self.assertEqual(len(self.read("Mac hub")), 3)
 
+    def test_one_person_on_two_hubs_is_told_apart_by_the_machine(self):
+        """P515: the same person on Linux and on a Mac: each hub shows the
+        other as that person with its machine, and a file from the other
+        goes to a folder named so; never a hub name anyone typed."""
+        self.hubs["Mac hub"]["person"] = ME
+        self.post("Linux hub", "From the Linux box.")
+        self.read("Linux hub")                          # its own post back: its person is known
+        self.post("Mac hub", "From the Mac.")
+        [row] = [r for r in self.read("Mac hub") if r["slack"]["kind"] == "message"]
+        self.assertEqual(row["slack"]["who"], "Owner Example · Linux")
+        self.assertTrue(row["text"].startswith("**Owner Example · Linux** shared with you: From the Linux box."))
+        self.assertEqual(slack_channel.status_of(self.project)["peers"],
+                         [{"name": "Owner Example", "hub": "Linux hub", "label": "Owner Example · Linux"}])
+        [row] = [r for r in self.read("Linux hub") if r["slack"]["kind"] == "message"]
+        self.assertEqual(row["slack"]["who"], "Owner Example · Mac")
+        self.assertEqual(slack_channel.status_of(self.project)["peers"][0]["label"], "Owner Example · Mac")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n")
+        self.post("Linux hub", "", document="Documents/Release notes.md")
+        [row] = [r for r in self.read("Mac hub") if r["slack"].get("doc")]
+        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Shared" / "owner-example-linux" / "release-notes.md"
+        self.assertEqual(row["slack"]["doc"]["path"], str(copy))
+        self.assertTrue(copy.exists())
+        info = slack_channel.file_share(str(copy))
+        self.assertEqual(info["received"]["from"], "Owner Example · Linux")
+
+    def test_a_copy_from_an_older_hub_keeps_its_folder(self):
+        """P515: a file copied before stays where it is (Shared/<old hub name>/);
+        an update of it goes to the same file, never moved."""
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 12.\n")
+        self.post("Linux hub", "", document="Documents/Release notes.md")
+        [row] = self.read("Mac hub")
+        new = row["slack"]["doc"]["path"]
+        old = self.hubs["Mac hub"]["home"] / "Documents" / "Shared" / "linux-hub" / "release-notes.md"
+        old.parent.mkdir(parents=True)
+        os.replace(new, old)
+        with slack_channel._LOCK:
+            st = slack_channel._load("p1")
+            [cp] = st["copies"].values()
+            cp["path"] = str(old)
+            cp.pop("hubId", None)                       # as a copy made before P515 was saved
+            slack_channel._save("p1", st)
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 13.\n")
+        self.post("Linux hub", "Updated", document="Documents/Release notes.md")
+        rows = self.read("Mac hub")
+        self.assertEqual(rows[-1]["slack"]["doc"]["path"], str(old))
+        self.assertIn("Build 13", old.read_text())
+        self.assertFalse(os.path.exists(new))
+        self.assertEqual(slack_channel.file_share(str(old))["received"]["from"], "Owner Example")
+
     def test_a_document_is_copied_into_the_other_hubs_documents(self):
         self.use("Linux hub")
         (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nBuild 12.\n")
         self.post("Linux hub", "", document="Documents/Release notes.md")
         [row] = self.read("Mac hub")
         doc = row["slack"]["doc"]
-        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Shared" / "linux-hub" / "release-notes.md"
+        # P515: in a folder named after the person who shared it
+        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Shared" / "owner-example" / "release-notes.md"
         self.assertEqual(doc, {"path": str(copy), "title": "Release notes", "updated": False})
         self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 12.\n")
         self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
@@ -1209,7 +1318,7 @@ class TwoHubTests(_World):
         self.assertEqual(rep["slack"]["text"], "Is 1188 the one with the signing fix?")
         self.assertEqual(rep["slack"]["hub"]["name"], "Mac hub")
         self.assertEqual(rep["outsideThread"], slack_channel.thread_key(CHAN, self.slack.messages[0][1]))
-        self.assertTrue(rep["text"].startswith("**Owner Example** replied to Owner Example (Mac hub): Is 1188"))
+        self.assertTrue(rep["text"].startswith("**Dana Example** replied to Owner Example: Is 1188"), rep["text"])
         self.assertEqual(self.sess.typed, [])
 
     def test_a_comment_in_the_file_view_goes_back_under_the_shared_file(self):
@@ -1240,8 +1349,8 @@ class TwoHubTests(_World):
         self.assertEqual(c["slack"]["line"], "Release is \"Friday\".")
         self.assertEqual(c["slack"]["fileComment"]["name"], "Release notes.md")
         self.assertEqual(c["slack"]["fileComment"]["path"], str(self.home / "Documents" / "Release notes.md"))
-        self.assertTrue(c["text"].startswith("**Owner Example** commented on Release notes.md, on the line "
-                                             "“Release is \"Friday\".” (Mac hub): Can we move this"), c["text"])
+        self.assertTrue(c["text"].startswith("**Dana Example** commented on Release notes.md, on the line "
+                                             "“Release is \"Friday\".”: Can we move this"), c["text"])
         self.assertEqual(self.sess.typed, [])
 
     def test_what_the_page_and_the_file_view_get_to_share_and_comment(self):

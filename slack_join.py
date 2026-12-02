@@ -467,6 +467,11 @@ def _read_join(rec: dict, now: float) -> bool:
         return False
     verb, data, r, fh = found
     who = {"name": sc._clean(r.author)[:80] or "someone", "hub": fh["hub"], "hubId": fh["id"], "at": float(r.ts)}
+    parent = ans.get("parent")
+    if parent is not None:
+        # P515: this hub's own person (the request is its post), so the hub
+        # that let it in is shown with its machine when it is the same person's.
+        who["selfName"] = sc._clean(parent.author)[:80]
     if verb == "decline":
         _jupdate(rec["id"], state="declined", answer=who)
         _log(f"{rec['id']} declined by {who['hub']}")
@@ -475,7 +480,7 @@ def _read_join(rec: dict, now: float) -> bool:
     if bad:
         # #459 merge check: a crafted or broken Let in sets nothing up.
         _jupdate(rec["id"], state="failed", answer=who,
-                 why=f"Not set up: the answer from {who['hub']} could not be read ({bad}).")
+                 why=f"Not set up: the answer from {who['name']} could not be read ({bad}).")
         _log(f"{rec['id']}: Let in from {who['hub']} refused: {bad}")
         return True
     ids = [str(x.get("id") or "") for x in data.get("docs") or []][:MAX_DOCS]
@@ -613,11 +618,13 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=No
     ch = metas["slackChannel"]
     with sc._LOCK:
         st = sc._state_for(pid, ch)
+        sc.note_self(st, who.get("selfName"))
         st["peers"][who["hubId"]] = {"name": who["name"], "hub": who["hub"], "at": now}
         for m in data.get("members") or []:
             if isinstance(m, dict) and sc._HUB_ID.fullmatch(str(m.get("id") or "")) and m["id"] != sc.hub_id():
                 st["peers"].setdefault(m["id"], {"name": _words(m.get("name"), 80), "hub": _words(m.get("hub"), 40),
                                                  "at": now})
+        by = sc.peer_label(st, who["hubId"], who["name"], who["hub"])
         sc._save(pid, st)
     stays = [_words(s, 120) for s in (data.get("stays") or []) if isinstance(s, str)][:20]
     name = (_d().find_project(pid) or {}).get("name") or ""
@@ -633,8 +640,8 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=No
     if code:
         text += (f" Code: {code}, not copied; you need your own access to it. Clone it, then set this "
                  "project's Code folder.")
-    _notice(_d().find_project(pid).get("poRoomId") or "", f"**{who['name']}** let you in ({who['hub']}): {text}",
-            "joined", ch, author=who["name"], hub={"name": who["hub"], "id": who["hubId"]},
+    _notice(_d().find_project(pid).get("poRoomId") or "", f"**{by}** let you in: {text}",
+            "joined", ch, author=who["name"], who=by, hub={"name": who["hub"], "id": who["hubId"]},
             text=text, docs=arrived, stays=stays, code=code,
             docPaths=[os.path.join(docs_dir, *r.split("/")) for r in arrived])
     return pid
@@ -678,14 +685,17 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
             peers[to] = {"name": to_name, "hub": to_hub, "at": now}
         if jr is not None and jr.get("state") in ("open", "answering"):
             # The first answer counts: this card closes with who answered.
-            jr.update(state="answered", answer={"verdict": verb, "name": author, "hub": fh["hub"],
+            # P515: each hub shown by its person, the machine added only for
+            # a person with two hubs here.
+            by = sc.peer_label(st, fh["id"], author, fh["hub"])
+            whom = sc.peer_label(st, to, to_name, to_hub) if to_name else "someone"
+            jr.update(state="answered", answer={"verdict": verb, "name": author, "hub": fh["hub"], "who": by,
                                                 "at": float(it["ts"]), "mine": False})
             did = "let" if verb == "letin" else "declined"
-            whom = f"{to_name or 'someone'}" + (f" ({to_hub})" if to_hub else "")
             what = f"let {whom} in" if verb == "letin" else f"declined {whom}"
-            _notice(room_id, f"**{author}** {what} ({fh['hub']})", "joinAnswer", ch, author=author,
+            _notice(room_id, f"**{by}** {what}", "joinAnswer", ch, author=author, who=by,
                     hub={"name": fh["hub"], "id": fh["id"]}, verdict=verb, toName=to_name, toHub=to_hub,
-                    did=did)
+                    toWho=whom, did=did)
     elif verb == "cancel" and it["kind"] == "reply":
         jr = reqs.get(str(data.get("req") or ""))
         if jr is not None and jr.get("state") == "open" and jr.get("hubId") == fh["id"]:
@@ -698,8 +708,9 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
     elif verb == "hello-back" and it["kind"] == "reply":
         peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
     elif verb == "left" and it["kind"] == "message":
+        by = sc.peer_label(st, fh["id"], author, fh["hub"])
         peers.pop(fh["id"], None)
-        _notice(room_id, f"**{author}** left the collaboration ({fh['hub']})", "left", ch, author=author,
+        _notice(room_id, f"**{by}** left the collaboration", "left", ch, author=author, who=by,
                 hub={"name": fh["hub"], "id": fh["id"]})
     _prune_reqs(st, now)
     return True
@@ -848,6 +859,7 @@ def inbox_rows() -> list[dict]:
             out.append({"projectId": p["id"], "roomId": sc._po_room(p), "project": p.get("name") or "",
                         "req": jr["req"],
                         "name": jr.get("name") or "someone", "hub": jr.get("hub") or "",
+                        "who": sc.peer_label(st, jr.get("hubId") or "", jr.get("name"), jr.get("hub")),
                         "channel": sc._chan_label(ch, st), "at": jr.get("at") or 0,
                         "state": jr["state"], "why": jr.get("why") or ""})
     return sorted(out, key=lambda r: float(r["at"]))
@@ -862,7 +874,8 @@ def card(project_id: str, req: str) -> dict:
         jr = copy.deepcopy((st.get("joinReqs") or {}).get(str(req or "")))
     if jr is None:
         raise sc.Refused("no such request.")
-    return {**jr, "projectId": project_id, "project": proj.get("name") or "", "channel": sc._chan_label(ch, st),
+    return {**jr, "who": sc.peer_label(st, jr.get("hubId") or "", jr.get("name"), jr.get("hub")),
+            "projectId": project_id, "project": proj.get("name") or "", "channel": sc._chan_label(ch, st),
             **documents_of(proj)}
 
 
@@ -948,22 +961,23 @@ def _send_answer(project_id: str, jr: dict, verdict: str, skip: list, now: float
         st = sc._state_for(project_id, ch)
         q = (st.get("joinReqs") or {}).get(jr["req"])
         if q is not None:
-            q.update(state="answered", why="", answer={"verdict": verdict, "name": "You", "hub": sc.hub_name(),
+            q.update(state="answered", why="", answer={"verdict": verdict, "name": "You", "who": "You",
                                                        "at": time.time(), "mine": True})
         if verdict == "letin":
             st["peers"][jr["hubId"]] = {"name": jr.get("name") or "", "hub": jr.get("hub") or "", "at": time.time()}
+        whom = (sc.peer_label(st, jr.get("hubId") or "", jr.get("name"), jr.get("hub"))
+                if jr.get("name") else "someone")
         sc._save(project_id, st)
-    whom = f"{jr.get('name') or 'someone'} ({jr.get('hub') or 'their hub'})"
     if verdict == "letin":
         n = len(sent_docs)
         text = (f"{n} document{'s' if n != 1 else ''}, the channel, and the project's name and colour"
                 + (", and its code's address" if data.get("project", {}).get("code") else "") + ".")
         _notice(sc._po_room(proj), f"**You** let {whom} in: {text}", "joinAnswer", ch, author="You",
-                verdict=verdict, toName=jr.get("name") or "", toHub=jr.get("hub") or "", mine=True,
+                verdict=verdict, toName=jr.get("name") or "", toHub=jr.get("hub") or "", toWho=whom, mine=True,
                 docs=[d["path"] for d in sent_docs], text=text)
     else:
         _notice(sc._po_room(proj), f"**You** declined {whom}.", "joinAnswer", ch, author="You", verdict=verdict,
-                toName=jr.get("name") or "", toHub=jr.get("hub") or "", mine=True)
+                toName=jr.get("name") or "", toHub=jr.get("hub") or "", toWho=whom, mine=True)
     _log(f"{verdict} sent for {jr['req']}")
 
 

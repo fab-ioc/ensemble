@@ -505,10 +505,11 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
         if not s:
             continue
         try:
-            who = j["name"] + (f" ({j['hub']})" if j.get("hub") else "")
+            who = j.get("who") or j["name"]     # P515: the person, with the machine only for one with two hubs
             row(s, "join", "slack:join", "", f"join:{j['req']}", f"{who} asks to join {j['project']}",
                 j.get("at"), reason="Asks to join the collaboration", id_=f"join:{j['projectId']}:{j['req']}",
-                join={"projectId": j["projectId"], "req": j["req"], "name": j["name"], "hub": j.get("hub") or "",
+                join={"projectId": j["projectId"], "req": j["req"], "name": j["name"], "who": who,
+                      "hub": j.get("hub") or "",
                       "channel": j.get("channel") or "", "state": j.get("state") or "open",
                       "why": j.get("why") or ""})
         except Exception as e:      # noqa: BLE001
