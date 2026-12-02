@@ -4344,7 +4344,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp:empty { display: none; }
   .ldp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 3px 6px;
     border: 0; border-radius: var(--r-200); background: transparent; color: var(--fg); font: inherit; font-size: 12px; line-height: 1.4;
-    text-align: left; cursor: pointer; }
+    text-align: left; cursor: pointer; touch-action: manipulation; }
   .ldp-row:hover { background: var(--hover); }
   .ldp-row:focus-visible, .ldp-more:focus-visible, .ldp-dots:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
   .ldp-row[aria-current="true"], .ldp-row[data-cur] { background: var(--selected-bg); color: var(--selected-fg); font-weight: 600; }
@@ -20498,7 +20498,8 @@ function ldpPaint() {
 // threads.summary on /api/projects says whether there are any, for the caret)
 // and patched in place: a poll never redraws them, and their order holds while
 // the pointer or the keyboard is in the list (ldpHeld's rule). Unfolded
-// projects are kept in localStorage 'cd-ldp-open'; picking a project unfolds it.
+// projects are kept in localStorage 'cd-ldp-open'. A click picks a project and
+// leaves its fold alone; a double-click (or a double tap) folds or unfolds it.
 var LDT = { open: null, data: new Map(), busy: new Set(), inAt: 0, timer: 0 };
 var LDT_KEY = 'cd-ldp-open', LDT_N = 5, LDT_POLL_MS = 15000;
 function ldtOpenSet() {
@@ -20776,6 +20777,8 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   });
   // A middle press would scroll the panel: not on a thread row.
   box.addEventListener('mousedown', (e) => { if (e.button === 1 && e.target.closest('.ldp-trow')) e.preventDefault(); });
+  // A double-click on a project row folds it: it selects no text.
+  box.addEventListener('mousedown', (e) => { if (e.button === 0 && e.detail > 1 && e.target.closest('.ldp-row[data-ldp-proj]')) e.preventDefault(); });
   // The keyboard tree (the drawing's mark 7): ↑/↓ move over the rows, → unfolds a
   // project (again: its first thread), ← folds it (on a thread: back to its
   // project), Enter opens, Ctrl/⌘+Enter opens a thread as a tab.
@@ -21446,6 +21449,8 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
   // in the left strip (its button, then a project row) would lose it: note it at the
   // first press there, before the dock closes it, and forget it on a press elsewhere.
   let keptFly = null;
+  // A project row's last click, for its double-click: { pid, t }.
+  let lastPick = null;
   window.addEventListener('pointerdown', (e) => {
     const inLeft = e.target.closest && e.target.closest('#list-dock, #list-dock-panels, #ld-inbox');
     const open = document.body.classList.contains('po-dock') && PD.dock && !PD.dock.narrow() ? PD.dock.flyOpen() : null;
@@ -21484,12 +21489,22 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
     const pid = b.getAttribute('data-ldp-proj');
     // A tool out on the right (the Board, P287) stays out and shows the project picked.
     if (pid) {
+      // A double-click (or a double tap) on a project row folds or unfolds its
+      // threads; its second click picks nothing again (the first one did). A
+      // click from the keyboard (detail 0) only picks. The second tap of a double
+      // tap may come with detail 1: two taps on one row within 400 ms count too.
+      const now = Date.now(), prev = lastPick;
+      lastPick = null;
+      if (e.detail > 0 && prev && prev.pid === pid && (e.detail === 2 || (e.detail === 1 && now - prev.t < 400))) {
+        if (ldtCan(pid)) ldtSetOpen(pid, !ldtIsOpen(pid));
+        return;
+      }
+      if (e.detail === 1) lastPick = { pid, t: now };
       const fly = (document.body.classList.contains('po-dock') && PD.dock && !PD.dock.narrow() ? PD.dock.flyOpen() : null) || keptFly;
       keptFly = null;
       // The row is the computer's Inbox filter, picked by hand (#328): it picks
       // this project (All gives way) and opens it. Other switches keep All (#390).
       ldpScope('project'); ldSelSet(pid); projPick(pid); ibxRepaint();
-      ldtSetOpen(pid, true);     // #420: picking a project unfolds its threads
       // The PO screen switches to the new project's after this click: slide the
       // tool back out once it shows that project.
       if (fly) {

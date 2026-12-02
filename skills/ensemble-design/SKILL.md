@@ -1627,8 +1627,10 @@ self-contained component, so a later layout can host it elsewhere.
   (`.ldp-tall`, muted, underlined), which opens that filter. Rows are 24px `.ldp-trow`: the unread
   dot (`.ldp-tdot`, `--c-discovery-bold`), the name cut with an ellipsis, the amber pill for a
   thread that needs you, the age as thread ▾ shows it (`.ldp-age`, `--fs-100` `--fg-muted`). The
-  thread on screen is `--selected-fg` 600 with an inset 2px `--accent` bar. Selecting a project
-  unfolds it; the caret folds it without changing the selection; the fold state is per browser
+  thread on screen is `--selected-fg` 600 with an inset 2px `--accent` bar. A click selects a project
+  and leaves its fold alone; a double-click or a double tap on the row folds or unfolds it (its
+  second click selects nothing again, and rows are `touch-action: manipulation`, so a double tap
+  never zooms); the caret folds it without changing the selection; the fold state is per browser
   (`cd-ldp-open`). **Rows are stable**: `LDT`'s groups are kept out of `LDP.sig` and patched in place
   (dot, pill, age, current), and a new, gone or reordered row waits while the pointer or the
   keyboard is in the list (as `LDP_HOLD_MS`). A click shows the thread in place in the PO chat

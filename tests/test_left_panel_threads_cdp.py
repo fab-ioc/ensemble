@@ -5,8 +5,11 @@ Motors has a PO chat with seven threads, Garden a PO chat with none. Checked:
 
 * the hub's /api/projects says how many threads each PO chat lists
   (``threads``), and Garden, once read, has no caret;
-* a click on Motors selects it and unfolds Main chat, the 5 latest threads
-  (latest first) and All 7 threads…;
+* a click on Motors selects it and leaves it folded; Pumps then Motors
+  leaves both folded; a double-click unfolds Motors (picking it once) into
+  Main chat, the 5 latest threads (latest first) and All 7 threads…, another
+  folds it; a double tap folds and unfolds too, a single tap only picks
+  (GitHub issue 82);
 * a poll patches the rows in place: the same nodes;
 * a click on a thread shows it in place in the PO chat and marks its row;
   Main chat goes back to the conversation; Ctrl-click opens a tab; All 7
@@ -87,8 +90,12 @@ async function main() {
   const key=async (k, code, vk) => { for (const type of ['rawKeyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:k,code,windowsVirtualKeyCode:vk},s); };
   const KEYS={ArrowDown:['ArrowDown',40],ArrowUp:['ArrowUp',38],ArrowLeft:['ArrowLeft',37],ArrowRight:['ArrowRight',39],Enter:['Enter',13]};
   const press=k => key(k, KEYS[k][0], KEYS[k][1]);
+  // A double-click as Chrome sends it: two presses, the second with clickCount 2.
+  const dbl=async (x,y) => { await mouse('mouseMoved',x,y); for (const n of [1,2]) for (const type of ['mousePressed','mouseReleased'])
+    await send('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:n},s); };
+  const tap=async (x,y) => { for (const type of ['touchStart','touchEnd']) await send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]},s); };
   const shot=async name => { if(!A.shots) return; const r=await send('Page.captureScreenshot',{format:'png'},s); fs.writeFileSync(path.join(A.shots,name+'.png'),Buffer.from(r.data,'base64')); };
-  const P=JSON.stringify(A.proj), P2=JSON.stringify(A.proj2);
+  const P=JSON.stringify(A.proj), P2=JSON.stringify(A.proj2), P3=JSON.stringify(A.proj3);
   const at=sel => ev(`(() => { const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; e.scrollIntoView({block:'nearest'}); const r=e.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2)}; })()`);
   const GROUP = `#ld-projs [data-ldp-thr=${P}]`;
   const ROWS = `[...document.querySelectorAll('${GROUP} > button')].map(b => ({key:b.dataset.ldpTkey, name:b.querySelector('.ldp-name')?.textContent||'',
@@ -105,14 +112,50 @@ async function main() {
     // Garden's chat read once: the hub then says it has none, and its caret goes.
     await ev(`fetch('/api/room/channel?id=${A.po2}&threads=1&n=1&lite=1').then(r => r.status)`);
     await ev(`fetch('/api/room/channel?id=${A.po}&threads=1&n=1&lite=1').then(r => r.status)`);
-    await until(`projectById(${P2}).threads && projectById(${P}).threads && (refreshProjects ? (refreshProjects(), true) : true) && projectById(${P2}).threads.n === 0`, 'hub summary', 200);
+    await ev(`fetch('/api/room/channel?id=${A.po3}&threads=1&n=1&lite=1').then(r => r.status)`);
+    await until(`projectById(${P2}).threads && projectById(${P}).threads && projectById(${P3}).threads && (refreshProjects ? (refreshProjects(), true) : true) && projectById(${P2}).threads.n === 0`, 'hub summary', 200);
     out.summary = await ev(`({motors: projectById(${P}).threads, garden: projectById(${P2}).threads})`);
     await sleep(300);
-    out.carets = await ev(`({motors: !!document.querySelector('#ld-projs [data-ldp-car=${P}]'), garden: !!document.querySelector('#ld-projs [data-ldp-car=${P2}]')})`);
-    // A click on Motors: selected and unfolded.
-    let p = await at(`#ld-projs .ldp-row[data-ldp-proj=${P}]`);
+    out.carets = await ev(`({motors: !!document.querySelector('#ld-projs [data-ldp-car=${P}]'), garden: !!document.querySelector('#ld-projs [data-ldp-car=${P2}]'),
+      pumps: !!document.querySelector('#ld-projs [data-ldp-car=${P3}]')})`);
+    // Issue 82: a click on Motors selects it and leaves it folded.
+    const ROW = pid => `#ld-projs .ldp-row[data-ldp-proj=${pid}]`;
+    const fold = pid => ev(`(() => { const c=document.querySelector('#ld-projs [data-ldp-car=${pid}]');
+      return {group: !!document.querySelector('#ld-projs [data-ldp-thr=${pid}]'), expanded: c ? c.getAttribute('aria-expanded') : null,
+        stored: JSON.parse(localStorage.getItem('cd-ldp-open') || '[]').includes(${pid})}; })()`);
+    const FILTER = `({pid: PD.pid, scope: IBX.scope, sel: LD_SEL && LD_SEL.sel, cur: [...document.querySelectorAll('#ld-projs .ldp-row[aria-current]')].map(b => b.dataset.ldpProj)})`;
+    const countPicks = () => ev(`window.__picks = 0; if (!projPick.counted) { const f = projPick; projPick = function () { __picks++; return f.apply(this, arguments); }; projPick.counted = true; } 0`);
+    await countPicks();
+    let p = await at(ROW(P));
     await click(p.x, p.y);
+    await until(`PD.pid === ${P}`, 'picked');
+    await sleep(700);
+    out.oneClick = {filter: await ev(FILTER), fold: await fold(P), picks: await ev('__picks')};
+    // Pumps, then Motors: each picked, both still folded.
+    p = await at(ROW(P3)); await click(p.x, p.y);
+    await until(`PD.pid === ${P3}`, 'pumps picked');
+    await sleep(700);
+    p = await at(ROW(P)); await click(p.x, p.y);
+    await until(`PD.pid === ${P}`, 'motors again');
+    await sleep(700);
+    out.aThenB = {filter: await ev(FILTER), motors: await fold(P), pumps: await fold(P3)};
+    // From Pumps, a double-click on Motors: Motors picked once, and unfolded.
+    p = await at(ROW(P3)); await click(p.x, p.y);
+    await until(`PD.pid === ${P3}`, 'pumps picked again');
+    await sleep(700);
+    await ev('__picks = 0; 0');
+    p = await at(ROW(P)); await dbl(p.x, p.y);
     await until(`PD.pid === ${P} && document.querySelectorAll('${GROUP} > .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded');
+    await sleep(300);
+    out.dblOpen = {filter: await ev(FILTER), motors: await fold(P), pumps: await fold(P3), picks: await ev('__picks'),
+      selection: await ev(`String(getSelection())`)};
+    // Another double-click folds it, a third unfolds it again.
+    p = await at(ROW(P)); await dbl(p.x, p.y);
+    await sleep(500);
+    out.dblFold = {filter: await ev(FILTER), motors: await fold(P)};
+    await sleep(300);
+    p = await at(ROW(P)); await dbl(p.x, p.y);
+    await until(`document.querySelectorAll('${GROUP} > .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded again');
     await mouse('mouseMoved', 900, 600); await sleep(2300);
     out.unfolded = {rows: await ev(ROWS), expanded: await ev(`document.querySelector('#ld-projs [data-ldp-car=${P}]').getAttribute('aria-expanded')`),
       selected: await ev(`!!document.querySelector('#ld-projs .ldp-row[data-ldp-proj=${P}][aria-current]')`),
@@ -231,6 +274,28 @@ async function main() {
     await shot('ldt-pinned');
     // No sideways scroll in the panel.
     out.scroll = await ev(`(() => { const l=document.getElementById('ld-list'); return [l.scrollWidth, l.clientWidth]; })()`);
+    // Issue 82 on a touch screen: a tap only picks, a double tap folds or unfolds,
+    // and the page does not zoom.
+    await ev(`document.activeElement && document.activeElement.blur(); 0`);
+    await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5},s);
+    await sleep(600);
+    p = await at(ROW(P3)); await tap(p.x, p.y);
+    await until(`PD.pid === ${P3}`, 'tap picks');
+    await sleep(700);
+    out.tap = {filter: await ev(FILTER), pumps: await fold(P3)};
+    await countPicks();     // the page was reloaded since
+    p = await at(ROW(P3)); await tap(p.x, p.y); await sleep(80); await tap(p.x, p.y);
+    await until(`!!document.querySelector('#ld-projs [data-ldp-thr=${P3}]')`, 'double tap unfolds');
+    await sleep(300);
+    out.dblTap = {filter: await ev(FILTER), pumps: await fold(P3), picks: await ev('__picks'), scale: await ev('visualViewport.scale')};
+    await sleep(700);
+    p = await at(ROW(P3)); await tap(p.x, p.y); await sleep(80); await tap(p.x, p.y);
+    await sleep(500);
+    out.dblTapFold = {pumps: await fold(P3), scale: await ev('visualViewport.scale')};
+    await sleep(700);
+    p = await at(ROW(P)); await tap(p.x, p.y);       // Motors again, for the phone's menu
+    await until(`PD.pid === ${P}`, 'tap picks motors');
+    await send('Emulation.setTouchEmulationEnabled',{enabled:false},s);
     // A phone: the project menu.
     await size(390,844,true); await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5},s);
     await until(`phoneNow() && PD.dock && PD.dock.narrow()`, 'phone');
@@ -310,6 +375,15 @@ class LeftPanelThreads(unittest.TestCase):
         dashboard.assign_session_project(po2['id'], cls.proj2)
         dashboard.set_project_po(cls.proj2, po2['id'])
         cls.po2 = po2['id']
+        # Pumps: a third project with threads (issue 82: two projects stay folded).
+        ok, proj3, _ = dashboard.register_project('Pumps'); assert ok, proj3
+        cls.proj3 = proj3['id']
+        po3 = chatroom.create_room('Pumps PO', [{'identity': 'claude', 'agent': 'claude', 'role': 'Product owner', 'sessionId': 'ldt-po3',
+                                                 'cwd': str(Path(proj3.get('home') or proj3['path']))}])
+        chatroom.post_message(po3['id'], 'user', 'A third PO')
+        dashboard.assign_session_project(po3['id'], cls.proj3)
+        dashboard.set_project_po(cls.proj3, po3['id'])
+        cls.po3 = po3['id']
         transcript = base / 'transcripts' / 'C--po'
         transcript.mkdir()
         at = cls.at = time.time() - (len(TOPICS) - 1) * 72000 - 120   # the latest: 2 min ago
@@ -329,6 +403,15 @@ class LeftPanelThreads(unittest.TestCase):
         (transcript / f'{po_sid}.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines), encoding='utf-8')
         for text, off in sends:
             threads.note_send(cls.po, '', '', [], False, text, now=at + off, new=True)
+        # Pumps' PO chat: two threads.
+        sid3, lines3 = 'ldt-po3', []
+        for i, text in enumerate(['Seals: which kind?', 'Valves: which size?']):
+            off = (len(TOPICS) - 1) * 72000 + i * 30
+            for x in (turn('user', text, off), turn('assistant', 'The plain one.', off + 5)):
+                lines3.append({**x, 'sessionId': sid3})
+        (transcript / f'{sid3}.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines3), encoding='utf-8')
+        for i, text in enumerate(['Seals: which kind?', 'Valves: which size?']):
+            threads.note_send(cls.po3, '', '', [], False, text, now=at + (len(TOPICS) - 1) * 72000 + i * 30, new=True)
         cls.server = ThreadingHTTPServer(('127.0.0.1', 0), dashboard.Handler)
         cls.server.daemon_threads = True
         cls.server.handle_error = lambda *a: None
@@ -338,7 +421,7 @@ class LeftPanelThreads(unittest.TestCase):
             Path(shots).mkdir(parents=True, exist_ok=True)
         args = {**chrome_profile.node_args(), 'tmp': cls.tmp.name, 'shots': shots,
                 'base': f'http://127.0.0.1:{cls.server.server_address[1]}',
-                'proj': cls.proj, 'po': cls.po, 'proj2': cls.proj2, 'po2': cls.po2}
+                'proj': cls.proj, 'po': cls.po, 'proj2': cls.proj2, 'po2': cls.po2, 'proj3': cls.proj3, 'po3': cls.po3}
         script = base / 'ldt_cdp.js'; script.write_text(CDP_JS, encoding='utf-8')
         out = subprocess.run([NODE, str(script), json.dumps(args)], capture_output=True, encoding='utf-8', timeout=300)
         assert out.returncode == 0, out.stderr[-4000:]
@@ -351,9 +434,51 @@ class LeftPanelThreads(unittest.TestCase):
     def test_the_hub_counts_each_po_chat_s_threads(self):
         self.assertEqual(self.got['summary']['motors']['n'], 7)
         self.assertEqual(self.got['summary']['garden']['n'], 0)
-        self.assertEqual(self.got['carets'], {'motors': True, 'garden': False})
+        self.assertEqual(self.got['carets'], {'motors': True, 'garden': False, 'pumps': True})
 
-    def test_a_click_selects_and_unfolds_main_chat_the_5_latest_and_all(self):
+    def _picked(self, filt, pid):
+        self.assertEqual(filt['pid'], pid)
+        self.assertEqual(filt['scope'], 'project')
+        self.assertEqual(filt['sel'], pid)
+        self.assertEqual(filt['cur'], [pid])
+
+    def test_a_click_selects_and_leaves_the_project_folded(self):
+        o = self.got['oneClick']
+        self._picked(o['filter'], self.proj)
+        self.assertEqual(o['fold'], {'group': False, 'expanded': 'false', 'stored': False})
+        self.assertEqual(o['picks'], 1)
+
+    def test_a_click_on_one_project_then_another_leaves_both_folded(self):
+        o = self.got['aThenB']
+        self._picked(o['filter'], self.proj)
+        self.assertEqual(o['motors'], {'group': False, 'expanded': 'false', 'stored': False})
+        self.assertEqual(o['pumps'], {'group': False, 'expanded': 'false', 'stored': False})
+
+    def test_a_double_click_unfolds_picking_once_and_another_folds(self):
+        o = self.got['dblOpen']
+        self._picked(o['filter'], self.proj)
+        self.assertEqual(o['motors'], {'group': True, 'expanded': 'true', 'stored': True})
+        self.assertEqual(o['pumps'], {'group': False, 'expanded': 'false', 'stored': False})
+        self.assertEqual(o['picks'], 1, 'the second click of the double-click picks nothing again')
+        self.assertEqual(o['selection'], '', 'no text selected')
+        f = self.got['dblFold']
+        self._picked(f['filter'], self.proj)
+        self.assertEqual(f['motors'], {'group': False, 'expanded': 'false', 'stored': False})
+
+    def test_a_tap_picks_and_a_double_tap_folds_and_unfolds(self):
+        t = self.got['tap']
+        self._picked(t['filter'], self.proj3)
+        self.assertEqual(t['pumps'], {'group': False, 'expanded': 'false', 'stored': False})
+        d = self.got['dblTap']
+        self._picked(d['filter'], self.proj3)
+        self.assertEqual(d['pumps'], {'group': True, 'expanded': 'true', 'stored': True})
+        self.assertEqual(d['picks'], 1)
+        self.assertEqual(d['scale'], 1, 'no zoom')
+        f = self.got['dblTapFold']
+        self.assertEqual(f['pumps'], {'group': False, 'expanded': 'false', 'stored': False})
+        self.assertEqual(f['scale'], 1)
+
+    def test_a_double_click_unfolds_main_chat_the_5_latest_and_all(self):
         u = self.got['unfolded']
         self.assertTrue(u['selected'])
         self.assertEqual(u['expanded'], 'true')
