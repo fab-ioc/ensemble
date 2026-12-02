@@ -7,15 +7,20 @@ In headless Chrome over CDP, against the strip test's hub in a thread:
   left list's strip (the list unpinned) holds its tool's icon, in its tool's
   colour, 3:1 or better on its button at rest and hovered and on the strip;
   the open tool's icon is the button's one colour (--selected-fg), as before;
-* at 390 (a phone), in light, dark and fjord: the Panels menu shows the same
-  icons beside the names, 3:1 or better on the menu;
+* at 390 (a phone), in light, dark and fjord: a phone draws no tool icon
+  (#311 took Panels ▾ off its bar; its PO screen's tools are tabs, and a tab
+  is its name): each tool's tab is there by name, 3:1 or better on its
+  ground, and no svg.ti is on screen;
+* on a phone, a tool tab hidden (its ⋯ has no Hide there, so the layout
+  hides it, as one saved hidden does) comes back from another tab's ⋯, which
+  ends with the common tail (#456, PO 6): Show <tool> and Reset layout;
 * a popped-out panel's window takes its tool's icon (a tile in the theme's
   colour) for its tab, the app's icon for any other panel;
 * tools/make_tool_icons.py switches the style by its one line, and every
   style draws every tool.
 
-Screenshots (the strips, the left strip and the Panels menu, per theme and
-width) go to $ENSEMBLE_SHOTS when it is set. Skipped without Node or Chrome.
+Screenshots (the strips and the left strip per theme, the phone's tabs per
+theme and its ⋯ with Show) go to $ENSEMBLE_SHOTS when it is set. Skipped without Node or Chrome.
 """
 from __future__ import annotations
 
@@ -44,6 +49,8 @@ TOOLS = ["points", "changes", "workspace", "board", "spec"]   # every drawing an
 # The PO screen's strip on a computer: #311 (dfeed89) took Needs you ("points") out of the
 # Dock; its drawing and colour are still the renderer's, checked with the others below.
 STRIP = ["changes", "workspace", "board", "spec"]
+# #389: on the PO's screen the Spec slot is the Roadmap tool, and its button shows the Roadmap's drawing.
+SLOT_ICON = {"spec": "roadmap"}
 THEMES = ["light", "dark", "dim", "paper", "contrast", "fjord", "intellij-dark"]
 SHOT_THEMES = ["light", "dark", "fjord"]
 
@@ -58,12 +65,17 @@ const READ = `(() => {
     let g = [255, 255, 255, 1]; for (let i = st.length - 1; i >= 0; i--) g = over(st[i], g); return g; };
   const css = c => 'rgb(' + c.slice(0, 3).join(', ') + ')';
   window.__ti = (sel, groundSel) => [...document.querySelectorAll(sel)].map(b => {
-    const svg = b.querySelector('svg.ti');
+    // The drawing on show: the Spec slot holds the Roadmap's and the Spec's (#389), one at a time.
+    const svg = [...b.querySelectorAll('svg.ti')].find(s => s.getBoundingClientRect().width > 0) || b.querySelector('svg.ti');
     const g = groundSel ? b.closest(groundSel) : b;
     return { id: b.dataset.dkAuto || b.dataset.pdToggle || (b.hasAttribute('data-pd-list') ? 'list' : ''), cls: svg ? svg.getAttribute('class') : '',
       icon: svg ? css(rgba(getComputedStyle(svg).color)) : '', bg: css(ground(b)), strip: g && g !== b ? css(ground(g.parentElement || g)) : '',
       w: svg ? Math.round(svg.getBoundingClientRect().width) : 0, on: b.classList.contains('on') };
   });
+  // The tabs a phone shows: each tab's name, its colour on its ground, any icon in it.
+  window.__tabs = () => [...document.querySelectorAll('#po-dock [data-dk-tab]')].filter(b => b.getBoundingClientRect().width > 0).map(b => ({
+    id: b.dataset.dkTab, name: (b.firstChild && b.firstChild.nodeType === 3 ? b.firstChild.textContent : b.textContent).trim(),
+    svg: !!b.querySelector('svg'), fg: css(rgba(getComputedStyle(b).color)), bg: css(ground(b)), on: b.getAttribute('aria-selected') === 'true' }));
   window.__tok = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   return 0;
 })()`;
@@ -145,21 +157,47 @@ async function main() {
       await p.evalIn('LD.dock.pin("list"); 0');
       await p.close();
     }
-    // ---- a phone: the Panels menu
+    // ---- a phone: its tabs (no Panels menu since #311, no tool icon), and a hidden tool tab's way back (#456)
     {
       const q = await page(390, 844, true);
-      await q.until('!!document.querySelector(".pd-panels")');
+      await q.until('PD.dock.narrow() && !!document.querySelector(\'#po-dock [data-dk-tab="board"]\')');
+      const onScreen = `[...document.querySelectorAll('svg.ti')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).length`;
       for (const t of ${SHOT_THEMES}) {
         await theme(q, t);
-        await q.click('.pd-panels'); await q.until('!!document.querySelector(".pd-menu")');
-        out.phone[t] = { rows: await q.evalIn('__ti(".pd-menu [role=menuitemcheckbox]", ".pd-menu")'),
-          menuBg: await q.evalIn('getComputedStyle(document.querySelector(".pd-menu")).backgroundColor'),
-          scrollW: await q.evalIn('[document.documentElement.scrollWidth, innerWidth]'),
-          names: await q.evalIn('[...document.querySelectorAll(".pd-menu [role=menuitemcheckbox]")].map(b => b.textContent.trim())') };
-        await q.shot(`icons-390-${t}-panels`);
-        await q.shot(`icons-390-${t}-menu`, '.pd-menu');
-        await q.click('.pd-panels'); await sleep(200);
+        out.phone[t] = { tabs: await q.evalIn('__tabs()'), icons: await q.evalIn(onScreen),
+          panels: await q.evalIn(`(() => { const b = document.querySelector('.pd-panels'); return !!b && b.getBoundingClientRect().width > 0; })()`),
+          scrollW: await q.evalIn('[document.documentElement.scrollWidth, innerWidth]') };
+        await q.shot(`icons-390-${t}-tabs`);
       }
+      await theme(q, 'light');
+      // A tool tab hidden (a phone's ⋯ has no Hide: the layout hides it, as one saved hidden would).
+      const tabs = 'PD.dock.narrow() && [...document.querySelectorAll("#po-dock [data-dk-tab]")].filter(b => b.getBoundingClientRect().width > 0).map(b => b.dataset.dkTab)';
+      const items = '[...document.querySelectorAll(".dk-menu [role^=menuitem]")].map(b => b.textContent.trim())';
+      const ph = out.phoneShow = {};
+      // The front tab's ⋯, if it shows (before #456 a phone's ⋯ with nothing in it showed none).
+      const openMenu = async () => { if (!(await q.evalIn('!!document.querySelector(\'#po-dock [data-dk-act="menu"]\')'))) return false;
+        await q.click('#po-dock [data-dk-act="menu"]'); await q.until('!!document.querySelector(".dk-menu")'); return true; };
+      await q.click('#po-dock [data-dk-tab="board"]'); await sleep(300);
+      ph.boardMenu = (await openMenu()) ? await q.evalIn(items) : null;
+      await q.evalIn('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); 0'); await sleep(200);
+      await q.evalIn('PD.dock.setVisible("board", false); 0');
+      await q.until('!PD.dock.isVisible("board")'); await sleep(300);
+      ph.hidden = await q.evalIn(tabs);
+      // Another tab's ⋯ (the Changes tab's) ends with Show Board and Reset layout.
+      await q.click('#po-dock [data-dk-tab="changes"]'); await sleep(300);
+      ph.front = await q.evalIn('PD.dock.frontOf("changes")');
+      ph.menu = (await openMenu()) ? await q.evalIn(items) : null;
+      if (ph.menu) await q.shot('icons-390-menu-show', '.dk-menu');
+      const show = await q.evalIn(`(() => { const b = [...document.querySelectorAll('.dk-menu [role^=menuitem]')].find(b => b.textContent.trim() === 'Show Board');
+        if (!b) return null; b.id = 'tt-show'; return true; })()`);
+      if (show) {
+        await q.click('#tt-show');
+        await q.until('PD.dock.isVisible("board")', 5000).catch(() => {}); await sleep(300);
+      }
+      ph.after = await q.evalIn(tabs);
+      ph.boardBack = await q.evalIn('PD.dock.isVisible("board")');
+      ph.menuGone = await q.evalIn('!document.querySelector(".dk-menu")');
+      ph.scrollW = await q.evalIn('[document.documentElement.scrollWidth, innerWidth]');
       await q.close();
     }
   } finally {
@@ -256,7 +294,7 @@ class TheIcons(unittest.TestCase):
                 self.assertEqual([b["id"] for b in g["right"]], STRIP)
                 self.assertEqual([b["id"] for b in g["left"]], ["list"])
                 for b in g["right"] + g["left"]:
-                    self.assertIn(f"ti ti-{b['id']} ti-s-glyph", b["cls"])
+                    self.assertIn(f"ti ti-{SLOT_ICON.get(b['id'], b['id'])} ti-s-glyph", b["cls"])
                     self.assertGreaterEqual(b["w"], 16, "it reads at strip size")
                     self.assertGreaterEqual(contrast(b["icon"], b["bg"]), 3, (t, b))
                     self.assertGreaterEqual(contrast(b["icon"], b["strip"]), 3, (t, b))
@@ -277,15 +315,38 @@ class TheIcons(unittest.TestCase):
                 self.assertEqual(o["icon"], o["fg"], "the button's --selected-fg")
                 self.assertGreaterEqual(contrast(o["icon"], o["bg"]), 3, o)
 
-    def test_the_phone_panels_menu_shows_the_same_icons(self):
+    def test_a_phone_shows_its_tools_as_named_tabs(self):
+        # #311: no Panels ▾ on a phone, so no menu of icons; the PO screen's
+        # tools are tabs, each its name (no icon), legible in every theme.
+        names = {"changes": "Changes", "workspace": "Files", "board": "Board", "spec": "Roadmap"}
         for t, g in self.got["phone"].items():
             with self.subTest(theme=t):
-                rows = {r["id"]: r for r in g["rows"]}
-                for id_ in STRIP:
-                    self.assertIn(f"ti ti-{id_}", rows[id_]["cls"])
-                    self.assertGreaterEqual(contrast(rows[id_]["icon"], rows[id_]["bg"]), 3, rows[id_])
-                self.assertEqual(rows["po-chat"]["cls"], "", "the chat has no tool icon")
+                tabs = {b["id"]: b for b in g["tabs"]}
+                for id_, name in names.items():
+                    self.assertEqual(tabs[id_]["name"], name, tabs[id_])
+                    self.assertFalse(tabs[id_]["svg"], "a phone's tab is its name")
+                    self.assertGreaterEqual(contrast(tabs[id_]["fg"], tabs[id_]["bg"]), 3, (t, tabs[id_]))
+                self.assertEqual(g["icons"], 0, "no tool icon on a phone's screen")
+                self.assertFalse(g["panels"], "no Panels ▾ on a phone (#311)")
                 self.assertLessEqual(g["scrollW"][0], g["scrollW"][1])
+
+    def test_a_tool_tab_hidden_on_a_phone_comes_back_from_a_tabs_menu(self):
+        # #456 (PO 6): a phone's ⋯ ends with the common tail too.
+        ph = self.got["phoneShow"]
+        self.assertNotIn("board", ph["hidden"], "the Board's tab is hidden")
+        self.assertIn("changes", ph["hidden"])
+        self.assertEqual(ph["front"], "changes")
+        self.assertIsNotNone(ph["menu"], "the Changes tab has its ⋯")
+        self.assertIn("Show Board", ph["menu"], f"the Changes tab's ⋯ offers the hidden Board: {ph['menu']}")
+        self.assertIn("Reset layout", ph["menu"])
+        self.assertTrue(ph["boardBack"], "Show Board shows it")
+        self.assertIn("board", ph["after"], "its tab is back")
+        self.assertTrue(ph["menuGone"])
+        # The Board's own ⋯ (before it was hidden): no Hide on a phone, the tail at its end.
+        self.assertIsNotNone(ph["boardMenu"], "a phone's tool tab has its ⋯")
+        self.assertNotIn("Hide", ph["boardMenu"], "a phone's ⋯ hides nothing")
+        self.assertIn("Reset layout", ph["boardMenu"])
+        self.assertLessEqual(ph["scrollW"][0], ph["scrollW"][1])
 
     def test_a_popped_out_tool_takes_its_icon(self):
         pop = self.got["pop"]
