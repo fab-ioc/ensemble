@@ -98,7 +98,9 @@ async function main() {
   const P=JSON.stringify(A.proj), P2=JSON.stringify(A.proj2), P3=JSON.stringify(A.proj3);
   const at=sel => ev(`(() => { const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; e.scrollIntoView({block:'nearest'}); const r=e.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2)}; })()`);
   const GROUP = `#ld-projs [data-ldp-thr=${P}]`;
-  const ROWS = `[...document.querySelectorAll('${GROUP} > button')].map(b => ({key:b.dataset.ldpTkey, name:b.querySelector('.ldp-name')?.textContent||'',
+  // #461: a thread's row is a .ldp-tline (the row button and its ⋯); the key is on the line.
+  const KIDS = `${GROUP} > button, ${GROUP} > .ldp-tline`;
+  const ROWS = `[...document.querySelectorAll('${KIDS}')].map(e => [e, ldtBtn(e)]).map(([e, b]) => ({key:e.dataset.ldpTkey, name:b.querySelector('.ldp-name')?.textContent||'',
     cur:b.getAttribute('aria-current')==='true', unread:b.hasAttribute('data-unread'), pill:(b.querySelector('.ldp-n:not([hidden])')||{}).textContent||'', age:(b.querySelector('.ldp-age')||{}).textContent||''}))`;
   const PO = `PO_PANEL.querySelector('iframe.po-session:not([hidden])')`;
   const out={};
@@ -145,7 +147,7 @@ async function main() {
     await sleep(700);
     await ev('__picks = 0; 0');
     p = await at(ROW(P)); await dbl(p.x, p.y);
-    await until(`PD.pid === ${P} && document.querySelectorAll('${GROUP} > .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded');
+    await until(`PD.pid === ${P} && document.querySelectorAll('${GROUP} .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded');
     await sleep(300);
     out.dblOpen = {filter: await ev(FILTER), motors: await fold(P), pumps: await fold(P3), picks: await ev('__picks'),
       selection: await ev(`String(getSelection())`)};
@@ -155,17 +157,17 @@ async function main() {
     out.dblFold = {filter: await ev(FILTER), motors: await fold(P)};
     await sleep(300);
     p = await at(ROW(P)); await dbl(p.x, p.y);
-    await until(`document.querySelectorAll('${GROUP} > .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded again');
+    await until(`document.querySelectorAll('${GROUP} .ldp-trow[data-ldp-trow]').length === 6`, 'unfolded again');
     await mouse('mouseMoved', 900, 600); await sleep(2300);
     out.unfolded = {rows: await ev(ROWS), expanded: await ev(`document.querySelector('#ld-projs [data-ldp-car=${P}]').getAttribute('aria-expanded')`),
       selected: await ev(`!!document.querySelector('#ld-projs .ldp-row[data-ldp-proj=${P}][aria-current]')`),
       stored: await ev(`localStorage.getItem('cd-ldp-open')`)};
     await shot('ldt-unfolded');
     // A poll: the same nodes.
-    await ev(`window.__rows=[...document.querySelectorAll('${GROUP} > button')]; LDT.data.get(${P}).at = 0; window.__f = LDT.data.get(${P}); 0`);
+    await ev(`window.__rows=[...document.querySelectorAll('${KIDS}')]; LDT.data.get(${P}).at = 0; window.__f = LDT.data.get(${P}); 0`);
     await until(`LDT.data.get(${P}) !== window.__f`, 'refetched');
     await ev(`LDP.sig=''; ldpPaint(); 0`);
-    out.same = await ev(`(() => { const now=[...document.querySelectorAll('${GROUP} > button')]; return now.length === __rows.length && now.every((b,i) => b === __rows[i]); })()`);
+    out.same = await ev(`(() => { const now=[...document.querySelectorAll('${KIDS}')]; return now.length === __rows.length && now.every((b,i) => b === __rows[i]); })()`);
     // A click on the second thread: in place, its row marked.
     const second = out.unfolded.rows[2];
     p = await at(`${GROUP} > [data-ldp-tkey="${second.key}"]`);
@@ -186,7 +188,7 @@ async function main() {
     p = await at(`${GROUP} > [data-ldp-tkey="${third.key}"]`);
     await click(p.x, p.y, {modifiers: 2});
     await until(`PD.dock.panels().some(x => x.id === pdThreadTabId(${JSON.stringify(A.po)}, ${JSON.stringify(third.key.slice(2))}, ''))`, 'thread tab');
-    await until(`document.querySelector('${GROUP} > [data-ldp-tkey="${third.key}"]')?.getAttribute('aria-current') === 'true'`, 'tab marked', 40).catch(() => {});
+    await until(`ldtBtn(document.querySelector('${GROUP} > [data-ldp-tkey="${third.key}"]'))?.getAttribute('aria-current') === 'true'`, 'tab marked', 40).catch(() => {});
     out.tab = {inPlace: !!(await ev(`!!PD.thrIn && pdThreadInShown()`)), key: third.key, rows: await ev(ROWS)};
     await ev(`PD.dock.removePanel(pdThreadTabId(${JSON.stringify(A.po)}, ${JSON.stringify(third.key.slice(2))}, '')); PD.dock.activate('po-chat'); 0`);
     // A press that spans a full repaint of the panel still opens its thread.
@@ -232,15 +234,15 @@ async function main() {
     out.reload = await ev(`!!document.querySelector('${GROUP}')`);
     p = await at(`#ld-projs [data-ldp-car=${P}]`);
     await click(p.x, p.y);
-    await until(`document.querySelectorAll('${GROUP} > .ldp-trow').length >= 6`, 'unfolded by the caret');
+    await until(`document.querySelectorAll('${GROUP} .ldp-trow').length >= 6`, 'unfolded by the caret');
     // The keyboard tree.
-    const FOCUS = `(() => { const a=document.activeElement; return a ? (a.dataset.ldpProj ? 'proj:' + a.dataset.ldpProj : a.dataset.ldpTkey || a.className) : null; })()`;
+    const FOCUS = `(() => { const a=document.activeElement; return a ? (a.dataset.ldpProj ? 'proj:' + a.dataset.ldpProj : (a.closest('.ldp-tline') || a).dataset.ldpTkey || a.className) : null; })()`;
     await mouse('mouseMoved', 900, 600);
     await ev(`document.querySelector('#ld-projs .ldp-row[data-ldp-proj=${P}]').focus(); 0`);
     const k = [];
     await press('ArrowLeft'); await sleep(200); k.push({key:'left', group: await ev(`!!document.querySelector('${GROUP}')`), focus: await ev(FOCUS)});
     await press('ArrowRight'); await sleep(200);
-    await until(`document.querySelectorAll('${GROUP} > .ldp-trow').length >= 6`, 'right unfolds');
+    await until(`document.querySelectorAll('${GROUP} .ldp-trow').length >= 6`, 'right unfolds');
     k.push({key:'right', group: true, focus: await ev(FOCUS)});
     await press('ArrowRight'); await sleep(100); k.push({key:'right2', focus: await ev(FOCUS)});
     await press('ArrowDown'); await sleep(100); k.push({key:'down', focus: await ev(FOCUS)});
@@ -255,7 +257,7 @@ async function main() {
     await ev(`pdThreadInClose(false); document.activeElement && document.activeElement.blur(); 0`);
     // Held while the pointer is over the list: a new order waits till 2 s after it left.
     await sleep(2300);
-    const order = () => ev(`[...document.querySelectorAll('${GROUP} > button')].map(b => b.dataset.ldpTkey)`);
+    const order = () => ev(`[...document.querySelectorAll('${KIDS}')].map(b => b.dataset.ldpTkey)`);
     const o0 = await order();
     p = await at(`${GROUP} > [data-ldp-tkey="main"]`);
     await mouse('mouseMoved', p.x, p.y);
@@ -270,7 +272,7 @@ async function main() {
     // Pinned: the rows inside its row.
     await ev(`pinToggle(${P}); 0`);
     await until(`!!document.querySelector('#ld-projs .ldp-pins .ldp-hand[data-pin-row=${P}] > [data-ldp-thr]')`, 'pinned');
-    out.pinned = await ev(`document.querySelectorAll('#ld-projs .ldp-pins .ldp-hand[data-pin-row=${P}] > [data-ldp-thr] > .ldp-trow').length`);
+    out.pinned = await ev(`document.querySelectorAll('#ld-projs .ldp-pins .ldp-hand[data-pin-row=${P}] > [data-ldp-thr] .ldp-trow').length`);
     await shot('ldt-pinned');
     // No sideways scroll in the panel.
     out.scroll = await ev(`(() => { const l=document.getElementById('ld-list'); return [l.scrollWidth, l.clientWidth]; })()`);
@@ -300,8 +302,8 @@ async function main() {
     await size(390,844,true); await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5},s);
     await until(`phoneNow() && PD.dock && PD.dock.narrow()`, 'phone');
     await sleep(600);
-    out.phoneAtOnce = await ev(`(async () => { LDT.data.delete(${P}); await ldtFetch(${P}); openProjMenu(false); return document.querySelectorAll('#proj-menu .pm-thr > .ldp-trow').length; })()`);
-    await until(`document.querySelectorAll('#proj-menu .pm-thr > .ldp-trow').length >= 4`, 'phone rows');
+    out.phoneAtOnce = await ev(`(async () => { LDT.data.delete(${P}); await ldtFetch(${P}); openProjMenu(false); return document.querySelectorAll('#proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tline').length; })()`);
+    await until(`document.querySelectorAll('#proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tline').length >= 4`, 'phone rows');
     await sleep(300);
     out.phone = await ev(`(() => { const g=document.querySelector('#proj-menu .pm-thr'); const row=g.previousElementSibling;
       return {after: row && row.dataset.pinRow, rows:[...g.children].map(b => ({key:b.dataset.ldpTkey, h:Math.round(b.getBoundingClientRect().height)})),
@@ -332,6 +334,8 @@ main().catch(e=>{console.error(e.stack||String(e));process.exit(1)});
 
 @unittest.skipUnless(NODE and CHROME, 'needs Node and Chrome')
 class LeftPanelThreads(unittest.TestCase):
+    CDP = CDP_JS   # tests/test_thread_delete_cdp.py runs its own steps on this hub
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix='ens-ldt-', ignore_cleanup_errors=True)
@@ -422,7 +426,7 @@ class LeftPanelThreads(unittest.TestCase):
         args = {**chrome_profile.node_args(), 'tmp': cls.tmp.name, 'shots': shots,
                 'base': f'http://127.0.0.1:{cls.server.server_address[1]}',
                 'proj': cls.proj, 'po': cls.po, 'proj2': cls.proj2, 'po2': cls.po2, 'proj3': cls.proj3, 'po3': cls.po3}
-        script = base / 'ldt_cdp.js'; script.write_text(CDP_JS, encoding='utf-8')
+        script = base / 'ldt_cdp.js'; script.write_text(cls.CDP, encoding='utf-8')
         out = subprocess.run([NODE, str(script), json.dumps(args)], capture_output=True, encoding='utf-8', timeout=300)
         assert out.returncode == 0, out.stderr[-4000:]
         cls.got = json.loads(out.stdout.strip().splitlines()[-1])
