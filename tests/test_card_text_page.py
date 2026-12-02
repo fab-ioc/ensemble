@@ -122,6 +122,11 @@ class CardLinksPage(Hub):
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = self.port = server.server_port
+        # The https address is one the hub is known to answer at (a tailscale
+        # serve name): since P358 only the hub's own addresses are a chip.
+        import hub_links
+        hub_links._add('hub.example.net', 443)
+        self.addCleanup(hub_links._SEEN.discard, ('hub.example.net', 443))
         self.room_id = room
         his = chatroom.post_message(room, 'user', 'Should the test set-up let you choose the browser profile?')['message']
         led = points.load(room)
