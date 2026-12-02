@@ -26,7 +26,13 @@ class RemovedSurface(unittest.TestCase):
     def test_retired_names_are_absent_from_served_code(self):
         paths = [ROOT / name for name in ("index.html", "session.html", "fileview.html", "dashboard.py")]
         paths.extend((ROOT / "static").glob("*.js"))
-        needles = ("categor", "pinned", "pin-btn", "selected_cat", "/api/categories", "/api/pin")
+        # The retired names themselves (d6a6ac5). "pinned" and "categor" alone are words again since: Dock's (#92 ab2711c)
+        # pinned panels, #362's pinned projects (30d82c4), #386's workspace pins, "the categories" of a
+        # reply summary (f71a7e9); none of them is a session's category or pin.
+        needles = ("pin-btn", "selected_cat", "/api/categories", "/api/category", "/api/pin",
+                   "r.pinned", "row.pinned", ".chip.pinned", "load_pinned", "save_pinned", "pinned_set", "pinned_file", "pinnedcount",
+                   "r.category", "row.category", "load_categories", "save_categories", "categories_map", "setcategory",
+                   "category-list", "uncategorized", "createsessionincategory", "known_categories", "loadknowncategories")
         for path in paths:
             text = path.read_text(encoding="utf-8").lower()
             for needle in needles:
