@@ -90,9 +90,13 @@ async function main() {
     await c.send('Page.navigate', { url: A.base + '/' }, sessionId);
     await until('typeof PROJECTS !== "undefined" && !!PROJECTS && PROJECTS.projects.length > 0 && ALL_ROWS.some(r => r.roomId === ' + JSON.stringify(A.taskA) + ')', 30000);
     // A real click (or double click) at an element inside a frame: its box
-    // in the frame plus the frame's in the page.
-    const at = async (frameExpr, sel) => evalIn(`(() => { const f = ${frameExpr}; const e = f.contentDocument.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no ' + ${JSON.stringify(sel)});
-      e.scrollIntoView({ block: 'nearest' }); const fr = f.getBoundingClientRect(), r = e.getBoundingClientRect(); return [fr.left + r.left + Math.min(r.width / 2, 12), fr.top + r.top + r.height / 2]; })()`);
+    // in the frame plus the frame's in the page. Scrolled into view, the frame's
+    // scroll event comes with its next frame: two frames go by first, or under load
+    // it lands after the press and closes the card the press opened (TaskCard
+    // closes an open card on a scroll in its chat).
+    const at = async (frameExpr, sel) => evalIn(`(async () => { const f = ${frameExpr}; const e = f.contentDocument.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no ' + ${JSON.stringify(sel)});
+      e.scrollIntoView({ block: 'nearest' }); const w = f.contentWindow; await new Promise(res => w.requestAnimationFrame(() => w.requestAnimationFrame(res)));
+      const fr = f.getBoundingClientRect(), r = e.getBoundingClientRect(); return [fr.left + r.left + Math.min(r.width / 2, 12), fr.top + r.top + r.height / 2]; })()`);
     const press = async ([x, y], n = 1) => {
       for (let i = 1; i <= n; i++) for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: i }, sessionId);
     };
