@@ -716,9 +716,12 @@ PO_MESSAGE_TOOLS = [
     {
         "name": "ensemble_message_po",
         "description": (
-            "Write to the PO of another project: a bug in a project yours depends "
-            "on, a request or question to it, or your answer to a PO who wrote to "
-            "you. The whole text is kept and shown in both POs' chats, where the "
+            "Write to the PO of another project, ONLY when the person you work for "
+            "asked you to in this conversation (P507): never on your own initiative "
+            "to update, inform, thank or confirm, and never to answer another PO "
+            "unless your person asks you to. Send only what they asked for: a bug in "
+            "a project yours depends on, a request or question to it, or the answer "
+            "they want given to a PO who wrote to you. The whole text is kept and shown in both POs' chats, where the "
             "CEO sees it; the other PO is typed one line naming it and reads the "
             "rest with ensemble_read_message. Write the whole report in one "
             "message (what happens, where, how to reproduce, what you need), "
