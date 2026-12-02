@@ -297,7 +297,8 @@ class LaunchSettingsTests(unittest.TestCase):
         self.assertTrue(brief)
 
     def test_other_claude_launches_get_the_status_line_and_no_rtk(self):
-        with mock.patch.object(dashboard, "_rtk_task_room", return_value=False):
+        with mock.patch.object(dashboard, "_rtk_task_room", return_value=False), \
+                mock.patch.object(dashboard, "_reader_task", return_value=False):
             args, env, brief = dashboard._rtk_task_wiring({"id": "room-x"}, "claude")
             codex_args, _, _ = dashboard._rtk_task_wiring({"id": "room-x"}, "codex")
         settings = self.settings_of(args)
@@ -306,6 +307,14 @@ class LaunchSettingsTests(unittest.TestCase):
         self.assertNotIn("hook claude", json.dumps(settings["hooks"]))
         self.assertIn(usage.CLAUDE_STATUSLINE_FILE.as_posix(), settings["statusLine"]["command"])
         self.assertEqual((env, brief, codex_args), ({}, "", []))
+        # With the cheap reader on (P505: every launch), such a room gets only the
+        # reader's env and brief, still no rtk.
+        with mock.patch.object(dashboard, "_rtk_task_room", return_value=False), \
+                mock.patch.object(dashboard, "_reader_task", return_value=True):
+            args, env, brief = dashboard._rtk_task_wiring({"id": "room-x"}, "claude")
+        self.assertNotIn("hook claude", json.dumps(self.settings_of(args)["hooks"]))
+        self.assertEqual(env, {dashboard.READER_NUDGE_ENV: "1"})
+        self.assertTrue(brief.startswith("Rule: read through the cheap reader"))
 
 
 class CodexTokenTests(unittest.TestCase):

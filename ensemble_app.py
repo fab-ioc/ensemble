@@ -33,6 +33,12 @@ def _task_tool_hook(argv: list[str]) -> None:
     sys.exit(task_tool_hook.main())
 
 
+def _reader_nudge(argv: list[str]) -> None:
+    import reader_nudge
+    _utf8_stdio()
+    sys.exit(reader_nudge.main(argv[1:]))
+
+
 def _artifact_guard(argv: list[str]) -> None:
     import artifact_guard
     _utf8_stdio()
@@ -83,6 +89,7 @@ SCRIPTS = {
     "agent_hook": _agent_hook,
     "task_tool_hook": _task_tool_hook,
     "artifact_guard": _artifact_guard,
+    "reader_nudge": _reader_nudge,
     "usage_statusline": _usage_statusline,
     "workspace_search": _workspace_search,
     "global_search": _global_search,

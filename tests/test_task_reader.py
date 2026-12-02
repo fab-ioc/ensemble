@@ -1,13 +1,12 @@
-"""The cheap reader for POs and task owners (#320, #425 P469).
+"""The cheap reader for every agent the hub launches (#320, #425 P469, #457 P505).
 
 * ``cheapReader`` is on by default and saved as a bool; the old
   ``readerForTasks`` key (False in every hub's settings.json) is ignored;
-* with it on, a PO room and a hub task's owner get the reader: Claude a ``--plugin-dir``
-  whose agent runs on Haiku with Read, Grep and Glob only, plus the brief that names
-  it; Codex the brief with the headless ``claude -p --model haiku`` line (only
-  when ``claude`` is on PATH);
-* a reviewer, an adopted session, and every launch with the setting off,
-  get neither;
+* with it on, every launch gets the reader (P505): Claude a ``--plugin-dir``
+  whose agent runs on Haiku with Read, Grep and Glob only, plus the rule that
+  names it; Codex the rule with the headless ``claude -p --model haiku`` line
+  (only when ``claude`` is on PATH); a reviewer also the diff exception;
+* every launch with the setting off gets neither;
 * the role reaches the wiring from a launch, and a resume keeps the plugin.
 """
 from __future__ import annotations
@@ -94,10 +93,12 @@ class Reader(unittest.TestCase):
         self.assertIn("\ntools: Read, Grep, Glob\n", agent)
         self.assertNotIn("Bash", agent.split("---")[1])   # no shell: read-only by its tools
         self.assertNotIn("Edit", agent.split("---")[1])
-        self.assertEqual(env, {})
+        self.assertEqual(env, {dashboard.READER_NUDGE_ENV: "1"})   # #457: the sweep reminder
         self.assertEqual(brief, dashboard.READER_BRIEF["claude"])
         self.assertIn(f"subagent_type `{dashboard.READER_AGENT}`", brief)
-        self.assertIn("Never use it for a review", brief)
+        self.assertTrue(brief.startswith("Rule: read through the cheap reader."))
+        self.assertIn("exact lines you are about to edit or quote", brief)
+        self.assertNotIn(dashboard.READER_REVIEW_BRIEF, brief)   # an owner reviews nothing
 
     def test_a_codex_owner_gets_the_headless_line(self):
         args, _, brief = dashboard._rtk_task_wiring(self.task, "codex", "engineer")
@@ -109,16 +110,37 @@ class Reader(unittest.TestCase):
             _, _, brief = dashboard._rtk_task_wiring(self.task, "codex", "engineer")
         self.assertNotIn("claude -p", brief)
 
-    def test_reviewers_and_adopted_sessions_get_nothing(self):
+    def test_reviewers_and_adopted_rooms_get_it_too(self):
+        # P505: every agent reads through the reader. The Ensemble PO room was
+        # adopted from history, so _po_room was false and it got no reader
+        # (since #458 _po_room is true for it).
         adopted = {"id": "room-a"}
         adopted_po = {"id": "room-po", "adopted": True}
         for room, role in ((self.task, "reviewer"), (self.task, "Reviewer 2"),
-                           (adopted, "engineer"), (adopted_po, "")):
+                           (adopted, "engineer"), (adopted_po, "ProductOwner")):
+            review = role.lower().startswith("reviewer")
+            args, env, brief = dashboard._rtk_task_wiring(room, "claude", role)
+            self.assertIn("--plugin-dir", args, (room, role))
+            self.assertIn("--agents", args, (room, role))
+            self.assertEqual(env.get(dashboard.READER_NUDGE_ENV), "1", (room, role))
+            self.assertIn(dashboard.READER_BRIEF["claude"], brief, (room, role))
+            self.assertEqual(dashboard.READER_REVIEW_BRIEF in brief, review, (room, role))
+            _, env, brief = dashboard._rtk_task_wiring(room, "codex", role)
+            self.assertNotIn(dashboard.READER_NUDGE_ENV, env)   # Codex has no hooks
+            self.assertIn(dashboard.READER_BRIEF["codex"], brief, (room, role))
+            self.assertEqual(dashboard.READER_REVIEW_BRIEF in brief, review, (room, role))
+        # The settings an adopted room gets carry the reminder hook too.
+        args, _, _ = dashboard._rtk_task_wiring(adopted, "claude", "engineer")
+        self.assertIn("reader_nudge.py", Path(args[1]).read_text(encoding="utf-8"))
+        self.assertIn("never judge a change", (dashboard.READER_PLUGIN_DIR / "agents" / "reader.md")
+                      .read_text(encoding="utf-8").lower())
+        self.settings = _settings(cheapReader=False)
+        for room, role in ((self.task, "reviewer"), (adopted, "engineer")):
             for agent in ("claude", "codex"):
-                args, _, brief = dashboard._rtk_task_wiring(room, agent, role)
-                self.assertNotIn("--plugin-dir", args, (room, role, agent))
-                self.assertNotIn("cheap reader", brief, (room, role, agent))
-        self.assertFalse(dashboard.READER_PLUGIN_DIR.exists())
+                args, env, brief = dashboard._rtk_task_wiring(room, agent, role)
+                self.assertNotIn("--plugin-dir", args)
+                self.assertNotIn(dashboard.READER_NUDGE_ENV, env)
+                self.assertNotIn("cheap reader", brief)
 
     def test_the_role_comes_from_the_launch_and_a_resume_keeps_the_plugin(self):
         argvs: list[list[str]] = []
@@ -141,8 +163,9 @@ class Reader(unittest.TestCase):
             handler._launch_room_agent_pty(room, reviewer, "", collab=True, prompt="review this")
         self.assertIn("--plugin-dir", argvs[0])
         self.assertIn(dashboard.READER_BRIEF["claude"], prompts[0])
-        self.assertNotIn("--plugin-dir", argvs[1])
-        self.assertNotIn(dashboard.READER_AGENT, prompts[1])
+        self.assertIn("--plugin-dir", argvs[1])   # P505: the reviewer too
+        self.assertIn(dashboard.READER_REVIEW_BRIEF, prompts[1])
+        self.assertNotIn(dashboard.READER_REVIEW_BRIEF, prompts[0])
         # Both launch paths and the resume pass the seat's role (a resume
         # recomputes the argv, so the plugin stays; its brief is not resent).
         src = Path(dashboard.__file__).read_text(encoding="utf-8")

@@ -594,6 +594,27 @@
   .out-pop button { display:flex; align-items:center; gap:var(--s-200); width:100%; padding:var(--s-100) var(--s-200);
     border:0; border-radius:var(--r-200); background:none; color:var(--fg); font:inherit; font-size:var(--fs-200); text-align:left; cursor:pointer; }
   .out-pop button:hover, .out-pop button:focus-visible { background:var(--hover); outline:none; }
+  /* #434 (P511): "Share with <collaborator>…": what goes, then Cancel and Share. */
+  .collab-pop { position:fixed; z-index:62; width:min(360px, calc(100vw - 16px)); padding:10px 12px; background:var(--surface-overlay);
+    border:1px solid var(--border-strong); border-radius:var(--r-300); box-shadow:var(--e-200); color:var(--fg); font-size:13px; }
+  .collab-pop h3 { font-size:13px; font-weight:600; margin:0 0 6px; }
+  .collab-pop .cp-name { margin:0 0 8px; padding:6px 10px; border-left:3px solid var(--border-strong); background:var(--surface-sunken);
+    color:var(--fg-subtle); border-radius:0 var(--r-200) var(--r-200) 0; overflow-wrap:anywhere; }
+  .collab-pop label { display:block; font-size:12px; color:var(--fg-muted); margin:0 0 4px; }
+  .collab-pop input { box-sizing:border-box; width:100%; height:32px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r-200);
+    background:var(--surface); color:var(--fg); font:inherit; }
+  .collab-pop input:focus-visible { outline:none; border-color:var(--focus-ring); box-shadow:0 0 0 1px var(--focus-ring); }
+  .collab-pop .cp-hint { font-size:12px; color:var(--fg-muted); margin:8px 0; }
+  .collab-pop .cp-err { font-size:12px; margin:0 0 8px; padding:6px 10px; border-radius:var(--r-200); background:var(--c-danger-bg); color:var(--c-danger-fg); }
+  .collab-pop .cp-acts { display:flex; gap:8px; justify-content:flex-end; }
+  .collab-pop .cp-acts button { height:32px; padding:0 12px; border:1px solid var(--border-strong); border-radius:var(--r-200); background:var(--surface);
+    color:var(--fg); font:inherit; font-weight:500; cursor:pointer; }
+  .collab-pop .cp-acts button:hover { background:var(--hover); }
+  .collab-pop .cp-acts .cp-go { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  .collab-pop .cp-acts .cp-go:hover { background:var(--accent-hover); }
+  .collab-pop .cp-acts button:disabled { opacity:.6; cursor:default; }
+  .collab-pop button:focus-visible { outline:none; box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  @media (pointer: coarse) { .collab-pop .cp-acts button, .collab-pop input { min-height:var(--touch-min); } }
   @media (max-width: 440px) { header .meta { display:none; } }
   .seg { display:inline-flex; }
   .seg .btn + .btn { margin-left:-1px; }
@@ -899,6 +920,7 @@
   <a class="btn out" id="out-download" hidden title="Download the file, with its name, to send it to someone"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg><span class="lbl">&nbsp;Download</span></a>
   <button class="btn out" id="out-copy" type="button" hidden title="Copy the file’s content, to paste it into a mail or a chat"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="9" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H10"/></svg><span class="lbl">&nbsp;Copy</span></button>
   <button class="btn out" id="out-share" type="button" hidden title="Share the file with another app"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2M5 4.5 8 1.5l3 3M4.5 7H3.5v7h9V7h-1"/></svg><span class="lbl">&nbsp;Share…</span></button>
+  <button class="btn out" id="out-collab" type="button" hidden title="Share this file with the person you work with: it shows in their PO chat as from you"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="5" r="2.5"/><path d="M1.5 14c0-2.5 1.8-4.5 4-4.5s4 2 4 4.5M11 4v5M8.5 6.5h5"/></svg><span class="lbl">&nbsp;Share with…</span></button>
   <button class="btn" id="out-menu" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Download, copy or share" title="Download, copy or share the file"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>&nbsp;▾</button>
   <div id="fv-chg" role="status" hidden>This file changed · <button type="button">Reload</button></div>
 </header>
@@ -1547,7 +1569,8 @@ let DEST = { room: '', name: '' }, DEST_CHOICES = [], DEST_NONE = false, DEST_ST
 const DEST_WHY = { opener: 'opened here', owner: '', po: 'its project', pick: '' };
 const destKey = c => [c.room || '', c.thread || '', c.kind === 'new' ? 'new' : ''].join('|');
 // What the chooser and the Send button's tooltip call a place.
-const destLabel = c => c.kind === 'thread' ? 'Thread · ' + c.name
+const destLabel = c => c.kind === 'collab' ? c.name + ' (shared this file)'
+  : c.kind === 'thread' ? 'Thread · ' + c.name
   : c.kind === 'po' ? c.name + ' · main chat'
   : c.kind === 'new' ? 'New thread · “' + c.name + '”' : c.name;
 // The tray's comments are kept per file, per chat and per thread they were made from
@@ -1609,6 +1632,14 @@ async function loadDest() {
   DEST_STATE = 'ok';
   DEST_CHOICES = j.choices;
   if (!FILE_AT && j.path && ABS_PATH_RE.test(j.path)) FILE_AT = j.path;
+  // #434 (P511): a file the collaboration shared with this hub: its comments
+  // go back to the person who shared it, unless another place is picked.
+  SHARE = j.share && typeof j.share === 'object' ? j.share : null;
+  const rec = SHARE && SHARE.received;
+  const collab = rec && rec.canComment && FILE_AT
+    ? { kind: 'collab', room: 'collab:' + SHARE.projectId, name: String(rec.from || 'them'), projectId: SHARE.projectId, path: FILE_AT } : null;
+  if (collab) DEST_CHOICES = [collab, ...DEST_CHOICES];
+  collabButton();
   DEST_NONE = !j.owner && !j.opener;
   let c = j.choices.find(x => x.room === j.room && (x.thread || '') === (j.thread || '') && x.kind !== 'new');
   // The place these comments were set to go to, if it is still offered; a
@@ -1623,9 +1654,11 @@ async function loadDest() {
   DEST_GONE = g ? { room: g.id === saved?.thread ? saved.room : panel ? SCREEN.room : ROOM, why: g.why,
                     title: g.title || (g.id === saved?.thread ? saved.name : panel ? SCREEN.title : THREAD_NAME) || '' } : null;
   // A given task chat the hub knows keeps the name the opener gave it, if any.
+  if (collab && !(saved && j.choices.some(x => destKey(x) === destKey(saved)))) c = collab;
   DEST = c ? { ...c, name: (c.why === 'opener' && c.kind === 'task' && ROOM_NAME) || c.name } : { room: '', name: '' };
   if (typeof renderTray === 'function') renderTray();
 }
+let SHARE = null;      // #434: GET /api/file/owner's share: {projectId, collaborator, received}
 loadDest();
 function setDest(key) {
   const c = DEST_CHOICES.find(x => destKey(x) === key);
@@ -2170,6 +2203,7 @@ const destPoName = room => (DEST_CHOICES.find(x => x.kind === 'po' && x.room ===
 // (the thread it was opened from with its main chat), Task, the PO chat's
 // threads latest first, then, under a rule, a new thread.
 function destGroup(c) {
+  if (c.kind === 'collab') return 'Shared with you';
   if (c.kind === 'new') return '';
   if (c.kind === 'task') return 'Task';
   if (c.kind === 'thread' && c.why !== 'opener') {
@@ -2183,7 +2217,7 @@ function renderTray() {
   if (!CMTS.length) { if (tray) tray.remove(); return; }
   if (!tray) { tray = document.createElement('div'); tray.id = 'cmt-tray'; document.body.appendChild(tray); }
   // #414: the button names the kind of place, so it is never cut off; its tooltip the place.
-  const word = SEND_WORD[DEST.kind] || 'Send';
+  const word = DEST.kind === 'collab' ? 'Send to ' + DEST.name : SEND_WORD[DEST.kind] || 'Send';
   const send = DEST.room ? `<button class="cmt-submit" title="${esc('Send to “' + destLabel(DEST) + '”')}">${esc(word)}</button>` : '';
   // The chooser: when there is more than one place, or none chosen yet.
   let pick = '';
@@ -2674,6 +2708,7 @@ async function sendCmts(list, pend) {
   const key = pend ? pend.key : 'fv:' + sent.join(',');
   const dest = pend ? pend.dest : DEST;
   const to = dest.room, toName = dest.room ? destLabel(dest) : '';
+  if (dest.kind === 'collab') return sendCollab(list, dest);
   if (!to) {
     try { await navigator.clipboard.writeText(body); toast('No chat chosen to send to — comments copied.'); }
     catch (e) { showFallback('No chat chosen to send to. Copy your comments:', body); }
@@ -2731,6 +2766,77 @@ async function sendCmts(list, pend) {
     return false;
   }
 }
+// #434 (P511): comments on a file the collaboration shared go back to the
+// person who shared it, one each, with the line each is on; they show in
+// that person's PO chat under the file. Only the ones that went are dropped.
+async function sendCollab(list, dest) {
+  const done = [];
+  let why = '';
+  for (const c of list) {
+    const line = c.kind === 'el' ? elWords(c.el) : c.start < 0 ? '' : String(c.quote || '').replace(/\s+/g, ' ').trim();
+    try {
+      const r = await sendJson('/api/slack/share', { projectId: dest.projectId, path: dest.path, line, text: c.note });
+      if (!r.ok || !r.data || !r.data.ok) { why = (r.data && (r.data.message || r.data.error)) || 'the hub refused it'; break; }
+      done.push(c.cid);
+    } catch (e) { why = e && e.timeout ? 'the hub did not answer: check their reply before sending again' : 'the hub could not be reached'; break; }
+  }
+  if (done.length) { dropCmts(done); clearHl(); remarkAll(); renderTray(); }
+  if (why) { toast((done.length ? done.length + ' sent; the rest not: ' : 'Not sent: ') + why); return false; }
+  toast('✓ Sent to ' + dest.name);
+  return true;
+}
+// #434 (P511): "Share with <collaborator>…" for a file of a project with a
+// collaboration channel, never on a copy one shared with this hub.
+function collabButton() {
+  const b = document.getElementById('out-collab');
+  if (!b) return;
+  const on = !!(SHARE && !SHARE.received && FILE_AT && !document.getElementById('out-download').hidden);
+  b.hidden = !on;
+  if (!on) return;
+  const label = 'Share with ' + (SHARE.collaborator || 'the collaboration') + '…';
+  b.querySelector('.lbl').innerHTML = '&nbsp;' + esc(label);
+  b.dataset.menu = label;
+  b.onclick = () => collabOpen(b);
+}
+function collabClose(focus) {
+  const pop = document.querySelector('.collab-pop');
+  if (pop) pop.remove();
+  if (focus) { const b = document.getElementById('out-collab'); if (b && !b.hidden && b.offsetParent) b.focus(); }
+}
+function collabOpen(btn) {
+  if (document.querySelector('.collab-pop')) { collabClose(true); return; }
+  const who = SHARE.collaborator || 'the collaboration', path = FILE_AT, pid = SHARE.projectId;
+  const pop = document.createElement('div');
+  pop.className = 'collab-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Share this file with ' + who);
+  pop.innerHTML = `<h3>Share this file with ${esc(who)}?</h3><div class="cp-name">${esc(path.split('/').pop())}</div>`
+    + `<label for="cp-note">Note (optional)</label><input id="cp-note" type="text" maxlength="400" autocomplete="off">`
+    + `<p class="cp-hint">Exactly this file goes, nothing else. It shows in their PO chat as from you.</p>`
+    + `<div class="cp-err" role="alert" hidden></div>`
+    + `<div class="cp-acts"><button type="button" class="cp-no">Cancel</button><button type="button" class="cp-go">Share</button></div>`;
+  document.body.appendChild(pop);
+  const r = (btn.offsetParent ? btn : document.getElementById('out-menu')).getBoundingClientRect();
+  pop.style.top = (r.bottom + 4) + 'px';
+  pop.style.left = Math.max(8, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + 'px';
+  const note = pop.querySelector('#cp-note'), go = pop.querySelector('.cp-go'), err = pop.querySelector('.cp-err');
+  pop.querySelector('.cp-no').onclick = () => collabClose(true);
+  pop.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); collabClose(true); } else if (e.key === 'Enter' && e.target === note) { e.preventDefault(); go.click(); } });
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = 'Sharing…'; err.hidden = true;
+    let why = '';
+    try {
+      const res = await sendJson('/api/slack/share', { projectId: pid, path, note: note.value.trim() });
+      if (!res.ok || !res.data || !res.data.ok) why = (res.data && (res.data.message || res.data.error)) || 'the hub refused it';
+    } catch (e) { why = e && e.timeout ? 'the hub did not answer: look in your PO chat before sharing again.' : 'the hub could not be reached.'; }
+    if (!why) { collabClose(true); toast('✓ Shared with ' + who + ': it shows in your PO chat'); return; }
+    err.textContent = 'Not shared: ' + why; err.hidden = false;
+    go.disabled = false; go.textContent = 'Share';
+  };
+  note.focus();
+}
+document.addEventListener('pointerdown', e => {
+  const pop = document.querySelector('.collab-pop');
+  if (pop && !pop.contains(e.target) && !e.target.closest('#out-collab, #out-menu, .out-pop')) collabClose(false);
+});
 // Download, Copy (a text file) and Share… (where the browser shares files):
 // the file or its content for someone outside Ensemble, never the hub's
 // address (FileDrag). Hidden for a folder (showDir hides them again).
@@ -2747,6 +2853,7 @@ function outButtons(path) {
       : why === 'unreadable' ? 'The file could not be read.' : 'The browser did not allow copying here: use Download.');
   });
   sh.hidden = !FileDrag.canShare();
+  collabButton();
   const warm = () => FileDrag.warmShare(path, opts);
   sh.onpointerenter = warm; sh.onfocus = warm;
   sh.onclick = () => FileDrag.share(path, opts).catch(e => {

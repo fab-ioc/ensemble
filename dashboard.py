@@ -119,6 +119,7 @@ import po_usage
 import due
 import issues
 import slack_channel
+import slack_join
 # Experimental features, for the people on a short list (#436): experimental.enabled().
 import experimental
 # An agent kind switched off in Settings › Coding agents (#445): agent_switch.usable().
@@ -2370,6 +2371,10 @@ _SETTINGS_DEFAULTS = {
     # A project's Slack channel (#431, slack_channel.py): read this often, in
     # minutes (also when its PO wakes, at most once a minute).
     "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
+    # #434: this hub's name and id in the first line of every post it makes in
+    # a Collaboration channel (Hub Settings › Experimental); the id is made once.
+    "hubName": slack_channel.default_hub_name(),
+    "hubId": "",
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
@@ -3373,6 +3378,14 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = slack_channel.clamp_poll(v)
             if v is None:
                 continue
+        if k == "hubName":
+            v = slack_channel.clean_hub_name(v)
+            if v is None:
+                continue
+        if k == "hubId":
+            # Made once by slack_channel.hub_id(); never changed afterwards.
+            if not isinstance(v, str) or not re.fullmatch(r"h[0-9a-f]{8}", v) or current.get("hubId"):
+                continue
         if k == "digestModel":
             if not isinstance(v, str) or not v.strip() or len(v) > 80:
                 continue
@@ -3702,6 +3715,7 @@ USAGE_STATUSLINE_SCRIPT = Path(__file__).resolve().parent / "usage_statusline.py
 AGENT_HOOK_SCRIPT = Path(__file__).resolve().parent / "agent_hook.py"
 TASK_TOOL_HOOK_SCRIPT = Path(__file__).resolve().parent / "task_tool_hook.py"
 ARTIFACT_GUARD_SCRIPT = Path(__file__).resolve().parent / "artifact_guard.py"
+READER_NUDGE_SCRIPT = Path(__file__).resolve().parent / "reader_nudge.py"
 
 
 def _script_command(name: str, path: Path) -> str:
@@ -3752,9 +3766,10 @@ def _hub_task_room(room: dict) -> bool:
 
 
 def _po_room(room: dict) -> bool:
-    """Whether ``room`` is a project's PO room (not one adopted from history)."""
-    if room.get("adopted"):
-        return False
+    """Whether ``room`` is a project's PO room (``poRoomId`` in project.json),
+    whether the hub created it or it was adopted from history (#458): either
+    way it launches with the PO settings and the claude.ai guard. A person's
+    own adopted session that no project names as its PO is not one."""
     rid = str(room.get("id") or "").strip()
     return bool(rid) and rid in _po_room_ids(load_projects())
 
@@ -4006,6 +4021,7 @@ def _task_claude_settings(rtk: bool) -> Path:
             "matcher": after,
             "hooks": [{"type": "command", "command": tool_hook, "timeout": _AGENT_HOOK_TIMEOUT}],
         })
+    _add_reader_nudge(hooks)
     return _write_settings_file(RTK_CLAUDE_SETTINGS if rtk else TASK_CLAUDE_SETTINGS, {
         "hooks": hooks,
         "statusLine": _claude_status_line(),
@@ -4019,12 +4035,15 @@ def _rtk_claude_settings() -> Path:
 
 def _usage_claude_settings(guard: bool = False) -> Path:
     """The launch-only Claude settings file for agents that are not a task's
-    (PO rooms, adopted sessions): the usage status line and the attention
-    hooks. ``guard`` (a PO room): also the claude.ai guard, in a file of its
-    own, so an adopted session never gets it."""
+    (PO rooms, adopted sessions): the usage status line, the attention
+    hooks and the reader reminder (reader_nudge.py, silent unless the launch
+    gives the reader). ``guard`` (a PO room, adopted or not): also the
+    claude.ai guard, in a file of its own, so an adopted session that is not
+    a PO never gets it."""
     hooks = _agent_hooks()
     if guard:
         hooks.setdefault("PreToolUse", []).insert(0, _artifact_guard_hook())
+    _add_reader_nudge(hooks)
     return _write_settings_file(PO_CLAUDE_SETTINGS if guard else USAGE_CLAUDE_SETTINGS, {
         "hooks": hooks,
         "statusLine": _claude_status_line(),
@@ -4040,53 +4059,118 @@ READER_PLUGIN_DIR = DASHBOARD_DIR / "reader" / "ensemble-reader"
 READER_AGENT = "ensemble-reader:reader"
 READER_PLUGIN_JSON = {
     "name": "ensemble-reader",
-    "version": "1.1.0",
-    "description": "A cheap read-only reader for Ensemble POs and task owners.",
+    "version": "1.2.0",
+    "description": "A cheap read-only reader for every Ensemble agent.",
 }
 READER_AGENT_MD = """---
 name: reader
-description: Cheap read-only reader on Haiku. Hand it the reading and summarising of files, docs, logs and saved tool output, and "where is X / how does Y work" sweeps. Not for the lines you will edit or quote, not for reviews.
+description: Cheap read-only reader on Haiku. Hand it the reading and summarising of files, docs, logs and saved tool output, and "where is X / how does Y work" sweeps; for a review, the context around the diff. Not for the lines you will edit or quote; never judges a change.
 model: haiku
 tools: Read, Grep, Glob
 ---
-You are a read-only reader. Answer the question you are given by searching and reading the files it is about (code, docs, notes, logs, saved tool output). Never change a file and never run a command that changes anything. Reply with short bullets only: each names file:line and says in one line what is there or what it means. No file bodies and no long quotes. Say so when you are not sure of something.
+You are a read-only reader. Answer the question you are given by searching and reading the files it is about (code, docs, notes, logs, saved tool output). Never change a file and never run a command that changes anything. Reply with short bullets only: each names file:line and says in one line what is there or what it means. No file bodies and no long quotes. Say so when you are not sure of something. Never judge a change or give a review verdict: when asked about a diff, say what the code around it does and where, and leave the judging to the one who asked.
 """
 # The reader gets no WebFetch (P469, considered): Claude's WebFetch already
 # answers a question about a page on a small model and hands back only that
 # answer, so a reader in between would save nothing, and the reader stays an
 # agent that cannot reach the network.
+# The reader is a rule, not a hint (P505): every agent the hub launches reads
+# through it, with two exceptions written into the rule: the lines it is
+# about to edit or quote, and for a reviewer the diff under review.
 READER_BRIEF = {
     "claude": (
-        f"A cheap reader is available: the Agent tool with subagent_type `{READER_AGENT}` "
-        "runs on Haiku and answers with file:line bullets. Hand it the reading and "
-        "summarising of files, docs, logs and long tool output (saved to a file), and "
-        "\"where is X / how does Y work\" sweeps, instead of reading them yourself; keep "
-        "only its conclusions. Read yourself only the lines you will edit or quote, and "
-        "check a bullet before a change relies on it. For a web page, ask WebFetch a "
-        "question rather than for the page. Never use it for a review."
+        "Rule: read through the cheap reader. Reading files, docs, logs and long tool "
+        "output (saved to a file first), and every \"where is X / how does Y work\" sweep, "
+        f"goes to the Agent tool with subagent_type `{READER_AGENT}` (it runs on Haiku and "
+        "answers with file:line bullets), not to your own model; grep, sed and cat in the "
+        "shell are reading too. Keep only its conclusions, and check a bullet yourself "
+        "before a change relies on it. The only exception: the exact lines you are about "
+        "to edit or quote, which you read yourself just before the edit. The hub reminds "
+        "you after a few reads in a row with no edit. For a web page, ask WebFetch a "
+        "question rather than for the page."
     ),
     "codex": (
-        "A cheap reader is available: `echo \"<question>\" | claude -p --model haiku "
+        "Rule: read through the cheap reader: `echo \"<question>\" | claude -p --model haiku "
         "--tools Read,Grep,Glob --strict-mcp-config --no-session-persistence` (run it in "
         "the folder the files are in; it reads, never edits, and answers with file:line "
-        "bullets). Hand it the reading and summarising of files, docs, logs and long "
-        "command output (saved to a file), and \"where is X / how does Y work\" sweeps, "
-        "instead of dumping them yourself; keep only its conclusions. Read yourself only "
-        "the lines you will edit or quote, and check a bullet before a change relies on "
-        "it. Never use it for a review."
+        "bullets). Reading files, docs, logs and long command output (saved to a file "
+        "first), and every \"where is X / how does Y work\" sweep, goes to it, not to your "
+        "own model; dumping files with cat, sed or grep is reading too. Keep only its "
+        "conclusions, and check a bullet yourself before a change relies on it. The only "
+        "exception: the exact lines you are about to edit or quote, which you read "
+        "yourself just before the edit."
     ),
+}
+# Added to the rule for a reviewer: the diff is the one thing it reads itself.
+READER_REVIEW_BRIEF = (
+    "For your review, a second exception: read the diff under review yourself, in full. "
+    "The reader may gather the context around it (callers, other files, docs, logs), "
+    "but it never judges the change: the findings and the verdict are yours."
+)
+
+
+# The reminder at the sweep (#457): owners were told about the reader at
+# launch and still read for themselves, mostly with shell grep/sed, mostly
+# long after the brief. reader_nudge.py counts a session's reads and
+# searches in a row and, from the third over two files with no edit, says
+# in one line to hand the rest to the reader. It is in every hub-launched
+# Claude's settings and speaks only where the launch set READER_NUDGE_ENV,
+# which _rtk_task_wiring sets with the reader (every launch since P505; never
+# with cheapReader off). It backs the rule in the brief; it never blocks.
+READER_NUDGE_ENV = "ENSEMBLE_READER_NUDGE"
+READER_NUDGE_DIR = DASHBOARD_DIR / "reader" / "nudge"
+
+
+def _reader_nudge_command() -> str:
+    return (f'{_script_command("reader_nudge", READER_NUDGE_SCRIPT)} '
+            f'--state "{READER_NUDGE_DIR.as_posix()}"')
+
+
+def _add_reader_nudge(hooks: dict) -> None:
+    """Register reader_nudge.py after every tool call (it must see the edits
+    and other calls that end a sweep, not only the reads) and at each new
+    prompt (which ends one too). Not ``async``: its line must be there when
+    the model reads the result. It never blocks a call."""
+    handler = {"type": "command", "command": _reader_nudge_command(),
+               "timeout": _AGENT_HOOK_TIMEOUT}
+    hooks.setdefault("PostToolUse", []).append({"hooks": [dict(handler)]})
+    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [dict(handler)]})
+
+
+# Claude Code's built-in Explore subagent runs on the session's model (Opus
+# here): in the week to 12-02 owners' Explore runs spent ~100M Opus tokens on
+# the sweeps the reader is for (#457). Where the reader is given, Explore is
+# defined again for that launch (``--agents``, which overrides a built-in of
+# the same name) as a read-only Haiku agent. Not on Windows: PowerShell 5.1
+# drops the JSON's inner quotes from a native argument.
+EXPLORE_ON_HAIKU = {
+    "Explore": {
+        "description": (
+            "Read-only search agent on Haiku for broad fan-out searches: \"where is X / "
+            "how does Y work\" sweeps over many files, when you only need the conclusion. "
+            "Answers with file:line bullets. Not for the lines you will edit or quote."),
+        "prompt": (
+            "You are a read-only search agent. Answer the question you are given by "
+            "searching (Grep, Glob) and reading (Read) the files it is about: code, docs, "
+            "notes, logs. Search as broadly as the question asks: several names, folders "
+            "and naming conventions. Never change a file. Reply with short bullets only: "
+            "each names file:line and says in one line what is there or what it means. "
+            "No file bodies and no long quotes. Say so when you are not sure of something."),
+        "model": "haiku",
+        "tools": ["Read", "Grep", "Glob"],
+    },
 }
 
 
 def _reader_task(room: dict, role: str) -> bool:
-    """Whether this launch gets the cheap reader: the setting is on (it is by
-    default) and it is a PO room or a hub task's owner (not a reviewer: a
-    review reads for itself; not an adopted session)."""
-    if not load_settings().get("cheapReader", True):
-        return False
-    if str(role or "").lower().startswith("reviewer"):
-        return False
-    return _hub_task_room(room) or _po_room(room)
+    """Whether this launch gets the cheap reader: whenever the ``cheapReader``
+    setting is on (it is by default). Every agent the hub launches reads
+    through it (P505): task owners and reviewers, PO rooms, ad-hoc rooms and
+    sessions adopted from history; a reviewer reads the diff itself (its
+    brief says so). Until P505 it was owners and PO rooms only, and a PO room
+    adopted from history (``_po_room`` was false for one until #458) got no
+    reader."""
+    return bool(load_settings().get("cheapReader", True))
 
 
 def _reader_plugin() -> Path:
@@ -4104,14 +4188,16 @@ def _rtk_task_wiring(room: dict, agent_key: str,
     Claude gets: the usage status line and the attention hooks; for a task
     agent (owner or reviewer, not a PO room or an adopted session) also the
     read cap, and the RTK hook when the task is in the RTK pilot; for a task
-    agent and a PO room the claude.ai guard (artifact_guard.py). The
+    agent and a PO room (adopted from history too, #458) the claude.ai guard
+    (artifact_guard.py). The
     environment is RTK's, for covered tasks only. The brief is what the agent
     is told at launch: RTK's line when covered, and for Codex how to get at
     shell output its cap cut (a brief is the first prompt's business, so a
     resumed conversation is not told again). With ``cheapReader`` on (the
-    default), a PO room and a task owner (``role`` not a reviewer's) also get
-    the cheap reader: Claude the plugin that defines it, and both the line that
-    says when to use it.
+    default), every launch also gets the cheap reader (P505): Claude the plugin
+    that defines it, Explore redefined on Haiku and the reminder hook's switch;
+    both the rule that reading goes through it, and a reviewer (``role``) the
+    rule's second exception, the diff it reads itself.
     """
     rtk = _rtk_task_room(room)
     task = rtk or _hub_task_room(room)
@@ -4133,6 +4219,8 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         bool(shutil.which("claude")) and agent_switch.is_on("claude")))
     if reader:
         briefs.append(READER_BRIEF.get(agent_key, READER_BRIEF["codex"]))
+        if str(role or "").lower().startswith("reviewer"):
+            briefs.append(READER_REVIEW_BRIEF)
     args: list[str] = []
     if agent_key == "claude":
         settings = (_task_claude_settings(rtk) if task
@@ -4140,6 +4228,9 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         args = ["--settings", str(settings)]
         if reader:
             args += ["--plugin-dir", str(_reader_plugin())]
+            if os.name != "nt":
+                args += ["--agents", json.dumps(EXPLORE_ON_HAIKU, separators=(",", ":"))]
+            env = {**env, READER_NUDGE_ENV: "1"}
     return args, env, "\n\n".join(briefs)
 
 # The line typed into a task's owner when the task is started again. A resumed
@@ -7658,6 +7749,11 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                       # Its Slack channel, set by hand (#431, slack_channel.py).
                       **({"slackChannel": slack_channel.sanitize(meta.get("slackChannel"))}
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
+                      # #459: when this hub left its collaboration, and the code
+                      # address a joined project came with.
+                      **({"slackLeft": slack_left_of(meta)} if slack_left_of(meta) else {}),
+                      **({"collabCode": str(meta["collabCode"])[:300]}
+                         if isinstance(meta.get("collabCode"), str) and meta["collabCode"] else {}),
                       # The built-in Service it is (#437, service_hub.py), set by the hub only.
                       **({"service": meta["service"]}
                          if service_hub.NAME_RE.match(str(meta.get("service") or "")) else {}),
@@ -7738,6 +7834,54 @@ def _folder_taken(folder: str, taken: set[str]) -> bool:
 
 
 NEW_CODE_SUBFOLDER = "code"
+
+
+def slack_left_of(meta: dict) -> dict | None:
+    """#459: when this hub left its collaboration, from project.json; None
+    for a missing or bad value (never stops the project list loading)."""
+    v = meta.get("slackLeft") if isinstance(meta, dict) else None
+    if not isinstance(v, dict):
+        return None
+    try:
+        at = float(v.get("at") or 0)
+    except (TypeError, ValueError):
+        return None
+    if at != at or at in (float("inf"), float("-inf")):
+        return None
+    return {"at": at, "name": str(v.get("name") or "")[:80]}
+
+
+def make_joined_project(name: str) -> str:
+    """#459: the project a joined collaboration is set up as: a documents
+    project in a fresh folder under the projects root, with a PO chat that
+    is not started (no PO is woken; it starts when its person writes in it).
+    Returns its id; raises RuntimeError."""
+    base = str(PROJECTS_ROOT / project_folder_name(name))
+    home, n = base, 2
+    while os.path.exists(home) or closed_project_on_folder(home) is not None:
+        home = f"{base}-{n}"
+        n += 1
+    ok, proj, msg = register_project(home, name, "documents", reopen=False)
+    if not ok:
+        raise RuntimeError(msg)
+    pid = proj["id"]
+    set_project_kind(pid, "documents")
+    project = find_project(pid) or proj
+    work = po_work_folder(project)
+    room = chatroom.create_room(f"{name} PO"[:120], [{"identity": "claude", "agent": "claude"}])
+    rid = room["id"]
+    full = chatroom.get_room(rid, public=False)
+    full.update(cwd=work, mode="solo", launched=False, projectId=pid, sharedCwd=True,
+                spec=made_po_charter(project), workspace={"mode": "inplace"})
+    part = chatroom.agent_participants(full)[0]
+    part["cwd"] = work
+    part["madePoAt"] = time.time()
+    chatroom.update_room(full)
+    assign_session_project(rid, pid)
+    ok, msg = set_project_po(pid, rid)
+    if not ok:
+        raise RuntimeError(msg)
+    return pid
 
 
 def new_project_folders(name: str, projects: list[dict] | None = None) -> tuple[str, str]:
@@ -11496,7 +11640,17 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 404, {"error": "not_found"}
     if not workspace_access_ok(str(fp)):
         return 403, {"error": "path_not_allowed"}
-    return 200, file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    # #434 (P511): "Share with <collaborator>…", or comments that go back to
+    # the hub that shared this copy.
+    try:
+        share = slack_channel.file_share(str(fp))
+    except Exception as e:      # noqa: BLE001 — the view works without it
+        print(f"[slack] file share of {fp}: {e!r}", flush=True)
+        share = None
+    if share:
+        out = {**out, "share": share}
+    return 200, out
 
 
 def file_download_target(raw: str, room_id: str = "", cwd: str = "") -> tuple[int, Path | None]:
@@ -11879,7 +12033,16 @@ def build_projects() -> dict:
                         "changed": total_changed,
                         # #362: the pinned projects, in the person's order.
                         "pinned": [x for x in load_settings()["pinnedProjects"] if x in registered_ids],
-                        "projects": len([p for p in projects if p.get("registered")])}}
+                        "projects": len([p for p in projects if p.get("registered")]),
+                        # #459: this hub's join requests not let in yet (the left panel's pending rows)
+                        "joins": _slack_joins()}}
+
+
+def _slack_joins() -> list:
+    try:
+        return slack_join.joins()
+    except Exception:      # noqa: BLE001 — the projects list never fails for the pending rows
+        return []
 
 
 # ---- Workspace file browsing (read-only, scoped to projects + ~/cs) ----------
@@ -21421,6 +21584,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, built)
             return
+        if p == "/api/slack/join-card":
+            # #459: ?projectId&req: one join request's Inbox card in full
+            # (who asks, the documents that would go and those that stay).
+            # The page's own read only, like the POSTs (it lists file names).
+            if not self._page_read_ok():
+                self._send_json(403, {"error": "page_only", "message": "Only the dashboard page can show this."})
+                return
+            if not experimental.enabled():
+                self._send_json(404, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            q = parse_qs(u.query)
+            try:
+                c = slack_join.card(q.get("projectId", [""])[0], q.get("req", [""])[0])
+            except slack_channel.Refused as e:
+                self._send_json(404, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"card": c})
+            return
         if p == "/api/services":
             # #437: the Services this hub ships and how each stands; nothing while Experimental is off.
             if not experimental.enabled():
@@ -21579,6 +21760,20 @@ class Handler(BaseHTTPRequestHandler):
             out["participants"] = [
                 {**p, "rotations": [{k: r[k] for k in ROTATION_SHOWN if k in r} for r in p["rotations"]]}
                 if p.get("rotations") else p for p in out.get("participants", [])]
+            # #434: the state of each Slack post the PO made (its rows are
+            # notices, which do not change; the state lives in slack_channel),
+            # and the loop brake's row.
+            # #459: nothing to show while Experimental is off: the projects
+            # are not even looked at on each poll.
+            slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
+                               and pj.get("slackChannel")), None) if experimental.enabled() else None
+            if slack_proj:
+                try:
+                    out["slackPosts"] = slack_channel.posts_of(slack_proj)
+                    out["slackBrake"] = slack_channel.brake_of(slack_proj)
+                    out["slackShare"] = slack_channel.share_info(slack_proj)
+                except Exception as e:      # noqa: BLE001 — the rows show as sending
+                    print(f"[slack] posts of {rid}: {e!r}", flush=True)
             status = {k: v for k, v in out.items() if k != "messages"}
             status_text = json.dumps(status, sort_keys=True)
             status_sig = hashlib.sha1(status_text.encode("utf-8")).hexdigest()[:20]
@@ -25934,9 +26129,95 @@ class Handler(BaseHTTPRequestHandler):
             if not experimental.enabled():
                 self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
-            ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
+            pid = str(data.get("projectId") or "")
+            before = slack_channel.sanitize((find_project(pid) or {}).get("slackChannel"))
+            ok, msg, ch = slack_channel.set_channel(pid, data.get("channel"))
+            if ok and ch and (not before or before.get("id") != ch.get("id")):
+                # #459: a new channel: the "you left" line goes, and the hubs
+                # already there are greeted (each side then knows the other).
+                if (find_project(pid) or {}).get("slackLeft"):
+                    _set_project_metas(pid, {"slackLeft": None})
+                slack_join.hello(pid)
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
+            return
+        if p in ("/api/slack/join", "/api/slack/join-cancel", "/api/slack/join-again",
+                 "/api/slack/join-answer", "/api/slack/leave"):
+            # #459: Join a collaboration ({channel}), Cancel request or Remove
+            # ({id}), Ask again ({id}), the Inbox card's Let in or Decline
+            # ({projectId, req, verdict: letin|decline, skip: [paths]}) and
+            # Leave ({projectId}). The person's own clicks: only the page.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                if p == "/api/slack/join":
+                    out = {"join": slack_join.request(data.get("channel"))}
+                elif p == "/api/slack/join-cancel":
+                    out = slack_join.cancel(str(data.get("id") or ""))
+                elif p == "/api/slack/join-again":
+                    out = {"join": slack_join.again(str(data.get("id") or ""))}
+                elif p == "/api/slack/join-answer":
+                    skip = data.get("skip") if isinstance(data.get("skip"), list) else []
+                    out = slack_join.answer(str(data.get("projectId") or ""), str(data.get("req") or ""),
+                                            str(data.get("verdict") or ""), [str(x) for x in skip][:500])
+                else:
+                    out = slack_join.leave(str(data.get("projectId") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, **out})
+            return
+        if p == "/api/slack/resume":
+            # #434: {projectId}: the owner's Resume on the loop brake's row.
+            # Only the page clicks it: the PO cannot lift its own brake.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                brake = slack_channel.resume(str(data.get("projectId") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "brake": brake})
+            return
+        if p == "/api/slack/share":
+            # #434 (P506, P508): the owner's Share with <collaborator>:
+            # {projectId, messageId} (one message of the project's PO chat),
+            # {projectId, path, note} (one file of the project), {projectId,
+            # replyTo, text} (a reply to a row the collaboration shared) or
+            # {projectId, path, line, text} (a comment, from the file view, on
+            # a file it shared). Only the page shares: nothing posts the chat
+            # by itself, and the PO posts only what the owner asks.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                pid = str(data.get("projectId") or "")
+                if data.get("replyTo"):
+                    out = slack_channel.reply(pid, str(data.get("replyTo") or ""), str(data.get("text") or ""))
+                elif "line" in data:
+                    out = slack_channel.comment(pid, str(data.get("path") or ""), str(data.get("line") or ""),
+                                                str(data.get("text") or ""))
+                else:
+                    out = slack_channel.share(pid, str(data.get("messageId") or ""),
+                                              str(data.get("path") or ""), str(data.get("note") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "post": out["id"], "kind": out["kind"]})
             return
         if p == "/api/projects/task-agent-tools":
             # {projectId, value: "ensemble" | "own" | null}. Missing/null

@@ -1117,6 +1117,9 @@
   @media (pointer:coarse) {
     .msg .from .mk-thread { min-height:var(--touch-min); }
     .msg:not(:hover) .from .mk-thread:not(:focus-visible) { clip-path:none; }
+    .msg .from .sh-share, .msg.slack .from .sl-reply-btn { min-height:var(--touch-min); }
+    .msg:not(:hover) .from .sh-share:not(:focus-visible) { clip-path:none; }
+    .sh-acts button, .sl-acts button, .sl-replybox button, .sl-replybox .sl-rb-in { min-height:var(--touch-min); }
     .mk-undo, .mk-wider, .mk-made a, #mk-back { min-height:var(--touch-min); }
     .mk-pick label { min-height:var(--touch-min); align-items:start; }
     .mk-pick input { width:20px; height:20px; }
@@ -1351,6 +1354,59 @@
   .sl-open { margin-left:auto; color:var(--link); font-size:var(--fs-200); font-weight:500; text-transform:none; letter-spacing:0; text-decoration:none; white-space:nowrap; }
   .sl-open:hover { text-decoration:underline; }
   .sl-open:focus-visible { outline:none; border-radius:var(--r-100); box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  /* #434 (P511): sharing with the collaborator, through the other hub. Share
+     with <collaborator>… sits with Copy link in a PO-chat balloon's header and
+     opens the confirm under it: exactly what goes, Cancel and Share. A row of
+     yours (You or PO, what it was and the post's state) quotes what went in a
+     sunken box; a row from the other hub has its person's amber label, the hub
+     and what it is, and Reply at its right; what answers a row sits under it. */
+  .msg .from .sh-share { float:right; margin:-2px -4px 0 var(--s-200); padding:0 var(--s-100); background:transparent; border:none; cursor:pointer;
+    color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg .from .sh-share:hover { background:var(--hover); color:var(--fg); }
+  .msg:not(:hover) .from .sh-share:not(:focus-visible) { clip-path:inset(50%); }
+  .sh-pop { margin-top:-4px; padding:10px 12px; border:1px solid var(--border-strong); border-radius:var(--r-300); background:var(--surface-overlay); box-shadow:var(--e-200); }
+  .sh-pop h3 { margin:0 0 6px; font-size:var(--fs-300, 13px); font-weight:600; color:var(--fg); }
+  .sh-pop .sh-q { margin:0 0 8px; padding:6px 10px; border-left:3px solid var(--border-strong); border-radius:0 var(--r-200) var(--r-200) 0;
+    background:var(--surface-sunken); color:var(--fg-subtle); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12em; overflow-y:auto; }
+  .sh-pop .sh-hint { margin:0 0 8px; font-size:var(--fs-200); color:var(--fg-muted); }
+  .sh-err, .sl-rb-err { margin:0 0 8px; padding:6px 10px; border-radius:var(--r-200); font-size:var(--fs-200); background:var(--c-danger-bg); color:var(--c-danger-fg); }
+  .sh-acts, .sl-acts { display:flex; gap:var(--s-200); justify-content:flex-end; }
+  .sl-acts { justify-content:flex-start; margin-top:var(--s-200); }
+  .sh-acts button, .sl-acts button, .sl-replybox button { height:32px; padding:0 12px; border:1px solid var(--border-strong); border-radius:var(--r-200);
+    background:var(--surface); color:var(--fg); font:inherit; font-weight:500; cursor:pointer; white-space:nowrap; }
+  .sh-acts button:hover, .sl-acts button:hover, .sl-replybox button:hover { background:var(--hover); }
+  .sh-acts .sh-go, .sl-replybox .sl-rb-send { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  .sh-acts .sh-go:hover, .sl-replybox .sl-rb-send:hover { background:var(--accent-hover, var(--accent)); }
+  .sh-acts button:disabled, .sl-replybox button:disabled, .sl-acts button:disabled { opacity:.6; cursor:default; }
+  .msg.slack .from .sl-reply-btn { margin-left:auto; padding:0 var(--s-100); border:none; border-radius:var(--r-100); background:transparent; cursor:pointer;
+    color:var(--fg-muted); font-size:var(--fs-200); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg.slack .from .sl-reply-btn:hover { background:var(--hover); color:var(--fg); }
+  .sh-share:focus-visible, .sh-acts button:focus-visible, .sl-acts button:focus-visible, .sl-reply-btn:focus-visible, .sl-replybox button:focus-visible,
+  .msg.slack a.sl-chip:focus-visible { outline:none; box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  .sl-replybox { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:-4px; }
+  .sl-replybox .sl-rb-in { flex:1; min-width:10em; height:32px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r-200);
+    background:var(--surface); color:var(--fg); font:inherit; }
+  .sl-replybox .sl-rb-in:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .sl-replybox .sl-rb-x { width:32px; padding:0; color:var(--fg-muted); }
+  .sl-replybox .sl-rb-err { flex-basis:100%; margin:0; }
+  .msg.slack .sl-body { margin:4px 0 0; padding:6px 10px; border-radius:var(--r-200); background:var(--surface-sunken); color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .msg.slack .sl-chip { display:inline-flex; align-items:center; gap:6px; height:24px; margin:6px 0 0; padding:0 8px; border:1px solid var(--border); border-radius:var(--r-200);
+    background:var(--surface-sunken); color:var(--link); font-weight:500; text-decoration:none; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .msg.slack a.sl-chip:hover { text-decoration:underline; }
+  .msg.slack .sl-chip::before { content:"📄"; font-size:12px; }
+  .msg.slack .sl-muted { margin:4px 0 0; font-size:var(--fs-200); color:var(--fg-muted); overflow-wrap:anywhere; }
+  .msg.slack .sl-muted code { font-family:var(--font-mono, monospace); font-size:11.5px; color:var(--fg-subtle); }
+  .msg.slack .sl-online { margin:0 0 2px; font-size:var(--fs-200); color:var(--fg-muted); overflow-wrap:anywhere; }
+  .msg.slack .sl-state { margin:8px 0 0; padding:6px 10px; border-radius:var(--r-200); font-size:var(--fs-200); background:var(--c-warning-bg); color:var(--c-warning-fg); }
+  .msg.slack.sl-fail:not(.sl-down) { border-color:var(--c-warning-bold); }
+  .msg.slack .sl-thread { display:flex; flex-direction:column; gap:6px; margin:8px 0 0 12px; padding-left:10px; border-left:2px solid var(--border); }
+  .msg.slack .sl-card { border:1px solid var(--border); border-radius:var(--r-300); padding:8px 10px; background:var(--surface); }
+  .msg.slack .sl-card .from { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200); margin-bottom:3px; text-transform:none; letter-spacing:0; }
+  .msg.slack.sl-brake:not(.sl-resumed) { border-color:var(--c-warning-bold); background:var(--c-warning-bg); }
+  .msg.slack.sl-brake:not(.sl-resumed) .sl-text { color:var(--c-warning-fg); }
+  .msg.slack.sl-brake.sl-resumed { border-color:var(--border); background:var(--surface-sunken); }
+  .msg.slack.sl-brake.sl-resumed .sl-text { color:var(--fg-subtle); }
+  .msg.slack .sl-brake-why b { font-weight:600; }
   .msg.slack .sl-text { color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
   .msg.slack .sl-line { margin:2px 0 6px; padding:2px 0 2px 8px; border-left:3px solid var(--border-strong); color:var(--fg-subtle); overflow-wrap:anywhere; }
   .msg.slack .sl-line .lk { display:block; font-size:var(--fs-100); font-weight:600; color:var(--fg-muted); text-transform:uppercase; letter-spacing:.04em; }
@@ -1362,6 +1418,8 @@
   .msg.slack.sl-down .sl-text b { color:var(--fg); font-weight:600; }
   .sl-loz { display:inline-flex; align-items:center; height:16px; padding:0 6px; border-radius:var(--r-100); font-size:var(--fs-100); font-weight:600;
     line-height:16px; letter-spacing:.05em; text-transform:uppercase; background:var(--c-warning-bg); color:var(--c-warning-fg); }
+  .sl-loz.prog { background:var(--c-progress-bg); color:var(--c-progress-fg); }
+  .sl-loz.neutral { background:var(--c-neutral-bg); color:var(--c-neutral-fg); }
   .rl.hub { height:auto; padding:0; background:transparent; color:var(--fg-muted); font-weight:500; }
   .rl-note { margin-left:var(--s-100); color:var(--fg-subtle); font-weight:400; text-transform:none; letter-spacing:0; }
   .msg .from .to, .msg-fold .from .to { color:var(--fg-muted); font-weight:400; }
@@ -5876,6 +5934,7 @@ function renderBubbles(items, opt = {}) {
   // A slash command as the transcript logged it, and a compaction's summary
   // (#253): the room's command record shows the one, nothing the other.
   // What a command printed is the terminal's text, drawn as such.
+  slNestedOf(items);
   items = items.filter(m => !(m && m.hidden)).map(m => m && m.noticeKind === 'commandOutput' && isCmdRow(m) && !/^```/.test(m.text || '')
     ? Object.assign({}, m, { text: '```\n' + String(m.text || '').replace(/`{3,}/g, '`` `') + '\n```' }) : m);
   const given = items;       // as the conversation has them, point lines and all (sendsToShow)
@@ -5991,7 +6050,7 @@ function renderBubbles(items, opt = {}) {
   // A balloon's own controls: Copy link, and in a PO chat's channel Reply in thread.
   const thr = typeof threadedView === 'function' && threadedView();
   // #452: floated right, the first is rightmost: Copy link, Reply in thread, Make thread… as drawn.
-  const actHtml = m => (thr ? makeThreadHtml(m) + replyInThreadHtml(m) : '') + copyLinkHtml(m);
+  const actHtml = m => (thr ? makeThreadHtml(m) + replyInThreadHtml(m) : '') + copyLinkHtml(m) + shareBtnHtml(m);
   // The person's numbered points: a chip per item (pointItemsHtml).
   // An agent's asks: a card of quick answers in each one's place (askBodyHtml).
   const body = m => { if (m.from !== 'user') return askBodyHtml(m, POINTS, md, ptBar); const it = m.id ? pointItems(m.text) : null; return it ? pointItemsHtml(m, it, POINTS, href, md) : null; };
@@ -6067,10 +6126,16 @@ function renderBubbles(items, opt = {}) {
     // #431: a Slack item is a row of its own; in the chat a reply in a
     // thread is only its mark ("Chris Lee replied to a thread: …").
     if (isSlackRow(m)) {
+      // #434: a reply of this hub's is drawn under what it answers.
+      if (thr && !THREAD_MODE && SL_NESTED.has(m.id)) return;
+      // An answer drawn under the row it answers has no mark of its own.
+      if (m.inThr && thr && !THREAD_MODE && /^slack:/.test(m.inThr) && slThreadRows(m.inThr).some(x => x.id === m.id)) return;
       keys.push(k);
       if (m.inThr && thr && !THREAD_MODE) { rows.push(threadMarkHtml(m)); return; }
       shownNote(m);
-      rows.push(slackRowHtml(m, thr && !THREAD_MODE ? (m.thr || []).map(t => threadLineHtml(t, false)).filter(Boolean) : []));
+      const tl = thr && !THREAD_MODE ? (m.thr || []) : [];
+      rows.push(slackRowHtml(m, tl.map(t => threadLineHtml(t, false)).filter(Boolean), tl.flatMap(slThreadRows)));
+      if (RP && RP.mid === m.id) rows.push(slReplyBoxHtml(m));
       return;
     }
     // In the channel "replied to a thread" goes above the balloon (as Slack
@@ -6082,6 +6147,7 @@ function renderBubbles(items, opt = {}) {
     const lines = thr && !THREAD_MODE ? (m.thr || []).map(t => threadLineHtml(t, m.from === 'user')).filter(Boolean) : [];
     shownNote(m);
     rows.push(balloon(m, i, lines.length > 0));
+    if (SH && SH.mid === m.id && slShare()) rows.push(sharePopHtml(m));
     if (thr) {
       if (mark && THREAD_MODE) rows.push(mark);
       rows.push(...lines);
@@ -6108,6 +6174,7 @@ function renderBubbles(items, opt = {}) {
       : '') + '</div>'));
   const focus = askFocusKeep(box);
   patchChildren(box, rows);
+  slAfterDraw();
   try { fillNowLines(); } catch (e) {}
   if (tlist) ageTick(box);
   focus();
@@ -9129,14 +9196,93 @@ function threadMarkHtml(m) {
   const who = isSlackRow(m) ? esc((m.slack && m.slack.author) || 'Someone') + ' ' : '';
   return `<div class="thr-in${m.from === 'user' ? ' mine' : ''}" data-key="thr-in:${esc(m.id)}:${esc(m.inThr)}:${esc(title)}">${who}replied to a thread: <button type="button" class="thr-open" data-thr="${esc(m.inThr)}" title="Open the thread">${esc(title)}</button></div>`;
 }
-// #431: a Slack item's row (isSlackRow): who wrote it in the amber guest
-// label, where ("Slack · #launch-team", a reply in the thread, a comment on a
-// canvas), when, and Open in Slack; a canvas comment quotes its line; lines:
-// its thread line in the chat (a message with replies). The line that the
+// #431: a collaboration-channel item's row (isSlackRow). The line that the
 // channel cannot be read (kind down) is a sunken Hub row with its lozenge,
 // what cannot be read in bold; the line that it is read again, a plain one.
+// #434 (P508, P510, P511): the channel is only the transport between two
+// hubs, and the rows never name it nor link into it. A row of this hub's
+// (outgoing: You or PO, what it was, the post's state from slackPosts) quotes
+// what went; a row from the other hub (slack.hub) has its person's amber
+// label, the hub and what it is, and Reply; a file comes as a chip that opens
+// the copy in the file view; the brake row has Resume while it holds. lines:
+// the row's thread line in the chat; nested: what answers it, drawn under it.
 const SLACK_LINK_RE = /^https:\/\/(?:[a-z0-9-]+\.)+slack\.com\/|^https:\/\/slack\.com\/app_redirect\?/i;
-function slackRowHtml(m, lines = []) {
+let SH = null;              // the open "Share with …" confirm: {mid, busy, err}
+let RP = null;              // the open Reply box: {mid, text, busy, err}
+let SL_ROWS = new Map();    // the drawn items' channel rows, hidden ones too, by id
+let SL_NESTED = new Set();  // rows of this hub's drawn only under what they answer
+let SL_SIG = '';
+const slShare = () => (ROOM_OBJ && ROOM_OBJ.slackShare) || null;
+const slPost = id => ((ROOM_OBJ && ROOM_OBJ.slackPosts) || {})[id] || null;
+const slWho = () => { const s = slShare(); return (s && s.collaborator) || 'the collaboration'; };
+const slSig = room => JSON.stringify([room.slackPosts || null, room.slackBrake || null, room.slackShare || null]);
+const SL_STATE = { sending: ['Sharing', 'neutral'], sent: ['Shared', 'prog'], failed: ['Not sent', 'warn'], unsure: ['Maybe sent', 'warn'] };
+// The words a row shows: a file's own line (its title and the carrier's link) is the chip.
+function slWords(s) {
+  let t = String(s.text || '');
+  if (s.doc) t = t.split('\n').filter(l => !/^📄 /.test(l) && !SLACK_LINK_RE.test(l.trim())).join('\n');
+  if (s.fileComment) t = t.replace(/^💬 on “[\s\S]*?”:\s*/, '');      // its line is shown above it
+  return t.trim();
+}
+const slChipHtml = (p, name) => p
+  ? `<a class="sl-chip file-link" href="${fileHref(p)}"${A_NEW} title="${esc('Open ' + name + ' in the file view')}">${esc(name)}</a>`
+  : `<span class="sl-chip">${esc(name)}</span>`;
+// Where the hub copied a file that came in: "<Documents>/Shared/<hub>/".
+function slCopiedHtml(p) {
+  const parts = String(p || '').split('/'), i = parts.lastIndexOf('Shared');
+  const where = i > 0 ? parts.slice(i - 1, -1).join('/') + '/' : '';
+  return `<div class="sl-muted">${where ? `Copied to <code>${esc(where)}</code> · ` : ''}opens in the file view</div>`;
+}
+// {cls, from, body} of a row of this hub's: what the owner shared (You) or the PO sent because they asked.
+function slOutParts(m, s, at) {
+  const po = s.by === 'po', fc = s.fileComment, to = s.parentAuthor || slWho();
+  const note = fc ? `comment on ${fc.name || 'the file'} · sent to ${to}`
+    : po ? `sent to ${s.threadTs ? to : slWho()} · you asked`
+    : s.threadTs ? `reply · sent to ${to}` : `shared with ${slWho()}`;
+  const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
+  const loz = st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : '';
+  const words = slWords(s);
+  let why = p && (p.state === 'failed' || p.state === 'unsure') ? String(p.why || '') : '';
+  if (why && p.state === 'failed' && !/^not sent/i.test(why)) why = 'Not sent: ' + why;
+  const line = fc && fc.line ? `<div class="sl-online">On the line: “${esc(fc.line)}”</div>` : '';
+  const doc = s.doc ? slChipHtml(s.doc.path || '', s.doc.name || s.doc.title || 'file') : '';
+  const body = s.doc ? doc + (words ? `<div class="sl-muted">Note: ${esc(words)}</div>` : '')
+    : line + (words ? `<div class="sl-body">${esc(words)}</div>` : '');
+  return { cls: 'sl-out' + (p && p.state === 'failed' ? ' sl-fail' : ''),
+           from: `<span class="rl ${po ? 'po' : 'person'}">${po ? 'PO' : 'You'}</span><span class="rl-note">${esc(note)}</span>${at}${loz}`,
+           body: body + (why ? `<div class="sl-state">${esc(why)}</div>` : ''), key: p ? p.state + ':' + (p.why || '') : '' };
+}
+// {cls, from, body} of a row from the other hub (P508): its person, its hub and what it is.
+function slInParts(m, s, at, nested) {
+  const fc = s.fileComment;
+  const what = fc ? 'comment on ' + (fc.name || 'your file')
+    : s.kind === 'reply' ? (s.author || 'They') + ' replied' : s.doc ? 'shared a file' : 'shared with you';
+  const reply = !nested && slShare() && (s.kind === 'message' || s.kind === 'reply')
+    ? `<button type="button" class="sl-reply-btn" data-mid="${esc(m.id || '')}" title="${esc('Answer ' + (s.author || 'them') + ': it shows under this in their PO chat')}">Reply</button>` : '';
+  const words = slWords(s);
+  const line = fc && s.line ? `<div class="sl-online">On the line: “${esc(s.line)}”</div>` : '';
+  const doc = s.doc && s.doc.path ? slChipHtml(s.doc.path, s.doc.path.split('/').pop()) + slCopiedHtml(s.doc.path) : '';
+  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(s.hub.name + ' · ' + what)}</span>${at}${reply}`,
+           body: line + (words ? `<div class="sl-text">${esc(words)}</div>` : '') + doc, key: reply ? 'r' : '' };
+}
+// What answers a row in the chat (its thread's rows after it, a post of this
+// hub's as the row it has): the last three, under it.
+function slThreadRows(tid) {
+  const ids = ((THR_META && THR_META[tid]) || {}).slack || [];
+  return ids.slice(1).map(id => {
+    const r = SL_ROWS.get(id), s = (r && r.slack) || {};
+    return s.kind === 'post' ? (s.rowMid && SL_ROWS.get(s.rowMid)) || null : r;
+  }).filter(Boolean).slice(-3);
+}
+function slNestedOf(items) {
+  SL_ROWS = new Map(items.filter(isSlackRow).map(m => [m.id, m]));
+  SL_NESTED = new Set();
+  for (const [tid, t] of Object.entries(THR_META || {})) {
+    if (!/^slack:/.test(tid) || !Array.isArray(t.slack)) continue;
+    t.slack.slice(1).forEach(id => { const s = (SL_ROWS.get(id) || {}).slack || {}; if (s.kind === 'post' && s.rowMid) SL_NESTED.add(s.rowMid); });
+  }
+}
+function slackRowHtml(m, lines = [], nested = []) {
   const s = m.slack || {}, id = esc(m.id || '');
   // An item shows when it was written in Slack; a Hub line, when the hub wrote it.
   const at = stampHtml(s.kind !== 'down' && s.kind !== 'up' && +s.ts > 0 ? +s.ts : m.ts);
@@ -9146,21 +9292,132 @@ function slackRowHtml(m, lines = []) {
     return `<div class="msg slack sl-down" data-mid="${id}" data-key="sl:${id}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
       + (s.kind === 'down' && s.label ? `<span class="sl-loz">${esc(s.label)}</span>` : '') + `${at}</div><div class="sl-text">${body}</div></div>`;
   }
-  // #437: a Service's hand-off (slack.service) is drawn by the same row: its
-  // where is the Service and what it names; any https link opens.
-  const where = s.service ? s.service + (s.where ? ' · ' + s.where : '')
-    : s.kind === 'reply' ? 'Slack · reply in the thread'
-    : s.kind === 'comment' ? `Slack · comment on the canvas "${s.canvasTitle || 'canvas'}"`
-    : 'Slack · ' + (s.channelName ? '#' + s.channelName : 'the channel');
-  const link = SLACK_LINK_RE.test(String(s.permalink || ''))
-    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open in Slack ↗</a>`
-    : s.service && /^https:\/\/\S+$/i.test(String(s.permalink || ''))
-      ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : '';
-  const quote = s.kind === 'comment' && s.line ? `<div class="sl-line"><span class="lk">On the line</span>${esc(s.line)}</div>` : '';
+  if (s.kind === 'brake') {
+    // #434: while it holds (the brake's own row), Resume; after, how it ended.
+    const b = (ROOM_OBJ && ROOM_OBJ.slackBrake) || null, on = !!(b && b.on && b.mid === m.id);
+    const n = +s.posts || (b && +b.posts) || 30;
+    const why = on ? `<b>Sharing paused:</b> this hub sent ${n} times in an hour through the collaboration. Nothing more goes until you resume.`
+      : `<b>Sharing was paused:</b> this hub sent ${n} times in an hour through the collaboration. It was resumed.`;
+    return `<div class="msg slack sl-brake${on ? '' : ' sl-resumed'}" data-mid="${id}" data-key="sl:${id}:${on ? 1 : 0}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
+      + `<span class="sl-loz${on ? '' : ' neutral'}">${on ? 'Sharing paused' : 'Resumed'}</span>${at}</div><div class="sl-text sl-brake-why">${why}</div>`
+      + (on ? '<div class="sl-acts"><button type="button" class="sl-resume" title="Let this hub share again: the count starts afresh">Resume</button></div>' : '') + '</div>';
+  }
+  const parts = slParts(m, s, at, false);
   const lk = lines.map(h => (/data-key="([^"]*)"/.exec(h) || [])[1] || '').join('|');
-  return `<div class="msg slack${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${lk}" data-from="ensemble">`
-    + `<div class="from"><span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(where)}</span>${at}${link}</div>`
-    + quote + `<div class="sl-text">${esc(s.text || m.text || '')}</div>` + lines.join('') + '</div>';
+  const nk = nested.map(x => x.id + ':' + slParts(x, x.slack || {}, '', true).key).join(',');
+  const under = nested.length ? `<div class="sl-thread">${nested.map(x => {
+    const xs = x.slack || {}, xp = slParts(x, xs, stampHtml(+xs.ts > 0 ? +xs.ts : x.ts), true);
+    return `<div class="sl-card ${xp.cls}" data-mid="${esc(x.id || '')}"><div class="from">${xp.from}</div>${xp.body}</div>`;
+  }).join('')}</div>` : '';
+  return `<div class="msg slack ${parts.cls}${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${esc(parts.key)}:${lk}:${esc(nk)}" data-from="ensemble">`
+    + `<div class="from">${parts.from}</div>` + parts.body + lines.join('') + under + '</div>';
+}
+// #459: a join's rows: who let whom in (or declined), who left, and on the
+// joining hub what arrived. The person is a lozenge, as on a shared row.
+function slJoinParts(m, s, at) {
+  const mine = !!s.mine, hub = (s.hub && s.hub.name) || '', from = mine ? '' : (hub ? hub + ' · ' : '');
+  // As drawn: "You | let Dana Reyes in · Mac hub"; another hub's answer: "let Dana Reyes (Mac hub) in".
+  const who2 = s.toName || 'someone', th = s.toHub ? (mine ? ' · ' + s.toHub : ' (' + s.toHub + ')') : '';
+  const note = s.kind === 'joined' ? from + 'let you in'
+    : s.kind === 'left' ? from + 'left the collaboration'
+    : from + (s.verdict === 'letin' ? 'let ' + who2 + (mine ? ' in' + th : th + ' in') : 'declined ' + who2 + th);
+  const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.author || 'Someone')}</span>`;
+  const docs = (Array.isArray(s.docPaths) ? s.docPaths : []).map((p, i) => slChipHtml(String(p), String((s.docs || [])[i] || String(p).split('/').pop()))).join('');
+  return { cls: mine ? 'sl-out' : 'sl-in', from: who + `<span class="rl-note">${esc(note)}</span>${at}`,
+           body: (s.text ? `<div class="sl-text">${esc(s.text)}</div>` : '') + docs, key: '' };
+}
+// A row's parts by what it is: this hub's, the other hub's, or one from
+// before #434 (a person typing in the channel, a Service's hand-off).
+function slParts(m, s, at, nested) {
+  if (s.kind === 'outgoing') return slOutParts(m, s, at);
+  if (s.kind === 'post') {
+    // Its row of this hub's, when drawn (the thread page has only the post).
+    const row = s.rowMid && SL_ROWS.get(s.rowMid);
+    if (row) return slOutParts(row, row.slack || {}, at);
+    const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
+    return { cls: 'sl-out', from: `<span class="rl hub">Sent from this hub</span>${at}${st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : ''}`,
+             body: `<div class="sl-body">${esc(slWords(s))}</div>`, key: p ? p.state : '' };
+  }
+  if (s.kind === 'joined' || s.kind === 'joinAnswer' || s.kind === 'left') return slJoinParts(m, s, at);
+  if (s.hub && s.hub.name) return slInParts(m, s, at, nested);
+  // #437: a Service's hand-off (slack.service) is drawn by the same row: its
+  // where is the Service and what it names; any https link opens (a Service
+  // is not the collaboration: its Slack link says so).
+  const where = s.service ? s.service + (s.where ? ' · ' + s.where : '')
+    : s.kind === 'reply' ? 'reply' : s.kind === 'comment' ? `comment on “${s.canvasTitle || 'a file'}”` : 'collaboration channel';
+  const link = s.service && /^https:\/\/\S+$/i.test(String(s.permalink || ''))
+    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">${SLACK_LINK_RE.test(String(s.permalink)) ? 'Open in Slack' : 'Open'} ↗</a>` : '';
+  const quote = s.kind === 'comment' && s.line ? `<div class="sl-line"><span class="lk">On the line</span>${esc(s.line)}</div>` : '';
+  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(where)}</span>${at}${link}`,
+           body: quote + `<div class="sl-text">${esc(s.text || m.text || '')}</div>`, key: '' };
+}
+// #434 (P511): Share with <collaborator>… in a PO-chat balloon's header, and
+// its confirm under it: exactly what goes, then Cancel and Share.
+function shareBtnHtml(m) {
+  if (!slShare() || !m || !m.id || m.id === 'task' || !/:/.test(m.id) || m.kind === 'notice' || !String(m.text || '').trim()) return '';
+  const who = slWho();
+  return `<button type="button" class="sh-share" data-mid="${esc(m.id)}" title="${esc('Share exactly this message with ' + who + ': it shows in their PO chat as from you')}">Share with ${esc(who)}…</button>`;
+}
+function sharePopHtml(m) {
+  const who = slWho();
+  return `<div class="sh-pop" role="dialog" aria-label="${esc('Share this message with ' + who)}" data-mid="${esc(m.id)}" data-key="sh-pop:${esc(m.id)}">`
+    + `<h3>Share this message with ${esc(who)}?</h3><div class="sh-q">${esc(String(m.text || '').trim())}</div>`
+    + '<p class="sh-hint">Exactly this goes, nothing else of the chat. It shows in their PO chat as from you.</p>'
+    + (SH.err ? `<div class="sh-err" role="alert">${esc(SH.err)}</div>` : '')
+    + `<div class="sh-acts"><button type="button" class="sh-cancel">Cancel</button><button type="button" class="sh-go"${SH.busy ? ' disabled' : ''}>${SH.busy ? 'Sharing…' : 'Share'}</button></div></div>`;
+}
+function slReplyBoxHtml(m) {
+  const who = (m.slack && m.slack.author) || 'them';
+  return `<div class="sl-replybox" data-mid="${esc(m.id)}" data-key="sl-rb:${esc(m.id)}">`
+    + `<input type="text" class="sl-rb-in" maxlength="3000" autocomplete="off" aria-label="${esc('Reply to ' + who)}" placeholder="${esc('Reply to ' + who + '…')}">`
+    + `<button type="button" class="sl-rb-send"${RP.busy ? ' disabled' : ''}>${RP.busy ? 'Sending…' : esc('Send to ' + who)}</button>`
+    + '<button type="button" class="sl-rb-x" aria-label="Close the reply" title="Close the reply">×</button>'
+    + (RP.err ? `<div class="sl-rb-err" role="alert">${esc(RP.err)}</div>` : '') + '</div>';
+}
+const slRedraw = () => { if (LAST_ITEMS) renderBubbles(LAST_ITEMS, { force: true }); };
+// After a draw: a reply box drawn again keeps what was typed in it.
+function slAfterDraw() {
+  const box = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+  if (box && !box.value && RP.text) box.value = RP.text;
+}
+function slFail(r, e) {
+  if (e) return e.timeout ? 'the hub did not answer: look in the chat before trying again.' : 'the hub could not be reached.';
+  return (r && r.data && (r.data.message || r.data.error)) || 'the hub refused it.';
+}
+async function slShareGo() {
+  const sh = slShare();
+  if (!SH || SH.busy || !sh) return;
+  const mid = SH.mid;
+  SH.busy = true; SH.err = ''; slRedraw();
+  let why = '';
+  try { const r = await sendJson('/api/slack/share', { projectId: sh.projectId, messageId: mid }); if (!r.ok || !r.data || !r.data.ok) why = slFail(r); }
+  catch (e) { why = slFail(null, e); }
+  if (!SH || SH.mid !== mid) return;
+  SH = why ? { mid, busy: false, err: 'Not shared: ' + why } : null;
+  slRedraw();
+}
+async function slReplyGo() {
+  const sh = slShare(), inp = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+  if (!RP || RP.busy || !sh) return;
+  const mid = RP.mid, text = ((inp && inp.value) || RP.text || '').trim();
+  if (!text) { if (inp) inp.focus(); return; }
+  RP.text = text; RP.busy = true; RP.err = ''; slRedraw();
+  let why = '';
+  try { const r = await sendJson('/api/slack/share', { projectId: sh.projectId, replyTo: mid, text }); if (!r.ok || !r.data || !r.data.ok) why = slFail(r); }
+  catch (e) { why = slFail(null, e); }
+  if (!RP || RP.mid !== mid) return;
+  RP = why ? { mid, text, busy: false, err: 'Not sent: ' + why } : null;
+  slRedraw();
+}
+async function slResume(btn) {
+  const sh = slShare();
+  if (!sh || btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Resuming…';
+  let ok = false;
+  try { const r = await sendJson('/api/slack/resume', { projectId: sh.projectId }); ok = r.ok; } catch (e) {}
+  if (ok && ROOM_OBJ && ROOM_OBJ.slackBrake) ROOM_OBJ.slackBrake = Object.assign({}, ROOM_OBJ.slackBrake, { on: false });
+  if (!ok) { btn.disabled = false; btn.textContent = 'Resume'; btn.title = 'Not resumed: try again'; }
+  else slRedraw();
 }
 // A thread opens beside the channel (sideOpen). Inside a thread (the side
 // frame) it asks the channel page to switch; in a window of its own, a new tab.
@@ -9774,7 +10031,9 @@ function refreshShow(room, ticket, sendsGen) {
     const hubRows = (room.messages || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || isCmdRow(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;
     const rowsChanged = hubRows !== HUB_ROWS_N;
     HUB_ROWS_N = hubRows;
-    const cpNow = cpSig(room.checkpoints), cpChanged = cpNow !== CP_SIG;
+    const slNow = slSig(room), slChanged = slNow !== SL_SIG;
+    SL_SIG = slNow;
+    const cpNow = cpSig(room.checkpoints), cpChanged = cpNow !== CP_SIG || slChanged;
     CP_SIG = cpNow;
     if (!THR_NOTED || THREADED !== !!room.threaded) { THR_NOTED = true; thrRemember(!!room.threaded); }
     THREADED = !!room.threaded;
@@ -13209,6 +13468,29 @@ $('#msgs').addEventListener('click', e => {
   if (to) { openThread(to.dataset.thr, ''); return; }
   const mkb = e.target.closest && e.target.closest('.mk-thread');
   if (mkb) { mkOpen(mkb.dataset.mid); return; }
+  // #434 (P511): Share with <collaborator>…, Reply on a row from the other hub, Resume.
+  const shb = e.target.closest && e.target.closest('.sh-share');
+  if (shb) {
+    SH = SH && SH.mid === shb.dataset.mid ? null : { mid: shb.dataset.mid, busy: false, err: '' };
+    slRedraw();
+    const go = SH && document.querySelector(`.sh-pop[data-mid="${CSS.escape(SH.mid)}"] .sh-go`);
+    if (go) go.focus();
+    return;
+  }
+  if (e.target.closest && e.target.closest('.sh-cancel')) { SH = null; slRedraw(); return; }
+  if (e.target.closest && e.target.closest('.sh-go')) { slShareGo(); return; }
+  const rpb = e.target.closest && e.target.closest('.sl-reply-btn');
+  if (rpb) {
+    RP = RP && RP.mid === rpb.dataset.mid ? null : { mid: rpb.dataset.mid, text: '', busy: false, err: '' };
+    slRedraw();
+    const inp = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+    if (inp) inp.focus();
+    return;
+  }
+  if (e.target.closest && e.target.closest('.sl-rb-send')) { slReplyGo(); return; }
+  if (e.target.closest && e.target.closest('.sl-rb-x')) { RP = null; slRedraw(); return; }
+  const rsm = e.target.closest && e.target.closest('.sl-resume');
+  if (rsm) { slResume(rsm); return; }
   const mku = e.target.closest && e.target.closest('.mk-undo');
   if (mku) { mkUndo(mku); return; }
   const mkm = e.target.closest && e.target.closest('.mk-made a');
@@ -13362,7 +13644,19 @@ function openTaskFrom(a) {
 // Buttons that send or answer are deliberately outside this list. The chat's
 // filter pills are in it: since #304 the Unread pill is the Threads view that
 // the hidden #threads-view toggle and its + menu mirror used to open.
-const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"], #chat-filters [data-filter]';
+// #434 (P511): the Reply box sends on Enter and closes on Escape; what is
+// typed is kept while the chat is drawn again. Escape closes Share's confirm.
+$('#msgs').addEventListener('input', e => { if (RP && e.target.classList && e.target.classList.contains('sl-rb-in')) RP.text = e.target.value; });
+$('#msgs').addEventListener('keydown', e => {
+  if (e.target.classList && e.target.classList.contains('sl-rb-in')) {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); slReplyGo(); }
+    else if (e.key === 'Escape') { e.preventDefault(); const mid = RP && RP.mid; RP = null; slRedraw(); const b = mid && document.querySelector(`.sl-reply-btn[data-mid="${CSS.escape(mid)}"]`); if (b) b.focus(); }
+  } else if (e.key === 'Escape' && SH && e.target.closest && e.target.closest('.sh-pop')) {
+    e.preventDefault(); const mid = SH.mid; SH = null; slRedraw();
+    const b = document.querySelector(`.sh-share[data-mid="${CSS.escape(mid)}"]`); if (b) b.focus();
+  }
+});
+const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, button.sh-share, button.sl-reply-btn, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"], #chat-filters [data-filter]';
 let TAP_PRESS = null, TAP_DONE = null;
 document.addEventListener('touchstart', e => {
   TAP_PRESS = null;

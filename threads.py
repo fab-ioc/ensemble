@@ -595,7 +595,7 @@ def card_tag(mid: str, n: int) -> str:
 
 
 SLACK_KEY = re.compile(r"slack-[CGD][A-Z0-9]{8,}-\d{10,20}")
-SLACK_ITEMS = ("message", "reply", "comment")
+SLACK_ITEMS = ("message", "reply", "comment", "post")
 
 
 def room_slack(room: dict | None) -> dict[str, list[dict]]:
@@ -632,7 +632,11 @@ def _slack_threads(out: dict, room: dict | None, side: dict) -> None:
         tid = "slack:" + key
         root, last = rows[0], rows[-1]
         sl = root.get("slack") or {}
-        auto = " ".join(f"{sl.get('author') or 'Slack'}: {_words(sl.get('text') or '')}".split())[:120]
+        # #434 (P510): a file's own line and the carrier's links are not words.
+        said = "\n".join(ln for ln in str(sl.get("text") or "").split("\n")
+                         if not ln.startswith("📄 ") and not re.fullmatch(r"\s*https?://\S+\s*", ln))
+        said = re.sub(r"https?://\S+", "", said)
+        auto = " ".join(f"{sl.get('author') or 'Someone'}: {_words(said)}".split())[:120]
         mark = max(since, _num(seen.get(tid)))
         th = {"id": tid, "root": str(root["id"]), "title": names.get(tid) or auto, "autoTitle": auto,
               "named": bool(names.get(tid)), "points": [], "task": "", "members": [],
@@ -649,6 +653,16 @@ def _slack_threads(out: dict, room: dict | None, side: dict) -> None:
         rows_of[str(root["id"])] = {"thr": [tid]}
         for m in rows[1:]:
             rows_of[str(m["id"])] = {"inThr": tid}
+        # #434: a post the PO sent has its thread line on its own row.
+        rsl = root.get("slack") or {}
+        if rsl.get("kind") == "post" and rsl.get("rowMid"):
+            rows_of[str(rsl["rowMid"])] = {"thr": [tid]}
+    # #434: the row of a sent post is the PO's own (Sent, Open in Slack); the
+    # post's own notice is drawn only in its thread page.
+    for rows in room_slack(room).values():
+        for m in rows:
+            if (m.get("slack") or {}).get("kind") == "post":
+                rows_of[str(m["id"])] = {"hidden": True}
     out["slackRows"] = rows_of
 
 
@@ -2098,6 +2112,8 @@ def _meta(th: dict) -> dict:
                                    "lastAt", "lastMid", "lastWho", "unread", "state", "openQuestions",
                                    "updatedAt", "openPoints", "chosen", "autoTitle", "named", "made")}
     out["archived"] = th.get("archived") or 0
+    if th.get("slack"):
+        out["slack"] = th["slack"]      # #434: the chat draws a row's answers under it
     if th["id"] == "team:activity":
         # Hub notes and reports do not ring the unread bell. A PO reply in
         # this shared thread still has a visible, message-specific signal.
