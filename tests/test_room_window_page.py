@@ -70,6 +70,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await send('Page.navigate', { url: A.base + '/session?room=' + A.room + '&msg=m7' }, sessionId);
     await until('typeof ROOM_OBJ !== "undefined" && !!ROOM_OBJ && CHAT_DRAWN');
     await until(`!!document.querySelector('#msgs .msg[data-mid="m7"]') || /not found/.test(document.body.innerText)`);
+    // #394: landed near the window's top, the scroll the landing made asks for the page
+    // before it. That scroll is handled at the next frame and its page comes in later
+    // (slower on a busy machine): measured once both are done.
+    await until('!GOTO');
+    await ev('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))');
+    await until('!OLDER_BUSY');
     out.opened = await ev(`({ landed: !!document.querySelector('#msgs .msg[data-mid="m7"]'), notFound: /not found/.test(document.body.innerText),
       first: (ROOM_WIN || ROOM_OBJ).messages[0].id, win: !!ROOM_WIN, gap: ROOM_WIN && ROOM_WIN.gap,
       vis: (() => { const b = document.getElementById('msgs').getBoundingClientRect(), e = document.querySelector('#msgs .msg[data-mid="m7"]').getBoundingClientRect(); return e.bottom > b.top && e.top < b.bottom; })() })`);
