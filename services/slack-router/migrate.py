@@ -70,14 +70,28 @@ def _header_for(cells):
         return None, None, "no initiative column"
     out = [c or "Column" for c in cells]
     out[at] = "Initiative"
-    known = [i for i, n in enumerate(names) if i != at and n in COLUMNS]
+    def route_column(name):
+        parts = set(name.split("_"))
+        if parts & {"channel", "channels"}:
+            return "Channel"
+        if parts & {"ticket", "tickets", "issue"}:
+            return "Ticket"
+        if parts & {"pull", "pr"}:
+            return "Pull request"
+        if parts & {"thread", "threads"}:
+            return "Thread"
+        if parts & {"topic", "topics", "subject", "keyword", "keywords", "pattern", "patterns", "match", "text"}:
+            return "Topic"
+        return ""
+
+    known = [i for i, n in enumerate(names) if i != at and route_column(n)]
     for i in known:
-        out[i] = COLUMNS[names[i]]
+        out[i] = route_column(names[i])
     if not known:
         others = [i for i in range(len(cells)) if i != at]
         if len(others) != 1:
-            return None, None, "no column the router can match on (topic, ticket, pull request, thread, channel)"
-        out[others[0]] = "Match"
+            return None, at, "no column the router can match on (topic, ticket, pull request, thread, channel)"
+        out[others[0]] = "Topic"
     return "| " + " | ".join(out) + " |", at, ""
 
 
@@ -113,6 +127,7 @@ def read_rows(text, file=""):
     a row the router could not use is still returned, with its reason."""
     rows, notes, tables = [], [], 0
     header = at = None
+    skipped_reason = ""
     width = 0
     lines = text.splitlines()
     for number, line in enumerate(lines, 1):
@@ -128,14 +143,22 @@ def read_rows(text, file=""):
             width = len(cells)
             if header is None:
                 notes.append({"file": file, "line": number, "reason": f"a table was skipped: {why}"})
+                skipped_reason = why
                 header = ""
             else:
+                skipped_reason = ""
                 tables += 1
             continue
         if header is None:
             notes.append({"file": file, "line": number, "reason": "a table row with no header row above it", "raw": line.strip()})
             continue
         if header == "":
+            if skipped_reason != "no initiative column":
+                row_cells = check._split_row(line)
+                initiative = row_cells[at] if at is not None and at < len(row_cells) else ""
+                rows.append({"file": file, "line": number, "raw": _row_line(line), "header": "",
+                             "initiative": initiative, "key": "", "ok": False,
+                             "reason": skipped_reason or "table could not be read"})
             continue
         raw = _row_line(line)
         row = {"file": file, "line": number, "raw": raw, "header": header, "initiative": "", "key": "", "ok": False, "reason": ""}
@@ -216,6 +239,27 @@ def scan(folder):
     """Read an old setup's folder, in place and read-only. Returns {"source",
     "files": [{"file", "tables", "rows", "note"}], "rows", "notes", "watch",
     "watchFile", "stateFile", "cursors", "problems"}."""
+    if isinstance(folder, (list, tuple)):
+        roots = [Path(item).expanduser() for item in folder if str(item or "").strip()]
+        results = [scan(root) for root in roots]
+        out = {"source": [str(root) for root in roots], "files": [], "rows": [], "notes": [],
+               "watch": None, "watchFile": "", "stateFile": "", "cursors": {}, "problems": []}
+        for root, part in zip(roots, results):
+            out["files"].extend({**entry, "file": f"{root}:{entry['file']}"} for entry in part["files"])
+            out["rows"].extend({**row, "file": f"{root}:{row['file']}"} for row in part["rows"])
+            out["notes"].extend({**note, "file": f"{root}:{note.get('file', '')}"} for note in part["notes"])
+            if out["watch"] is None and part["watch"] is not None:
+                out["watch"], out["watchFile"] = part["watch"], f"{root}:{part['watchFile']}"
+            if not out["stateFile"] and part["stateFile"]:
+                out["stateFile"] = f"{root}:{part['stateFile']}"
+                out["cursors"].update(part["cursors"])
+            elif not out["stateFile"]:
+                out["cursors"].update(part["cursors"])
+        if not out["rows"] and not out["notes"]:
+            out["problems"].append("no Markdown table with an initiative column was found in the selected folders")
+        if out["watch"] is None:
+            out["problems"].append("no watch list was found in the selected folders")
+        return out
     folder = Path(folder).expanduser()
     out = {"source": str(folder), "files": [], "rows": [], "notes": [], "watch": None, "watchFile": "",
            "stateFile": "", "cursors": {}, "problems": []}
@@ -278,13 +322,35 @@ def _cursors_of(data, depth=0):
 # ---------- Slack Router's own map ----------
 
 def _own(setup: Path):
-    """(the lines before the first table, the rows) of Slack Router's routing.md."""
+    """(the original lines, parsed routing rows) of Slack Router's routing.md."""
     path = setup / "routing.md"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     lines = text.splitlines()
-    first = next((i for i, line in enumerate(lines) if _is_row(line)), len(lines))
-    rows, _, _ = read_rows("\n".join(lines[first:]))
-    return lines[:first], _number_keys([r for r in rows])
+    rows, _, _ = read_rows(text)
+    return lines, _number_keys(rows)
+
+
+def _preserved_plan_text(original, own, merged):
+    """Keep the person's document intact; edit selected clashes and append new rows."""
+    lines = original.splitlines()
+    own_by_key = {row["key"]: row for row in own if row.get("ok")}
+    replacements, additions = {}, []
+    for row in merged:
+        before = own_by_key.get(row["key"])
+        if before is None:
+            additions.append(row)
+        elif row["raw"] != before["raw"]:
+            replacements[before["line"] - 1] = row["raw"]
+    for index, value in replacements.items():
+        if 0 <= index < len(lines):
+            lines[index] = value
+    text = "\n".join(lines).rstrip("\n")
+    if additions:
+        rendered = _text([], additions).rstrip("\n")
+        text = (text + "\n\n" if text else "") + rendered
+    if not text:
+        text = _text([], [])
+    return text + "\n"
 
 
 def _manifest(setup: Path):
@@ -322,11 +388,18 @@ def plan(folder, setup, projects=(), take=()):
     chooses), unreadable."""
     setup = Path(setup)
     found = scan(folder)
-    preamble, own = _own(setup)
+    own_lines, own = _own(setup)
+    original = "\n".join(own_lines)
     known = _manifest(setup)["rows"]
-    names = set()
+    names, aliases = set(), {}
     for project in projects or ():
-        names.update({_squash(project.get("name", "")), _squash(project.get("id", ""))})
+        name = str(project.get("name") or "")
+        canonical = _squash(name)
+        for alias in (name, project.get("id", "")):
+            folded = _squash(alias)
+            if folded:
+                names.add(folded)
+                aliases[folded] = name
     merged = [dict(r) for r in own if r["ok"]]
     kept_bad = [r for r in own if not r["ok"]]
     index = lambda key: next((i for i, r in enumerate(merged) if r["key"] == key), None)
@@ -382,8 +455,8 @@ def plan(folder, setup, projects=(), take=()):
         },
         "unreadable": [r for r in rows if r.get("status") == "unreadable"],
         "clashes": clashes,
-        "text": _text(preamble, merged + kept_bad),
-        "manifest": {"source": found["source"], "rows": manifest},
+        "text": _preserved_plan_text(original, own, merged),
+        "manifest": {"source": found["source"], "rows": manifest, "aliases": aliases},
     })
     return found
 
@@ -403,7 +476,7 @@ def _backup(setup: Path, now):
         n += 1
         folder = setup / BACKUPS / f"{stamp}-{n}"
     folder.mkdir(parents=True)
-    for name in ("routing.md", "watchlist.json", MANIFEST):
+    for name in ("routing.md", "watchlist.json", "state.json", MANIFEST):
         source = setup / name
         if source.exists():
             (folder / name).write_bytes(source.read_bytes())
@@ -486,7 +559,7 @@ def undo(setup, name="", now=None):
         raise ValueError("there is no copy to put back")
     kept = _backup(setup, time.time() if now is None else now)
     source = setup / BACKUPS / name
-    for item in ("routing.md", "watchlist.json", MANIFEST):
+    for item in ("routing.md", "watchlist.json", "state.json", MANIFEST):
         if (source / item).exists():
             _write(setup / item, (source / item).read_text(encoding="utf-8"))
         elif (source / (item + ".absent")).exists() and (setup / item).exists():
@@ -496,7 +569,7 @@ def undo(setup, name="", now=None):
 
 def export(setup):
     """Slack Router's routing map as its Markdown table."""
-    preamble, rows = _own(Path(setup))
+    _, rows = _own(Path(setup))
     return _text([], rows)
 
 
@@ -511,6 +584,13 @@ def old_routes(folder, initiatives=()):
     """What the old router routed, from whatever log it keeps: ({message time:
     initiative}, [files read]). A line counts when it holds a Slack message
     time and names an initiative (a JSON field, or one of ``initiatives``)."""
+    if isinstance(folder, (list, tuple)):
+        combined, used = {}, []
+        for root in folder:
+            routes, files = old_routes(root, initiatives)
+            combined.update(routes)
+            used.extend(f"{root}:{name}" for name in files)
+        return combined, used
     folder = Path(folder).expanduser()
     names = sorted({str(n) for n in initiatives if n}, key=len, reverse=True)
     routes, used = {}, []
@@ -570,6 +650,7 @@ def compare(setup, since=0.0, limit=200):
         lines = (setup / "routes.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
+    seen_messages = set()
     for line in lines:
         try:
             entry = json.loads(line)
@@ -578,11 +659,30 @@ def compare(setup, since=0.0, limit=200):
         if not isinstance(entry, dict) or float(entry.get("at") or 0) < since:
             continue
         ts = str(entry.get("ts") or "")
+        channel = str(entry.get("channel") or "")
+        identity = (channel, ts)
+        if not ts or identity in seen_messages:
+            continue
+        seen_messages.add(identity)
         new = str(entry.get("initiative") or "")
         if logged:
             old = logged.get(ts)
         else:
             old = check._route(str(entry.get("text") or ""), str(entry.get("where") or ""), old_rows) or ""
+            if not old:
+                try:
+                    watch = json.loads((setup / "watchlist.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    watch = {}
+                text = str(entry.get("text") or "")
+                for mention in watch.get("on_call", []) if isinstance(watch, dict) else []:
+                    if isinstance(mention, dict) and mention.get("mention") and str(mention["mention"]).casefold() in text.casefold():
+                        old = str(mention.get("initiative") or "")
+                        if old:
+                            break
+        aliases = record.get("aliases") if isinstance(record.get("aliases"), dict) else {}
+        old = aliases.get(_squash(old), old)
+        old = aliases.get(_squash(old), old)
         if logged and old is None:
             result = "not compared"
             out["counts"]["notCompared"] += 1
@@ -593,7 +693,7 @@ def compare(setup, since=0.0, limit=200):
             result = "different"
             out["counts"]["differ"] += 1
         out["counts"]["messages"] += 1
-        out["rows"].append({"ts": ts, "who": entry.get("who") or "", "where": entry.get("where") or "",
+        out["rows"].append({"ts": ts, "channel": channel, "who": entry.get("who") or "", "where": entry.get("where") or "",
                             "text": entry.get("text") or "", "old": old or "", "new": new, "result": result})
     _log_comparisons(setup, out["rows"], out["basis"], source)
     out["rows"].sort(key=lambda r: (r["result"] != "different", -check._timestamp(r["ts"])))
@@ -602,10 +702,11 @@ def compare(setup, since=0.0, limit=200):
 
 
 def _log_comparisons(setup, rows, basis, source):
-    """Keep one durable old/new comparison record for each routed Slack message."""
+    """Keep one durable old/new comparison record per channel and message time."""
     folder = Path(setup) / "_hub"
     path = folder / "comparison.jsonl"
-    seen = set()
+    records = []
+    positions = {}
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
@@ -613,17 +714,35 @@ def _log_comparisons(setup, rows, basis, source):
             except ValueError:
                 continue
             if isinstance(previous, dict) and previous.get("ts"):
-                seen.add(str(previous["ts"]))
+                key = (str(previous.get("channel") or ""), str(previous["ts"]))
+                if key not in positions:
+                    positions[key] = len(records)
+                    records.append(previous)
     except OSError:
         pass
-    pending = [row for row in rows if row.get("ts") and str(row["ts"]) not in seen]
-    if not pending:
+    changed = False
+    for row in rows:
+        if not row.get("ts"):
+            continue
+        key = (str(row.get("channel") or ""), str(row["ts"]))
+        previous = records[positions[key]] if key in positions else None
+        if previous and previous.get("result") != "not compared":
+            continue
+        if previous is None and key in positions:
+            continue
+        record = {**row, "basis": basis, "source": source, "comparedAt": time.time()}
+        if previous is None:
+            positions[key] = len(records)
+            records.append(record)
+        else:
+            records[positions[key]] = record
+        changed = True
+    if not changed:
         return
     folder.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        for row in pending:
-            record = {**row, "basis": basis, "source": source, "comparedAt": time.time()}
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
+    os.replace(temp, path)
 
 
 def daily_line(setup, now):

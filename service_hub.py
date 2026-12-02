@@ -597,8 +597,21 @@ def run_action(name: str, action: str, args: dict | None = None):
     fn = getattr(hit[1], "ACTIONS", {}).get(str(action))
     if fn is None:
         raise ActionError("This Service has no such action.")
-    projects = [{"id": p["id"], "name": p.get("name") or "", "folder": p.get("path") or p.get("home") or ""}
-                for p in _d.load_projects() if not is_service(p)]
+    projects = []
+    for project in _d.load_projects():
+        if is_service(project):
+            continue
+        folders = [str(value) for value in (project.get("home"), project.get("path")) if value]
+        folders = list(dict.fromkeys(folders))
+        if len(folders) > 1:
+            try:
+                home, code = (Path(value).resolve() for value in folders)
+                if code.is_relative_to(home):
+                    folders = [str(home)]
+            except (OSError, ValueError):
+                pass
+        projects.append({"id": project["id"], "name": project.get("name") or "",
+                         "folder": folders[0] if folders else "", "folders": folders})
     try:
         return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
     except (ValueError, OSError) as exc:

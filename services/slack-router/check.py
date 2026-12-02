@@ -118,7 +118,21 @@ def _log_routes(path, entries, keep=5000):
     """Append this check's routing decisions; the file keeps the newest ``keep``."""
     try:
         old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-        lines = (old + [json.dumps(e, ensure_ascii=False) for e in entries])[-keep:]
+        lines = list(old)
+        seen = set()
+        for line in old:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("ts"):
+                seen.add((str(entry.get("channel") or ""), str(entry["ts"])))
+        for entry in entries:
+            key = (str(entry.get("channel") or ""), str(entry.get("ts") or ""))
+            if key[1] and key not in seen:
+                lines.append(json.dumps(entry, ensure_ascii=False))
+                seen.add(key)
+        lines = lines[-keep:]
         temp = path.with_suffix(".jsonl.tmp")
         temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.replace(temp, path)
@@ -337,6 +351,7 @@ def check(ctx):
         if isinstance(item, dict) and item.get("key")
     }
     handoffs, asks, service_notices, routed = [], [], [], []
+    routed_keys = set()
     failed_labels = set(errors)
     for label, error in errors.items():
         streak = state["sourceFailures"][label]
@@ -448,9 +463,12 @@ def check(ctx):
             is_bot = bool(get("bot", False))
             if not is_bot and author_id not in person_ids:
                 # What this router decided, for the comparison with an old one (migrate.py).
-                routed.append({"ts": ts, "channel": channel_id, "who": author, "where": where,
-                               "text": text[:120], "at": now,
-                               "initiative": str((target or {}).get("name") or initiative or "")})
+                route_key = (channel_id, ts)
+                if route_key not in routed_keys:
+                    routed_keys.add(route_key)
+                    routed.append({"ts": ts, "channel": channel_id, "who": author, "where": where,
+                                   "text": text, "at": now,
+                                   "initiative": str((target or {}).get("name") or initiative or "")})
             thread_root = str(query.args.get("message_ts") or get("thread_ts") or ts)
             if query.kind == "channel" and author_id and author_id in person_ids:
                 if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",

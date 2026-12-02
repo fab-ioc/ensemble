@@ -87,6 +87,36 @@ def test_dry_run_reads_every_row_and_writes_nothing(tmp_path):
     assert [r["status"] for r in plan["rows"] if r["ok"]] == ["new"] * 6
 
 
+def test_skipped_supported_table_rows_are_counted_as_unreadable_and_real_headers_are_tolerated(tmp_path):
+    text = """| Slack channel | Initiative | Notes |
+| --- | --- | --- |
+| #release | Release | old |
+| Jira ticket | PR link | Initiative |
+| --- | --- | --- |
+| ticket 42 | PR 7 | Platform |
+| Keywords / topics | Initiative | Owner |
+| --- | --- | --- |
+| deploy | Release | Alex |
+| Pattern(s) | Initiative | Since |
+| --- | --- | --- |
+| outage | Platform | today |
+| Owner | Initiative | Since |
+| --- | --- | --- |
+| Alex | Release | today |
+"""
+    rows, tables, notes = migrate.read_rows(text, "made-up.md")
+    assert tables == 4
+    assert [row["ok"] for row in rows] == [True] * 4 + [False]
+    assert rows[-1]["reason"] == "no column the router can match on (topic, ticket, pull request, thread, channel)"
+    assert any("no column the router can match on" in note["reason"] for note in notes)
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "routes.md").write_text(text)
+    (old / "watch.json").write_text('{"channels":[]}')
+    planned = migrate.plan(old, tmp_path / "setup")
+    assert planned["counts"]["read"] == 5 and planned["counts"]["unreadable"] == 1
+
+
 def test_import_keeps_order_duplicates_links_and_pipes_and_the_old_files(tmp_path):
     old, setup = old_setup(tmp_path), tmp_path / "setup"
     before = digest(old)
@@ -137,11 +167,11 @@ def test_import_again_adds_new_rows_in_place_and_never_overwrites_a_row_changed_
         "Release",
         "Platform",          # the clash is left as it is here
         "Release",           # changed here: kept
-        "Partnerships",      # learned later: new, right after the row it follows in the old map
         "Release",
         "Platform",
+        "Partnerships",      # newly learned rows append after existing Slack Router routes
     ]
-    assert "learned later" in rows[4][0] and "hand made" in rows[0][0]
+    assert "learned later" in rows[6][0] and "hand made" in rows[0][0]
 
     taken = migrate.plan(old, setup, PROJECTS, take=[plan["clashes"][0]["key"]])
     migrate.apply(taken, now=1_800_000_200)
@@ -153,14 +183,19 @@ def test_undo_puts_the_map_back_and_can_itself_be_undone(tmp_path):
     setup.mkdir()
     (setup / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n| mine | Release |\n")
     mine = (setup / "routing.md").read_text()
+    (setup / "state.json").write_text('{"lastTs":{"C0OTHER01":"1790000000.000001"}}\n')
+    state_before = (setup / "state.json").read_text()
 
     migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
     imported = (setup / "routing.md").read_text()
     assert imported != mine and "| mine | Release |" in imported
     undone = migrate.undo(setup, now=1_800_000_050)
     assert (setup / "routing.md").read_text() == mine and not (setup / "import.json").exists()
+    assert (setup / "state.json").read_text() == state_before
     migrate.undo(setup, undone["kept"], now=1_800_000_060)
     assert (setup / "routing.md").read_text() == imported
+    assert json.loads((setup / "state.json").read_text())["lastTs"] == {
+        "C0OTHER01": "1790000000.000001", "C0BUILD001": "1799990000.000100"}
     assert len(migrate.backups(setup)) == 3
 
 
@@ -176,6 +211,36 @@ def test_export_round_trips(tmp_path):
 
     assert routed(second) == routed(setup)
     assert migrate.export(second) == migrate.export(setup)
+
+
+def test_import_preserves_the_existing_document_and_first_match_order(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    setup.mkdir()
+    original = """# Hand written routing
+
+Keep this note between tables.
+
+| Topic | Initiative |
+| --- | --- |
+| alpha | a | Platform |
+| beta | Release |
+
+This note comes after the first table.
+
+| Owner | Phone |
+| --- | --- |
+| Morgan Example | none |
+"""
+    (setup / "routing.md").write_text(original)
+    plan = migrate.plan(old, setup, PROJECTS)
+    migrate.apply(plan, now=1_800_000_000)
+    result = (setup / "routing.md").read_text()
+    assert "Keep this note between tables." in result
+    assert "This note comes after the first table." in result
+    assert "| Owner | Phone |" in result and "| Morgan Example | none |" in result
+    routes = routed(setup)
+    assert routes[0] == (["alpha | a"], "Platform")
+    assert [row[0][0] for row in routes[:2]] == ["alpha | a", "beta"]
 
 
 def test_a_folder_with_nothing_to_read_says_so(tmp_path):
@@ -234,6 +299,56 @@ def test_comparison_without_a_log_says_so_and_compares_against_the_old_map(tmp_p
     assert migrate.compare(tmp_path / "never-imported")["basis"] == "none"
 
 
+def test_map_comparison_uses_full_text_on_call_fallback_and_project_name_aliases(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    (old / "routing-map.md").write_text("| Topic | Initiative |\n| --- | --- |\n| needle-at-the-end | p1 |\n")
+    (old / "data" / "watch.json").write_text(json.dumps({
+        "channels": ["C0BUILD001"], "threads": [],
+        "oncall": [{"mention": "@release-oncall", "initiative": "p1"}],
+    }))
+    migrate.apply(migrate.plan(old, setup, [{"id": "p1", "name": "Release"}]), now=1_800_000_000)
+    _routes(setup, [
+        ("1800000001.000100", "x" * 140 + "needle-at-the-end", "Release"),
+        ("1800000002.000100", "Please help @release-oncall", "Release"),
+    ])
+
+    result = migrate.compare(setup)
+
+    assert result["basis"] == "map"
+    assert result["counts"] == {"messages": 2, "same": 2, "differ": 0, "notCompared": 0}
+
+
+def test_comparison_deduplicates_by_channel_and_timestamp_and_replaces_not_compared(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    _routes(setup, [("1800000001.000100", "release notes", "Release"),
+                    ("1800000001.000100", "wrong duplicate", "Platform"),
+                    ("1800000001.000100", "other channel", "Release")])
+    # The other channel is a distinct message even when its timestamp is the same.
+    route_file = setup / "routes.jsonl"
+    rows = [json.loads(line) for line in route_file.read_text().splitlines()]
+    rows[2]["channel"] = "C0OTHER01"
+    route_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    first = migrate.compare(setup)
+    log = setup / "_hub" / "comparison.jsonl"
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert first["counts"]["messages"] == 2
+    assert len(records) == 2 and len({(r["channel"], r["ts"]) for r in records}) == 2
+
+    # A comparison can arrive before the old router has written its decision.
+    (old / "data" / "routed.jsonl").write_text(json.dumps({"ts": "1800000009.000100", "initiative": "Release"}) + "\n")
+    route_file.write_text(json.dumps(rows[0]) + "\n")
+    log.unlink()
+    pending = migrate.compare(setup)
+    assert pending["rows"][0]["result"] == "not compared"
+    (old / "data" / "routed.jsonl").write_text(json.dumps({"ts": rows[0]["ts"], "initiative": "Release"}) + "\n")
+    updated = migrate.compare(setup)
+    assert updated["rows"][0]["result"] == "same"
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(records) == 1 and records[0]["result"] == "same"
+
+
 # ---------- through the hub: POST /api/services/action ----------
 
 import unittest
@@ -251,7 +366,9 @@ class ActionRoutes(Hub):
         p.start()
         self.addCleanup(p.stop)
         self.old = old_setup(self.base)
-        projects = [{"id": "p-old", "name": "Old Router", "path": str(self.old)},
+        code = self.base / "old-router-code"
+        code.mkdir()
+        projects = [{"id": "p-old", "name": "Old Router", "path": str(code), "home": str(self.old)},
                     {"id": "p1", "name": "Release", "path": ""}]
         p = mock.patch.object(dashboard, "load_projects", lambda: [dict(x) for x in projects])
         p.start()
@@ -326,11 +443,16 @@ def test_one_comparison_line_a_day_while_both_run(tmp_path):
 
     ctx = Ctx()
     ctx.messages = [SimpleNamespace(ts="1800000000.000100", author="Morgan Example", text="release notes R-42"),
+                    SimpleNamespace(ts="1800000000.000100", author="Morgan Example", text="release notes R-42"),
                     SimpleNamespace(ts="1800000001.000100", author="Taylor Example", text="orphan topic here")]
     first = migrate.check.check(ctx)
-    ctx.messages = []
+    route_log = [json.loads(line) for line in (setup / "routes.jsonl").read_text().splitlines()]
+    assert len(route_log) == 2
+    ctx.messages = [SimpleNamespace(ts="1800000001.000100", author="Taylor Example", text="orphan topic here")]
     ctx.now += 3600
     same_day = migrate.check.check(ctx) or {}
+    assert len((setup / "routes.jsonl").read_text().splitlines()) == 2
+    ctx.messages = []
     ctx.now += 86400 - 7200
     next_day = migrate.check.check(ctx)
     again = migrate.check.check(ctx) or {}

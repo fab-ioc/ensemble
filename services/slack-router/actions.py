@@ -18,7 +18,7 @@ _spec.loader.exec_module(migrate)
 def _source(projects, args):
     folder = str(args.get("folder") or "").strip()
     if not folder and args.get("project"):
-        folder = next((p["folder"] for p in projects if p["id"] == args["project"]), "")
+        folder = next((p.get("folders") or p["folder"] for p in projects if p["id"] == args["project"]), "")
     if not folder:
         raise ValueError("Choose the old initiative, or give the folder its files are in.")
     return folder
