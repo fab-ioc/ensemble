@@ -144,10 +144,14 @@ def shell_class(command: str) -> str:
             continue
         if head == "cd" or head == "set-location":
             continue
-        if head in DUMP_WORDS:
-            found.add("dump")
-        elif head in SEARCH_WORDS:
-            found.add("search")
+        if head in DUMP_WORDS or head in SEARCH_WORDS:
+            # An in-place edit or a redirect writes a file: not a reading sweep.
+            if head == "sed" and any(w == "-i" or w.startswith(("-i", "--in-place")) for w in words[1:]):
+                found.add("other")
+            elif any(w in {">", ">>"} or w.startswith((">", "1>")) for w in words[1:]):
+                found.add("other")
+            else:
+                found.add("dump" if head in DUMP_WORDS else "search")
         else:
             found.add("other")
     if not found or "other" in found:
@@ -172,6 +176,23 @@ def _basename(path: str) -> str:
     return re.split(r"[/\\]", str(path or ""))[-1].lower()
 
 
+def edited_names(inp: dict) -> set[str]:
+    """Basenames of every file an edit call writes (MultiEdit ``edits[]`` too)."""
+    paths = [inp.get("file_path"), inp.get("notebook_path")]
+    if isinstance(inp.get("edits"), list):
+        paths += [e.get("file_path") for e in inp["edits"] if isinstance(e, dict)]
+    return {name for name in map(_basename, paths) if name}
+
+
+def search_target(inp: dict) -> str:
+    """A Grep/Glob of one file is that file; a folder search is pattern@place."""
+    path = str(inp.get("path") or "")
+    name = _basename(path)
+    if name and _PATH_TOKEN_RE.fullmatch(name):
+        return name
+    return f"{inp.get('pattern', '')}@{path}@{inp.get('glob', '')}".lower()
+
+
 def claude_class(tool: str, inp: dict, payload: Any) -> tuple[str, set[str]]:
     """(class, target basenames) of one Claude tool call."""
     if bytool._has_image(payload):
@@ -180,8 +201,7 @@ def claude_class(tool: str, inp: dict, payload: Any) -> tuple[str, set[str]]:
         kind = "read part" if (inp.get("offset") or inp.get("limit")) else "read whole"
         return kind, {_basename(inp.get("file_path"))}
     if tool in {"Grep", "Glob"}:
-        target = f"{inp.get('pattern', '')}@{inp.get('path', '')}@{inp.get('glob', '')}"
-        return "search", {target.lower()}
+        return "search", {search_target(inp)}
     if tool in SHELL_TOOLS:
         command = str(inp.get("command") or "")
         kind = shell_class(command)
@@ -283,7 +303,7 @@ def scan_claude(path: Path, agent_role: str, room: dict) -> Conversation:
                     turn.calls.append(call)
                     by_call[str(block.get("id") or "")] = (turn, call)
                     if name in EDIT_TOOLS:
-                        conv.edited.add(_basename(inp.get("file_path") or inp.get("notebook_path")))
+                        conv.edited |= edited_names(inp)
             continue
         has_result = False
         for block in content:
@@ -460,8 +480,9 @@ def _subagent_run(sub: Path, start: datetime, end: datetime) -> dict | None:
         kind = "?"
     first = None
     last_text = ""
-    tokens = 0
-    models: dict[str, int] = defaultdict(int)
+    # One model request is written as several assistant rows (one per content
+    # block) that repeat its usage: count each request once, as scan_claude does.
+    requests: dict[str, list] = {}
     for row in base._json_lines(sub):
         if row.get("type") != "assistant":
             continue
@@ -469,15 +490,20 @@ def _subagent_run(sub: Path, start: datetime, end: datetime) -> dict | None:
             continue
         message = row.get("message") or {}
         ctx, out = _usage_context(message.get("usage") or {})
-        tokens += ctx + out
-        models[str(message.get("model") or "?")] += 1
+        key = str(row.get("requestId") or message.get("id") or row.get("uuid") or id(row))
+        seen = requests.setdefault(key, [0, 0, str(message.get("model") or "?")])
+        seen[0], seen[1] = max(seen[0], ctx), max(seen[1], out)
         if first is None and ctx:
             first = ctx
         for block in message.get("content") or []:
             if isinstance(block, dict) and block.get("type") == "text":
                 last_text = str(block.get("text") or "")
-    if not models:
+    if not requests:
         return None
+    models: dict[str, int] = defaultdict(int)
+    for _, _, model in requests.values():
+        models[model] += 1
+    tokens = sum(ctx + out for ctx, out, _ in requests.values())
     return {"type": kind, "model": max(models, key=lambda m: models[m]), "tokens": tokens,
             "first": first, "answer": _tok(len(last_text.encode("utf-8"))) if last_text else None}
 

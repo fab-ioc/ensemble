@@ -111,6 +111,13 @@ def _home(root: Path) -> dict[str, Path]:
 
 
 class ShellClass(unittest.TestCase):
+    def test_a_command_that_writes_a_file_is_not_reading(self):
+        # Review 1, finding 2: an in-place edit or a redirect is not a sweep.
+        for command in ("sed -i s/a/b/ a.py", "sed --in-place=.bak s/a/b/ a.py",
+                        "grep x a.py > out.txt", "cat a.py >> b.py", "echo hi 1> x.txt"):
+            self.assertEqual(mer.shell_class(command), "other", command)
+        self.assertEqual(mer.shell_class("grep -n x a.py 2>&1 | head"), "search")
+
     def test_reads_searches_git_and_others(self):
         self.assertEqual(mer.shell_class("sed -n 1,40p dashboard.py"), "dump")
         self.assertEqual(mer.shell_class("cat a.py | head -5"), "dump")
@@ -141,7 +148,45 @@ class Sweeps(unittest.TestCase):
             self.assertGreater(priced["readerTokens"], 4 * 15000)
 
 
+class EditsAndSearches(unittest.TestCase):
+    def test_multiedit_paths_are_edited_and_one_file_searches_are_one_target(self):
+        # Review 1, findings 1 and 4.
+        self.assertEqual(mer.edited_names({"edits": [{"file_path": "/r/A.py"},
+                                                     {"file_path": "/r/b.py"}]}), {"a.py", "b.py"})
+        self.assertEqual(mer.edited_names({"notebook_path": "/r/n.ipynb"}), {"n.ipynb"})
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Transcript().user("You are 'claude', the engineer.")
+            t.call("MultiEdit", {"edits": [{"file_path": "/r/A.py", "old_string": "a", "new_string": "b"},
+                                           {"file_path": "/r/b.py", "old_string": "a", "new_string": "b"}]},
+                   "ok")
+            for pattern in ("x", "y", "z"):
+                t.call("Grep", {"pattern": pattern, "path": "/r/c.py"}, "y" * 900)
+            t.call("Read", {"file_path": "/r/a.py"}, "y" * 900)
+            t.call("Read", {"file_path": "/r/b.py"}, "y" * 900)
+            conv = mer.scan_claude(t.write(Path(tmp) / "s.jsonl"), "owner", {})
+        self.assertEqual(conv.edited, {"a.py", "b.py"})
+        runs = mer.sweeps(conv)
+        priced = mer.price_sweep(runs[0], conv.edited, 15000, 600)
+        # Three patterns in c.py are one file; the edited a.py and b.py stay in the parent.
+        self.assertEqual((priced["movedCalls"], priced["keptCalls"], priced["targets"]), (3, 2, 1))
+
+
 class ReaderRuns(unittest.TestCase):
+    def test_one_request_written_as_several_rows_is_counted_once(self):
+        # Review 1, finding 3: each content block of a response is its own row,
+        # all carrying the same usage.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "agent-x.jsonl"
+            usage = {"input_tokens": 1000, "output_tokens": 200}
+            rows = [{"type": "assistant", "requestId": "req_1", "timestamp": _at(1),
+                     "message": {"model": "claude-haiku-5-5", "usage": usage,
+                                 "content": [{"type": kind, "text": "a"}]}}
+                    for kind in ("thinking", "text", "tool_use", "text")]
+            path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            run = mer._subagent_run(path, START, END)
+        self.assertEqual(run["tokens"], 1200)
+
+
     def test_runs_by_role_type_and_model_po_included(self):
         with tempfile.TemporaryDirectory() as tmp:
             _home(Path(tmp))

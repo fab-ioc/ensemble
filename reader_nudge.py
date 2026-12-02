@@ -130,6 +130,27 @@ def shell_kind(command: str) -> str:
     return "explore"
 
 
+def edited_names(tool_input: dict) -> set[str]:
+    """Basenames of every file an edit call writes: ``file_path``,
+    ``notebook_path`` and each MultiEdit ``edits[].file_path``."""
+    paths = [tool_input.get("file_path"), tool_input.get("notebook_path")]
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        paths += [e.get("file_path") for e in edits if isinstance(e, dict)]
+    return {name for name in map(_basename, paths) if name}
+
+
+def search_target(tool_input: dict) -> str:
+    """What a Grep/Glob call looks through: a single file counts as that file
+    (another pattern in it is the same file), a folder search as its pattern
+    and place (it spans many files)."""
+    path = str(tool_input.get("path") or "")
+    name = _basename(path)
+    if name and _PATH_TOKEN_RE.fullmatch(name):
+        return name
+    return f"{tool_input.get('pattern', '')}@{path}@{tool_input.get('glob', '')}".lower()
+
+
 def path_targets(text: str) -> set[str]:
     names = set()
     for token in _PATH_TOKEN_RE.findall(text or ""):
@@ -147,7 +168,7 @@ def classify(tool: str, tool_input: dict, edited: set[str]) -> tuple[str, set[st
     if tool in NEUTRAL_TOOLS:
         return "neutral", set()
     if tool in EDIT_TOOLS:
-        return "edit", {_basename(tool_input.get("file_path") or tool_input.get("notebook_path"))}
+        return "edit", edited_names(tool_input)
     if tool == "Read":
         name = _basename(tool_input.get("file_path"))
         if os.path.splitext(name)[1] in SKIP_SUFFIXES:
@@ -156,8 +177,7 @@ def classify(tool: str, tool_input: dict, edited: set[str]) -> tuple[str, set[st
             return "neutral", set()
         return "explore", {name}
     if tool in {"Grep", "Glob"}:
-        target = f"{tool_input.get('pattern', '')}@{tool_input.get('path', '')}@{tool_input.get('glob', '')}"
-        return "explore", {target.lower()}
+        return "explore", {search_target(tool_input)}
     if tool in SHELL_TOOLS:
         command = str(tool_input.get("command") or "")
         if shell_kind(command) != "explore":

@@ -108,6 +108,32 @@ class Steps(unittest.TestCase):
                                    _read("/r/c.py")], state=state)
         self.assertEqual([bool(n) for n in notes], [False, True, False])   # a.py, grep, b.py
 
+    def test_every_file_a_multiedit_or_notebookedit_writes_counts_as_edited(self):
+        # Review 1, finding 1: MultiEdit's per-edit paths, the real shape.
+        multi = ("MultiEdit", {"edits": [{"file_path": "/r/A.py", "old_string": "a", "new_string": "b"},
+                                         {"file_path": "/r/sub/b.py", "old_string": "c",
+                                          "new_string": "d"}]})
+        notebook = ("NotebookEdit", {"notebook_path": "/r/n.ipynb", "new_source": "x"})
+        notes, state = self.run_calls([multi, notebook, _read("/r/a.py"), _read("/r/sub/B.py"),
+                                       _bash("sed -n 1,9p b.py"), _read("/r/n.ipynb"),
+                                       _read("/r/a.py", offset=50)])
+        self.assertEqual(notes, [None] * 7)
+        self.assertEqual(state["edited"], ["a.py", "b.py", "n.ipynb"])
+        self.assertEqual(state["run"], 0)
+
+    def test_searches_of_one_file_are_one_target(self):
+        # Review 1, finding 4: other patterns in the same file are the same file.
+        greps = [("Grep", {"pattern": p, "path": "/r/dashboard.py"}) for p in ("a", "b", "c", "d")]
+        notes, state = self.run_calls(greps)
+        self.assertEqual(notes, [None] * 4)
+        self.assertEqual(state["targets"], ["dashboard.py"])
+        # A folder search spans many files: each pattern is its own target.
+        notes, _ = self.run_calls([("Grep", {"pattern": p, "path": "/r/src"}) for p in "abc"])
+        self.assertTrue(notes[2])
+        notes, _ = self.run_calls([("Grep", {"pattern": "a", "path": "/r/x.py"}),
+                                   ("Glob", {"pattern": "**/*.md"}), _read("/r/x.py")])
+        self.assertTrue(notes[2])
+
     def test_an_image_read_is_not_reading_code(self):
         notes, state = self.run_calls([_read("/r/a.py"), _read("/r/b.py"), _read("/r/shot.png"),
                                        _read("/r/c.py")])
