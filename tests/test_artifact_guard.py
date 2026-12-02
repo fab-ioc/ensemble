@@ -277,16 +277,25 @@ class Wiring(unittest.TestCase):
         self.assertEqual(self.guards(dashboard.USAGE_CLAUDE_SETTINGS), [])
 
     def test_po_rooms_get_the_po_file_adopted_sessions_the_usage_file(self):
+        # #458: a PO room adopted from history (the Ensemble PO's) is a PO room
+        # too; an adopted session no project names as its PO is not.
         with mock.patch.object(dashboard, "load_projects", return_value=[{"id": "p", "poRoomId": "room-po"}]), \
                 mock.patch.object(dashboard, "load_settings",
                                   return_value={**dashboard._SETTINGS_DEFAULTS, "cheapReader": False}):
-            args, _, _ = dashboard._rtk_task_wiring({"id": "room-po", "launched": True}, "claude")
-            self.assertEqual(args, ["--settings", str(dashboard.PO_CLAUDE_SETTINGS)])
-            args, _, _ = dashboard._rtk_task_wiring({"id": "room-po", "adopted": True}, "claude")
-            self.assertEqual(args, ["--settings", str(dashboard.USAGE_CLAUDE_SETTINGS)])
+            for po in ({"id": "room-po", "launched": True}, {"id": "room-po", "adopted": True}):
+                self.assertTrue(dashboard._po_room(po), po)
+                args, _, _ = dashboard._rtk_task_wiring(po, "claude", "ProductOwner")
+                self.assertEqual(args, ["--settings", str(dashboard.PO_CLAUDE_SETTINGS)], po)
+                self.assertEqual(len(self.guards(dashboard.PO_CLAUDE_SETTINGS)), 1, po)
+            for other in ({"id": "room-a", "adopted": True}, {"id": "room-po2", "adopted": True}):
+                self.assertFalse(dashboard._po_room(other), other)
+                args, _, _ = dashboard._rtk_task_wiring(other, "claude", "engineer")
+                self.assertEqual(args, ["--settings", str(dashboard.USAGE_CLAUDE_SETTINGS)], other)
+                self.assertEqual(self.guards(dashboard.USAGE_CLAUDE_SETTINGS), [], other)
 
 
 class RequestAllowed(unittest.TestCase):
+    REAL_PO_ROOM = staticmethod(dashboard._po_room)
     PAYLOAD = {"room": "room-t", "identity": "claude", "ptyId": "pty-1", "sessionId": "s1",
                "tool": "Artifact", "action": "publish"}
 
@@ -348,6 +357,18 @@ class RequestAllowed(unittest.TestCase):
         self.assertEqual(self.allowed(), (False, "not_guarded_room"))
         self.room = None
         self.assertEqual(self.allowed(), (False, "not_guarded_room"))
+
+    def test_an_adopted_po_room_is_guarded_an_adopted_session_not(self):
+        # #458: the guard's hub check takes a PO room adopted from history (the
+        # Ensemble PO's) as a PO room, so its CEO's ask lets a publish through.
+        self.turns = [self.human("publish it as an artifact")]
+        self.room = {"id": "room-t", "adopted": True}
+        with mock.patch.object(dashboard, "_po_room", self.REAL_PO_ROOM), \
+                mock.patch.object(dashboard, "load_projects", return_value=[{"id": "p", "poRoomId": "room-t"}]):
+            self.assertEqual(self.allowed(), (True, "asked"))
+        with mock.patch.object(dashboard, "_po_room", self.REAL_PO_ROOM), \
+                mock.patch.object(dashboard, "load_projects", return_value=[{"id": "p", "poRoomId": "room-x"}]):
+            self.assertEqual(self.allowed(), (False, "not_guarded_room"))
 
 
 class AgentCannotTypeTheAsk(unittest.TestCase):

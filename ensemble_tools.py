@@ -716,9 +716,12 @@ PO_MESSAGE_TOOLS = [
     {
         "name": "ensemble_message_po",
         "description": (
-            "Write to the PO of another project: a bug in a project yours depends "
-            "on, a request or question to it, or your answer to a PO who wrote to "
-            "you. The whole text is kept and shown in both POs' chats, where the "
+            "Write to the PO of another project, ONLY when the person you work for "
+            "asked you to in this conversation (P507): never on your own initiative "
+            "to update, inform, thank or confirm, and never to answer another PO "
+            "unless your person asks you to. Send only what they asked for: a bug in "
+            "a project yours depends on, a request or question to it, or the answer "
+            "they want given to a PO who wrote to you. The whole text is kept and shown in both POs' chats, where the "
             "CEO sees it; the other PO is typed one line naming it and reads the "
             "rest with ensemble_read_message. Write the whole report in one "
             "message (what happens, where, how to reproduce, what you need), "
@@ -764,6 +767,45 @@ PO_MESSAGE_TOOLS = [
     },
 ]
 PO_MESSAGE_TOOL_NAMES = frozenset(t["name"] for t in PO_MESSAGE_TOOLS)
+
+# Offered only to a project's PO (#434, GitHub issue 75, step 2, P506): a post
+# in the project's Collaboration channel, only what the owner asked for.
+SLACK_TOOLS = [
+    {
+        "name": "ensemble_slack_post",
+        "description": (
+            "Send to your project's collaborator: the person on another Ensemble hub the owner works with "
+            "through the project's Collaboration channel. The channel (Slack underneath) is only the transport "
+            "between the two hubs: people never read or write there, and what you send shows in the "
+            "collaborator's Ensemble PO chat as from your owner. Send ONLY what the owner asked you to send, "
+            "and exactly that: never on your own, never the conversation, never a summary they did not ask for. "
+            "What the collaborator shares shows in your chat for the owner and does not need an answer from "
+            "you: answer only when the owner asks you to. A new message, a reply (replyTo: the link at the end "
+            "of a row the collaboration showed you), or a document (document: a file in the project home; "
+            "Markdown goes over and is copied into the collaborator's Documents, sent again it replaces the "
+            "copy; other files cannot be sent: the post names them). It goes out at once; your row in the chat "
+            "shows Sent, or why it was not sent, and you are told when it fails. In what you say to people, "
+            "call it sharing with the collaborator by name, not Slack. The hub puts its line (🤖 hub · project "
+            "PO · id) first; do not write one. Past 30 sends in an hour the hub stops until the owner clicks "
+            "Resume."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string",
+                         "description": "The post, as the owner asked for it. With document it goes with "
+                                        "the document (may be empty)."},
+                "replyTo": {"type": "string",
+                            "description": "A reply: the link at the end of the row it answers, as the "
+                                           "hub showed it to you, or that row's time."},
+                "document": {"type": "string",
+                             "description": "A file in the project home (its path, absolute or relative "
+                                            "to the home) to send with the post."},
+            },
+        },
+    },
+]
+SLACK_TOOL_NAMES = frozenset(t["name"] for t in SLACK_TOOLS)
 
 # Offered only to the agent that may restart the hub (dashboard.may_restart_hub:
 # the PO of a room in HUB_RESTART_ROOMS, the Ensemble Dashboard PO by default).
@@ -862,8 +904,24 @@ def _is_project_po(room: dict, identity: str) -> bool:
             and _d.chatroom.po_identity(room) == identity)
 
 
-def tool_schemas(room: dict, identity: str) -> list[dict]:
-    """Task schemas offered to this authenticated participant."""
+def _slack_listed(room: dict) -> bool:
+    """#459 (a #434 leftover): ensemble_slack_post is listed only while
+    Experimental is on and the PO's project has a Collaboration channel."""
+    try:
+        import experimental
+        if not experimental.enabled():
+            return False
+    except Exception:       # noqa: BLE001 — not listed when it cannot be known
+        return False
+    project = _projects().get(_project_of_room(room)) or {}
+    return bool(project.get("slackChannel"))
+
+
+def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
+    """Task schemas offered to this authenticated participant. ``listing``
+    False: every tool the caller may call, also one not listed now (the Slack
+    tool, called from a list read before Experimental was switched off,
+    refuses with its plain reason instead of an unknown-tool error)."""
     tools = list(COMMON_TOOLS)
     if is_admin_caller(room, identity):
         tools += list(ADMIN_TOOLS)
@@ -877,11 +935,13 @@ def tool_schemas(room: dict, identity: str) -> list[dict]:
     if _is_project_po(room or {}, identity):
         tools += list(PO_MESSAGE_TOOLS)
         tools += list(MOVE_TOOLS)
+        if not listing or _slack_listed(room or {}):
+            tools += list(SLACK_TOOLS)
     return tools
 
 
 def _allowed_names(ctx: dict) -> frozenset[str]:
-    return frozenset(t["name"] for t in tool_schemas(ctx["room"], ctx["identity"]))
+    return frozenset(t["name"] for t in tool_schemas(ctx["room"], ctx["identity"], listing=False))
 
 
 # ---------------------------------------------------------------------------
@@ -2393,6 +2453,19 @@ def _message_po(ctx, args, handler):
         raise ToolError(str(e)) from None
 
 
+def _slack_post(ctx, args, handler):
+    """#434: the PO posts in its channel at once; the send runs in the background."""
+    sc = _d.slack_channel
+    try:
+        out = sc.post(ctx["projectId"], args.get("text") or "", reply_to=str(args.get("replyTo") or ""),
+                      document=str(args.get("document") or ""), by=ctx["identity"])
+    except sc.Refused as e:
+        raise ToolError(str(e)) from None
+    return {"ok": True, "post": out["id"], "state": "sending",
+            "next": "It is being posted now; your row in the chat shows Sent with its link, or why not. "
+                    "You are told only if it fails. Do not post it again meanwhile."}
+
+
 def _read_message(ctx, args, handler):
     pm = _d.po_messages
     room = ctx["room"]
@@ -2587,6 +2660,7 @@ _IMPL = {
     "ensemble_message_po": _message_po,
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
+    "ensemble_slack_post": _slack_post,
     "ensemble_check_links": _check_links,
 }
 

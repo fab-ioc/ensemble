@@ -519,6 +519,7 @@ const PROJECTS = { projects: [
 ] };
 const document = { getElementById: () => null };
 var PD = { failed: '', lib: null };   // the PO screen's panels (not loaded here)
+var PREFS = null;                   // the hub's preferences (#459: Experimental off here)
 const HL = undefined;
 let DOCS_TASKS = false;
 %(deps)s

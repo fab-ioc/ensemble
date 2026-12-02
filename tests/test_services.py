@@ -612,9 +612,11 @@ class Row(unittest.TestCase):
 
     def draw(self, m):
         a = SESSION.index("const SLACK_LINK_RE")
-        b = SESSION.index("\n}\n", SESSION.index("function slackRowHtml", a)) + 3
+        b = SESSION.index("\n}\n", SESSION.index("function slParts", a)) + 3
         js = ("const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"
               ".replace(/\"/g,'&quot;');\nconst stampHtml = () => '';\nconst THREAD_MODE = false;\n"
+              "const ROOM_OBJ = null, THR_META = {}, A_NEW = '';\nconst fileHref = p => '/fileview?path=' + p;\n"
+              "const isSlackRow = m => !!m && m.noticeKind === 'slack';\n"
               + SESSION[a:b] + f"\nprocess.stdout.write(slackRowHtml({json.dumps(m)}));")
         return subprocess.run([NODE, "-e", js], capture_output=True, text=True, check=True).stdout
 

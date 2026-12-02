@@ -31,9 +31,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -91,7 +93,8 @@ TIMEOUT_S = 150
 class ReadError(Exception):
     """A read failed. ``code``: not_connected | not_signed_in | new_prefix |
     write_tool | unplanned_call | slack_error | unreadable | timeout | error
-    | experimental_off (#436).
+    | experimental_off (#436). A write adds refused | no_call | unsure (it may
+    have gone out).
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
     did (the caller keeps it, so the next run names the right tools)."""
 
@@ -100,6 +103,7 @@ class ReadError(Exception):
         self.code = code
         self.raw = raw
         self.prefix = prefix
+        self.sent = None     # a write Slack took although it was not checked (code unsure)
 
 
 class ParseError(Exception):
@@ -366,14 +370,16 @@ def _kill(p) -> None:
             pass
 
 
-def _run_once(queries, used: str) -> tuple[Result, str]:
+def _stream(cmd: list, env: dict, on_init) -> tuple[list, str]:
+    """Runs ``cmd`` and returns (its stdout lines, the tail of its stderr).
+    ``on_init`` sees the run's first line as it arrives and may raise
+    ReadError: the run is stopped there, before the model's first reply."""
     cwd = os.path.join(tempfile.gettempdir(), "ensemble-slack-reader")
     os.makedirs(cwd, exist_ok=True)
-    cmd = build_command(find_claude(), used, queries)
     lines, timed_out = [], []
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err_file:
         try:
-            p = subprocess.Popen(cmd, cwd=cwd, env=run_env(), stdout=subprocess.PIPE, stderr=err_file,
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=err_file,
                                  text=True, errors="replace", stdin=subprocess.DEVNULL,
                                  start_new_session=True)
         except OSError as e:
@@ -396,7 +402,7 @@ def _run_once(queries, used: str) -> tuple[Result, str]:
                     if _is_init(ev):
                         checked = True
                         try:
-                            check_init(ev, queries, used)
+                            on_init(ev)
                         except ReadError:
                             # Stopped before the model's first reply: nothing ran.
                             _kill(p)
@@ -408,16 +414,297 @@ def _run_once(queries, used: str) -> tuple[Result, str]:
             _kill(p)        # the run, if still there, and anything it left behind
             p.wait()
         if timed_out:
-            raise ReadError(f"the Claude run took longer than {TIMEOUT_S} s and was stopped", "timeout")
+            raise ReadError(f"the Claude run took longer than {TIMEOUT_S} s and was stopped", "timeout",
+                            raw="".join(lines))
         err_file.seek(0)
         stderr = err_file.read()
+    return lines, " | ".join((stderr or "").strip().splitlines()[-2:])
+
+
+def _run_once(queries, used: str) -> tuple[Result, str]:
+    cmd = build_command(find_claude(), used, queries)
+    lines, tail = _stream(cmd, run_env(), lambda ev: check_init(ev, queries, used))
     try:
         return read_stream(lines, queries, used)
     except ReadError as e:
-        tail = " | ".join((stderr or "").strip().splitlines()[-2:])
         if tail and e.code == "error":
             e.args = (f"{e} (Claude said: {tail[:200]})",)
         raise
+
+
+# ---------- a write run (#434, step 2) ----------
+#
+# One Slack write, made only after the person's click, in a run of its own:
+# the one write tool it needs is allowed, every other Slack tool (the read
+# tools too) is refused by name, and a PreToolUse hook (slack_guard.py) lets
+# the call through only with the approved values, once. The write tools'
+# parameter names are not published, so unlike a read the prompt gives the
+# values and Haiku names them; the guard checks values, not names.
+
+SEND = "slack_send_message"
+CREATE_CANVAS = "slack_create_canvas"
+UPDATE_CANVAS = "slack_update_canvas"
+WRITE_FOR = (SEND, CREATE_CANVAS, UPDATE_CANVAS)
+# The options (one lowercase word) a write may carry besides the approved values.
+OPTIONS = {UPDATE_CANVAS: ("replace",)}
+GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slack_guard.py")
+EXPECT_ENV = "ENSEMBLE_SLACK_EXPECT"
+WRITE_PROMPT = (
+    "You make one Slack call for a script. In your first and only reply, make exactly the one tool "
+    "call the user message names, with exactly the values it gives, character for character, under "
+    "the tool's own parameter names. Leave every other parameter out. Do not write any text.")
+
+
+@dataclass
+class Write:
+    """One approved write. ``tool``: one of ``WRITE_FOR``."""
+    tool: str
+    text: str                # the message, or the canvas content (Markdown)
+    channel: str = ""        # send: the channel id
+    thread_ts: str = ""      # send: the thread's parent message time (a reply)
+    canvas_id: str = ""      # update: the canvas
+    section_id: str = ""     # update: the one section replaced ("" = the whole canvas)
+    title: str = ""          # create: the canvas title
+
+    def values(self) -> dict:
+        return {"text": self.text, "channel": self.channel, "thread": self.thread_ts,
+                "canvas": self.canvas_id, "section": self.section_id, "title": self.title}
+
+
+@dataclass
+class Sent:
+    raw: str = ""
+    ts: str = ""
+    link: str = ""
+    canvas_id: str = ""
+    guarded: bool = False    # the guard saw and let the call through
+    cost: float = 0.0
+
+
+def write_prompt(call: Write) -> str:
+    if call.tool == SEND:
+        where = (f"as a reply in the thread of the message whose time is {call.thread_ts}, not broadcast "
+                 "to the channel" if call.thread_ts else "as a new message in the channel, not in a thread")
+        vals = {"channel": call.channel, **({"thread_ts": call.thread_ts} if call.thread_ts else {}),
+                "text": call.text}
+        what = f"post this message to the channel {call.channel}, {where}"
+    elif call.tool == CREATE_CANVAS:
+        vals = {"title": call.title, "content": call.text}
+        what = "create a canvas with this title and this content (Markdown)"
+    else:
+        part = f"the section whose id is {call.section_id}" if call.section_id else "its whole content"
+        vals = {"canvas_id": call.canvas_id, **({"section_id": call.section_id} if call.section_id else {}),
+                "action": "replace", "content": call.text}
+        what = f"in the canvas {call.canvas_id}, replace {part} with this content (Markdown)"
+    return f"Make this 1 tool call: {call.tool}: {what}. Values: {json.dumps(vals, ensure_ascii=False)}"
+
+
+def build_write_command(claude_path: str, prefix: str, call: Write) -> list:
+    if call.tool not in WRITE_FOR:
+        raise ValueError(f"not a write this step makes: {call.tool}")
+    denied = [s for s in WRITE_TOOLS + UNUSED_TOOLS + sorted(READ_TOOLS) if s != call.tool]
+    guard = f"{shlex.quote(sys.executable)} {shlex.quote(GUARD)}"
+    settings = {**SETTINGS, "hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": guard, "timeout": 20}]}]}}
+    return [claude_path, "-p", "--model", "haiku", "--tools", "", "--setting-sources", "",
+            "--settings", json.dumps(settings), "--permission-mode", "dontAsk",
+            "--max-turns", "1", "--no-session-persistence", "--output-format", "stream-json",
+            "--verbose",
+            "--allowedTools", prefix + call.tool,
+            "--disallowedTools", ",".join(prefix + s for s in dict.fromkeys(denied)),
+            "--system-prompt", WRITE_PROMPT, write_prompt(call)]
+
+
+def _prefix_for(init: dict, short: str) -> str:
+    hits = sorted({n[: -len(short)] for n in init.get("tools") or []
+                   if n.startswith("mcp__") and n.endswith("__" + short)})
+    return hits[0] if len(hits) == 1 else ""
+
+
+def check_write_init(init: dict, call: Write, used: str = DEFAULT_PREFIX) -> str:
+    """Like :func:`check_init`, for a write run: the tools have the prefix the
+    command named, the one write tool is there, and no other Slack write tool is."""
+    tools = set(init.get("tools") or [])
+    seen = _prefix_for(init, call.tool) or prefix_of(init)
+    if seen and seen != used:
+        raise ReadError(f"Claude's Slack tools are named {seen}…, not {used}…; the run was stopped "
+                        "before it began and the next one names them right", "new_prefix", prefix=seen)
+    others = sorted(t for t in tools if _is_slack_tool(t) and t != used + call.tool
+                    and (is_write_tool(short_name(t)) or short_name(t) in READ_TOOLS))
+    if others:
+        raise ReadError("the Claude run had Slack tools besides the one write it may make: "
+                        + ", ".join(others), "write_tool", prefix=used)
+    if used + call.tool not in tools:
+        e = _not_connected(init)
+        e.prefix = used
+        raise e
+    return used
+
+
+_PERMALINK = re.compile(r"https://[a-z0-9.-]+\.slack\.com/archives/[CGD][A-Z0-9]{8,}/p\d{16}(?:\?[^\s\"'<>)\\]*)?",
+                        re.I)
+_DOC_LINK = re.compile(r"https://[a-z0-9.-]+\.slack\.com/docs/T[A-Z0-9]+/(F[A-Z0-9]{8,})", re.I)
+_TS_FIELD = re.compile(r"\"(?:ts|message_ts)\"\s*:\s*\"(\d{9,11}\.\d{6})\"")
+_CANVAS_FIELD = re.compile(r"\"(?:canvas_id|file_id|id)\"\s*:\s*\"(F[A-Z0-9]{8,})\"")
+
+
+def sent_of(raw: str) -> Sent:
+    """What a write's answer says: the message's link and time, or the canvas's id and link."""
+    out = Sent(raw=raw)
+    m = _PERMALINK.search(raw)
+    if m:
+        out.link = m.group(0)
+        out.ts = m.group(0).split("/p", 1)[1][:16]
+        out.ts = out.ts[:10] + "." + out.ts[10:]
+    t = _TS_FIELD.search(raw)
+    if t and not out.ts:
+        out.ts = t.group(1)
+    d = _DOC_LINK.search(raw)
+    if d:
+        out.link = out.link or d.group(0)
+        out.canvas_id = d.group(1)
+    else:
+        c = _CANVAS_FIELD.search(raw)
+        out.canvas_id = c.group(1) if c else ""
+    return out
+
+
+def write_stream(lines, call: Write, prefix: str, guarded: bool = False) -> tuple[Sent, str]:
+    """(what the one write did, the tool prefix). Raises ReadError: ``refused``
+    (the guard or Claude refused the call: nothing was sent), ``no_call``
+    (Haiku made none: nothing was sent), ``slack_error`` (Slack refused it),
+    ``unsure`` (the call went out but no answer came back, or an answer that
+    does not say plainly it was refused: it may have been sent), or a down
+    code as for a read."""
+    events = _events(lines)
+    init = next((e for e in events if _is_init(e)), None)
+    final = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    if init is None:
+        why = _final_error(final)
+        if re.search(r"log ?in|logged in|auth", why, re.I):
+            raise ReadError(f"Claude is not signed in ({why})", "not_signed_in")
+        raise ReadError(why or "Claude did not start (no first line in its output)")
+    found = check_write_init(init, call, prefix or DEFAULT_PREFIX)
+    uses = [c for e in events if e.get("type") == "assistant"
+            for c in (e.get("message") or {}).get("content") or []
+            if isinstance(c, dict) and c.get("type") == "tool_use"]
+    results = {c.get("tool_use_id"): c for e in events if e.get("type") == "user"
+               for c in ((e.get("message") or {}).get("content") or [])
+               if isinstance(c, dict) and c.get("type") == "tool_result"}
+    mine = [u for u in uses if u.get("name") == found + call.tool]
+    ok = [results[u.get("id")] for u in mine if u.get("id") in results and not results[u.get("id")].get("is_error")]
+    if len(ok) > 1:
+        raise ReadError("more than one Slack write went out in one run", "unsure")
+    if ok:
+        sent = sent_of(tool_result_text(ok[0].get("content")))
+        sent.guarded, sent.cost = guarded, _cost(final)
+        if not guarded:
+            # Slack took a call the hub's check never saw: what went out was not checked.
+            e = ReadError("Slack took the call, but the hub's check did not see it, so what went out was "
+                          "not checked. Look in the channel.", "unsure")
+            e.sent, e.prefix = sent, found
+            raise e
+        return sent, found
+    if not mine:
+        why = _final_error(final)
+        others = ", ".join(str(u.get("name")) for u in uses)
+        raise ReadError("Claude made no Slack call" + (f" (it tried {others}, refused)" if others else "")
+                        + (f": {why}" if why else "") + ". Nothing was sent.", "no_call")
+    answered = [results[u.get("id")] for u in mine if u.get("id") in results]
+    if not answered:
+        if guarded:
+            raise ReadError("the call went out but no answer came back: it may have been sent. Look in "
+                            "the channel before sending again.", "unsure")
+        raise ReadError("Claude's call got no answer. Nothing was sent.", "no_call")
+    text = tool_result_text(answered[-1].get("content"))
+    if "Refused by the hub" in text or not guarded:
+        raise ReadError(_flat(text)[:300] or "the call was refused. Nothing was sent.", "refused", text)
+    if SLACK_REFUSED.search(text):
+        raise ReadError("Slack refused it: " + _flat(text)[:300], "slack_error", text)
+    # An error after the guard let the call through that does not say Slack
+    # turned it down (a connector timeout, a lost connection): it may be in Slack.
+    raise ReadError("the call went out and came back with an error (" + _flat(text)[:200]
+                    + "): it may have been sent. Look in the channel before sending again.", "unsure", text)
+
+
+# The errors that say Slack (or the connector, before calling Slack) turned
+# the call down, so nothing was posted: Slack's own error codes for a write
+# it refuses, and a call whose arguments did not validate. Any other error
+# after the call went out is "Maybe sent".
+SLACK_REFUSED = re.compile(
+    r"\b(?:channel_not_found|not_in_channel|is_archived|msg_too_long|no_text|invalid_auth|not_authed"
+    r"|missing_scope|restricted_action|access_denied|invalid_arguments|invalid_blocks|invalid_channel"
+    r"|canvas_not_found|section_not_found|canvas_disabled|permission_denied|account_inactive"
+    r"|token_revoked|cannot_reply_to_message|thread_not_found|message_not_found|too_many_attachments"
+    r"|rate_limited|ratelimited)\b|input validation error|invalid_params|-32602", re.I)
+
+
+def _cost(final) -> float:
+    try:
+        return float((final or {}).get("total_cost_usd") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def write(call: Write, prefix: str) -> tuple[Sent, str]:
+    """Make one approved write. Returns (what it did, tool prefix); raises
+    ReadError. A run whose tools have another prefix is stopped at its first
+    line and made again, once, with that prefix."""
+    if not experimental.enabled():
+        # #436: the last door: no write reaches Slack while Experimental is off.
+        raise ReadError(experimental.REFUSAL + " Nothing was sent.", OFF, prefix=prefix)
+    try:
+        return _write_once(call, prefix or DEFAULT_PREFIX)
+    except ReadError as e:
+        if e.code != "new_prefix":
+            raise
+        seen = e.prefix
+    try:
+        return _write_once(call, seen)
+    except ReadError as e:
+        e.prefix = e.prefix or seen
+        raise
+
+
+def _write_once(call: Write, used: str) -> tuple[Sent, str]:
+    with tempfile.TemporaryDirectory(prefix="ensemble-slack-write-") as d:
+        expect, marker = os.path.join(d, "expect.json"), os.path.join(d, "sent")
+        with open(expect, "w", encoding="utf-8") as f:
+            json.dump({"tool": used + call.tool, "values": call.values(), "marker": marker,
+                       "options": list(OPTIONS.get(call.tool, ())),
+                       # #434: the guard asks the switch again right before the call.
+                       "switch": {"file": experimental.switch_file(), "key": experimental.SETTING}}, f)
+        env = {**run_env(), EXPECT_ENV: expect}
+        cmd = build_write_command(find_claude(), used, call)
+        try:
+            lines, tail = _stream(cmd, env, lambda ev: check_write_init(ev, call, used))
+        except ReadError as e:
+            if os.path.exists(marker):
+                raise _maybe(e, "the run failed after its call went out") from None
+            raise
+        guarded = os.path.exists(marker)
+    try:
+        return write_stream(lines, call, used, guarded)
+    except ReadError as e:
+        if tail and e.code == "error":
+            e.args = (f"{e} (Claude said: {tail[:200]})",)
+        if guarded and e.code not in ("unsure", "slack_error"):
+            # The guard let a call through: whatever the output says, it may have gone out.
+            raise _maybe(e, "the call went out but its answer could not be read") from None
+        raise
+    except Exception as e:      # the output could not be read: a call may have gone out
+        raise _maybe(e, "the run's output could not be read") from None
+
+
+def _maybe(e: ReadError, what: str) -> ReadError:
+    out = ReadError(f"{what} ({_flat(str(e))[:200]}): it may have been sent. Look in the channel "
+                    "before sending again.", "unsure")
+    out.prefix = getattr(e, "prefix", "")
+    return out
 
 
 # ---------- the answers' layouts ----------

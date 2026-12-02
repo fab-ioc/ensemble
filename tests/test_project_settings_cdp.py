@@ -478,7 +478,7 @@ class ProjectSettingsInChrome(unittest.TestCase):
         self.assertEqual(d["choice"], "square")
         self.assertEqual(d["up"], "Upload image…")
         self.assertEqual(d["img"], "none yet")
-        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO", "Slack"])
+        self.assertEqual([s.split(" ")[0] for s in d["sets"]], ["Kind", "Key", "Task", "PO"])  # #436: the Slack row only while Experimental is on
         self.assertIn("its tasks are", d["sets"][1])
         self.assertTrue(d["sets"][3].startswith("PO claude"), d["sets"])
         self.assertEqual((d["sample"]["w"], d["sample"]["h"]), (22, 22))
