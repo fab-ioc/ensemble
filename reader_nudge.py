@@ -69,6 +69,18 @@ OPERATORS = frozenset({"|", "||", "&&", ";", "&", "\n", ";;", "|&"})
 # ``2>&1``, ``>&2``, ``&>``: a stream joined to another, not a command break.
 _FD_DUP_RE = re.compile(r"\d?>&\d|&>>?")
 _PATH_TOKEN_RE = re.compile(r"[\w.\-/\\:~]+\.[A-Za-z0-9]{1,6}\b")
+# Output sent to a file (``> f``, ``>> f``, ``2> f``, ``&> f``, ``>| f``), once
+# quotes, stream joins (``2>&1``) and ``/dev/null`` are taken out.
+_QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_NO_FILE_RE = re.compile(r"\d*>&(?:\d+|-)|(?:\d+|&)?>>?\|?\s*/dev/null\b|\b2>\s*nul\b", re.I)
+_TO_FILE_RE = re.compile(r"(?<![-=<>])(?:\d+|&)?>")
+SEARCH_HEADS = re.compile(r"\b(find|ls|dir|tree|get-childitem|gci)\b", re.I)
+
+
+def writes_file(command: str) -> bool:
+    """Whether a shell line sends output to a file: then it is not reading."""
+    bare = _NO_FILE_RE.sub(" ", _QUOTED_RE.sub("''", command or ""))
+    return bool(_TO_FILE_RE.search(bare))
 
 
 def _basename(path) -> str:
@@ -102,7 +114,7 @@ def shell_kind(command: str) -> str:
         segments = _segments(command)
     except ValueError:                                      # an unclosed quote
         return "other"
-    if not segments:
+    if not segments or writes_file(command):
         return "other"
     for words in segments:
         while words and (words[0].lower() in PREFIX_WORDS or "=" in words[0]):
@@ -123,8 +135,6 @@ def shell_kind(command: str) -> str:
         if head in DUMP_WORDS or head in SEARCH_WORDS:
             if head == "sed" and any(w == "-i" or w.startswith(("-i", "--in-place")) for w in words[1:]):
                 return "other"
-            if any(w in {">", ">>"} or w.startswith((">", "1>")) for w in words[1:]):
-                return "other"
             continue
         return "other"
     return "explore"
@@ -140,14 +150,22 @@ def edited_names(tool_input: dict) -> set[str]:
     return {name for name in map(_basename, paths) if name}
 
 
-def search_target(tool_input: dict) -> str:
+def search_target(tool_input: dict, cwd: str = "") -> str:
     """What a Grep/Glob call looks through: a single file counts as that file
-    (another pattern in it is the same file), a folder search as its pattern
-    and place (it spans many files)."""
+    (another pattern in it is the same file; a file on disk with no extension
+    too), a folder search as its pattern and place (it spans many files).
+    Files are named by basename everywhere here, as a shell line names them."""
     path = str(tool_input.get("path") or "")
     name = _basename(path)
-    if name and _PATH_TOKEN_RE.fullmatch(name):
-        return name
+    if name:
+        full = os.path.join(cwd, path) if cwd and not os.path.isabs(path) else path
+        try:
+            on_disk = os.path.isfile(full)
+            folder = os.path.isdir(full)
+        except (OSError, ValueError):
+            on_disk = folder = False
+        if on_disk or (not folder and _PATH_TOKEN_RE.fullmatch(name)):
+            return name
     return f"{tool_input.get('pattern', '')}@{path}@{tool_input.get('glob', '')}".lower()
 
 
@@ -160,9 +178,10 @@ def path_targets(text: str) -> set[str]:
     return names
 
 
-def classify(tool: str, tool_input: dict, edited: set[str]) -> tuple[str, set[str]]:
+def classify(tool: str, tool_input: dict, edited: set[str], cwd: str = "") -> tuple[str, set[str]]:
     """(kind, targets) of one tool call: kind is explore, neutral, edit or
-    other (which ends a sweep)."""
+    other (which ends a sweep). Reading or searching only files the session
+    edited is neutral: that is the work on the lines it edits."""
     if not isinstance(tool_input, dict):
         tool_input = {}
     if tool in NEUTRAL_TOOLS:
@@ -177,13 +196,16 @@ def classify(tool: str, tool_input: dict, edited: set[str]) -> tuple[str, set[st
             return "neutral", set()
         return "explore", {name}
     if tool in {"Grep", "Glob"}:
-        return "explore", {search_target(tool_input)}
+        target = search_target(tool_input, cwd)
+        if target in edited:
+            return "neutral", set()
+        return "explore", {target}
     if tool in SHELL_TOOLS:
         command = str(tool_input.get("command") or "")
         if shell_kind(command) != "explore":
             return "other", set()
         targets = path_targets(command)
-        if targets and targets <= edited and not re.search(r"\b(grep|rg|find|ls)\b", command):
+        if targets and targets <= edited and not SEARCH_HEADS.search(command):
             return "neutral", set()
         return "explore", (targets - edited) or {command.strip().lower()[:80]}
     return "other", set()
@@ -197,10 +219,10 @@ def message(calls: int, targets: int) -> str:
 
 
 def step(state: dict, tool: str, tool_input: dict, after: int = AFTER_DEFAULT,
-         every: int = EVERY_DEFAULT) -> str | None:
+         every: int = EVERY_DEFAULT, cwd: str = "") -> str | None:
     """Advance ``state`` by one tool call; the reminder to give, or None."""
     edited = set(state.get("edited") or [])
-    kind, targets = classify(tool, tool_input, edited)
+    kind, targets = classify(tool, tool_input, edited, cwd)
     if kind == "neutral":
         return None
     if kind != "explore":
@@ -284,7 +306,7 @@ def handle(data, folder: str, after: int = AFTER_DEFAULT, every: int = EVERY_DEF
             _save(path, state)
         return None
     note = step(state, str(data.get("tool_name") or ""), data.get("tool_input") or {},
-                after, every)
+                after, every, str(data.get("cwd") or ""))
     _save(path, state)
     if note is None:
         return None

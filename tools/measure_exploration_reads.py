@@ -65,6 +65,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import statistics
 import sys
@@ -84,6 +85,7 @@ sys.path.insert(0, str(HERE))
 import measure_task_tool_results as base  # noqa: E402
 import measure_tool_results_by_tool as bytool  # noqa: E402
 import measure_internal_communication as mic  # noqa: E402
+import reader_nudge as rn  # noqa: E402
 
 EXPLORE = ("read whole", "read part", "dump", "search")
 CLASSES = EXPLORE + ("git", "subagent", "other")
@@ -120,6 +122,8 @@ def shell_class(command: str) -> str:
     ``search``.
     """
     found: set[str] = set()
+    if rn.writes_file(command):          # output sent to a file: not reading
+        return "other"
     for seg in _segments(command):
         words = [mic._unquote(w) for w in seg]
         while words and (words[0].lower() in {"rtk", "sudo", "time"} or "=" in words[0]):
@@ -145,10 +149,8 @@ def shell_class(command: str) -> str:
         if head == "cd" or head == "set-location":
             continue
         if head in DUMP_WORDS or head in SEARCH_WORDS:
-            # An in-place edit or a redirect writes a file: not a reading sweep.
+            # An in-place edit writes a file: not a reading sweep.
             if head == "sed" and any(w == "-i" or w.startswith(("-i", "--in-place")) for w in words[1:]):
-                found.add("other")
-            elif any(w in {">", ">>"} or w.startswith((">", "1>")) for w in words[1:]):
                 found.add("other")
             else:
                 found.add("dump" if head in DUMP_WORDS else "search")
@@ -184,13 +186,16 @@ def edited_names(inp: dict) -> set[str]:
     return {name for name in map(_basename, paths) if name}
 
 
-def search_target(inp: dict) -> str:
-    """A Grep/Glob of one file is that file; a folder search is pattern@place."""
-    path = str(inp.get("path") or "")
-    name = _basename(path)
-    if name and _PATH_TOKEN_RE.fullmatch(name):
-        return name
-    return f"{inp.get('pattern', '')}@{path}@{inp.get('glob', '')}".lower()
+def search_target(inp: dict, cwd: str = "") -> str:
+    """A Grep/Glob of one file is that file; a folder search is pattern@place
+    (the hook's rule: ``reader_nudge.search_target``)."""
+    return rn.search_target(inp, cwd)
+
+
+def _listing(command: Any) -> bool:
+    """A shell line that lists or finds files (``find``, ``ls``): about other
+    files too, even when it names an edited one."""
+    return bool(rn.SEARCH_HEADS.search(str(command or "")))
 
 
 def claude_class(tool: str, inp: dict, payload: Any) -> tuple[str, set[str]]:
@@ -240,7 +245,7 @@ class Turn:
         self.when = when
         self.context = 0
         self.output = 0
-        self.calls: list[dict] = []   # {"cls", "targets", "bytes", "tool"}
+        self.calls: list[dict] = []   # {"cls", "targets", "bytes", "tool", "listing"}
         self.after = 0                # model calls after this one, up to a compaction
 
 
@@ -316,6 +321,7 @@ def scan_claude(path: Path, agent_role: str, room: dict) -> Conversation:
                 payload = block.get("content")
                 call["bytes"] = base._payload_bytes(payload)
                 call["cls"], call["targets"] = claude_class(call["tool"], call["input"], payload)
+                call["listing"] = _listing(call["input"].get("command"))
         if not has_result and any(isinstance(b, dict) and b.get("type") == "text" for b in content):
             conv.events.append("user")
     for turn in by_request.values():
@@ -359,7 +365,9 @@ def scan_codex(path: Path, agent_role: str, room: dict) -> Conversation:
             if item in {"function_call", "custom_tool_call"} and turn is not None:
                 cls, targets, edited = codex_class(payload)
                 conv.edited |= edited
-                call = {"tool": bytool.codex_tool(payload)[0], "cls": cls, "targets": targets, "bytes": 0}
+                tool, _, commands = bytool.codex_tool(payload)
+                call = {"tool": tool, "cls": cls, "targets": targets, "bytes": 0,
+                        "listing": any(_listing(c) for c in commands or ())}
                 turn.calls.append(call)
                 by_call[str(payload.get("call_id") or "")] = call
         elif item in bytool.CODEX_INPUT_ITEMS:
@@ -406,8 +414,10 @@ def _tok(nbytes: int) -> int:
 
 def price_sweep(run: list[Turn], edited: set[str], reader_base: int, answer: int) -> dict:
     calls = [c for t in run for c in t.calls if c["cls"] in EXPLORE]
-    kept = [c for c in calls if c["cls"] in {"read whole", "read part", "dump"}
-            and c["targets"] and c["targets"] <= edited]
+    # Reading or searching only files the session edits stays in the parent
+    # (a folder listing never does: it is about other files too).
+    kept = [c for c in calls if c["targets"] and c["targets"] <= edited
+            and not (c["cls"] == "search" and c.get("listing"))]
     moved = [c for c in calls if c not in kept]
     kept_turns = sum(1 for t in run if any(c in kept for c in t.calls)
                      and all(c in kept or c["cls"] not in EXPLORE for c in t.calls))

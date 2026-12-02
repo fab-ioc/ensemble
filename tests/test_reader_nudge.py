@@ -59,6 +59,18 @@ class ShellKinds(unittest.TestCase):
                         "pytest -q", "find . | xargs grep foo", "", "grep 'unclosed"):
             self.assertEqual(rn.shell_kind(command), "other", command)
 
+    def test_output_sent_to_a_file_is_not_reading(self):
+        # Review 2, finding 2: a redirect anywhere in the line, any stream.
+        for command in ("git show HEAD:a.py > b.py", "git grep x > out.txt", "grep x a.py 2> err.txt",
+                        "grep x a.py &> out.txt", "cat a.py >| b.py", "grep x a.py >>log",
+                        "cd r && sed -n 1,9p a.py > /tmp/x"):
+            self.assertTrue(rn.writes_file(command), command)
+            self.assertEqual(rn.shell_kind(command), "other", command)
+        for command in ("grep x a.py 2>/dev/null", "grep x a.py 2>&1 | head", "grep x a.py >/dev/null",
+                        "grep '>' a.py", 'grep "a > b" a.py', "cat a.py 2>&-", "dir 2>nul"):
+            self.assertFalse(rn.writes_file(command), command)
+        self.assertEqual(rn.shell_kind("grep x a.py 2>/dev/null"), "explore")
+
 
 class Steps(unittest.TestCase):
     def run_calls(self, calls, after=3, every=8, state=None):
@@ -103,10 +115,39 @@ class Steps(unittest.TestCase):
         self.assertEqual(notes, [None] * 5)
         self.assertEqual(state["run"], 1)
         self.assertEqual(state["edited"], ["dashboard.py"])
-        # A search over the edited file is still a search.
-        notes, _ = self.run_calls([_bash("grep -n foo dashboard.py"), _read("/r/b.py"),
-                                   _read("/r/c.py")], state=state)
-        self.assertEqual([bool(n) for n in notes], [False, True, False])   # a.py, grep, b.py
+        # Review 2, finding 1: searching the edited file is work on it too; a
+        # listing that names it is still about other files.
+        notes, _ = self.run_calls([_bash("grep -n foo dashboard.py"),
+                                   ("Grep", {"pattern": "foo", "path": "/r/dashboard.py"}),
+                                   _read("/r/b.py"), _read("/r/c.py")], state=dict(state))
+        self.assertEqual([bool(n) for n in notes], [False, False, False, True])   # a.py, b.py, c.py
+        notes, _ = self.run_calls([_bash("find . -name dashboard.py"), _read("/r/b.py")],
+                                  state=dict(state))
+        self.assertEqual([bool(n) for n in notes], [False, True])   # a.py, find, b.py
+
+    def test_searches_of_files_a_multiedit_wrote_keep_the_run_quiet(self):
+        # Review 2, finding 1: Grep of an edited file, twice, then one other read.
+        multi = ("MultiEdit", {"edits": [{"file_path": "/r/hub.py", "old_string": "a",
+                                          "new_string": "b"}]})
+        notes, state = self.run_calls([multi, ("Grep", {"pattern": "a", "path": "/r/hub.py"}),
+                                       ("Grep", {"pattern": "b", "path": "/r/hub.py"}),
+                                       _read("/r/other.py")])
+        self.assertEqual(notes, [None] * 4)
+        self.assertEqual(state["run"], 1)
+
+    def test_a_file_on_disk_with_no_extension_is_one_target(self):
+        # Review 2, finding 4: Makefile, Dockerfile, LICENSE are files, not folders.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Makefile").write_text("all:\n", encoding="utf-8")
+            Path(tmp, "src").mkdir()
+            state: dict = {}
+            notes = [rn.step(state, "Grep", {"pattern": p, "path": "Makefile"}, cwd=tmp) for p in "abc"]
+            notes.append(rn.step(state, "Grep", {"pattern": "d", "path": f"{tmp}/Makefile"}))
+            self.assertEqual(notes, [None] * 4)
+            self.assertEqual(state["targets"], ["makefile"])
+            state = {}
+            notes = [rn.step(state, "Grep", {"pattern": p, "path": "src"}, cwd=tmp) for p in "abc"]
+            self.assertTrue(notes[2])
 
     def test_every_file_a_multiedit_or_notebookedit_writes_counts_as_edited(self):
         # Review 1, finding 1: MultiEdit's per-edit paths, the real shape.

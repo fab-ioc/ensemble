@@ -117,6 +117,12 @@ class ShellClass(unittest.TestCase):
                         "grep x a.py > out.txt", "cat a.py >> b.py", "echo hi 1> x.txt"):
             self.assertEqual(mer.shell_class(command), "other", command)
         self.assertEqual(mer.shell_class("grep -n x a.py 2>&1 | head"), "search")
+        # Review 2, finding 2: any stream, any command, with or without a space.
+        for command in ("git show HEAD:a.py > b.py", "git grep x > out.txt", "grep x a.py 2> err.txt",
+                        "grep x a.py &> out.txt", "cat a.py >>log"):
+            self.assertEqual(mer.shell_class(command), "other", command)
+        for command in ("grep x a.py 2>/dev/null", "grep '>' a.py"):
+            self.assertEqual(mer.shell_class(command), "search", command)
 
     def test_reads_searches_git_and_others(self):
         self.assertEqual(mer.shell_class("sed -n 1,40p dashboard.py"), "dump")
@@ -169,6 +175,41 @@ class EditsAndSearches(unittest.TestCase):
         priced = mer.price_sweep(runs[0], conv.edited, 15000, 600)
         # Three patterns in c.py are one file; the edited a.py and b.py stay in the parent.
         self.assertEqual((priced["movedCalls"], priced["keptCalls"], priced["targets"]), (3, 2, 1))
+
+    def test_searches_of_edited_files_stay_in_the_parent_but_a_listing_moves(self):
+        # Review 2, finding 1.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Transcript().user("You are 'claude', the engineer.")
+            t.call("MultiEdit", {"edits": [{"file_path": "/r/hub.py", "old_string": "a",
+                                            "new_string": "b"}]}, "ok")
+            t.call("Grep", {"pattern": "a", "path": "/r/hub.py"}, "y" * 900)
+            t.call("Grep", {"pattern": "b", "path": "/r/hub.py"}, "y" * 900)
+            t.call("Bash", {"command": "grep -n c hub.py"}, "y" * 900)
+            t.call("Bash", {"command": "find . -name hub.py"}, "y" * 900)
+            t.call("Read", {"file_path": "/r/other.py"}, "y" * 900)
+            conv = mer.scan_claude(t.write(Path(tmp) / "s.jsonl"), "owner", {})
+        runs = mer.sweeps(conv)
+        priced = mer.price_sweep(runs[0], conv.edited, 15000, 600)
+        self.assertEqual((priced["calls"], priced["keptCalls"], priced["movedCalls"]), (5, 3, 2))
+
+    def test_a_codex_sweep_is_priced_from_its_recorded_calls(self):
+        # Codex calls keep no input: the listing flag is what pricing reads.
+        turn = mer.Turn("1", None)
+        turn.calls = [{"tool": "shell", "cls": "search", "targets": {"hub.py"}, "bytes": 900,
+                       "listing": False},
+                      {"tool": "shell", "cls": "search", "targets": {"hub.py"}, "bytes": 900,
+                       "listing": True},
+                      {"tool": "shell", "cls": "dump", "targets": {"other.py"}, "bytes": 900}]
+        priced = mer.price_sweep([turn], {"hub.py"}, 15000, 600)
+        self.assertEqual((priced["keptCalls"], priced["movedCalls"]), (1, 2))
+
+    def test_a_file_with_no_extension_is_one_target(self):
+        # Review 2, finding 4.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Makefile").write_text("all:\n", encoding="utf-8")
+            targets = {mer.search_target({"pattern": p, "path": f"{tmp}/Makefile"}) for p in "abc"}
+            self.assertEqual(targets, {"makefile"})
+            self.assertEqual(len({mer.search_target({"pattern": p, "path": tmp}) for p in "abc"}), 3)
 
 
 class ReaderRuns(unittest.TestCase):
