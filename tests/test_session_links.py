@@ -76,6 +76,12 @@ const clearTimeout = () => {};
 function showGotoNote(t) { if (t) out.notes.push(t); }
 function gotoFail(mid, t) { showGotoNote(t); }   // and tells the dashboard (#394)
 function gotoDone() {}
+// A PO chat's Hide team activity off (#402, 546fb67): a folded row is opened, not the team shown.
+let PO_TEAM = 'shown', TEAM_SHOWN_FOR = '';
+// A page of its own, not in the dashboard's frame: no thread in place to leave or to be
+// covered by (P417, #396: 963e63c); where the landed balloon sits is kept (#394, not under test).
+const window = {}, landKeepSet = () => {};
+let THR_ASKED = '';
 function nearEnd() { return false; }
 function showLatest() {}
 function withHubRows(items) { return items; } const roomLatestTs = () => 0; let DRAWN_ROOM_TS = 0;
@@ -267,7 +273,8 @@ def run_scenario(name: str) -> dict:
     code = "\n".join([HARNESS, ATTACH, items_block(), js_const("REF_BLOCK_RE"), js_const("TASK_BLOCK_RE")] + [js_function(n) for n in (
         "stripRefBlocks", "soloItems", "soloPrevSeg", "soloDrawnSeg", "segsItems", "soloJoin", "soloHolds",
         "soloOpenWin", "soloLoadDown", "soloOwns", "soloWantFailed", "checkSolo", "soloTop",
-        "renderSolo", "soloLoadUp", "openGroupOf", "partOf", "unwrapMarks", "landPending", "markLanded")]
+        "renderSolo", "soloLoadUp", "openGroupOf", "partOf", "unwrapMarks", "landPending", "markLanded",
+        "poTeamOn", "poTeamHidden", "landOverThread", "landCovered")]
         + [js_const(n) for n in ("SOLO_ZERO", "soloRotFrom", "soloRotTo", "soloCut")]
         + [SCENARIOS[name], "" if name in OWN_END else TAIL])
     res = subprocess.run([NODE, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=30)
