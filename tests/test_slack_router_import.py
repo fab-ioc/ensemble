@@ -349,6 +349,26 @@ def test_comparison_deduplicates_by_channel_and_timestamp_and_replaces_not_compa
     assert len(records) == 1 and records[0]["result"] == "same"
 
 
+def test_old_route_log_uses_channel_as_part_of_the_message_key(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    (old / "data" / "routed.jsonl").write_text(
+        json.dumps({"channel": "C0BUILD001", "ts": "1800000001.000100", "initiative": "Release"}) + "\n"
+        + json.dumps({"channel": "C0OTHER01", "ts": "1800000001.000100", "initiative": "Platform"}) + "\n")
+    _routes(setup, [("1800000001.000100", "release notes", "Release"),
+                    ("1800000001.000100", "platform update", "Platform")])
+    route_path = setup / "routes.jsonl"
+    rows = [json.loads(line) for line in route_path.read_text().splitlines()]
+    rows[1]["channel"] = "C0OTHER01"
+    route_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    result = migrate.compare(setup)
+
+    assert result["counts"]["same"] == 2 and result["counts"]["differ"] == 0
+    assert {row["channel"]: row["old"] for row in result["rows"]} == {
+        "C0BUILD001": "Release", "C0OTHER01": "Platform"}
+
+
 # ---------- through the hub: POST /api/services/action ----------
 
 import unittest

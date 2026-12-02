@@ -394,7 +394,6 @@ def plan(folder, setup, projects=(), take=()):
     names, aliases = set(), {}
     for project in projects or ():
         name = str(project.get("name") or "")
-        canonical = _squash(name)
         for alias in (name, project.get("id", "")):
             folded = _squash(alias)
             if folded:
@@ -581,8 +580,8 @@ _ROUTE_KEYS = ("initiative", "route", "routed_to", "routedTo", "project", "to", 
 
 
 def old_routes(folder, initiatives=()):
-    """What the old router routed, from whatever log it keeps: ({message time:
-    initiative}, [files read]). A line counts when it holds a Slack message
+    """What the old router routed, from whatever log it keeps: ({(channel, time):
+    initiative, time: initiative}, [files read]). A line counts when it holds a Slack message
     time and names an initiative (a JSON field, or one of ``initiatives``)."""
     if isinstance(folder, (list, tuple)):
         combined, used = {}, []
@@ -600,7 +599,7 @@ def old_routes(folder, initiatives=()):
         text, _ = _read(path)
         before = len(routes)
         for line in (text or "").splitlines():
-            ts = route = ""
+            ts = route = channel = ""
             try:
                 data = json.loads(line)
             except ValueError:
@@ -608,6 +607,7 @@ def old_routes(folder, initiatives=()):
             if isinstance(data, dict):
                 ts = next((str(data[k]) for k in _TS_KEYS if data.get(k)), "")
                 route = next((str(data[k]) for k in _ROUTE_KEYS if isinstance(data.get(k), str) and data[k]), "")
+                channel = next((str(data[k]) for k in ("channel", "channel_id", "channelId") if data.get(k)), "")
             if not ts:
                 found = _TS.search(line)
                 ts = found.group(1) if found else ""
@@ -615,7 +615,7 @@ def old_routes(folder, initiatives=()):
                 low = line.casefold()
                 route = next((n for n in names if n.casefold() in low), "")
             if ts and _TS.fullmatch(ts) and route:
-                routes[ts] = route
+                routes[(channel, ts) if channel else ts] = route
         if len(routes) > before:
             used.append(str(path.relative_to(folder)))
     return routes, used
@@ -666,7 +666,7 @@ def compare(setup, since=0.0, limit=200):
         seen_messages.add(identity)
         new = str(entry.get("initiative") or "")
         if logged:
-            old = logged.get(ts)
+            old = logged.get((channel, ts), logged.get(ts))
         else:
             old = check._route(str(entry.get("text") or ""), str(entry.get("where") or ""), old_rows) or ""
             if not old:
@@ -681,7 +681,6 @@ def compare(setup, since=0.0, limit=200):
                         if old:
                             break
         aliases = record.get("aliases") if isinstance(record.get("aliases"), dict) else {}
-        old = aliases.get(_squash(old), old)
         old = aliases.get(_squash(old), old)
         if logged and old is None:
             result = "not compared"
