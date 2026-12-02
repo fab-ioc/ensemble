@@ -104,8 +104,11 @@ class EveryLauncher(unittest.TestCase):
                 if "user-data-dir" not in line:
                     continue
                 found += 1
-                ok = ("'--user-data-dir=' + udd" in line and "const udd = chromeProfile(A);" in src
-                      and "chrome_profile.JS" in src and "chrome_profile.node_args()" in src) \
+                # node_args() in the file, or through test_hidden_chat_polling's page_hub, which adds them.
+                helper = "chrome_profile.JS" in src and ("chrome_profile.node_args()" in src
+                                                         or "from tests.test_hidden_chat_polling import NODE, page_hub" in src)
+                ok = (helper and ("'--user-data-dir=' + udd" in line and "const udd = chromeProfile(A);" in src
+                                  or "'--user-data-dir=' + chromeProfile(A)" in line)) \
                     or re.search(r"--user-data-dir=\{chrome_profile\.new_profile\(", line)
                 self.assertTrue(ok, f"{p.name}: {line.strip()}")
         self.assertGreaterEqual(found, 11)
