@@ -57,7 +57,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function launch() {
   const udd = chromeProfile(A);
   const ch = spawn(A.chrome, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-port=0', '--user-data-dir=' + udd, '--no-first-run', '--no-default-browser-check',
-    '--disable-gpu', '--hide-scrollbars', '--window-size=1280,800', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    '--disable-gpu', '--hide-scrollbars', '--window-size=1280,800',
+    // A computer has a mouse: headless Chrome on a machine without one (Linux)
+    // reports (hover: none) and (pointer: none), and the card never comes on a
+    // rest of the pointer (TaskCard's fine()). The phone's touch emulation
+    // still makes its page coarse.
+    '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const ws = await new Promise((res, rej) => {
     let buf = ''; ch.stderr.on('data', d => { buf += d; const m = buf.match(/DevTools listening on (ws:\S+)/); if (m) res(m[1]); });
     ch.on('exit', c => rej(new Error('chrome exited ' + c))); setTimeout(() => rej(new Error('no devtools ' + buf)), 20000);
@@ -129,6 +134,9 @@ async function main() {
       await sleep(250);
       o.card = await p.evalIn(VIEW);
       await p.shot(`task-chip-${w}-card`);
+      // A tap's own click, late, is eaten for 700 ms (the iPhone fix, 65267d9):
+      // the keys below come after it, as a person's would.
+      if (mob) await sleep(700);
       // Escape closes it; the chip keeps the focus.
       await p.key('Escape', 'Escape', 27);
       await sleep(150);
@@ -147,7 +155,7 @@ async function main() {
       o.dock = await p.evalIn(VIEW);
       await p.key('Escape', 'Escape', 27);
       await sleep(150);
-      if (!mob) {
+      if (!mob && o.chips.fine) {     // else the hover tests skip
         // Resting the pointer on #18 opens its card after a moment; leaving closes it.
         const { x, y } = await p.evalIn(`(() => { const b = document.querySelector('#msgs a.task-chip[data-task="${A.eighteen}"]').getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
         await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, undefined).catch(() => {});
