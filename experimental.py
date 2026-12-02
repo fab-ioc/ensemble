@@ -108,6 +108,15 @@ def switched_on() -> bool:
         return False
 
 
+def switch_file() -> str:
+    """The file that holds the switch (settings.json), for a process that
+    asks it again on its own: the Slack write guard (#434)."""
+    try:
+        return str(_d.SETTINGS_FILE)
+    except Exception:                               # noqa: BLE001 — unbound: no file, off
+        return ""
+
+
 def enabled() -> bool:
     """Allowed and switched on: the one check every experimental feature makes."""
     return allowed() and switched_on()

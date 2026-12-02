@@ -768,6 +768,45 @@ PO_MESSAGE_TOOLS = [
 ]
 PO_MESSAGE_TOOL_NAMES = frozenset(t["name"] for t in PO_MESSAGE_TOOLS)
 
+# Offered only to a project's PO (#434, GitHub issue 75, step 2, P506): a post
+# in the project's Collaboration channel, only what the owner asked for.
+SLACK_TOOLS = [
+    {
+        "name": "ensemble_slack_post",
+        "description": (
+            "Send to your project's collaborator: the person on another Ensemble hub the owner works with "
+            "through the project's Collaboration channel. The channel (Slack underneath) is only the transport "
+            "between the two hubs: people never read or write there, and what you send shows in the "
+            "collaborator's Ensemble PO chat as from your owner. Send ONLY what the owner asked you to send, "
+            "and exactly that: never on your own, never the conversation, never a summary they did not ask for. "
+            "What the collaborator shares shows in your chat for the owner and does not need an answer from "
+            "you: answer only when the owner asks you to. A new message, a reply (replyTo: the link at the end "
+            "of a row the collaboration showed you), or a document (document: a file in the project home; "
+            "Markdown goes over and is copied into the collaborator's Documents, sent again it replaces the "
+            "copy; other files cannot be sent: the post names them). It goes out at once; your row in the chat "
+            "shows Sent, or why it was not sent, and you are told when it fails. In what you say to people, "
+            "call it sharing with the collaborator by name, not Slack. The hub puts its line (🤖 hub · project "
+            "PO · id) first; do not write one. Past 30 sends in an hour the hub stops until the owner clicks "
+            "Resume."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string",
+                         "description": "The post, as the owner asked for it. With document it goes with "
+                                        "the document (may be empty)."},
+                "replyTo": {"type": "string",
+                            "description": "A reply: the link at the end of the row it answers, as the "
+                                           "hub showed it to you, or that row's time."},
+                "document": {"type": "string",
+                             "description": "A file in the project home (its path, absolute or relative "
+                                            "to the home) to send with the post."},
+            },
+        },
+    },
+]
+SLACK_TOOL_NAMES = frozenset(t["name"] for t in SLACK_TOOLS)
+
 # Offered only to the agent that may restart the hub (dashboard.may_restart_hub:
 # the PO of a room in HUB_RESTART_ROOMS, the Ensemble Dashboard PO by default).
 RESTART_TOOLS = [
@@ -880,6 +919,7 @@ def tool_schemas(room: dict, identity: str) -> list[dict]:
     if _is_project_po(room or {}, identity):
         tools += list(PO_MESSAGE_TOOLS)
         tools += list(MOVE_TOOLS)
+        tools += list(SLACK_TOOLS)
     return tools
 
 
@@ -2396,6 +2436,19 @@ def _message_po(ctx, args, handler):
         raise ToolError(str(e)) from None
 
 
+def _slack_post(ctx, args, handler):
+    """#434: the PO posts in its channel at once; the send runs in the background."""
+    sc = _d.slack_channel
+    try:
+        out = sc.post(ctx["projectId"], args.get("text") or "", reply_to=str(args.get("replyTo") or ""),
+                      document=str(args.get("document") or ""), by=ctx["identity"])
+    except sc.Refused as e:
+        raise ToolError(str(e)) from None
+    return {"ok": True, "post": out["id"], "state": "sending",
+            "next": "It is being posted now; your row in the chat shows Sent with its link, or why not. "
+                    "You are told only if it fails. Do not post it again meanwhile."}
+
+
 def _read_message(ctx, args, handler):
     pm = _d.po_messages
     room = ctx["room"]
@@ -2590,6 +2643,7 @@ _IMPL = {
     "ensemble_message_po": _message_po,
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
+    "ensemble_slack_post": _slack_post,
     "ensemble_check_links": _check_links,
 }
 

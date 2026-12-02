@@ -2370,6 +2370,10 @@ _SETTINGS_DEFAULTS = {
     # A project's Slack channel (#431, slack_channel.py): read this often, in
     # minutes (also when its PO wakes, at most once a minute).
     "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
+    # #434: this hub's name and id in the first line of every post it makes in
+    # a Collaboration channel (Hub Settings › Experimental); the id is made once.
+    "hubName": slack_channel.default_hub_name(),
+    "hubId": "",
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
@@ -3372,6 +3376,14 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         if k == "slackPollMin":
             v = slack_channel.clamp_poll(v)
             if v is None:
+                continue
+        if k == "hubName":
+            v = slack_channel.clean_hub_name(v)
+            if v is None:
+                continue
+        if k == "hubId":
+            # Made once by slack_channel.hub_id(); never changed afterwards.
+            if not isinstance(v, str) or not re.fullmatch(r"h[0-9a-f]{8}", v) or current.get("hubId"):
                 continue
         if k == "digestModel":
             if not isinstance(v, str) or not v.strip() or len(v) > 80:
@@ -11574,7 +11586,17 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 404, {"error": "not_found"}
     if not workspace_access_ok(str(fp)):
         return 403, {"error": "path_not_allowed"}
-    return 200, file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    # #434 (P511): "Share with <collaborator>…", or comments that go back to
+    # the hub that shared this copy.
+    try:
+        share = slack_channel.file_share(str(fp))
+    except Exception as e:      # noqa: BLE001 — the view works without it
+        print(f"[slack] file share of {fp}: {e!r}", flush=True)
+        share = None
+    if share:
+        out = {**out, "share": share}
+    return 200, out
 
 
 def file_download_target(raw: str, room_id: str = "", cwd: str = "") -> tuple[int, Path | None]:
@@ -21657,6 +21679,18 @@ class Handler(BaseHTTPRequestHandler):
             out["participants"] = [
                 {**p, "rotations": [{k: r[k] for k in ROTATION_SHOWN if k in r} for r in p["rotations"]]}
                 if p.get("rotations") else p for p in out.get("participants", [])]
+            # #434: the state of each Slack post the PO made (its rows are
+            # notices, which do not change; the state lives in slack_channel),
+            # and the loop brake's row.
+            slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
+                               and pj.get("slackChannel")), None)
+            if slack_proj:
+                try:
+                    out["slackPosts"] = slack_channel.posts_of(slack_proj)
+                    out["slackBrake"] = slack_channel.brake_of(slack_proj)
+                    out["slackShare"] = slack_channel.share_info(slack_proj)
+                except Exception as e:      # noqa: BLE001 — the rows show as sending
+                    print(f"[slack] posts of {rid}: {e!r}", flush=True)
             status = {k: v for k, v in out.items() if k != "messages"}
             status_text = json.dumps(status, sort_keys=True)
             status_sig = hashlib.sha1(status_text.encode("utf-8")).hexdigest()[:20]
@@ -26015,6 +26049,53 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg, ch = slack_channel.set_channel(data.get("projectId", ""), data.get("channel"))
             self._send_json(200 if ok else (404 if msg == "no_such_project" else 400),
                             {"ok": True, "channel": ch} if ok else {"error": msg})
+            return
+        if p == "/api/slack/resume":
+            # #434: {projectId}: the owner's Resume on the loop brake's row.
+            # Only the page clicks it: the PO cannot lift its own brake.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                brake = slack_channel.resume(str(data.get("projectId") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "brake": brake})
+            return
+        if p == "/api/slack/share":
+            # #434 (P506, P508): the owner's Share with <collaborator>:
+            # {projectId, messageId} (one message of the project's PO chat),
+            # {projectId, path, note} (one file of the project), {projectId,
+            # replyTo, text} (a reply to a row the collaboration shared) or
+            # {projectId, path, line, text} (a comment, from the file view, on
+            # a file it shared). Only the page shares: nothing posts the chat
+            # by itself, and the PO posts only what the owner asks.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            try:
+                pid = str(data.get("projectId") or "")
+                if data.get("replyTo"):
+                    out = slack_channel.reply(pid, str(data.get("replyTo") or ""), str(data.get("text") or ""))
+                elif "line" in data:
+                    out = slack_channel.comment(pid, str(data.get("path") or ""), str(data.get("line") or ""),
+                                                str(data.get("text") or ""))
+                else:
+                    out = slack_channel.share(pid, str(data.get("messageId") or ""),
+                                              str(data.get("path") or ""), str(data.get("note") or ""))
+            except slack_channel.Refused as e:
+                self._send_json(400, {"error": "refused", "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "post": out["id"], "kind": out["kind"]})
             return
         if p == "/api/projects/task-agent-tools":
             # {projectId, value: "ensemble" | "own" | null}. Missing/null

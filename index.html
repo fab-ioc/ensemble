@@ -3484,6 +3484,8 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel .pref-seg { width: 100%; }
   #settings-panel .pref-seg button { flex: 1; font-size: 12px; padding: 6px 10px; }
   #settings-panel #pref-nickname,
+  #settings-panel .hub-name-row { margin-top:var(--s-400); }
+  #settings-panel #pref-hub-name,
   #settings-panel #pref-editor-cmd,
   #settings-panel #pref-stall-seconds,
   #settings-panel #pref-drain-minutes,
@@ -3514,6 +3516,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel #pref-po-rotate,
   #settings-panel #pref-task-rotate { width: 8em; }
   #settings-panel #pref-nickname:focus,
+  #settings-panel #pref-hub-name:focus,
   #settings-panel #pref-editor-cmd:focus,
   #settings-panel #pref-stall-seconds:focus,
   #settings-panel #pref-review-rounds:focus,
@@ -5920,6 +5923,12 @@ window.DOC_LISTENERS_PAUSED = false;
         </select>
       </div>
       <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
+      <!-- #434 (P511): the name the other hub shows this hub by (slack_channel.hub_name). -->
+      <div class="pref-row hub-name-row">
+        <label class="pref-label" for="pref-hub-name">Hub name</label>
+        <input type="text" id="pref-hub-name" autocomplete="off" spellcheck="false" maxlength="40">
+      </div>
+      <p class="cfg-hint">Says which hub sent something (“Linux hub · shared with you”).</p>
       <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
       <h5 class="sp-sub">Services</h5>
       <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
@@ -9994,6 +10003,8 @@ function renderPrefs() {
   const expOn = document.getElementById('pref-experimental-on');
   if (expOn) expOn.hidden = !PREFS.experimentalOn;
   svcPrefsRender();   // #437: Settings › Experimental › Services
+  const hubName = document.getElementById('pref-hub-name');
+  if (hubName && document.activeElement !== hubName) hubName.value = PREFS.hubName || '';
   const slackPoll = document.getElementById('pref-slack-poll');
   if (slackPoll && document.activeElement !== slackPoll) slackPoll.value = String(PREFS.slackPollMin || 5);
   const paceBrake = document.getElementById('pref-pace-brake');
@@ -10602,6 +10613,15 @@ function initSetupSettings() {
   });
   svcPrefsWire();
   document.getElementById('pref-slack-poll')?.addEventListener('change', ev => setPref('slackPollMin', +ev.target.value));
+  // #434 (P511): the hub cleans the name (clean_hub_name); empty is the default name.
+  const hubNameInput = document.getElementById('pref-hub-name');
+  if (hubNameInput) {
+    hubNameInput.addEventListener('change', ev => {
+      const v = ev.target.value.trim();     // empty: the default name (the computer's)
+      if (v !== (PREFS?.hubName || '')) setPref('hubName', v);
+    });
+    hubNameInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); hubNameInput.blur(); } });
+  }
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
     catch(e) { ev.target.checked = !ev.target.checked; }
