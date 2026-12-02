@@ -9312,10 +9312,11 @@ function slackRowHtml(m, lines = [], nested = []) {
 // joining hub what arrived. The person is a lozenge, as on a shared row.
 function slJoinParts(m, s, at) {
   const mine = !!s.mine, hub = (s.hub && s.hub.name) || '', from = mine ? '' : (hub ? hub + ' · ' : '');
-  const whom = (s.toName || 'someone') + (s.toHub ? ' · ' + s.toHub : '');
+  // As drawn: "You | let Dana Reyes in · Mac hub"; another hub's answer: "let Dana Reyes (Mac hub) in".
+  const who2 = s.toName || 'someone', th = s.toHub ? (mine ? ' · ' + s.toHub : ' (' + s.toHub + ')') : '';
   const note = s.kind === 'joined' ? from + 'let you in'
     : s.kind === 'left' ? from + 'left the collaboration'
-    : from + (s.verdict === 'letin' ? 'let ' + whom + ' in' : 'declined ' + whom);
+    : from + (s.verdict === 'letin' ? 'let ' + who2 + (mine ? ' in' + th : th + ' in') : 'declined ' + who2 + th);
   const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.author || 'Someone')}</span>`;
   const docs = (Array.isArray(s.docPaths) ? s.docPaths : []).map((p, i) => slChipHtml(String(p), String((s.docs || [])[i] || String(p).split('/').pop()))).join('');
   return { cls: mine ? 'sl-out' : 'sl-in', from: who + `<span class="rl-note">${esc(note)}</span>${at}`,
