@@ -36,7 +36,7 @@ import chatroom
 import dashboard
 import file_refs
 from tests import chrome_profile
-from tests.test_file_at import PAGE, at_tail, js_function
+from tests.test_file_at import PAGE, STYLE, at_tail, js_function, segs_of
 from tests.test_task_numbers import Hub
 from tests.test_task_ref_project_page import CDP_JS as TASK_CDP, NODE, CHROME
 
@@ -155,8 +155,7 @@ class FolderWithAHash(Hub):
         folder = Path(dashboard.find_project(self.ed)["path"]) / "Documents" / "#9 Some page"
         folder.mkdir(parents=True)
         (folder / "a.png").write_bytes(png(2, 2))
-        segs = [folder.drive] + list(folder.parts[1:])
-        self.assertEqual(dashboard.resolve_file_at(at_tail("w", segs + ["a.png"])), folder / "a.png")
+        self.assertEqual(dashboard.resolve_file_at(at_tail(STYLE, segs_of(folder) + ["a.png"])), folder / "a.png")
 
 
 CDP_JS = TASK_CDP.split('// The chips in the conversation')[0] + r'''
