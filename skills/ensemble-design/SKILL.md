@@ -1640,6 +1640,16 @@ self-contained component, so a later layout can host it elsewhere.
   the project's ⋯, pin or grip. On a phone the project switcher (`#proj-menu`) puts the current
   project's Main chat and 3 latest under its row (`.pm-thr`, `--touch-min` rows, no caret). The top
   bar's thread ▾ stays.
+  **Deleting a thread** (#461, GitHub issue 81): each thread row (never Main chat or All N threads…)
+  is a `.ldp-tline` holding the row and a 24×20 ⋯ (`.ldp-tmenu`, not a Tab stop) that takes the age's
+  place while the pointer is on the row, the row has the keyboard focus or its menu is open. The ⋯,
+  a right click, Shift+F10 or the menu key open the `.dcm` menu Open · Open as a tab (its `kbd`
+  Ctrl/⌘-click) · rule · **Delete thread…** (danger, last); the Delete key on the row asks at once.
+  It asks with the page's confirm (Cancel focused, **Delete thread** danger), naming what goes and
+  what is kept, with an amber `.cf-warn` line (its lead in bold) for an open question in the thread
+  or a running task reporting in it. It is the hub's one thread delete (`POST /api/room/threads`):
+  the row goes, the focus goes to the next row, the chat goes back to Main if the thread was on
+  screen, its tab closes, and a toast says it. The phone's `.pm-thr` rows have no ⋯.
   Which scope: a loose task open in the middle, else the PO screen's project, else the one the
   bar names (`ibxLdPid()`). While the
   Inbox is on screen or on its strip the bar's **Inbox N** gives way (`body.ld-ibx`); in its own

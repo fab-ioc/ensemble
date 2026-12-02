@@ -9123,6 +9123,12 @@ async function selRun(kind, action, ids, undo = true) {
     return true;
   } catch (e) { fail(null); return false; }
 }
+// #461: the dashboard's left panel deleted threads of this chat (`ids`): its lists read again.
+window.threadsChanged = (ids = []) => {
+  ids.forEach(id => LSEL.threads && LSEL.threads.sel.delete(id));
+  chatFiltersPaint();
+  if (THREADED && !THREAD_MODE) renderThreaded(true);
+};
 function selAct(kind, act, el) {
   const s = LSEL[kind], { live, arch } = selItems(kind);
   const isLive = new Set(live.map(x => x.id));
