@@ -320,17 +320,17 @@ LINEAR_SHAPES = ["[", "[a", " [", "[a](b ", "(/", "(~/", "_a/", "_/", "*(/", "a_
 # for each file link, soft when it reads as text until the hub has the place.
 SOFT_CASES = {
     "see Documents/#433 Clickable links.md now": [("Documents/#433 Clickable links.md", True)],
-    "/home/fab/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md":
-        [("/home/fab/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md", True)],
-    "the folder /home/fab/dev.": [("/home/fab/dev", True)],
+    "/home/sam/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md":
+        [("/home/sam/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md", True)],
+    "the folder /home/sam/dev.": [("/home/sam/dev", True)],
     "open docs/ next": [("docs/", True)],
     "Documents/Plans is there": [("Documents/Plans is there", True, ["Documents/Plans is", "Documents/Plans"])],
     "and/or 1/2 w/o e.g. 0.45/0.53": [],
-    "C:\\Users\\fab\\Projects here": [("C:\\Users\\fab\\Projects here", True, ["C:\\Users\\fab\\Projects"])],
+    "C:\\Users\\sam\\Projects here": [("C:\\Users\\sam\\Projects here", True, ["C:\\Users\\sam\\Projects"])],
     "~/notes is mine": [("~/notes", True)],
     "/code-review ultra, /api": [],
     "report.docx and data.xlsx": [("report.docx", True), ("data.xlsx", True)],
-    "`/home/fab/Projects/Ensemble Dashboard`": [("/home/fab/Projects/Ensemble Dashboard", True)],
+    "`/home/sam/Projects/Ensemble Dashboard`": [("/home/sam/Projects/Ensemble Dashboard", True)],
     "`#433 Clickable links.md`": [("#433 Clickable links.md", True)],
     "`git add Documents/x.md`": [],
     "`--out.txt`": [],
@@ -338,7 +338,7 @@ SOFT_CASES = {
     "[the plan](#433 Clickable links.md)": [("#433 Clickable links.md", True)],
     "[the plan](Documents/#433 Clickable links.md)": [("Documents/#433 Clickable links.md", True)],
     "[the plan](<Documents/#433 Clickable links.md>)": [("Documents/#433 Clickable links.md", True)],
-    "[folder](/home/fab/Projects/Ensemble Dashboard/Documents)": [("/home/fab/Projects/Ensemble Dashboard/Documents", True)],
+    "[folder](/home/sam/Projects/Ensemble Dashboard/Documents)": [("/home/sam/Projects/Ensemble Dashboard/Documents", True)],
     "[folder](Documents/Plans)": [("Documents/Plans", True)],
     # A link with a capitalised word before it also asks for the longer reading (static/filelinks.js
     # grows the link to the longest one the hub has; none found, it stays as drawn).
@@ -353,14 +353,14 @@ SOFT_CASES = {
     "Notes/Q3 Plan Final Draft v2.md": [("Notes/Q3 Plan Final Draft", True, ["Notes/Q3 Plan Final", "Notes/Q3 Plan", "Notes/Q3"]),
                                        ("v2.md", False)],
     # A folder with spaces in its names, in all three path styles, with and without a separator after it.
-    "/home/fab/Ensemble Dashboard/Documents/": [("/home/fab/Ensemble Dashboard/Documents/", True)],
-    "in /home/fab/Ensemble Dashboard/Documents now": [("/home/fab/Ensemble Dashboard/Documents now", True,
-                                                       ["/home/fab/Ensemble Dashboard/Documents"])],
+    "/home/sam/Ensemble Dashboard/Documents/": [("/home/sam/Ensemble Dashboard/Documents/", True)],
+    "in /home/sam/Ensemble Dashboard/Documents now": [("/home/sam/Ensemble Dashboard/Documents now", True,
+                                                       ["/home/sam/Ensemble Dashboard/Documents"])],
     "Documents/#430 Plans/ is it": [("Documents/#430 Plans/", True)],
     "Documents/#430 Plans are ready.": [("Documents/#430 Plans are ready", True,
                                          ["Documents/#430 Plans are", "Documents/#430 Plans", "Documents/#430"])],
-    "C:\\Users\\fab\\My Folder\\ x": [("C:\\Users\\fab\\My Folder\\", True)],
-    "C:\\Users\\fab\\My Folder": [("C:\\Users\\fab\\My Folder", True, ["C:\\Users\\fab\\My"])],
+    "C:\\Users\\sam\\My Folder\\ x": [("C:\\Users\\sam\\My Folder\\", True)],
+    "C:\\Users\\sam\\My Folder": [("C:\\Users\\sam\\My Folder", True, ["C:\\Users\\sam\\My"])],
     "py tests/test_links.py": [("tests/test_links.py", False)],
 }
 FILE_A_RE = re.compile(r'<a href="([^"]*)"[^>]*class="file-link( file-soft)?"')
@@ -383,8 +383,8 @@ class SoftLinks(unittest.TestCase):
                    for (h, soft), al in zip(FILE_A_RE.findall(r[text]), alts)]
             self.assertEqual(got, [(w + ([],))[:3] for w in want], f"{text!r} -> {r[text]}")
         # A folder's full stop stays the sentence's; an anchor stays an anchor.
-        self.assertTrue(r["the folder /home/fab/dev."].endswith("</a>."))
-        self.assertTrue(r["the folder /home/fab/dev."].count('tabindex="-1"') == 1)
+        self.assertTrue(r["the folder /home/sam/dev."].endswith("</a>."))
+        self.assertTrue(r["the folder /home/sam/dev."].count('tabindex="-1"') == 1)
 
 
 class SoftLinkStyle(unittest.TestCase):

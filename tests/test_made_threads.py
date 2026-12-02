@@ -237,7 +237,7 @@ class MadeThreads(tp._World):
                  tp.turn("user", "Rename the export button", t + 75),
                  tp.turn("assistant", "The chart fix is #453.", t + 80),
                  tp.turn("user", 'Re "Wide or narrow layout?": Wide, as drawn.', t + 90),
-                 tp.turn("user", "[report] completed from task 'Chart width' (#453, fab): "
+                 tp.turn("user", "[report] completed from task 'Chart width' (#453, sam): "
                                  "#453 completed: the chart is wider.", t + 100))
         room = chatroom.get_room(self.rid, public=False)
         room["messages"].append({"id": "c0ffee02", "from": "claude", "ts": t + 82, "text": "Which colour?",
