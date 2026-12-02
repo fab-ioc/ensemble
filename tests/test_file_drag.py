@@ -472,7 +472,8 @@ class DragWiring(unittest.TestCase):
         ):
             self.assertIn(needle, self.index)
         for page in (self.index, self.session, self.fileview):
-            self.assertIn('class="file-link"', page)
+            # #433: a soft link's class goes on ("file-link file-soft").
+            self.assertIn('class="file-link', page)
         self.assertIn("FileDrag.mark(nameEl, path", self.fileview)
         helper = (ROOT / "static" / "filedrag.js").read_text(encoding="utf-8")
         self.assertIn("dt.effectAllowed = 'copy'", helper)
