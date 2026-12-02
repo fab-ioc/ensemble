@@ -97,6 +97,17 @@ async function main() {
     await sleep(800);
     return { evalIn, until, shot, key, close: () => c.send('Target.closeTarget', { targetId }) };
   };
+  // A theme is set as Settings › Appearance's Save sets it (#407): holding the
+  // head script's settings sync (cdTheme.holdSync) until the hub has it. The
+  // page reads the hub's theme every 5 s; a read the hub answered just before
+  // this choice reached it, handled after, would put the page back on the
+  // previous theme (seen: 'fjord' measured for 'intellij-dark' on a busy
+  // machine). setAppearance alone holds nothing: no control calls it since #407.
+  const setTheme = async (p, theme) => {
+    const t = JSON.stringify(theme);
+    await p.evalIn(`(async () => { const done = cdTheme.holdSync(); try { await setAppearance(${t}); } finally { done(); } return 0; })()`);
+    await p.until(`document.documentElement.dataset.theme === ${t}`);
+  };
   const openMenu = async p => { await p.evalIn(`(closeCreateMenu(), document.getElementById('new-btn').click(), 0)`); await p.until(`!document.getElementById('create-menu').hidden`); };
   try {
     for (const word of A.words) {
@@ -115,14 +126,14 @@ async function main() {
         const res = { themes: {}, opens: {} };
         // Every theme is measured; Light and Dark are photographed.
         for (const theme of ['light', 'dark', 'dim', 'paper', 'contrast', 'fjord', 'intellij-dark']) {
-          await p.evalIn(`setAppearance(${JSON.stringify(theme)}), 0`);
+          await setTheme(p, theme);
           await sleep(300);
           await openMenu(p);
           await sleep(200);
           res.themes[theme] = await p.evalIn(MEASURE);
           if (theme === 'light' || theme === 'dark') await p.shot(`create-menu-${word.one.toLowerCase()}-${size}-${theme}`);
         }
-        await p.evalIn(`setAppearance('light'), 0`);
+        await setTheme(p, 'light');
         for (const act of ['here', 'sub', 'pick', 'project']) {
           await openMenu(p);
           await p.evalIn(`document.querySelector('#create-menu [data-create="${act}"]').click(), 0`);
