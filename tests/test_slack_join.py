@@ -274,6 +274,12 @@ class JoinTests(tsp.TwoHubTests):
         self.member_reads("Linux hub")
         reqs = self.member_reads("Linux hub")
         self.assertEqual([r["state"] for r in reqs.values()], ["open"])
+        # A post with no Slack person behind it is no control at all.
+        st, it, fh = {"peers": {}}, {"authorId": "", "kind": "message", "ts": "1.0", "author": "x"}, \
+            {"id": "h7777dddd", "hub": "Nobody hub", "text": slack_join.control_line("hello", {})}
+        after = []
+        self.assertTrue(slack_join.on_control(self.project, {}, st, it, fh, self.clock, after))
+        self.assertEqual((st["peers"], after), ({}, []))
         [row] = slack_join.inbox_rows()
         self.assertEqual(row["hub"], "Mac hub")
 

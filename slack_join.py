@@ -641,7 +641,7 @@ def _same_author(st: dict, hub: str, author_id) -> bool:
     are the boundary, as for every hub post (#434)."""
     author_id = str(author_id or "")
     if not author_id:
-        return True
+        return False            # #459 review 2: no Slack person, no control
     seen = st.setdefault("hubAuthors", {})
     if seen.get(hub, author_id) != author_id:
         return False
