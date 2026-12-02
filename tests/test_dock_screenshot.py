@@ -137,6 +137,10 @@ async function main() {
     if (!(await evalIn(`!!document.querySelector('.dk-menu.dk-options [data-dk-menu="screenshot"]')`))) { await clickEl(menuBtn); await sleep(300); }
     const item = await evalIn(`(() => { const b = document.querySelector('.dk-menu.dk-options [data-dk-menu="screenshot"]'); return b ? { text: b.textContent, tip: b.title } : null; })()`);
     if (!item) throw new Error('no Take Screenshot in ' + id + "'s menu: " + await evalIn(`(() => { const m = document.querySelector('.dk-menu'); return m ? m.outerHTML.slice(0, 1500) : 'no menu; ' + (${menuBtn} || {}).outerHTML; })()`));
+    // A task's ⋯ is taller than the window since #395 Part 2 added a tab's Split / Move to Other Stack / Unsplit
+    // rows: Take Screenshot, near its foot, is below the window's bottom until the menu is scrolled (it scrolls in
+    // the window, #164), as a person would.
+    await evalIn(`document.querySelector('.dk-menu.dk-options [data-dk-menu="screenshot"]').scrollIntoView({ block: 'nearest' }); 0`); await sleep(100);
     await clickEl(`document.querySelector('.dk-menu.dk-options [data-dk-menu="screenshot"]')`);
     await until(`window.__shot.clips.length > ${n}`, 15000);
     // The colours in the panel's frame area alone (its iframe), so a frame drawn blank under a drawn title bar fails.
@@ -176,8 +180,9 @@ async function main() {
     await until(`(() => { const id = ${fid}; const e = id && PD.rt.get(id); const f = e && e.el.querySelector('iframe.wsp-frame.on'); try { return !!f && f.contentDocument.readyState === 'complete' && f.contentWindow.location.pathname === '/fileview'; } catch (x) { return false; } })()`, 20000);
     await evalIn('document.body.click(); 0'); await sleep(1200);
     out.real.file = await shoot(await evalIn(fid));
-    // Every other panel through the API: the tools (each slid out), the task list and the page.
-    for (const id of ['points', 'board', 'workspace', 'changes', 'spec']) {
+    // Every other panel through the API: the tools (each slid out), the task list and the page. (No Needs you
+    // panel since #311: the page forgets 'points'.)
+    for (const id of ['board', 'workspace', 'changes', 'spec']) {
       await evalIn(`pdReveal(${JSON.stringify(id)}); 0`); await sleep(700);
       try { out.api[id] = await api('PD.dock', id); } catch (e) { out.api[id] = { error: String(e) }; }
     }
@@ -308,7 +313,7 @@ class TakeScreenshotInTheBrowser(unittest.TestCase):
     def test_every_other_panel_and_a_window_draw_without_the_prompt(self):
         api = self.got["api"]
         self.assertTrue(self.got["ld"], "the task list's dock")
-        for name in ("points", "board", "workspace", "changes", "spec", "ld:list", "window"):
+        for name in ("board", "workspace", "changes", "spec", "ld:list", "window"):   # no Needs you panel since #311
             self.assertIn(name, api)
             self.assertNotIn("error", api[name], name)
             self.a_real_picture(api[name]["info"], where=name)
