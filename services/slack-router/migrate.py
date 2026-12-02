@@ -595,9 +595,35 @@ def compare(setup, since=0.0, limit=200):
         out["counts"]["messages"] += 1
         out["rows"].append({"ts": ts, "who": entry.get("who") or "", "where": entry.get("where") or "",
                             "text": entry.get("text") or "", "old": old or "", "new": new, "result": result})
+    _log_comparisons(setup, out["rows"], out["basis"], source)
     out["rows"].sort(key=lambda r: (r["result"] != "different", -check._timestamp(r["ts"])))
     out["rows"] = out["rows"][:limit]
     return out
+
+
+def _log_comparisons(setup, rows, basis, source):
+    """Keep one durable old/new comparison record for each routed Slack message."""
+    folder = Path(setup) / "_hub"
+    path = folder / "comparison.jsonl"
+    seen = set()
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                previous = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(previous, dict) and previous.get("ts"):
+                seen.add(str(previous["ts"]))
+    except OSError:
+        pass
+    pending = [row for row in rows if row.get("ts") and str(row["ts"]) not in seen]
+    if not pending:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for row in pending:
+            record = {**row, "basis": basis, "source": source, "comparedAt": time.time()}
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def daily_line(setup, now):

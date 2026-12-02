@@ -208,6 +208,16 @@ def test_comparison_uses_the_old_routers_log_when_it_keeps_one(tmp_path):
     assert result["basis"] == "log" and result["files"] == ["data/routed.jsonl"]
     assert result["counts"] == {"messages": 3, "same": 1, "differ": 1, "notCompared": 1}
     assert result["rows"][0]["result"] == "different" and result["rows"][0]["old"] == "Platform"
+    log = setup / "_hub" / "comparison.jsonl"
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(records) == 3
+    assert records[0]["basis"] == "log" and records[0]["source"] == str(old)
+    assert {record["ts"]: record["result"] for record in records} == {
+        "1800000001.000100": "same", "1800000002.000100": "different",
+        "1800000003.000100": "not compared",
+    }
+    migrate.compare(setup)
+    assert len(log.read_text().splitlines()) == 3  # repeated comparisons do not duplicate a message
     assert "1 differently" in migrate.daily_line(setup, 1_800_000_100)
 
 
