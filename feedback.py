@@ -31,9 +31,7 @@ RELAY_HEADERS = {"Content-Type": "application/json", "User-Agent": "Ensemble-fee
 # The line a named draft ends with; issues.py reads it to tell the CEO's
 # feedback (none) from anyone else's (#451).
 SUBMITTED_BY = "Submitted by: "
-NAMED_ONLY = ("Feedback from this hub is always sent with your name. "
-              "Enter your name and preview again.")
-NAME_NEEDED = "Enter your name: feedback from this hub is sent with it."
+NAMED_ONLY = "Feedback from this hub is always sent with your name, never anonymously."
 _drafts = {}
 _lock = threading.Lock()
 
@@ -186,15 +184,18 @@ def relay_payload(plan):
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def preview(data, settings, host="", private_values=(), owner=None):
+def preview(data, settings, host="", private_values=(), owner=None, sender=None):
     """A draft of what will be posted. ``owner``: the hub is the CEO's
     (``experimental.is_owner()`` unless given): the CEO's feedback is always
     anonymous, whatever the page sent; everyone else's always carries a name
-    (#451)."""
+    (#451). ``sender``: that name, as the hub knows its user (nickname, else
+    git user.name; the page's ``name`` only when not given). With none, the
+    GitHub login is the name; with no login either, it goes through GitHub's
+    own page under the sender's account: never blocked, never anonymous."""
     if not isinstance(data, dict):
         raise FeedbackError("Expected a feedback object.")
     title, body = data.get("title", ""), data.get("description", "")
-    kind, name = data.get("kind", "bug"), data.get("name", "")
+    kind, name = data.get("kind", "bug"), data.get("name", "") if sender is None else sender
     if not all(isinstance(x, str) for x in (title, body, kind, name)):
         raise FeedbackError("Feedback fields must be text.")
     if not title.strip() or len(title) > 200 or not body.strip() or len(body.encode()) > 20000 or len(name) > 100 or kind not in ("bug", "idea"):
@@ -203,15 +204,16 @@ def preview(data, settings, host="", private_values=(), owner=None):
     if not owner and data.get("anonymous") is True:
         raise FeedbackError(NAMED_ONLY)
     anonymous = owner
-    name = " ".join(name.split())
-    if not anonymous and not name:
-        raise FeedbackError(NAME_NEEDED)
+    name = " ".join(name.split())[:100]
     repo = settings.get("feedbackRepo", DEFAULT_REPO)
     relay = settings.get("feedbackRelayUrl") or DEFAULT_RELAY  # an empty saved value (installs from before the relay) takes the default
     if not valid_repo(repo) or not valid_relay(relay):
         raise FeedbackError("Check the feedback repository and HTTPS relay URL in Settings.")
     login = gh_login()
-    route = "gh" if login and not anonymous else "relay" if relay else "browser"
+    if not anonymous and not name:
+        name = login        # posted as that login anyway; none: GitHub's page, under their account
+    route = ("gh" if login and not anonymous else "browser" if not anonymous and not name
+             else "relay" if relay else "browser")
     body = ("### Bug report" if kind == "bug" else "### Idea") + "\n\n" + body.strip()
     if data.get("technical", True):
         browser = data.get("browser")
@@ -223,7 +225,7 @@ def preview(data, settings, host="", private_values=(), owner=None):
         commit = output("git", "-C", str(Path(__file__).parent), "rev-parse", "--short", "HEAD")
         commit = commit if re.fullmatch(r"[0-9a-f]{7,40}", commit) else "unknown"
         body += f"\n\n### Technical details\nEnsemble commit: {commit}\nOS: {platform.system()}\nBrowser: {browser}\nPage: {page}\nWidth: {width}"
-    if not anonymous:
+    if not anonymous and name:
         body += "\n\n" + SUBMITTED_BY + name
     title = title.strip()
     if anonymous:

@@ -184,7 +184,7 @@ async function main() {
       await sleep(800);
       r.afterClear = await ev(figs);
       // Two quick pastes, the first the slower: Preview waits for both.
-      await ev(`document.getElementById('feedback-title').value='Two pictures'; document.getElementById('feedback-description').value='Two pictures pasted'; document.getElementById('feedback-anonymous').checked=true; document.getElementById('feedback-title').dispatchEvent(new Event('input',{bubbles:true}));
+      await ev(`document.getElementById('feedback-title').value='Two pictures'; document.getElementById('feedback-description').value='Two pictures pasted'; document.getElementById('feedback-title').dispatchEvent(new Event('input',{bubbles:true}));
         let n = 0; attPrepare = f => new Promise(ok => setTimeout(() => ok(f), n++ ? 100 : 700)); 0`);
       await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));return d})()`);
       await fpaste(`(()=>{const d=new DataTransfer();d.items.add(new File([${bin}],'image.png',{type:'image/png'}));return d})()`);

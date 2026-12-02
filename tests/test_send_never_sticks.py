@@ -186,7 +186,7 @@ async function main() {
     const preview = async mode => {
       await ctl('feedback=' + mode);
       await idx.ev(`(() => { feedbackOpen(); const t = document.getElementById('feedback-title'), d = document.getElementById('feedback-description');
-        t.value = 'Preview ${mode}'; d.value = 'What happened'; document.getElementById('feedback-anonymous').checked = true; t.dispatchEvent(new Event('input', {bubbles: true}));
+        t.value = 'Preview ${mode}'; d.value = 'What happened'; t.dispatchEvent(new Event('input', {bubbles: true}));
         document.getElementById('feedback-preview-button').click(); })()`);
       await sleep(300);
       const during = await idx.ev(FB);

@@ -27,6 +27,9 @@
 #feedback-dialog .feedback-check { display: flex; gap: var(--s-200); align-items: center; min-height: 32px; }
 #feedback-dialog .feedback-check input { width: 20px; height: 20px; margin: 0; }
 #feedback-dialog .feedback-hint { color: var(--fg-muted); font-size: var(--fs-200); }
+/* #451: who sends it, one grey line; nothing to type. */
+#feedback-dialog .feedback-who { margin: var(--s-200) 0 0; padding: var(--s-200) var(--s-300); color: var(--fg-subtle);
+  background: var(--surface-sunken); border: 1px solid var(--border); border-radius: var(--r-200); }
 #feedback-dialog .feedback-actions { display: flex; flex-wrap: wrap; gap: var(--s-200); margin-top: var(--s-300); }
 #feedback-preview { border-top: 1px solid var(--border); margin-top: var(--s-400); padding-top: var(--s-300); }
 #feedback-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }

@@ -3493,7 +3493,14 @@ _GIT_NAME_CACHE: list = []
 def operator_name() -> str:
     """What the collaborating agents should call the person running the dashboard:
     an explicit nickname from settings, else the git user.name, else a neutral
-    fallback. The git lookup is cached for the process lifetime."""
+    fallback."""
+    return operator_own_name() or "the user"
+
+
+def operator_own_name() -> str:
+    """The person's own name: the nickname from settings, else the git
+    user.name, else "" (no neutral fallback). The git lookup is cached for
+    the process lifetime."""
     nick = load_settings().get("operatorNickname", "")
     if isinstance(nick, str) and nick.strip():
         return nick.strip()
@@ -3506,7 +3513,7 @@ def operator_name() -> str:
         except (FileNotFoundError, OSError, subprocess.SubprocessError):
             name = ""
         _GIT_NAME_CACHE.append(name)
-    return _GIT_NAME_CACHE[0] or "the user"
+    return _GIT_NAME_CACHE[0]
 
 
 # ---------------------------------------------------------------------------
@@ -21986,9 +21993,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/feedback/who":
             # The Send feedback dialog (#451): the CEO's hub sends without a
-            # name; anyone else's needs one, filled in from the nickname.
-            self._send_json(200, {"owner": experimental.is_owner(),
-                                  "name": str(load_settings().get("operatorNickname") or "").strip()[:100]})
+            # name; anyone else's with the hub's own name for its user (P517),
+            # else its GitHub login, else through GitHub's page as themselves.
+            owner = experimental.is_owner()
+            name = "" if owner else " ".join(operator_own_name().split())[:100]
+            self._send_json(200, {"owner": owner, "name": name,
+                                  "login": "" if owner or name else feedback.gh_login()})
             return
         if p == "/api/settings":
             # Include the *resolved* operator display name so the UI can show the
@@ -25249,13 +25259,14 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Expected a feedback object.")
             host = " ".join(self.headers.get(key, "") for key in ("Host", "X-Forwarded-Host", "Origin"))
-            result = (feedback.preview(data, load_settings(), host, private_values=(ACCESS_TOKEN, _UI_KEY))
+            result = (feedback.preview(data, load_settings(), host, private_values=(ACCESS_TOKEN, _UI_KEY),
+                                       sender=operator_own_name())
                       if path.endswith("/preview") else feedback.send(data.get("id")))
             self._send_json(200, result)
         except feedback.FeedbackError as error:
             self._send_json(400, {"error": str(error)})
         except (ValueError, TypeError, RecursionError):
-            self._send_json(400, {"error": "Check the title (1–200 characters), description (1–20 KB), name for named relay feedback, and feedback settings."})
+            self._send_json(400, {"error": "Check the title (1–200 characters), description (1–20 KB) and feedback settings."})
 
     def _do_POST(self):
         if not self._gate():
