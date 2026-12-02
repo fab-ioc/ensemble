@@ -5807,6 +5807,7 @@ let USER_SCROLL_T = -Infinity, SCROLL_T = -Infinity;
 const scrollMoving = () => Date.now() - SCROLL_T < 150;
 ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach(t => window.addEventListener(t, e => {
   if (t === 'keydown' && e.target && e.target.closest && e.target.closest('textarea, input, [contenteditable]')) return;
+  if (t === 'pointerdown' && e.target && e.target.closest && e.target.closest('#compose-size')) return;
   USER_SCROLL_T = Date.now();
 }, { capture: true, passive: true }));
 // To the end, written only when the view is not already there and the

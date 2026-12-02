@@ -17342,7 +17342,7 @@ function wcFrameFit(height, sized, tray) {
   // A height set by hand (#274) may take about 70% of the window, To: line included.
   const cap = sized ? Math.floor(innerHeight * .7) - (f.parentElement.querySelector('.wc-to')?.offsetHeight || 0) : Math.floor(innerHeight * .4);
   // Unsized, the frame is as tall as the box it holds (#333: no blank under the input).
-  WC.boxH = Math.min(Math.max(sized ? 80 : 40, +height || 110), cap) + Math.max(0, Math.ceil(+tray || 0));
+  WC.boxH = Math.min(Math.max(40, +height || 110), cap) + Math.max(0, Math.ceil(+tray || 0));
   wcFrameApply(f);
 }
 // A menu opening upward from the box (+, Send's, Stop's, the / list) needs
