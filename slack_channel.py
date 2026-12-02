@@ -1038,11 +1038,11 @@ def machine_hub() -> str:
 
 
 def machine_of(hub) -> str:
-    """The machine a hub line's hub part names: "Mac" for "Mac hub"; a name
-    a hub on older code was given in its settings, as it is."""
-    h = " ".join(str(hub or "").split())
-    m = _MACHINE_HUB.fullmatch(h)
-    return {"mac": "Mac", "linux": "Linux", "windows": "Windows"}[m.group(1).lower()] if m else h
+    """The machine a hub line's hub part names: "Mac" for "Mac hub"; "" for
+    a name a hub on older code was given in its settings ("Studio"), which
+    says nothing of the machine and is never shown as one."""
+    m = _MACHINE_HUB.fullmatch(" ".join(str(hub or "").split()))
+    return {"mac": "Mac", "linux": "Linux", "windows": "Windows"}[m.group(1).lower()] if m else ""
 
 
 def note_self(st: dict, author) -> None:
@@ -1056,7 +1056,8 @@ def note_self(st: dict, author) -> None:
 def peer_label(st: dict, hub_id_: str, name, hub) -> str:
     """How a hub is shown (P515): by its person's name; with its machine
     ("Ana · Linux") only when that person has another hub on the channel:
-    another peer of the same name, or this hub (``selfName``)."""
+    another peer of the same name, or this hub (``selfName``). A hub on older
+    code with a name of its own gives no machine: the name alone."""
     name = " ".join(str(name or "").split())
     where = machine_of(hub)
     if not name:

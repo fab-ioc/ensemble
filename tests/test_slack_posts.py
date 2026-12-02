@@ -270,7 +270,10 @@ class ReplyTests(_Posts):
         by_hand = f"{float(p['ts']) + 1:.6f}"
         self.slack.messages.append((ME, p["ts"], "Thanks"))              # Slack's copy, hub line lost
         self.slack.messages.append((ME, by_hand, "Thanks"))             # the owner, by hand in Slack
-        self.read(self.now + 60)
+        # Read a minute after the post's own (fixed) time, not the wall clock:
+        # a thread older than WATCH_S is let go, so self.now + 60 made this
+        # test fail once the stand-in's ts was two weeks old.
+        self.read(float(p["ts"]) + 60)
         self.assertEqual(self.slack_rows("message"), [])                 # P508: Slack is only the transport
         self.assertIn(f"m:{by_hand}", self.state()["seen"])
         self.assertIn(p["ts"], self.state()["threads"])
@@ -963,7 +966,7 @@ class SeamTests(unittest.TestCase):
         # The line an older hub sends: its default name, or the name it was given.
         for old, kind in (("🤖 Mac hub · Made-up PO · h2222bbbb", "Mac"),
                           ("*:robot_face: Windows hub · Made-up PO · h2222bbbb*", "Windows"),
-                          ("🤖 Studio · Made-up PO · h2222bbbb", "Studio")):
+                          ("🤖 Studio · Made-up PO · h2222bbbb", "")):
             who, rest = slack_channel._split_hub_line(f"{old}\nhi")
             self.assertEqual((who["id"], slack_channel.machine_of(who["hub"]), rest), ("h2222bbbb", kind, "hi"))
         # The older hubs' own pattern, as #434 shipped it, reads the new line.
@@ -986,7 +989,12 @@ class SeamTests(unittest.TestCase):
                          "Dana example · Linux")
         self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example")
         st["selfName"] = "Sam Example"          # this hub's person has another hub: an old one named Studio
-        self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example · Studio")
+        # "Studio" names no machine: never shown as one, so the person alone.
+        self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example")
+        st["peers"]["h6666ffff"] = {"name": "Sam Example", "hub": "Linux hub"}
+        self.assertEqual(slack_channel.peer_label(st, "h6666ffff", "Sam Example", "Linux hub"), "Sam Example · Linux")
+        self.assertEqual(slack_channel.peer_label(st, "h3333cccc", "Sam Example", "Studio"), "Sam Example")
+        self.assertEqual(slack_channel.peer_label(st, "h7777aaaa", "", "Studio"), "someone")
         self.assertEqual(slack_channel.peer_label(st, "h5555eeee", "", "Windows hub"), "Windows")
         self.assertEqual(slack_channel.peer_label(st, "h5555eeee", "", ""), "someone")
         slack_channel.note_self(st, "someone")
