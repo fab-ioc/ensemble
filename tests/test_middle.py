@@ -9,16 +9,19 @@ a project that has a PO (Motors) and a task in it, and one that has none
 (Plain):
 
 * at 1280, 1440 and 1728 the PO's conversation and a task's open full height
-  in the middle, their text in a centred column no wider than --conv-w, with
-  no page scroll;
+  in the middle, down to the workspace's one Send box at the window's foot
+  (#271), their text in a centred column no wider than --conv-w, with no page
+  scroll;
 * on a computer with the PO's dock the bar's trail is the project alone
   (#393: the tabs are in the bar, a task, a tool and a file are named on their
   tabs): the task's tool closes by its strip button and the conversation stays,
   a PO screen's tool goes back to the PO chat by the project's tab in the bar
-  (#bar-grp), the project goes to its PO's conversation and closes the task; a
+  (#bar-grp), the project's name goes to its PO's conversation and closes the
+  task (#396: the name itself, no menu); a
   project without a PO keeps its trail and goes back to its board;
 * the PO's row in the list over an open task gives the middle back to the PO;
-* #needs lands on the list's Needs you, focused (#135);
+* #needs lands on the list's Needs you, focused (#135); a phone's on its
+  Inbox pane (#307);
 * the page reloaded for an update comes back on the same task and tab;
 * a phone has no middle; its open task's breadcrumb is in the bar's second
   row (tests/test_phone_layout.py, #129).
@@ -158,6 +161,10 @@ const MID = `(() => {
   return { mid: document.body.classList.contains('mid'), open, vw: innerWidth, vh: innerHeight, top: Math.round(hd.bottom),
     panel: document.body.classList.contains('po-dock') && document.body.classList.contains('mid') ? box(PD.els['po-chat'].closest('.dk-stack') || PD.els['po-chat'])
       : open ? box(dp) : box(document.getElementById('po-dock-host')), chat: vis(chat) ? box(chat) : null,
+    send: (() => { const w = document.getElementById('workspace-compose'); return w && !w.hidden && vis(w) ? box(w) : null; })(),
+    sendPad: (() => { const w = document.getElementById('workspace-compose'); return w ? Math.round(parseFloat(getComputedStyle(w).marginBottom)) : 0; })(),
+    sendFor: typeof WC !== 'undefined' && WC.target ? WC.target.kind : '',
+    dockB: Math.round(document.getElementById('po-dock').getBoundingClientRect().bottom),
     listR: (() => { const l = document.getElementById('switcher'); return l && !l.hidden ? Math.round(l.getBoundingClientRect().right) : 0; })(),
     convW: parseFloat(getComputedStyle(document.body).getPropertyValue('--conv-w')),
     project: vis(document.getElementById('proj-switch')) ? document.getElementById('proj-switch-name').textContent : null,
@@ -213,7 +220,10 @@ async function main() {
       await c.send('Input.dispatchMouseEvent', { type, x: q.x, y: q.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 }, p.sessionId);
   };
   // Up to the project: its name opens the switcher, where it is the marked one (#303).
-  const projUp = async (p) => { await click(p, '#proj-switch'); await click(p, '#proj-menu .pm-any.on'); };
+  // #396 (a10a4b5): in the bar's group with another tab (a task) in front, the
+  // name itself brings the PO's conversation to the front and opens no menu.
+  const projUp = async (p) => { await click(p, '#proj-switch');
+    if (await p.evalIn("!document.getElementById('proj-menu').hidden")) await click(p, '#proj-menu .pm-any.on'); };
   try {
     for (const [w, h] of [[1280, 800], [1440, 900], [1728, 1117]]) {
       const p = await page(w, h);
@@ -283,8 +293,11 @@ async function main() {
       }
       await p.evalIn('document.documentElement.dataset.theme = "light"; 0');
       // Going somewhere else with a task open: the task gives way (R1-F1).
+      // #396 (a10a4b5): with a task in front the name brings the PO's chat
+      // forward; the ▾ beside it is always the menu.
       await openTask(p);
-      await click(p, '#proj-switch');
+      await click(p, '#proj-switch .caret');
+      await p.until("!document.getElementById('proj-menu').hidden", 5000);
       await click(p, `#proj-menu .pm-item[data-proj="${A.plain}"]`);
       await sleep(400);
       out.menuAway = await p.evalIn(MID);
@@ -294,10 +307,10 @@ async function main() {
       out.homeAway = await p.evalIn(MID);
       // A task opened from Home: the caret beside its project is that project's.
       await openTask(p);
-      await click(p, '#proj-switch');
+      await click(p, '#proj-switch .caret');
       out.caretMenu = await p.evalIn(`(() => { const m = document.getElementById('proj-menu');
-        return { name: document.getElementById('proj-switch-name').textContent, on: (m.querySelector('.pm-item.on') || { dataset: {} }).dataset.proj || '' }; })()`);
-      await click(p, '#proj-switch');
+        return { name: document.getElementById('proj-switch-name').textContent, open: !m.hidden, on: (m.querySelector('.pm-item.on') || { dataset: {} }).dataset.proj || '' }; })()`);
+      await click(p, '#proj-switch .caret');
       // The PO's row with a task open, and a PO opened from Needs you (#needs)
       // and from Home: the PO takes the middle, no drawer (R1-F2).
       await click(p, `#sw-list .sw-row[data-po="${A.proj}"]`);
@@ -393,15 +406,20 @@ async function main() {
     await go(q, A.proj); await poReady(q); await sleep(400);
     await openTask(q);
     out.phone = await q.evalIn(MID);
-    // #needs on a phone: the list comes back, then scrolls to Needs you (#135 R1-F2).
+    // #needs on a phone: what waits is its Inbox pane, over the conversation
+    // (#307, 45838b8: a phone's home is a conversation; the list is a pane too).
     await q.evalIn('goHome(); 0'); await sleep(300);
-    await q.evalIn(`(() => { const b = document.getElementById('sw-list'); b.style.paddingBottom = '3000px'; b.scrollTop = 1000; return 0; })()`);
     await go(q, A.proj); await sleep(300);
     await q.evalIn("location.hash = '#needs'; 0"); await sleep(400);
-    out.phoneNeeds = await q.evalIn(`(() => { const b = document.getElementById('sw-list'), h = b.querySelector('[data-group="needs"] > .sw-ghead');
-      const top = h.getBoundingClientRect().top - b.getBoundingClientRect().top;
-      return { list: !document.getElementById('switcher').hidden, top, height: b.clientHeight, focus: document.activeElement === h }; })()`);
-    await q.evalIn(`document.getElementById('sw-list').style.paddingBottom = ''; 0`);
+    out.phoneNeeds = await q.evalIn(`(() => { const ib = document.getElementById('ph-inbox');
+      return { hash: location.hash, pane: PH_PANE, inbox: !!ib && !ib.hidden && ib.getBoundingClientRect().height > 0,
+               list: !document.getElementById('switcher').hidden }; })()`);
+    // The rows below are the task list's: a phone opens it from the switcher (#307).
+    await q.evalIn("phPane(''); 0"); await sleep(200);
+    await click(q, '#proj-switch'); await sleep(200);
+    await click(q, '#proj-menu [data-ph-list]');
+    await q.until('PH_PANE === "list" && !document.getElementById("switcher").hidden');
+    await sleep(300);
     // A Needs you row's reason in full and its last screen, by touch (R1-F3).
     out.phoneDiag = await q.evalIn(`(() => {
       ATTENTION.items = [{ roomId: ${JSON.stringify(A.task)}, state: 'blocked', askKind: 'blocked', since: Date.now() / 1000,
@@ -563,7 +581,14 @@ class TheMiddle(unittest.TestCase):
         self.assertTrue(g["mid"], what)
         # The middle is the conversation's Dock stack (#148): its title bar sits right under the page bar.
         self.assertLessEqual(abs(g["panel"]["y"] - g["top"]), 1, f"{what}: starts under the bar")
-        self.assertLessEqual(abs(g["panel"]["b"] - g["vh"]), 1, f"{what}: reaches the bottom")
+        # #271 (29df769, f0a5f87): on a computer one Send box serves the workspace, under the
+        # Dock: the middle reaches it, and it reaches the window's foot, clear of the edge by
+        # its own margin (#333, fbe4ae4).
+        self.assertIsNotNone(g["send"], f"{what}: the workspace's Send box is there")
+        self.assertEqual(g["sendFor"], "task" if g["open"] else "po", f"{what}: aimed at the chat in the middle")
+        self.assertLessEqual(abs(g["panel"]["b"] - g["send"]["y"]), 1, f"{what}: reaches the Send box")
+        self.assertLessEqual(abs(g["send"]["b"] + g["sendPad"] - g["vh"]), 1, f"{what}: the Send box reaches the bottom")
+        self.assertLessEqual(g["sendPad"], 16, f"{what}: a margin, not a gap")
         # The list is a Dock panel (#137): its splitter (5px) lies between it and the middle.
         self.assertEqual(g["panel"]["x"], g["listR"] + 5, f"{what}: from the list's right edge, past its splitter")
         self.assertGreater(g["listR"], 0, f"{what}: the task list is there")
@@ -671,7 +696,8 @@ class TheMiddle(unittest.TestCase):
         self.assertIsNone(self.got["homeAway"]["proj"])
 
     def test_the_caret_is_the_named_projects(self):
-        self.assertEqual(self.got["caretMenu"], {"name": "Motors", "on": self.proj})
+        # #396 (a10a4b5): the ▾ is the menu; the name beside it, a task in front, brings the PO forward.
+        self.assertEqual(self.got["caretMenu"], {"name": "Motors", "open": True, "on": self.proj})
 
     def test_a_po_opens_in_the_middle_from_anywhere(self):
         for key in ("rowHome", "rowNeeds", "openPoHome"):
@@ -711,7 +737,8 @@ class TheMiddle(unittest.TestCase):
         self.assertEqual(self.got["bpPhone"], {"mid": False, "ws": False})
         self.assertTrue(self.got["bpDesk"]["ws"])
         self.assertEqual(self.got["bpDesk"]["tabs"], [], "no tabs on a desktop")
-        self.assertEqual(self.got["bpDesk"]["strip"], ["points", "changes", "workspace", "board", "spec"])
+        # #311 (dfeed89) took the Needs you panel ("points") out of the Dock.
+        self.assertEqual(self.got["bpDesk"]["strip"], ["changes", "workspace", "board", "spec"])
         self.assertFalse(self.got["bpBack"]["ws"], "the phone keeps what it hid")
 
     def test_a_phone_has_no_middle(self):
@@ -720,11 +747,9 @@ class TheMiddle(unittest.TestCase):
         self.assertTrue(g["crumbsShown"], "its breadcrumb is in the bar's second row (#129)")
         self.assertTrue(g["open"])
 
-    def test_needs_on_a_phone_scrolls_the_list_to_needs_you(self):
-        g = self.got["phoneNeeds"]
-        self.assertTrue(g["list"], "the list")
-        self.assertTrue(0 <= g["top"] < g["height"], f"Needs you in view, not above it: {g}")
-        self.assertTrue(g["focus"])
+    def test_needs_on_a_phone_opens_its_inbox_pane(self):
+        # #307 (45838b8): on a phone what waits is the Inbox pane, not the list.
+        self.assertEqual(self.got["phoneNeeds"], {"hash": "", "pane": "inbox", "inbox": True, "list": False})
 
     def test_a_needs_you_rows_details_open_by_touch(self):
         g = self.got["phoneDiag"]
