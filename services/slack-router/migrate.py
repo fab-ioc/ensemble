@@ -71,7 +71,7 @@ def _header_for(cells):
     if at is None:
         at = next((i for i, n in enumerate(names) if "initiative" in n), None)
     if at is None:
-        return None, None, "no initiative column"
+        return None, None, "no initiative column", []
     out = [c or "Column" for c in cells]
     out[at] = "Initiative"
     def route_column(name):
@@ -94,9 +94,12 @@ def _header_for(cells):
     if not known:
         others = [i for i in range(len(cells)) if i != at]
         if len(others) != 1:
-            return None, at, "no column the router can match on (topic, ticket, pull request, thread, channel)"
+            return None, at, "no column the router can match on (topic, ticket, pull request, thread, channel)", []
         out[others[0]] = "Topic"
-    return "| " + " | ".join(out) + " |", at, ""
+        match_columns = [{"source": cells[others[0]], "as": "Topic", "inferred": True}]
+    else:
+        match_columns = [{"source": cells[i], "as": out[i], "inferred": False} for i in known]
+    return "| " + " | ".join(out) + " |", at, "", match_columns
 
 
 def _files(folder: Path, suffixes):
@@ -143,7 +146,7 @@ def read_rows(text, file=""):
             continue
         following = check._split_row(lines[number]) if number < len(lines) and _is_row(lines[number]) else []
         if _is_separator(following):
-            header, at, why = _header_for(cells)
+            header, at, why, match_columns = _header_for(cells)
             width = len(cells)
             if header is None:
                 notes.append({"file": file, "line": number, "reason": f"a table was skipped: {why}"})
@@ -152,6 +155,12 @@ def read_rows(text, file=""):
             else:
                 skipped_reason = ""
                 tables += 1
+                description = ", ".join(
+                    f"{item['source']} as {item['as']}" + (" (inferred)" if item["inferred"] else "")
+                    for item in match_columns
+                )
+                notes.append({"file": file, "line": number, "kind": "match-columns",
+                              "columns": match_columns, "reason": f"using match column(s): {description}"})
             continue
         if header is None:
             notes.append({"file": file, "line": number, "reason": "a table row with no header row above it", "raw": line.strip()})
@@ -334,20 +343,27 @@ def _own(setup: Path):
     return lines, _number_keys(rows)
 
 
-def _preserved_plan_text(original, own, merged):
-    """Keep the document intact; edit selected clashes and insert imports at their old-map anchor."""
+def _preserved_plan_text(original, own, merged, imported_keys):
+    """Keep the document intact; place additions around rows from earlier imports."""
     lines = original.splitlines()
     own_by_key = {row["key"]: row for row in own if row.get("ok")}
-    replacements, additions, after = {}, [], {}
-    anchor = None
-    for row in merged:
-        before = own_by_key.get(row["key"])
-        if before is not None:
-            anchor = row["key"]
+    replacements, insert_before, insert_after, unanchored = {}, {}, {}, []
+    for index, row in enumerate(merged):
+        own_row = own_by_key.get(row["key"])
+        if own_row is not None and row["raw"] != own_row["raw"]:
+            replacements[own_row["line"] - 1] = row["raw"]
+        if own_row is not None:
+            continue
+        preceding = next((merged[i]["key"] for i in range(index - 1, -1, -1)
+                          if merged[i]["key"] in imported_keys and merged[i]["key"] in own_by_key), None)
+        following = next((merged[i]["key"] for i in range(index + 1, len(merged))
+                          if merged[i]["key"] in imported_keys and merged[i]["key"] in own_by_key), None)
+        if preceding:
+            insert_after.setdefault(preceding, []).append(row)
+        elif following:
+            insert_before.setdefault(following, []).append(row)
         else:
-            additions.append((anchor, row))
-        if before is not None and row["raw"] != before["raw"]:
-            replacements[before["line"] - 1] = row["raw"]
+            unanchored.append(row)
     for index, value in replacements.items():
         if 0 <= index < len(lines):
             lines[index] = value
@@ -355,18 +371,11 @@ def _preserved_plan_text(original, own, merged):
     def new_table(rows):
         return _text([], rows).rstrip("\n").splitlines()
 
-    insertions = {}
-    for key, row in additions:
-        if key is None:
-            after.setdefault(None, []).append(row)
-        else:
-            after.setdefault(key, []).append(row)
-    for key, rows in after.items():
-        if key is None:
-            continue
-        own_row = own_by_key.get(key)
-        if own_row is None:
-            continue
+    def separator(header):
+        width = len(check._split_row(header))
+        return "| " + " | ".join(["---"] * width) + " |"
+
+    def render_rows(rows, boundary_header):
         rendered, i = [], 0
         while i < len(rows):
             header = rows[i]["header"]
@@ -374,29 +383,48 @@ def _preserved_plan_text(original, own, merged):
             while end < len(rows) and rows[end]["header"] == header:
                 end += 1
             group = rows[i:end]
-            if header == own_row["header"]:
+            if header == boundary_header:
                 rendered.extend(row["raw"] for row in group)
             else:
-                if rendered and rendered[-1] != "":
+                if not rendered or rendered[-1] != "":
                     rendered.append("")
                 rendered.extend(new_table(group))
-                rendered.append("")
+                rendered.extend(["", boundary_header, separator(boundary_header)])
             i = end
-        if rendered:
-            insertions.setdefault(own_row["line"], []).extend(rendered)
+        return rendered
 
-    placed = []
+    own_by_line = {row["line"]: row for row in own}
+    before_lines = {own_by_key[key]["line"]: rows for key, rows in insert_before.items()}
+    after_lines = {own_by_key[key]["line"]: rows for key, rows in insert_after.items()}
+    expected, placed = [], []
+
+    def add_rows(rows, boundary_header):
+        rendered = render_rows(rows, boundary_header)
+        placed.extend(rendered)
+        for row in rows:
+            expected.extend(check._table_lines([row["header"], separator(row["header"]), row["raw"]]))
+
     for number, line in enumerate(lines, 1):
+        original_row = own_by_line.get(number)
+        boundary_header = original_row["header"] if original_row and original_row.get("header") else ""
+        if number in before_lines and boundary_header:
+            add_rows(before_lines[number], boundary_header)
         placed.append(line)
-        placed.extend(insertions.get(number, []))
-    text = "\n".join(placed).rstrip("\n")
-    unanchored = after.get(None, [])
+        if original_row and original_row.get("header"):
+            raw = replacements.get(number - 1, original_row["raw"])
+            expected.extend(check._table_lines([original_row["header"], separator(original_row["header"]), raw]))
+        if number in after_lines and boundary_header:
+            add_rows(after_lines[number], boundary_header)
     if unanchored:
-        rendered = new_table(unanchored)
-        text = (text + "\n\n" if text else "") + "\n".join(rendered)
+        if placed and placed[-1].strip():
+            placed.append("")
+        placed.extend(new_table(unanchored))
+        for row in unanchored:
+            expected.extend(check._table_lines([row["header"], separator(row["header"]), row["raw"]]))
+    text = "\n".join(placed).rstrip("\n")
     if not text:
         text = _text([], [])
-    return text + "\n"
+    return text + "\n", expected
 
 
 def _manifest(setup: Path):
@@ -459,7 +487,7 @@ def plan(folder, setup, projects=(), take=()):
         before = known.get(row["key"])
         mine = merged[here] if here is not None else None
         same_here = mine is not None and _squash(mine["raw"]) == _squash(row["raw"])
-        if here is not None:
+        if here is not None and row["key"] in known:
             anchor = here
         if before is None and mine is None:
             anchor += 1
@@ -488,6 +516,8 @@ def plan(folder, setup, projects=(), take=()):
                 merged[here] = {**row}
                 manifest[row["key"]] = {"raw": row["raw"], "file": row["file"], "line": row["line"]}
     rows = found["rows"]
+    planned_text, expected_routes = _preserved_plan_text(original, own, merged, set(known))
+    unsafe = check._table_lines(planned_text.splitlines()) != expected_routes
     count = lambda status: sum(1 for r in rows if r.get("status") == status)
     found.update({
         "setup": str(setup),
@@ -500,7 +530,9 @@ def plan(folder, setup, projects=(), take=()):
         },
         "unreadable": [r for r in rows if r.get("status") == "unreadable"],
         "clashes": clashes,
-        "text": _preserved_plan_text(original, own, merged),
+        "text": planned_text,
+        "unsafe": unsafe,
+        "unsafeReason": "The resulting routing map would not preserve the planned route order; no import can be applied." if unsafe else "",
         "manifest": {"source": found["source"], "rows": manifest, "aliases": aliases},
     })
     return found
@@ -534,6 +566,8 @@ def apply(planned, now=None):
     """Write a plan from :func:`plan`. A dated copy of Slack Router's routing
     map, watch list and import record is kept first. The old setup is not
     touched. Returns {"backup", "counts", "watchAdded"}."""
+    if planned.get("unsafe"):
+        raise ValueError(planned.get("unsafeReason") or "The import would change the planned routing map.")
     if planned.get("problems") and not planned.get("rows"):
         raise ValueError("; ".join(planned["problems"]))
     setup = Path(planned["setup"])
@@ -665,14 +699,14 @@ def old_routes(folder, initiatives=()):
                 if channel:
                     routes[(channel, ts)] = route
                     routes[(_channel_key(channel), ts)] = route
-                    channel_counts[ts] = channel_counts.get(ts, 0) + 1
+                    channel_counts.setdefault(ts, set()).add(_channel_key(channel))
                     unique_channel_route[ts] = route
                 else:
                     routes[ts] = route
         if len(routes) > before:
             used.append(str(path.relative_to(folder)))
-    for ts, count in channel_counts.items():
-        if count == 1:
+    for ts, channels in channel_counts.items():
+        if len(channels) == 1:
             routes[ts] = unique_channel_route[ts]
         else:
             routes.pop(ts, None)
@@ -693,6 +727,7 @@ def compare(setup, since=0.0, limit=200):
         out["note"] = "Nothing has been imported yet, so there is no old router to compare with."
         return out
     found = scan(source)
+    old_watch = found.get("watch") or {}
     old_rows = []
     for row in found["rows"]:
         if row["ok"]:
@@ -730,12 +765,8 @@ def compare(setup, since=0.0, limit=200):
         else:
             old = check._route(str(entry.get("text") or ""), str(entry.get("where") or ""), old_rows) or ""
             if not old:
-                try:
-                    watch = json.loads((setup / "watchlist.json").read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    watch = {}
                 text = str(entry.get("text") or "")
-                for mention in watch.get("on_call", []) if isinstance(watch, dict) else []:
+                for mention in old_watch.get("on_call", []) if isinstance(old_watch, dict) else []:
                     if isinstance(mention, dict) and mention.get("mention") and str(mention["mention"]).casefold() in text.casefold():
                         old = str(mention.get("initiative") or "")
                         if old:
@@ -796,8 +827,10 @@ def _log_comparisons(setup, rows, basis, source):
         else:
             records[positions[key]] = record
         changed = True
-    if not changed:
+    over_cap = len(records) > 5000
+    if not changed and not over_cap:
         return
+    records = records[-5000:]
     folder.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
     temp.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")

@@ -48,17 +48,22 @@ def _table_lines(lines, ctx=None):
     headers = None
     for number, line in enumerate(lines, 1):
         if not line.lstrip().startswith("|"):
+            headers = None
             continue
         cells = _split_row(line)
         normalized = [re.sub(r"[^a-z0-9]+", "_", c.lower()).strip("_") for c in cells]
-        if "initiative" in normalized and any(h in normalized for h in ("match", "topic", "ticket", "pull_request", "thread", "channel")):
-            headers = normalized
+        following = _split_row(lines[number]) if number < len(lines) and lines[number].lstrip().startswith("|") else []
+        is_separator = lambda row: bool(row) and all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in row)
+        if is_separator(following):
+            supported = "initiative" in normalized and any(
+                h in normalized for h in ("match", "topic", "ticket", "pull_request", "thread", "channel"))
+            headers = normalized if supported else None
             continue
         if headers is None:
-            if not all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in cells) and ctx:
+            if not is_separator(cells) and ctx:
                 ctx.log(f"routing.md row {number} skipped: no supported header with an initiative column")
             continue
-        if all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in cells):
+        if is_separator(cells):
             continue
         if len(cells) > len(headers) and headers[-1] == "initiative":
             primary = next((headers.index(h) for h in ("match", "topic", "ticket", "pull_request", "thread", "channel") if h in headers), 0)

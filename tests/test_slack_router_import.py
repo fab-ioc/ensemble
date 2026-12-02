@@ -87,6 +87,20 @@ def test_dry_run_reads_every_row_and_writes_nothing(tmp_path):
     assert [r["status"] for r in plan["rows"] if r["ok"]] == ["new"] * 6
 
 
+def test_dry_run_names_an_inferred_match_column_without_changing_the_match(tmp_path):
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "routing.md").write_text(
+        "| Initiative | Owner |\n| --- | --- |\n| Platform | Alice Example |\n")
+    (old / "watch.json").write_text(json.dumps({"channels": []}))
+
+    plan = migrate.plan(old, tmp_path / "setup", [{"id": "p1", "name": "Platform"}])
+
+    notes = [note for note in plan["notes"] if note.get("kind") == "match-columns"]
+    assert notes[0]["columns"] == [{"source": "Owner", "as": "Topic", "inferred": True}]
+    assert plan["rows"][0]["key"] == "alice example"
+
+
 def test_skipped_supported_table_rows_are_counted_as_unreadable_and_real_headers_are_tolerated(tmp_path):
     text = """| Slack channel | Initiative | Notes |
 | --- | --- | --- |
@@ -261,6 +275,68 @@ def test_reimport_inserts_a_learned_specific_route_before_the_broader_anchor(tmp
     assert migrate.check._route("outage billing api", "#ops", rows) == "Billing"
 
 
+def test_reimport_keeps_rows_when_the_old_table_header_changes(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    (old / "routing-map.md").write_text(
+        "| Topic | Initiative |\n| --- | --- |\n| deploy | Release |\n| outage | Platform |\n| api | Platform |\n")
+    projects = PROJECTS + [{"id": "p4", "name": "Billing"}]
+    migrate.apply(migrate.plan(old, setup, projects), now=1_800_000_000)
+    (old / "routing-map.md").write_text(
+        "| Topic | Initiative | Notes |\n| --- | --- | --- |\n"
+        "| deploy | Release | old |\n| outage billing | Billing | new |\n"
+        "| outage | Platform | old |\n| api | Platform | old |\n")
+
+    planned = migrate.plan(old, setup, projects)
+    assert not planned["unsafe"]
+    migrate.apply(planned, now=1_800_000_100)
+
+    topics = [row[0][0] for row in routed(setup)]
+    assert topics[:4] == ["deploy", "outage billing", "outage", "api"]
+
+
+def test_import_refuses_if_the_written_routes_do_not_match_the_plan(tmp_path):
+    from unittest import mock
+
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    setup.mkdir()
+    original_map = "| Match | Initiative |\n| --- | --- |\n| mine | Release |\n"
+    (setup / "routing.md").write_text(original_map)
+    original_builder = migrate._preserved_plan_text
+
+    def corrupted_builder(*args):
+        text, expected = original_builder(*args)
+        return text.replace("| mine | Release |", ""), expected
+
+    with mock.patch.object(migrate, "_preserved_plan_text", side_effect=corrupted_builder):
+        planned = migrate.plan(old, setup, PROJECTS)
+    assert planned["unsafe"]
+    try:
+        migrate.apply(planned, now=1_800_000_000)
+    except ValueError as error:
+        assert "would not preserve" in str(error)
+    else:
+        raise AssertionError("unsafe import plan was written")
+    assert (setup / "routing.md").read_text() == original_map
+    assert not migrate.backups(setup)
+
+
+def test_reimport_places_a_new_top_row_before_the_next_imported_route(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    (old / "routing-map.md").write_text(
+        "| Topic | Initiative |\n| --- | --- |\n| deploy | Release |\n| outage | Platform |\n")
+    projects = PROJECTS + [{"id": "p4", "name": "Billing"}]
+    migrate.apply(migrate.plan(old, setup, projects), now=1_800_000_000)
+    (old / "routing-map.md").write_text(
+        "| Topic | Initiative |\n| --- | --- |\n| outage billing | Billing |\n| deploy | Release |\n| outage | Platform |\n")
+
+    migrate.apply(migrate.plan(old, setup, projects), now=1_800_000_100)
+
+    rows = routed(setup)
+    topics = [row[0][0] for row in rows]
+    assert topics.index("outage billing") < topics.index("deploy")
+    assert migrate.check._route("outage billing api", "#ops", rows) == "Billing"
+
+
 def test_a_folder_with_nothing_to_read_says_so(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -325,15 +401,20 @@ def test_map_comparison_uses_full_text_on_call_fallback_and_project_name_aliases
         "oncall": [{"mention": "@release-oncall", "initiative": "p1"}],
     }))
     migrate.apply(migrate.plan(old, setup, [{"id": "p1", "name": "Release"}]), now=1_800_000_000)
+    (setup / "watchlist.json").write_text(json.dumps({
+        "channels": [], "threads": [],
+        "on_call": [{"mention": "@router-only", "initiative": "Platform"}],
+    }))
     _routes(setup, [
         ("1800000001.000100", "x" * 140 + "needle-at-the-end", "Release"),
         ("1800000002.000100", "Please help @release-oncall", "Release"),
+        ("1800000003.000100", "Please help @router-only", "Platform"),
     ])
 
     result = migrate.compare(setup)
 
     assert result["basis"] == "map"
-    assert result["counts"] == {"messages": 2, "same": 2, "differ": 0, "notCompared": 0}
+    assert result["counts"] == {"messages": 3, "same": 2, "differ": 1, "notCompared": 0}
 
 
 def test_comparison_deduplicates_by_channel_and_timestamp_and_replaces_not_compared(tmp_path):
@@ -406,6 +487,33 @@ def test_old_route_log_matches_a_channel_name_to_the_message_location(tmp_path):
     assert result["counts"]["same"] == 2 and result["counts"]["notCompared"] == 0
 
 
+def test_unique_timestamp_fallback_counts_distinct_channels_not_duplicate_log_lines(tmp_path):
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    duplicate = {"channel": "ops", "ts": "1800000001.000100", "initiative": "Release"}
+    (old / "data" / "routed.jsonl").write_text(json.dumps(duplicate) + "\n" + json.dumps(duplicate) + "\n")
+    _routes(setup, [("1800000001.000100", "release notes", "Release")])
+    route_path = setup / "routes.jsonl"
+    row = json.loads(route_path.read_text())
+    row["channel"], row["where"] = "C0DIFFERENT", "#unmapped"
+    route_path.write_text(json.dumps(row) + "\n")
+
+    result = migrate.compare(setup)
+
+    assert result["counts"]["same"] == 1 and result["counts"]["notCompared"] == 0
+
+
+def test_comparison_log_keeps_at_most_5000_records(tmp_path):
+    setup = tmp_path / "setup"
+    rows = [{"ts": f"{1_800_000_000 + n}.000100", "channel": "C0BUILD001",
+             "old": "Release", "new": "Release", "result": "same"} for n in range(5001)]
+
+    migrate._log_comparisons(setup, rows, "map", "old-router")
+
+    log = setup / "_hub" / "comparison.jsonl"
+    assert len(log.read_text().splitlines()) == 5000
+
+
 # ---------- through the hub: POST /api/services/action ----------
 
 import unittest
@@ -434,6 +542,15 @@ class ActionRoutes(Hub):
 
     def act(self, action, **args):
         return self.call("POST", "/api/services/action", {"name": "slack-router", "action": action, "args": args})
+
+    def test_project_home_and_code_roots_collapse_when_nested_either_way(self):
+        cases = [
+            ({"home": self.base, "path": self.base / "code"}, self.base),
+            ({"home": self.base / "home", "path": self.base}, self.base),
+        ]
+        for project, expected in cases:
+            with self.subTest(project=project):
+                self.assertEqual(service_hub._project_folders(project), [str(expected)])
 
     def test_the_page_can_preview_import_export_compare_and_undo(self):
         before = digest(self.old)

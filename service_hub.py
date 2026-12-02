@@ -577,6 +577,21 @@ class ActionError(Exception):
     """A Service's action could not be done; the text is for the person."""
 
 
+def _project_folders(project):
+    folders = [str(value) for value in (project.get("home"), project.get("path")) if value]
+    folders = list(dict.fromkeys(folders))
+    if len(folders) > 1:
+        try:
+            home, code = (Path(value).resolve() for value in folders)
+            if code.is_relative_to(home):
+                folders = [str(home)]
+            elif home.is_relative_to(code):
+                folders = [str(code)]
+        except (OSError, ValueError):
+            pass
+    return folders
+
+
 def run_action(name: str, action: str, args: dict | None = None):
     """One of a Service's own actions, asked for from its page (#438): the
     function ``ACTIONS[action]`` of the ``actions.py`` its folder ships, given
@@ -601,15 +616,7 @@ def run_action(name: str, action: str, args: dict | None = None):
     for project in _d.load_projects():
         if is_service(project):
             continue
-        folders = [str(value) for value in (project.get("home"), project.get("path")) if value]
-        folders = list(dict.fromkeys(folders))
-        if len(folders) > 1:
-            try:
-                home, code = (Path(value).resolve() for value in folders)
-                if code.is_relative_to(home):
-                    folders = [str(home)]
-            except (OSError, ValueError):
-                pass
+        folders = _project_folders(project)
         projects.append({"id": project["id"], "name": project.get("name") or "",
                          "folder": folders[0] if folders else "", "folders": folders})
     try:

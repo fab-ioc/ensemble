@@ -318,7 +318,7 @@ def test_malformed_routing_rows_are_logged(tmp_path):
 
     router.check(ctx)
 
-    assert any("routing.md row 1 skipped" in item for item in ctx.logs)
+    assert any("routing.md row 3 skipped" in item and "no supported header" in item for item in ctx.logs)
 
 
 def test_configured_person_post_is_watched_for_fourteen_days(tmp_path):
