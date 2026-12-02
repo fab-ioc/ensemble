@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -66,6 +67,15 @@ def js_function(name: str) -> str:
     return PAGE[i:k]
 
 
+# This OS's own absolute paths, as fileview.html's fileAtBase builds them: "w"
+# with the drive ("C:") then the folders on Windows, "p" with the folders on POSIX.
+STYLE = "w" if os.name == "nt" else "p"
+
+
+def segs_of(folder) -> list[str]:
+    return ([folder.drive] if STYLE == "w" else []) + list(folder.parts[1:])
+
+
 def at_tail(style: str, segments: list[str]) -> str:
     return "/".join([style] + [quote(s, safe="") for s in segments])
 
@@ -96,16 +106,16 @@ class ResolveFileAt(unittest.TestCase):
         (self.folder / "today").mkdir()
         (self.folder / "today" / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00")
         # Windows drive segments, mirroring what fileview.html's fileAtBase builds.
-        self.segs = [self.folder.drive] + list(self.folder.parts[1:])
+        self.segs = segs_of(self.folder)
 
     def test_serves_a_file_in_the_folder(self):
-        fp = dashboard.resolve_file_at(at_tail("w", self.segs + ["style.css"]))
+        fp = dashboard.resolve_file_at(at_tail(STYLE, self.segs + ["style.css"]))
         self.assertEqual(fp, self.folder / "style.css")
-        fp = dashboard.resolve_file_at(at_tail("w", self.segs + ["today", "pic.png"]))
+        fp = dashboard.resolve_file_at(at_tail(STYLE, self.segs + ["today", "pic.png"]))
         self.assertEqual(fp, self.folder / "today" / "pic.png")
 
     def test_a_missing_file_is_none(self):
-        self.assertIsNone(dashboard.resolve_file_at(at_tail("w", self.segs + ["nope.css"])))
+        self.assertIsNone(dashboard.resolve_file_at(at_tail(STYLE, self.segs + ["nope.css"])))
 
     def test_refuses_a_dotdot_or_dot_segment(self):
         for bad in (
@@ -114,7 +124,7 @@ class ResolveFileAt(unittest.TestCase):
             self.segs + [".", "style.css"],
             [".."] + self.segs + ["style.css"],
         ):
-            self.assertIsNone(dashboard.resolve_file_at(at_tail("w", bad)), bad)
+            self.assertIsNone(dashboard.resolve_file_at(at_tail(STYLE, bad)), bad)
 
     def test_refuses_a_dot_segment_hidden_behind_an_encoded_separator(self):
         # "today%2F.." decodes to one segment "today/.." — the plain dot
@@ -124,20 +134,20 @@ class ResolveFileAt(unittest.TestCase):
             self.segs + ["today/..", "style.css"],
             self.segs + ["today\\..\\..", "style.css"],
         ):
-            self.assertIsNone(dashboard.resolve_file_at(at_tail("w", bad)), bad)
+            self.assertIsNone(dashboard.resolve_file_at(at_tail(STYLE, bad)), bad)
 
     def test_refuses_a_folder_outside_allowed_roots(self):
         with tempfile.TemporaryDirectory() as outside:
             op = Path(outside)
             (op / "x.css").write_text("a", encoding="utf-8")
-            segs = [op.drive] + list(op.parts[1:])
-            self.assertIsNone(dashboard.resolve_file_at(at_tail("w", segs + ["x.css"])))
+            segs = segs_of(op)
+            self.assertIsNone(dashboard.resolve_file_at(at_tail(STYLE, segs + ["x.css"])))
 
     def test_refuses_a_bad_or_missing_style_or_drive(self):
         self.assertIsNone(dashboard.resolve_file_at(at_tail("x", self.segs + ["style.css"])))
         self.assertIsNone(dashboard.resolve_file_at("w/style.css"))
-        self.assertIsNone(dashboard.resolve_file_at(at_tail("w", ["NotADrive"] + self.segs[1:] + ["style.css"])))
-        self.assertIsNone(dashboard.resolve_file_at(at_tail("w", self.segs)))   # no relative part at all
+        self.assertIsNone(dashboard.resolve_file_at(at_tail("w", ["NotADrive"] + list(self.folder.parts[1:]) + ["style.css"])))
+        self.assertIsNone(dashboard.resolve_file_at(at_tail(STYLE, self.segs)))   # no relative part at all
         self.assertIsNone(dashboard.resolve_file_at("w"))
 
     def test_a_posix_style_folder_is_reachable_through_an_allowed_root(self):
@@ -183,7 +193,7 @@ class FileAtRoute(unittest.TestCase):
         self.folder = self.root / "Motors" / "Screen layout"
         self.folder.mkdir(parents=True)
         (self.folder / "style.css").write_text("body { color: red; }", encoding="utf-8")
-        self.segs = [self.folder.drive] + list(self.folder.parts[1:])
+        self.segs = segs_of(self.folder)
 
     def get(self, path, headers=None):
         h = dashboard.Handler.__new__(dashboard.Handler)
@@ -201,7 +211,7 @@ class FileAtRoute(unittest.TestCase):
         return status, hdrs, payload
 
     def path(self, *rel):
-        return "/api/file-at/" + at_tail("w", self.segs + list(rel))
+        return "/api/file-at/" + at_tail(STYLE, self.segs + list(rel))
 
     def test_a_local_request_serves_the_file_with_its_content_type(self):
         status, hdrs, body = self.get(self.path("style.css"))
@@ -224,7 +234,7 @@ class FileAtRoute(unittest.TestCase):
         self.assertEqual(status, 404)
 
     def test_a_dotdot_segment_is_404_not_a_leak(self):
-        status, _, _ = self.get("/api/file-at/" + at_tail("w", self.segs + ["..", "..", "elsewhere"]))
+        status, _, _ = self.get("/api/file-at/" + at_tail(STYLE, self.segs + ["..", "..", "elsewhere"]))
         self.assertEqual(status, 404)
 
     def test_same_token_gate_as_api_file(self):
