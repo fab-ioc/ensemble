@@ -836,11 +836,15 @@
   /* Panel zoom on a touch screen (#423): two fingers on the file zoom the file
      alone (PanelZoom.pinch), so the page's own pinch is off there; one finger
      still scrolls both ways. A phone's narrow header keeps the name, the zoom
-     and ⋯: Reload, Point, Comment and Raw are rows of the ⋯ menu. */
+     and ⋯: Reload, Point, Comment and Raw are rows of the ⋯ menu. So does a
+     computer's pane narrower than the header's buttons (a file panel of the
+     dock can be 280px): without it the buttons ran past the pane's edge and
+     the page scrolled sideways (#415's Reload and #423's zoom made the row
+     wider than a narrow panel). */
   @media (pointer: coarse) {
     main, .code, .csv-wrap { touch-action: pan-x pan-y; }
   }
-  @media (pointer: coarse) and (max-width: 520px) {
+  @media (pointer: coarse) and (max-width: 520px), (max-width: 440px) {
     header #fv-reload, header #cmt-pick, header #cmt-file, header #raw, header #views, header #wrap { display: none; }
     header #back .lbl { display: none; }
     .out-pop .out-sep { height: 1px; margin: var(--s-100) 0; background: var(--border); }
@@ -2766,7 +2770,7 @@ function outMenuOpen() {
   // On a phone the header keeps back, the name, the zoom and this menu (#423):
   // the views (Preview, Source …) and Wrap come first here, the one showing
   // checked, then Reload, Point, Comment and Raw, then Download, Copy, Share.
-  const phone = matchMedia('(pointer: coarse) and (max-width: 520px)').matches;
+  const phone = matchMedia('(pointer: coarse) and (max-width: 520px), (max-width: 440px)').matches;
   const views = document.getElementById('views'), wrap = document.getElementById('wrap');
   const shown = b => b && !b.hidden && b.style.display !== 'none';
   const groups = !phone ? [[...document.querySelectorAll('header .out')]] : [
@@ -3158,7 +3162,7 @@ function fvzWire(doc, frame) {
   fvzWire(document, null);
   // On a phone the menu also holds Reload, Point, Comment and Raw: it reads ⋯ (More).
   const mb = document.getElementById('out-menu'), own = [mb.innerHTML, mb.getAttribute('aria-label'), mb.title];
-  const phone = matchMedia('(pointer: coarse) and (max-width: 520px)');
+  const phone = matchMedia('(pointer: coarse) and (max-width: 520px), (max-width: 440px)');
   const label = () => {
     const on = phone.matches;
     mb.innerHTML = on ? '<span aria-hidden="true">⋯</span>' : own[0];
