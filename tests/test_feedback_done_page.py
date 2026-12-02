@@ -1,5 +1,6 @@
 """Real Chrome, #332: Send feedback ends in a done state with one primary Close
-(GitHub login, typed name, anonymous relay, prefilled-page fallback), a failed
+(GitHub login, the hub's name for its user, the CEO's anonymous relay,
+prefilled-page fallback), a failed
 send keeps the text, the next open is blank, and an unsent draft is labelled
 and can be cleared. Computer (1440) and phone (390) widths.
 
@@ -11,12 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
+import dashboard
 import feedback
 from tests import test_appearance_page_cdp as browser
 from tests.test_top_bar import CDP_JS as BASE_JS, NODE, CHROME
 
 ISSUE = "https://github.com/fab-ioc/ensemble/issues/"
-MODE = {"login": "", "relay": "ok"}   # set by the page script through the control server
+MODE = {"login": "", "relay": "ok", "owner": "", "name": ""}   # set by the page script through the control server
 POSTS = []                            # what reached the stubs
 
 
@@ -72,14 +74,15 @@ async function main() {
     const key = async k => { for (const type of ['keyDown', 'keyUp'])
       await c.send('Input.dispatchKeyEvent', {type, key: k, code: k, windowsVirtualKeyCode: k === 'Escape' ? 27 : 0}, sessionId); };
     // Fill and preview; send; wait for the done state or a status.
-    const fill = (title, opts = {}) => ev(`(() => { const $ = id => document.getElementById(id);
+    // #451: whose hub it is (the CEO's: anonymous) and the name it knows its user by.
+    const fill = async (title, opts = {}) => { await ctl('owner=' + (opts.anonymous ? '1' : '') + '&name=' + encodeURIComponent(opts.name || ''));
+      return ev(`(() => { const $ = id => document.getElementById(id);
       $('feedback-kind').value = ${JSON.stringify(opts.kind || 'bug')}; $('feedback-title').value = ${JSON.stringify(title)};
-      $('feedback-description').value = 'What happened at ' + innerWidth; $('feedback-anonymous').checked = ${!!opts.anonymous};
-      $('feedback-name').value = ${JSON.stringify(opts.name || '')};
+      $('feedback-description').value = 'What happened at ' + innerWidth;
       $('feedback-title').dispatchEvent(new Event('input', {bubbles: true}));
       ${opts.image ? `const dt = new DataTransfer(); dt.items.add(new File(['image'], 'shot.png', {type: 'image/png'}));
         $('feedback-description').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true}));` : ''}
-      $('feedback-form').requestSubmit(); })()`);
+      $('feedback-form').requestSubmit(); })()`); };
     const previewed = () => until(`!document.getElementById('feedback-preview').hidden && !document.getElementById('feedback-send').disabled`);
     const send = async () => { try { await previewed(); } catch (e) { throw Error(e.message + ' ' + await ev(FORM).then(JSON.stringify)); } await ev(`document.getElementById('feedback-send').click()`);
       await until(`!document.getElementById('feedback-done').hidden || document.getElementById('feedback-status').className === 'feedback-error'`); };
@@ -96,7 +99,7 @@ async function main() {
       return {open: $('feedback-dialog').open, title: $('feedback-title').value, description: $('feedback-description').value, kind: $('feedback-kind').value,
         images: $('feedback-images').children.length, draft: !$('feedback-draft').hidden, done: !$('feedback-done').hidden, form: !$('feedback-form').hidden,
         preview: !$('feedback-preview').hidden, status: $('feedback-status').textContent, error: $('feedback-status').className === 'feedback-error',
-        name: $('feedback-name').value, anonymous: $('feedback-anonymous').checked, send: !$('feedback-send').hidden && !$('feedback-send').disabled,
+        who: $('feedback-who').hidden ? '' : $('feedback-who').textContent, send: !$('feedback-send').hidden && !$('feedback-send').disabled,
         focusTitle: document.activeElement === $('feedback-title')}; })()`;
     // A download link's blob: its text while alive, 'revoked' once gone.
     const HREF = `(document.querySelector('#feedback-done-hint a[download]') || {}).href || ''`;
@@ -121,14 +124,16 @@ async function main() {
       o.named = await ev(DONE);
       await key('Escape'); await sleep(200);
       o.namedClosed = await ev(FORM);
-      await reopen(); o.namedReopen = await ev(FORM);
+      await reopen(); await until(`document.getElementById('feedback-who').textContent.includes('Tester')`);
+      o.namedReopen = await ev(FORM);
 
       // Anonymous relay: done, Close closes, blank again.
       await fill('Anonymous relay ' + w, {anonymous: true}); await send();
       o.anonymous = await ev(DONE);
       await ev(`document.getElementById('feedback-done-close').click()`);
       o.anonymousClosed = await ev(FORM);
-      await reopen(); o.anonymousReopen = await ev(FORM);
+      await reopen(); await until(`document.getElementById('feedback-who').textContent.startsWith('Sent without')`);
+      o.anonymousReopen = await ev(FORM);
 
       // GitHub login with a screenshot: the download links move into the done state.
       await ctl('login=octocat');
@@ -204,8 +209,10 @@ class FeedbackDonePage(unittest.TestCase):
         script = SCRIPT.replace("A.ctl", json.dumps(f"http://127.0.0.1:{cls.ctl.server_address[1]}"))
         stubs = [patch.object(browser, 'CDP_JS', script), patch.object(feedback, 'output', fake_output),
                  patch.object(feedback, 'run', fake_run), patch.object(feedback, 'gh_login', lambda: MODE["login"]),
-                 patch.object(feedback, 'DEFAULT_RELAY', ''), patch.object(feedback.urllib.request, 'build_opener', lambda *a: Opener())]
-        with stubs[0], stubs[1], stubs[2], stubs[3], stubs[4], stubs[5]:
+                 patch.object(feedback, 'DEFAULT_RELAY', ''), patch.object(feedback.urllib.request, 'build_opener', lambda *a: Opener()),
+                 patch.object(feedback.experimental, 'is_owner', lambda: MODE["owner"] == "1"),
+                 patch.object(dashboard, 'operator_own_name', lambda: MODE["name"])]
+        with stubs[0], stubs[1], stubs[2], stubs[3], stubs[4], stubs[5], stubs[6], stubs[7]:
             browser.AppearancePage.setUpClass.__func__(cls)
 
     @classmethod
@@ -236,12 +243,12 @@ class FeedbackDonePage(unittest.TestCase):
             d = o['named']; self.assertDone(d, w)
             self.assertRegex(d['link'], r'/issues/\d+$')
             self.assertIn('#' + d['link'].rsplit('/', 1)[1], d['what'])
-            self.assertIn('through the relay with your typed name', d['what'])
+            self.assertIn('through the relay with your name.', d['what'])
             self.assertEqual(d['kind'], 'Idea'); self.assertEqual(d['title'], 'Named relay ' + w)
             self.assertIn('Submitted by: Tester', d['body']); self.assertEqual(d['label'], 'What was sent')
             self.assertFalse(o['namedClosed']['open'])
             self.assertBlank(o['namedReopen'])
-            self.assertEqual(o['namedReopen']['name'], 'Tester')   # a preference, kept
+            self.assertEqual(o['namedReopen']['who'], "Sent as Tester. The hub's owner decides whether it is planned.")
 
     def test_close_button_is_the_accent_primary(self):
         for w, o in self.each():
@@ -255,7 +262,7 @@ class FeedbackDonePage(unittest.TestCase):
             self.assertIn('posted anonymously through the relay', o['anonymous']['what'])
             self.assertFalse(o['anonymousClosed']['open'])
             self.assertBlank(o['anonymousReopen'])
-            self.assertTrue(o['anonymousReopen']['anonymous'])
+            self.assertTrue(o['anonymousReopen']['who'].startswith('Sent without a name.'))
 
     def test_github_login_keeps_screenshot_downloads(self):
         for w, o in self.each():

@@ -16,6 +16,16 @@ Nothing told the PO about them: issues 5 and 6 sat unseen for a day. So:
   ``PO_MARK`` (the hub's ``gh`` login is the CEO's own account, so the author
   cannot tell them apart). The comments are asked for from the last poll that
   read GitHub, so an outage loses none; an edit of an older comment is not new.
+* **Whose it is (#451).** Only the CEO's own issues and comments are typed:
+  by the hub's ``gh`` login (the CEO's account, which the feedback relay
+  posts as too) with no ``Submitted by:`` line (``from_ceo``), marked
+  ``(from the CEO)``. Anyone else's issue becomes ONE card in the PO's chat
+  for the CEO (``post_hub_card``: it wakes no one), *Plan it* or *Not now*;
+  only *Plan it* queues its ``[issue]`` line (``answer``), once. Their
+  comments are notes under that card (or in the chat when it has none). The
+  cards and their answers are kept in the state, so a restart repeats none.
+  Known limit: the relay is a public URL, so a post sent to it by hand with
+  no ``Submitted by:`` line reads as the CEO's.
 * **Who wrote it.** The repo is public. An issue or comment by someone with no
   role in it (``author_association`` not OWNER, MEMBER or COLLABORATOR) says
   so in its line: "by <login>, outside the team". Control characters are
@@ -31,7 +41,8 @@ Nothing told the PO about them: issues 5 and 6 sat unseen for a day. So:
   the item in its room's chat as a line from the hub, once (like ``[due]``),
   and is typed it when it runs again within a day.
 * **State.** ``DASHBOARD_DIR/issues.json``: the repo, the issue numbers seen
-  and which were open, the comment ids seen, the queue, and the last poll — so
+  and which were open, the comment ids seen, the cards posted and their
+  answers, the queue, and the last poll — so
   a restart never delivers anything twice. The first poll of a repo (no state
   for it) records every open issue as seen and delivers nothing; comments
   older than that first poll are never delivered.
@@ -110,13 +121,15 @@ def _load() -> dict:
            "lastPoll": float(d.get("lastPoll") or 0) if isinstance(d.get("lastPoll"), (int, float)) else 0.0,
            "lastGood": float(d.get("lastGood") or 0) if isinstance(d.get("lastGood"), (int, float)) else 0.0,
            "commentsAfter": d.get("commentsAfter") if isinstance(d.get("commentsAfter"), str) else ""}
-    for k in ("issues", "comments"):
+    for k in ("issues", "comments", "cards"):
         out[k] = d.get(k) if isinstance(d.get(k), dict) else {}
     out["queue"] = [q for q in d.get("queue") or [] if isinstance(q, dict) and q.get("key")]
     return out
 
 
-def _save(state: dict) -> None:
+def _save(state: dict, strict: bool = False) -> None:
+    """Write the state; a failure is logged, or raised with ``strict`` (the
+    CEO's answer to a card: never reported as taken when it was not kept)."""
     f = _state_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +138,8 @@ def _save(state: dict) -> None:
         tmp.replace(f)
     except OSError as e:
         _log(f"cannot save what was seen: {e}")
+        if strict:
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -218,22 +233,69 @@ def _outsider(item: dict) -> bool:
     return str(item.get("author_association") or "").upper() not in TEAM
 
 
-def issue_part(issue: dict, reopened: bool = False) -> dict:
-    """What a line naming several items says of this one: head, text, url."""
+# ``feedback.SUBMITTED_BY``: the line every named draft ends with (#451).
+_SUBMITTED = re.compile(r"(?mi)^[ \t]*" + re.escape(feedback.SUBMITTED_BY.strip()) + r"[ \t]*(\S[^\r\n]*)$")
+
+
+def submitted_by(item: dict) -> str:
+    """The name of a ``Submitted by:`` line (the last one), or ""."""
+    found = _SUBMITTED.findall(str(item.get("body") or ""))
+    return _clean(found[-1])[:60] if found else ""
+
+
+def from_ceo(item: dict, me: str) -> bool:
+    """The CEO's own issue or comment (#451): by the hub's own gh login (the
+    CEO's account, which the relay posts as too) with no ``Submitted by:``
+    line. Anything else (a typed name, another login, someone outside the
+    team) is someone else's, put to the CEO before the PO acts on it."""
+    author = str((item.get("user") or {}).get("login") or "")
+    return bool(me) and author.casefold() == me.casefold() and not submitted_by(item)
+
+
+def sender(item: dict, me: str) -> str:
+    """Who sent someone else's issue or comment, as the card and notes say it."""
+    name, author = submitted_by(item), _who(item)
+    own = bool(me) and author.casefold() == me.casefold()
+    if name:
+        who = f"{name} (named, through the relay)" if own else f"{name} (GitHub user {author})"
+    else:
+        who = f"GitHub user {author}"
+    return who + (", outside the team" if _outsider(item) and not own else "")
+
+
+def _labels(issue: dict, reopened: bool, ceo: bool | None, by: str = "") -> list[str]:
     labels = [_clean(l.get("name"))[:40] for l in issue.get("labels") or []
               if isinstance(l, dict) and l.get("name")]
     if reopened:
         labels.append("reopened")
-    if _outsider(issue):
+    if ceo:
+        labels.append("from the CEO")
+    elif by:
+        labels.append(f"from {by}; the CEO chose Plan it")
+    elif _outsider(issue):
         labels.append(f"by {_who(issue)}, outside the team")
+    return labels
+
+
+def issue_part(issue: dict, reopened: bool = False, ceo: bool | None = None, by: str = "") -> dict:
+    """What a line naming several items says of this one: head, text, url.
+    ``ceo``: the CEO's own (marked so); ``by``: someone else's the CEO chose
+    to plan (#451)."""
+    labels = _labels(issue, reopened, ceo, by)
     tag = f" ({', '.join(labels)})" if labels else ""
     return {"head": f"issue #{issue['number']} {_title(issue)}{tag}",
             "text": _excerpt(issue.get("body")) or "(no description)",
             "url": _clean(issue.get("html_url"))}
 
 
-def comment_part(comment: dict, number: int, title: str) -> dict:
-    who = _who(comment) + (" (outside the team)" if _outsider(comment) else "")
+def _comment_who(comment: dict, ceo: bool | None) -> str:
+    if ceo:
+        return _who(comment) + " (from the CEO)"
+    return _who(comment) + (" (outside the team)" if _outsider(comment) else "")
+
+
+def comment_part(comment: dict, number: int, title: str, ceo: bool | None = None) -> dict:
+    who = _comment_who(comment, ceo)
     return {"head": f"comment on #{number} {title}: {who}", "text": _excerpt(comment.get("body")),
             "url": _clean(comment.get("html_url"))}
 
@@ -267,24 +329,145 @@ def wake_line(items: list[dict]) -> tuple[str, list[dict]]:
     return told[0]["line"], told
 
 
-def issue_line(issue: dict, reopened: bool = False) -> str:
-    labels = [_clean(l.get("name"))[:40] for l in issue.get("labels") or []
-              if isinstance(l, dict) and l.get("name")]
-    if reopened:
-        labels.append("reopened")
-    if _outsider(issue):
-        labels.append(f"by {_who(issue)}, outside the team")
+def issue_line(issue: dict, reopened: bool = False, ceo: bool | None = None, by: str = "") -> str:
+    labels = _labels(issue, reopened, ceo, by)
     tag = f" ({', '.join(labels)})" if labels else ""
     body = _excerpt(issue.get("body")) or "(no description)"
     line = f"{PREFIX}#{issue['number']} {_title(issue)}{tag}: {body} — {issue.get('html_url', '')}"
     return line[:_WAKE_MAX]
 
 
-def comment_line(comment: dict, number: int, title: str) -> str:
-    who = _who(comment) + (" (outside the team)" if _outsider(comment) else "")
+def comment_line(comment: dict, number: int, title: str, ceo: bool | None = None) -> str:
+    who = _comment_who(comment, ceo)
     line = (f"{COMMENT_PREFIX}#{number} {title}: {who}: {_excerpt(comment.get('body'))} "
             f"— {comment.get('html_url', '')}")
     return line[:_WAKE_MAX]
+
+
+# ---------------------------------------------------------------------------
+# Someone else's issue: one card for the CEO (#451)
+# ---------------------------------------------------------------------------
+
+PLAN, NOT_NOW = "Plan it", "Not now"
+# The chat draws no backslash escapes (a ``\#`` shows its backslash), so the
+# marks it would act on are broken with an invisible word joiner instead:
+# ``**``/``*``/``__``/``_`` spans, ``](`` links, ``@name`` and ``#12`` (a task chip).
+_WJ = "\u2060"
+_MD = re.compile(r"([*_@]|\](?=\()|#(?=\d))")
+
+
+def _md(text: str) -> str:
+    """Plain words in Markdown: its marks are only shown, never made into links."""
+    return _MD.sub(lambda m: m.group(1) + _WJ, text)
+
+
+def _card_excerpt(body) -> str:
+    """The issue's first lines: without the dialog's heading, its technical
+    details and its ``Submitted by:`` line."""
+    text = re.split(r"(?m)^###\s+Technical details\s*$", str(body or ""), maxsplit=1)[0]
+    text = re.sub(r"(?m)^###\s+(?:Bug report|Idea)\s*$", "", text)
+    return _excerpt(_SUBMITTED.sub("", text))
+
+
+def card_data(issue: dict, me: str, reopened: bool = False) -> dict:
+    """What the card shows and what *Plan it* types (kept with it, so the
+    answer needs no GitHub)."""
+    n, title, url = issue["number"], _title(issue), _clean(issue.get("html_url"))
+    who = sender(issue, me)
+    short = submitted_by(issue) or _who(issue)
+    names = {_clean(l.get("name")).lower() for l in issue.get("labels") or [] if isinstance(l, dict)}
+    body = str(issue.get("body") or "")
+    kind = ("Idea" if "idea" in names or re.match(r"\s*###\s+Idea\b", body)
+            else "Bug" if "bug" in names or re.match(r"\s*###\s+Bug report\b", body) else "Issue")
+    return {"head": f"issue #{n} {title} from {who}", "who": who, "short": short[:40], "kind": kind,
+            "title": title, "text": _card_excerpt(body), "url": url, "reopened": reopened,
+            "line": issue_line(issue, reopened, by=who),
+            "part": issue_part(issue, reopened, by=who)}
+
+
+def card_question(card: dict, number: int) -> str:
+    return f"Plan issue #{number} from {card['short']}?"
+
+
+def card_text(card: dict, number: int) -> str:
+    head = (f"**{card['kind']} from {_md(card['who'])}**: [{_md(f'#{number} ' + card['title'])}]({card['url']})"
+            + (" (reopened)" if card.get("reopened") else ""))
+    quote = f"\n\n“{_md(card['text'])}”" if card.get("text") else ""
+    return head + quote
+
+
+def card_asks(card: dict, number: int) -> list[dict]:
+    return _d.asks.validated([{"question": card_question(card, number), "options": [
+        {"label": PLAN, "recommended": True, "detail": "The PO is told, as for your own feedback."},
+        {"label": NOT_NOW, "detail": "Nothing happens; the issue stays open on GitHub."}]}])
+
+
+def _card_rec(st: dict, room_id: str, mid: str) -> tuple[str, dict] | None:
+    for n, rec in st["cards"].items():
+        if isinstance(rec, dict) and rec.get("room") == room_id and rec.get("mid") == mid:
+            return n, rec
+    return None
+
+
+def is_card(room_id: str, mid: str) -> bool:
+    with _LOCK:
+        return _card_rec(_load(), room_id, mid) is not None
+
+
+def answer(room_id: str, mid: str, option: str, comment: str = "",
+           now: float | None = None) -> str | None:
+    """The CEO's answer to an issue's card: *Plan it* queues its ``[issue]``
+    line for the PO (once: a second answer changes nothing), *Not now* does
+    nothing. Returns the card's answer (``plan`` / ``not now``), or None when
+    ``mid`` is no issue card."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        st = _load()
+        found = _card_rec(st, room_id, mid)
+        if found is None:
+            return None
+        n, rec = found
+        if rec.get("answer"):
+            return rec["answer"]
+        if option == PLAN:
+            line, part = str(rec.get("line") or ""), dict(rec.get("part") or {})
+            said = _clean(comment)[:500]
+            if said:
+                line += f" The CEO adds: {said}"
+                part["text"] = (str(part.get("text") or "") + f" The CEO adds: {said}").strip()
+            key = f"plan:{n}:{mid}"
+            if line and key not in {q["key"] for q in st["queue"]}:
+                # Its own repo and the room it was posted in: after a repo
+                # change it still goes to the PO that showed the card (review 2).
+                st["queue"].append({"key": key, "line": line[:_WAKE_MAX], "number": int(n.rsplit("#", 1)[-1]), "at": now,
+                                    "how": "", **part, "repo": n.rsplit("#", 1)[0] if "#" in n else st["repo"],
+                                    "room": room_id})
+        rec["answer"], rec["answeredAt"] = ("plan" if option == PLAN else "not now"), now
+        _save(st, strict=True)
+    _log(f"#{n}: the CEO chose " + (PLAN if rec["answer"] == "plan" else NOT_NOW))
+    return rec["answer"]
+
+
+def undo(room_id: str, mid: str) -> str | None:
+    """Take back an answer to an issue's card: ``withdrawn`` (the card is
+    open again; a *Plan it* not yet typed is dropped), ``typed`` (too late:
+    the PO was told), or None when ``mid`` is no issue card."""
+    with _LOCK:
+        st = _load()
+        found = _card_rec(st, room_id, mid)
+        if found is None:
+            return None
+        n, rec = found
+        if rec.get("answer") == "plan":
+            key = f"plan:{n}:{mid}"
+            queued = [q for q in st["queue"] if q["key"] == key]
+            if not queued or queued[0].get("how") == "chat":
+                return "typed"
+            st["queue"] = [q for q in st["queue"] if q["key"] != key]
+        rec["answer"] = ""
+        rec.pop("answeredAt", None)
+        _save(st, strict=True)
+    return "withdrawn"
 
 
 def _number_of(comment: dict) -> int | None:
@@ -337,8 +520,21 @@ def poll(now: float | None = None) -> list[dict]:
     with _LOCK:
         st = _load()
         if st["repo"] != repo:
+            # The cards already posted stay theirs (review 1): one still open
+            # in the chat is answered as an issue's card, never as an ask.
+            def renamed(k: str) -> str:     # under the old repo's name: a number of the new one is another issue
+                return k if "#" in k else f"{st['repo']}#{k}"
+
+            # A *Plan it* not yet typed is the CEO's choice: kept, for the old repo's PO.
+            plans = []
+            for q in st["queue"]:
+                parts = q["key"].split(":", 2)
+                if parts[0] == "plan" and len(parts) == 3:
+                    plans.append({**q, "key": f"plan:{renamed(parts[1])}:{parts[2]}",
+                                  "repo": q.get("repo") or st["repo"]})
             st = {"repo": repo, "lastPoll": now, "lastGood": now, "commentsAfter": _iso(now), "issues": {},
-                  "comments": {}, "queue": []}
+                  "comments": {}, "queue": plans,
+                  "cards": {renamed(k): v for k, v in st["cards"].items()}}
             for i in issues:
                 st["issues"][str(i["number"])] = {"open": True, "seen": now}
             _save(st)
@@ -354,17 +550,40 @@ def poll(now: float | None = None) -> list[dict]:
             st["queue"].append(item)
             queued.append(item)
 
+        def put_other(key: str, what: str, number: int, data: dict) -> None:
+            """Someone else's issue (``card``) or comment (``note``): posted
+            for the CEO in the PO's chat, never typed (#451)."""
+            if key in keys:
+                return
+            keys.add(key)
+            item = {"key": key, what: data, "number": number, "at": now,
+                    "line": f"{what} #{number}: {data.get('head', '')}"}
+            st["queue"].append(item)
+            queued.append(item)
+
+        def issue_in(i: dict, key: str, reopened: bool = False) -> None:
+            n = i["number"]
+            if from_ceo(i, me):
+                put(key, issue_line(i, reopened, ceo=True), n, issue_part(i, reopened, ceo=True))
+                return
+            card = st["cards"].get(str(n))
+            if reopened and isinstance(card, dict) and not card.get("answer"):
+                # Its card is still open: the reopening is a note under it.
+                put_other(key, "note", n, {"head": f"#{n} {_title(i)} was reopened", "text": "",
+                                            "url": _clean(i.get("html_url"))})
+                return
+            put_other(key, "card", n, card_data(i, me, reopened))
+
         open_now = {}
         for i in issues:
             n = str(i["number"])
             open_now[n] = i
             rec = st["issues"].get(n)
             if not isinstance(rec, dict):
-                put(f"issue:{n}", issue_line(i), i["number"], issue_part(i))
+                issue_in(i, f"issue:{n}")
                 st["issues"][n] = {"open": True, "seen": now}
             elif not rec.get("open"):
-                put(f"issue:{n}:reopened:{int(now)}", issue_line(i, reopened=True), i["number"],
-                    issue_part(i, reopened=True))
+                issue_in(i, f"issue:{n}:reopened:{int(now)}", reopened=True)
                 rec["open"] = True
         for n, rec in st["issues"].items():
             if n not in open_now and isinstance(rec, dict):
@@ -383,7 +602,13 @@ def poll(now: float | None = None) -> list[dict]:
             if str(c.get("body") or "").lstrip().startswith(PO_MARK) or str(num) not in open_now:
                 continue
             title = _title(open_now[str(num)])
-            put(f"comment:{cid}", comment_line(c, num, title), num, comment_part(c, num, title))
+            if from_ceo(c, me):
+                put(f"comment:{cid}", comment_line(c, num, title, ceo=True), num,
+                    comment_part(c, num, title, ceo=True))
+            else:
+                put_other(f"comment:{cid}", "note", num,
+                          {"head": f"comment on #{num} {title} by {sender(c, me)}",
+                           "text": _excerpt(c.get("body")), "url": _clean(c.get("html_url"))})
         st["comments"] = {k: v for k, v in st["comments"].items()
                           if isinstance(v, (int, float)) and now - v <= KEEP_COMMENTS_S}
         st["lastPoll"] = st["lastGood"] = now
@@ -461,6 +686,36 @@ def _deliver_one(room_id: str, items: list[dict], now: float) -> list[tuple[dict
     return [(it, "typed") for it in told] if _d._type_input(sess, wake) else []
 
 
+def _other(item: dict) -> bool:
+    """Someone else's issue or comment: posted for the CEO, never typed."""
+    return "card" in item or "note" in item
+
+
+def _post_other(room_id: str, item: dict, st: dict, now: float) -> bool:
+    """Post someone else's issue as a card for the CEO, or their comment as a
+    note (under the issue's card when it has one). Never wakes anyone."""
+    cr, n = _d.chatroom, item["number"]
+    if "card" in item:
+        card = item["card"]
+        msg = cr.post_hub_card(room_id, SENDER, card_text(card, n), card_asks(card, n),
+                               {"issueCard": {"number": n, "repo": st["repo"]}})
+        if not msg:
+            return False
+        st["cards"][str(n)] = {"mid": msg["id"], "room": room_id, "at": now, "answer": "",
+                               "line": card["line"], "part": card["part"], "key": item["key"]}
+        return True
+    note = item["note"]
+    card = st["cards"].get(str(n))
+    # As drawn (P517): "comment on #78 … by Alex: “…” comment", the link last.
+    text = _md(note['head']) + (f": “{_md(note['text'])}”" if note.get("text") else "")
+    label = "comment" if note['head'].startswith("comment") else "on GitHub"
+    text += f" [{label}]({note['url']})" if note.get("url") else ""
+    meta = {"noticeKind": "issue", "issueNote": n}
+    if isinstance(card, dict) and card.get("room") == room_id and card.get("mid"):
+        meta["issueOf"] = card["mid"]       # shown in the card's thread (threads.thread_view)
+    return bool(cr.post_notice(room_id, SENDER, text, meta))
+
+
 def deliver(now: float | None = None) -> list[dict]:
     """Deliver the queue: returns ``[{key, line, how}]``."""
     now = time.time() if now is None else now
@@ -472,15 +727,41 @@ def deliver(now: float | None = None) -> list[dict]:
         st["queue"] = [q for q in st["queue"]
                        if not (q.get("how") == "chat" and now - float(q.get("chatAt") or 0) > MAX_AGE_S)]
         proj = target_project(st["repo"])
-        if not proj:
-            _save(st)
-            return []
-        try:
-            done = _deliver_one(proj["poRoomId"].strip(), st["queue"], now)
-        except Exception as e:
-            _log(f"not delivered: {str(e)[:200]}")
-            done = []
+        room_id = proj["poRoomId"].strip() if proj else ""
         out = []
+        for it in [q for q in st["queue"] if _other(q) and room_id]:
+            try:
+                posted = _post_other(room_id, it, st, now)
+            except Exception as e:
+                _log(f"not posted: {str(e)[:200]}")
+                posted = False
+            if not posted:
+                continue
+            st["queue"] = [q for q in st["queue"] if q["key"] != it["key"]]
+            how = "card" if "card" in it else "note"
+            out.append({"key": it["key"], "line": it["line"], "how": how})
+            _log(f"{it['line'][:80]} — " + ("a card for the CEO in the PO's chat" if how == "card"
+                                           else "a note in the PO's chat"))
+        # Each line to its own repo's PO: a *Plan it* on an old repo's card
+        # goes to the PO whose chat showed it (review 2).
+        po_rooms = {(p.get("poRoomId") or "").strip() for p in _d.load_projects()} - {""}
+        by_room: dict[str, list[dict]] = {}
+        for q in st["queue"]:
+            if _other(q):
+                continue
+            to = q.get("room") if q.get("room") in po_rooms else ""
+            if not to and q.get("repo") and q["repo"] != st["repo"]:
+                p = target_project(q["repo"])
+                to = p["poRoomId"].strip() if p else ""
+            to = to or room_id
+            if to:
+                by_room.setdefault(to, []).append(q)
+        done = []
+        for to, typed in by_room.items():
+            try:
+                done += _deliver_one(to, typed, now)
+            except Exception as e:
+                _log(f"not delivered: {str(e)[:200]}")
         for it, how in done:
             if how == "typed":
                 st["queue"] = [q for q in st["queue"] if q["key"] != it["key"]]

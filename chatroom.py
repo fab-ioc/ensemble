@@ -1872,6 +1872,31 @@ def post_notice(room_id: str, sender: str, text: str, meta: dict) -> dict | None
         return msg
 
 
+def post_hub_card(room_id: str, sender: str, text: str, asks: list, meta: dict) -> dict | None:
+    """A question card from the hub itself, for the human (#451: someone
+    else's GitHub issue, *Plan it* / *Not now*). Wakes nobody and leaves
+    status and the hop count alone, like :func:`post_notice`; its asks are
+    answered on the card, never typed to an agent. ``meta`` marks what it
+    is about (``issueCard``). Returns the message, or None if there is no room."""
+    with _LOCK:
+        room = _load(room_id)
+        if room is None:
+            return None
+        msg = {"id": uuid.uuid4().hex[:12], "from": sender, "to": HUMAN_IDENTITY,
+               "text": text, "ts": _now(), "rang": [], **meta,
+               "kind": "hubcard", "asks": list(asks), "askAudience": "user"}
+        room.setdefault("messages", []).append(msg)
+        room["updatedAt"] = _now()
+        _write(room)
+        return msg
+
+
+def is_hub_card(m: dict) -> bool:
+    """A card the hub posted (:func:`post_hub_card`), not an agent's."""
+    return (isinstance(m, dict) and m.get("kind") == "hubcard" and isinstance(m.get("asks"), list)
+            and isinstance(m.get("issueCard"), dict))
+
+
 def read_messages(room_id: str, since_ts: float = 0.0, for_identity: str = "") -> list[dict]:
     """Return messages after ``since_ts``. If ``for_identity`` is given, only
     messages that identity should see (addressed to it, to all, or its own)."""

@@ -377,9 +377,13 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
                 if hit:
                     R.fold(hit, "ask:decision", pts)
                     continue
-                row(s, "answer", "ask:decision", c["mid"], part, _ask_title(c["question"], "the PO"),
-                    c["ts"], pts, reason="The PO asks", taskRef=c.get("task") or "",
-                    **({"multi": True} if c.get("multi") else {}))
+                # #451: a card the hub asks itself (someone else's issue).
+                asker = "the hub" if c.get("who") == "ensemble" else "the PO"
+                row(s, "answer", "ask:decision", c["mid"], part, _ask_title(c["question"], asker),
+                    # Its "issue #78" is GitHub's number, never a task here.
+                    c["ts"], pts, reason=f"{_cap(asker)} asks", taskRef="" if asker == "the hub" else c.get("task") or "",
+                    **({"multi": True} if c.get("multi") else {}),
+                    **({"hubCard": True} if asker == "the hub" else {}))
         except Exception as e:      # noqa: BLE001
             failed("decisions", e, rid)
 
@@ -505,10 +509,11 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
         if not s:
             continue
         try:
-            who = j["name"] + (f" ({j['hub']})" if j.get("hub") else "")
+            who = j.get("who") or j["name"]     # P515: the person, with the machine only for one with two hubs
             row(s, "join", "slack:join", "", f"join:{j['req']}", f"{who} asks to join {j['project']}",
                 j.get("at"), reason="Asks to join the collaboration", id_=f"join:{j['projectId']}:{j['req']}",
-                join={"projectId": j["projectId"], "req": j["req"], "name": j["name"], "hub": j.get("hub") or "",
+                join={"projectId": j["projectId"], "req": j["req"], "name": j["name"], "who": who,
+                      "hub": j.get("hub") or "",
                       "channel": j.get("channel") or "", "state": j.get("state") or "open",
                       "why": j.get("why") or ""})
         except Exception as e:      # noqa: BLE001

@@ -317,9 +317,9 @@ class ItemTests(_World):
         self.slack.hubbed = True
         self.slack.messages.append((BOB, ts(400), "from the hub"))
         out = slack_channel.read_project(self.project, SET_AT + 600)
-        self.assertEqual([(i["kind"], i["text"], i["hubName"]) for i in out], [("message", "from the hub", "Mac hub")])
+        self.assertEqual([(i["kind"], i["text"], i["who"]) for i in out], [("message", "from the hub", "Bob Example")])
         row = self.slack_rows("message")[0]
-        self.assertTrue(row["text"].startswith("**Bob Example** shared with you (Mac hub): from the hub"))
+        self.assertTrue(row["text"].startswith("**Bob Example** shared with you: from the hub"))
         self.assertNotIn("Slack", row["text"].split(" — ")[0])
         self.slack.hubbed = False
         self.slack.threads[(CHAN, ts(400))] = ((BOB, ts(400), "from the hub"), [(ANN, ts(700), "typed reply")])
