@@ -302,9 +302,12 @@ def status_of(project: dict) -> dict | None:
             "paused": bool(st["brake"].get("on")),      # #434: the loop brake stopped posting
             "collaborator": collaborator(st),           # P510: "Share with <collaborator>…"
             # #459: the hubs connected through the channel ("Connected with …")
-            "peers": sorted(({"name": str(v.get("name") or ""), "hub": str(v.get("hub") or "")}
-                             for v in (st.get("peers") or {}).values() if isinstance(v, dict)),
-                            key=lambda v: (v["name"].lower(), v["hub"]))}
+            # P515: each shown as ``label``, its person's name (and its machine
+            # when that person has two hubs here)
+            "peers": sorted(({"name": str(v.get("name") or ""), "hub": str(v.get("hub") or ""),
+                              "label": peer_label(st, k, v.get("name"), v.get("hub"))}
+                             for k, v in (st.get("peers") or {}).items() if isinstance(v, dict)),
+                            key=lambda v: (v["label"].lower(), v["hub"]))}
 
 
 def collaborator(st: dict) -> str:
@@ -601,6 +604,7 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
             if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
                 st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
         if own_post(st, {"kind": "message", "ts": m.ts, "text": m.text, "key": key}, now):
+            note_self(st, m.author)     # P515: this hub's person, before any other hub's post is shown
             continue
         if key in seen or (m.bot and not _split_hub_line(m.text)[0]):
             continue
@@ -623,7 +627,9 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
             key = f"r:{parent_ts}:{r.ts}"
             st["threads"][parent_ts] = max(float(st["threads"].get(parent_ts) or 0), float(r.ts))
             if (key in seen or f"m:{r.ts}" in seen or (r.bot and not _split_hub_line(r.text)[0])
-                    or own_post(st, {"kind": "reply", "ts": r.ts, "text": r.text, "key": key}, now)
+                    # P515: an own reply also tells this hub's person (note_self gives None)
+                    or (own_post(st, {"kind": "reply", "ts": r.ts, "text": r.text, "key": key}, now)
+                        and note_self(st, r.author) is None)
                     or float(r.ts) <= since
                     or any(i["key"] == f"m:{r.ts}" for i in items)):
                 continue
@@ -788,8 +794,7 @@ def _notice_text(it: dict, chan: str = "") -> str:
         where = "replied" + (f" to {it['parentAuthor']}" if it.get("parentAuthor") else "")
     else:
         where = "shared with you"
-    hub = f" ({it['hubName']})" if it.get("hubName") else ""
-    return f"**{it['author']}** {where}{hub}: {it['text']}" + (f" — {it['link']}" if it.get("link") else "")
+    return f"**{it.get('who') or it['author']}** {where}: {it['text']}" + (f" — {it['link']}" if it.get("link") else "")
 
 
 def _wake_part(it: dict) -> str:
@@ -924,6 +929,7 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                 continue
             if own_post(st, it, now):
                 # The PO's own post (#434), sent while this read ran: not shown.
+                note_self(st, it.get("author"))
                 continue
             fh, doc = from_hub(it), None
             if not fh:
@@ -938,9 +944,10 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                 continue
             it["link"] = _permalink(it, ch)
             # A post another hub made for its person: shown as from that
-            # person (the Slack author), with that hub, its hub line aside.
-            it.update(text=_text(fh["text"]), hubName=fh["hub"])
+            # person (the Slack author), its hub line aside; with that hub's
+            # machine only when the person has two hubs here (P515).
             st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
+            it.update(text=_text(fh["text"]), who=peer_label(st, fh["id"], it["author"], fh["hub"]))
             fc = _FILE_COMMENT.match(it["text"]) if it["kind"] == "reply" else None
             if fc:
                 # P508: a comment on a file this hub shared, made in the other
@@ -953,9 +960,10 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             hd = it.get("hubDoc")
             if hd and hd["id"] in canvases:
                 doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]],
-                                   carrier=it["ts"])
+                                   carrier=it["ts"], folder=it["who"], hub_id_=fh["id"])
             meta = {"noticeKind": NOTICE, "slackKey": it["key"], "outsideThread": it["thread"],
                     "slack": {"kind": it["kind"], "author": it["author"], "authorId": it["authorId"],
+                              "who": it["who"],
                               **({"hub": {"name": fh["hub"], "id": fh["id"], "project": fh["project"]}}
                                  if fh else {}),
                               **({"doc": doc} if doc else {}),
@@ -1006,33 +1014,59 @@ class Refused(Exception):
     """A post the hub turns down; the message says why, plainly."""
 
 
-_HUB_NAMES = {"Darwin": "Mac hub", "Windows": "Windows hub"}
+_MACHINES = {"Darwin": "Mac", "Windows": "Windows"}
 _HUB_ID = re.compile(r"h[0-9a-f]{8}")
 # The fixed first line of every post and canvas: "🤖 <hub> · <project> PO · <hub id>".
 # Slack may give 🤖 back as its shortcode, and a line in bold or italics.
 _HUB_LINE = re.compile(r"^[ \t*_]*(?:" + ROBOT + r"|:robot_face:)[ \t]*(?P<hub>[^·\n]{1,40}?)[ \t]*·[ \t]*"
                        r"(?P<project>[^\n]{0,120}?)[ \t]+PO[ \t]*·[ \t]*(?P<id>h[0-9a-f]{8})[ \t*_]*$")
+_MACHINE_HUB = re.compile(r"(Mac|Linux|Windows) hub", re.I)
 
 
-def default_hub_name() -> str:
-    return _HUB_NAMES.get(platform.system(), "Linux hub")
+def machine() -> str:
+    """This hub's machine kind: Mac, Linux or Windows."""
+    return _MACHINES.get(platform.system(), "Linux")
 
 
-def clean_hub_name(v) -> str | None:
-    """A Hub name setting as saved, or None when it cannot be one: at most 40
-    characters, one line, no "·" (it separates the hub line's parts)."""
-    if not isinstance(v, str):
-        return None
-    v = " ".join(v.split())
-    if not v:
-        return default_hub_name()
-    if len(v) > 40 or "·" in v or ROBOT in v:
-        return None
-    return v
+def machine_hub() -> str:
+    """The hub part of this hub's line (P515: a hub has no name of its own,
+    it is shown by its person's): its machine kind, "Mac hub", "Linux hub"
+    or "Windows hub", the words a hub put there by default before, so a hub
+    on older code reads the line as it always did, and this one tells two
+    hubs of one person apart."""
+    return f"{machine()} hub"
 
 
-def hub_name() -> str:
-    return clean_hub_name((_d.load_settings() or {}).get("hubName")) or default_hub_name()
+def machine_of(hub) -> str:
+    """The machine a hub line's hub part names: "Mac" for "Mac hub"; "" for
+    a name a hub on older code was given in its settings ("Studio"), which
+    says nothing of the machine and is never shown as one."""
+    m = _MACHINE_HUB.fullmatch(" ".join(str(hub or "").split()))
+    return {"mac": "Mac", "linux": "Linux", "windows": "Windows"}[m.group(1).lower()] if m else ""
+
+
+def note_self(st: dict, author) -> None:
+    """This hub's person as Slack names them, learnt from a post of its own
+    read back: another hub of the same person is then told apart (P515)."""
+    a = _clean(author)[:80]
+    if a and a != "someone":
+        st["selfName"] = a
+
+
+def peer_label(st: dict, hub_id_: str, name, hub) -> str:
+    """How a hub is shown (P515): by its person's name; with its machine
+    ("Ana · Linux") only when that person has another hub on the channel:
+    another peer of the same name, or this hub (``selfName``). A hub on older
+    code with a name of its own gives no machine: the name alone."""
+    name = " ".join(str(name or "").split())
+    where = machine_of(hub)
+    if not name:
+        return where or "someone"
+    key = name.casefold()
+    others = [v for k, v in (st.get("peers") or {}).items()
+              if k != hub_id_ and isinstance(v, dict) and " ".join(str(v.get("name") or "").split()).casefold() == key]
+    twice = bool(others) or str(st.get("selfName") or "").casefold() == key
+    return f"{name} · {where}" if twice and where else name
 
 
 def hub_id() -> str:
@@ -1052,7 +1086,7 @@ def hub_id() -> str:
 
 def hub_line(project_name: str) -> str:
     proj = " ".join(str(project_name or "").replace("·", "-").split())[:80] or "Project"
-    return f"{ROBOT} {hub_name()} · {proj} PO · {hub_id()}"
+    return f"{ROBOT} {machine_hub()} · {proj} PO · {hub_id()}"
 
 
 def _split_hub_line(text) -> tuple[dict | None, str]:
@@ -1506,10 +1540,14 @@ def file_share(path: str) -> dict | None:
                        if os.path.realpath(str(c.get("path") or "")) == real), None)
             received = None
             if cp is not None:
-                hub = str(cp.get("hub") or "")
-                peer = next((v for v in (st.get("peers") or {}).values()
-                             if isinstance(v, dict) and str(v.get("hub") or "") == hub and v.get("name")), None)
-                received = {"from": str((peer or {}).get("name") or hub or "the collaboration"), "hub": hub,
+                hub, hid = str(cp.get("hub") or ""), str(cp.get("hubId") or "")
+                peers = st.get("peers") or {}
+                key = hid if isinstance(peers.get(hid), dict) else next(
+                    (k for k, v in peers.items()
+                     if isinstance(v, dict) and str(v.get("hub") or "") == hub and v.get("name")), None)
+                peer = peers.get(key) if key else None
+                received = {"from": (peer_label(st, key, peer.get("name"), peer.get("hub")) if peer and peer.get("name")
+                                     else hub or "the collaboration"), "hub": hub,
                             "canComment": bool(cp.get("carrier"))}
             return {"projectId": proj["id"], "collaborator": collaborator(st), "received": received}
     return None
@@ -1569,7 +1607,7 @@ def _doc_words(p: dict, link: str) -> str:
         fid = d.get("canvasId") or ""
         head = f"📄 {d['title']}" + (f" (canvas {fid}{', updated' if d.get('update') else ''})" if fid else "")
         return head + (f"\n{link}" if link else "")
-    return f"📎 {d['name']} stays on {hub_name()}: only Markdown files can be shared."
+    return f"📎 {d['name']} stays on its owner's hub: only Markdown files can be shared."
 
 
 def _send(project_id: str, pid: str, at_post: dict, content: str = "") -> None:
@@ -1786,9 +1824,12 @@ def _read_canvases(fids: list, prefix: str) -> tuple[dict, str]:
 
 
 def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, content: str,
-                 carrier: str = "") -> dict | None:
-    """Writes a canvas from another hub to ``<Documents>/Shared/<hub>/<title>.md``
+                 carrier: str = "", folder: str = "", hub_id_: str = "") -> dict | None:
+    """Writes a canvas from another hub to ``<Documents>/Shared/<folder>/<title>.md``
     (the same file again for the same canvas; P510: no Slack in the path).
+    ``folder``: how that hub is shown, its person's name (P515: with its
+    machine when the person has two hubs here); ``hub``, its line's hub part,
+    only without one. A copy made before keeps its path, folder and all.
     ``carrier``: the time of the post that brought it, where a comment made
     in the file view goes back (``comment``). Returns ``{path, title, updated}``."""
     import file_names
@@ -1797,7 +1838,7 @@ def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, conten
     path = old.get("path") or ""
     if not path or not os.path.isabs(path):
         base = os.path.join(_d.project_documents_dir(project, persist=False), "Shared",
-                            file_names._slug(hub) or "hub")
+                            file_names._slug(folder or hub) or "hub")
         stem = file_names._slug(title) or fid.lower()
         path = os.path.join(base, stem + ".md")
         n = 2
@@ -1823,7 +1864,8 @@ def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, conten
     except OSError as e:
         _log(f"canvas {fid} not copied: {e}")
         return None
-    st["copies"][fid] = {"path": path, "title": title, "hub": hub, "at": time.time(),
+    st["copies"][fid] = {"path": path, "title": title, "hub": hub, "hubId": hub_id_ or old.get("hubId") or "",
+                         "at": time.time(),
                          "carrier": carrier or old.get("carrier") or ""}
     return {"path": path, "title": title or os.path.basename(path), "updated": bool(old)}
 

@@ -2371,9 +2371,11 @@ _SETTINGS_DEFAULTS = {
     # A project's Slack channel (#431, slack_channel.py): read this often, in
     # minutes (also when its PO wakes, at most once a minute).
     "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
-    # #434: this hub's name and id in the first line of every post it makes in
-    # a Collaboration channel (Hub Settings › Experimental); the id is made once.
-    "hubName": slack_channel.default_hub_name(),
+    # #434: this hub's id in the first line of every post it makes in a
+    # Collaboration channel; made once. P515: a hub has no name of its own
+    # (it is shown by its person's): "hubName" is never read or set again,
+    # and stays a known key only so a name saved before stays on disk.
+    "hubName": "",
     "hubId": "",
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
@@ -2624,6 +2626,7 @@ def settings_for_page() -> dict:
     if not allowed:
         out.pop(experimental.SETTING, None)
         out.pop("slackPollMin", None)
+    out.pop("hubName", None)    # P515: never shown, never set
     return out
 
 
@@ -3379,9 +3382,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             if v is None:
                 continue
         if k == "hubName":
-            v = slack_channel.clean_hub_name(v)
-            if v is None:
-                continue
+            continue        # P515: no hub name any more; one saved before is left as it is
         if k == "hubId":
             # Made once by slack_channel.hub_id(); never changed afterwards.
             if not isinstance(v, str) or not re.fullmatch(r"h[0-9a-f]{8}", v) or current.get("hubId"):

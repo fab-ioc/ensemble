@@ -9288,13 +9288,13 @@ function slOutParts(m, s, at) {
 function slInParts(m, s, at, nested) {
   const fc = s.fileComment;
   const what = fc ? 'comment on ' + (fc.name || 'your file')
-    : s.kind === 'reply' ? (s.author || 'They') + ' replied' : s.doc ? 'shared a file' : 'shared with you';
+    : s.kind === 'reply' ? (s.who || s.author || 'They') + ' replied' : s.doc ? 'shared a file' : 'shared with you';
   const reply = !nested && slShare() && (s.kind === 'message' || s.kind === 'reply')
-    ? `<button type="button" class="sl-reply-btn" data-mid="${esc(m.id || '')}" title="${esc('Answer ' + (s.author || 'them') + ': it shows under this in their PO chat')}">Reply</button>` : '';
+    ? `<button type="button" class="sl-reply-btn" data-mid="${esc(m.id || '')}" title="${esc('Answer ' + (s.who || s.author || 'them') + ': it shows under this in their PO chat')}">Reply</button>` : '';
   const words = slWords(s);
   const line = fc && s.line ? `<div class="sl-online">On the line: “${esc(s.line)}”</div>` : '';
   const doc = s.doc && s.doc.path ? slChipHtml(s.doc.path, s.doc.path.split('/').pop()) + slCopiedHtml(s.doc.path) : '';
-  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(s.hub.name + ' · ' + what)}</span>${at}${reply}`,
+  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.who || s.author || 'Someone')}</span><span class="rl-note">${esc(what)}</span>${at}${reply}`,
            body: line + (words ? `<div class="sl-text">${esc(words)}</div>` : '') + doc, key: reply ? 'r' : '' };
 }
 // What answers a row in the chat (its thread's rows after it, a post of this
@@ -9347,13 +9347,14 @@ function slackRowHtml(m, lines = [], nested = []) {
 // #459: a join's rows: who let whom in (or declined), who left, and on the
 // joining hub what arrived. The person is a lozenge, as on a shared row.
 function slJoinParts(m, s, at) {
-  const mine = !!s.mine, hub = (s.hub && s.hub.name) || '', from = mine ? '' : (hub ? hub + ' · ' : '');
-  // As drawn: "You | let Dana Reyes in · Mac hub"; another hub's answer: "let Dana Reyes (Mac hub) in".
-  const who2 = s.toName || 'someone', th = s.toHub ? (mine ? ' · ' + s.toHub : ' (' + s.toHub + ')') : '';
-  const note = s.kind === 'joined' ? from + 'let you in'
-    : s.kind === 'left' ? from + 'left the collaboration'
-    : from + (s.verdict === 'letin' ? 'let ' + who2 + (mine ? ' in' + th : th + ' in') : 'declined ' + who2 + th);
-  const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.author || 'Someone')}</span>`;
+  // P515: each hub shown by its person (who, toWho: the name, with the machine
+  // only for a person with two hubs in the channel), never by a hub name.
+  // As drawn: "You | let Dana Reyes in"; another hub's answer: "Sam | let Dana Reyes in".
+  const mine = !!s.mine, who2 = s.toWho || s.toName || 'someone';
+  const note = s.kind === 'joined' ? 'let you in'
+    : s.kind === 'left' ? 'left the collaboration'
+    : s.verdict === 'letin' ? 'let ' + who2 + ' in' : 'declined ' + who2;
+  const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.who || s.author || 'Someone')}</span>`;
   const docs = (Array.isArray(s.docPaths) ? s.docPaths : []).map((p, i) => slChipHtml(String(p), String((s.docs || [])[i] || String(p).split('/').pop()))).join('');
   return { cls: mine ? 'sl-out' : 'sl-in', from: who + `<span class="rl-note">${esc(note)}</span>${at}`,
            body: (s.text ? `<div class="sl-text">${esc(s.text)}</div>` : '') + docs, key: '' };
