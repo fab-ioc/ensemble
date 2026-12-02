@@ -166,7 +166,11 @@ class TheAskLine(unittest.TestCase):
         self.assertIn("ev.target.closest('a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point]')", SRC)
 
     def test_it_looks_like_the_catch_up_line_from_tokens_alone(self):
-        rule = SRC[SRC.index("  #ask-line {"):SRC.index("  /* Away from the end of the chat")]
+        # The #ask-line rules only: the next rule that is not one of them ends
+        # them (#434, 5bf5c41, put the Slack rows' CSS, disabled buttons at
+        # opacity .6, before the old end marker).
+        start = SRC.index("  #ask-line {")
+        rule = SRC[start:re.compile(r"\n  (?!#ask-line| )").search(SRC, start).start()]
         for decl in ("background:var(--surface)", "border:1px solid var(--border)", "border-radius:var(--r-200)",
                      "color:var(--fg-muted)", "font-size:var(--fs-200)", "line-height:16px"):
             self.assertIn(decl, rule)
