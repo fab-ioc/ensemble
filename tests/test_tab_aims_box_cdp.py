@@ -179,8 +179,11 @@ async function main() {
     await step('loosePo', () => clickAt(PO_TAB));
     await step('looseTab', () => clickAt(tab('chat:' + T.Loose)));
     // A chat that comes by itself (a panel brought back, no press of the person's) never takes the box (#271).
+    // Idle is an Unassigned task's chat on Motors's screen: only a pin (📌) keeps it here, as one that came
+    // along on a switch. Unpinned, the screen's next settle (pdProjectPanels, at every list poll) puts it
+    // away, sooner or later after the open depending on the machine's load; the settle is run here.
     await sleep(1600);
-    await step('byItself', () => evalIn(`pdChatOpen(${JSON.stringify(T.Idle)}, { restore: true }); 0`), 1500);
+    await step('byItself', () => evalIn(`(() => { pdWsPin('chat:' + ${JSON.stringify(T.Idle)}, true); pdChatOpen(${JSON.stringify(T.Idle)}, { restore: true }); pdProjectPanels(); return 0; })()`), 1500);
     out.idleShown = await evalIn(`PD.rt.has('chat:${T.Idle}') && PD.dock.isShown('chat:${T.Idle}')`);
     // A task opened with a real click on its row in the task list (its panel brought on screen first).
     await clickAt(PO_TAB); await sleep(1200);
