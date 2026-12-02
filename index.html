@@ -4353,6 +4353,12 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* #370: a task's or session's 12px icon sits in the project tile's 22px column. */
   .ldp-row > svg.ldp-ico { margin: 0 5px; }
   .ldp-ico { flex: none; display: block; width: 12px; height: 12px; }
+  /* #459: a request to join, before its project is here. */
+  .ldp-jt { flex: none; box-sizing: border-box; width: 22px; height: 22px; display: grid; place-items: center;
+    border: 1px dashed var(--border-strong); border-radius: var(--r-100); color: var(--fg-muted); }
+  .ldp-jt svg { width: 12px; height: 12px; }
+  .ldp-join .ldp-name { font-style: italic; color: var(--fg-subtle); }
+  .ldp-join .loz { flex: none; }
   /* #388 (GitHub issue 54): what waits on you is the "Waiting for you" pair, as the project
      switcher's count (.pm-needs), on every row, the selected one included. */
   .ldp-n { flex: none; padding: 0 6px; border-radius: 8px; background: var(--c-warning-bg); color: var(--c-warning-fg);
@@ -4615,6 +4621,23 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ibx-meta { display: flex; flex-wrap: wrap; gap: var(--s-050) var(--s-200); margin-top: var(--s-050); color: var(--fg-muted); min-width: 0; }
   .ibx-where { min-width: 0; overflow-wrap: anywhere; }
   .ibx-more { margin-top: var(--s-100); }
+  /* #459: a request to join a collaboration (drawing ED-459-join, panel c): what would go, ticked. */
+  .ibx-jrow .ibx-meta { margin: 0 0 var(--s-050); }
+  .ibx-jrow .ibx-line { font-weight: 600; }
+  .ibx-jlead, .ibx-jnote { margin: var(--s-100) 0 0; color: var(--fg-subtle); overflow-wrap: anywhere; }
+  .ibx-jlead b { font-weight: 600; color: var(--fg); }
+  .ibx-jerr { margin: var(--s-100) 0 0; color: var(--c-warning-fg); background: var(--c-warning-bg); padding: var(--s-100) var(--s-200); border-radius: var(--r-100); overflow-wrap: anywhere; }
+  .ibx-jbox { margin-top: var(--s-200); padding: var(--s-100) var(--s-200); border: 1px solid var(--border); border-radius: var(--r-200); background: var(--surface); }
+  .ibx-jh { margin: var(--s-100) 0 var(--s-050); font-size: var(--fs-100); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-muted); }
+  .ibx-jr { display: flex; align-items: center; gap: var(--s-200); min-height: 22px; min-width: 0; }
+  .ibx-jr input { flex: none; margin: 0; accent-color: var(--accent); }
+  .ibx-jw { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--fg); }
+  .ibx-jw code { font-family: var(--font-mono); font-size: var(--fs-100); }
+  .ibx-jr.off .ibx-jw { color: var(--fg-muted); }
+  .ibx-js { flex: none; max-width: 50%; text-align: right; color: var(--fg-muted); font-size: var(--fs-100); font-variant-numeric: tabular-nums; }
+  .ibx-jx { flex: none; width: 13px; text-align: center; color: var(--fg-muted); }
+  .ibx-jacts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-100); margin-top: var(--s-200); }
+  @media (hover: none) { .ibx-jacts .ibx-btn { height: var(--touch-min); } .ibx-jr { min-height: var(--touch-min); } }
   .ibx-more > summary { cursor: pointer; color: var(--fg-subtle); font-size: var(--fs-200); border-radius: var(--r-100); width: fit-content; }
   .ibx-more > summary:hover { color: var(--fg); }
   .ibx-more > summary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
@@ -5094,6 +5117,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel #pref-ptiles button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-200); }
   #settings-panel #pref-ptiles .ptile { --pt: 16px; }
   .pm-head { display: flex; align-items: center; gap: 6px; }
+  .pm-with { display: flex; align-items: center; gap: 6px; padding: 0 10px var(--s-100); font-size: var(--fs-200); color: var(--fg-subtle); overflow-wrap: anywhere; }
   .pm-head .pm-sw { flex: none; }
   .dcm-rule { border-top: 1px solid var(--border); margin: 4px 0; }
   #proj-switch-ico { flex: none; display: flex; }
@@ -5171,6 +5195,16 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* #431: the project's Slack channel: muted "None" and when it was read; an amber lozenge says why it cannot be read. */
   .ps-v .ps-q { color: var(--fg-muted); }
   .ps-v .loz { margin-left: 4px; vertical-align: middle; }
+  /* #459: the channel, and under it who else is in the collaboration. */
+  /* Two lines want the width: the buttons go under them, not beside. */
+  .ps-set.ps-two { grid-template-columns: 150px 1fr; row-gap: 0; }
+  .ps-set.ps-two .ps-v { white-space: normal; padding: 6px 0 4px; }
+  .ps-set.ps-two > .ps-btn, .ps-set.ps-two > .ps-btns { grid-column: 2; justify-self: start; margin-bottom: 8px; }
+  .ps-peers { display: block; font-size: var(--fs-200); color: var(--fg-subtle); }
+  .ps-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; flex: none; width: 8px; height: 8px; border-radius: var(--r-full); background: var(--c-success-bold); }
+  .ps-btns { display: inline-flex; gap: 6px; }
+  .ps-btn.ps-danger { color: var(--c-danger-fg); }
+  .ps-btn.ps-danger:hover { background: var(--c-danger-bg); }
   dialog .sc-field input { font-family: var(--font-mono); font-size: 12px; }
   dialog .sc-state { margin: 12px 0 0; padding: 8px 10px; border-radius: var(--r-200); background: var(--surface-sunken); color: var(--fg-subtle); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
   dialog .sc-state.warn { background: var(--c-warning-bg); color: var(--c-warning-fg); }
@@ -5183,6 +5217,15 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   dialog .actions.sc-acts button.secondary { background: transparent; color: var(--fg); border-color: var(--border); }
   dialog .actions.sc-acts button.secondary:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); }
   dialog.sc-dlg { width: 480px; max-width: calc(100vw - 16px); box-sizing: border-box; }
+  /* #459: joining a collaboration; its request's page; Leave. */
+  dialog .sc-hint { margin: 6px 0 0; color: var(--fg-muted); font-size: var(--fs-200); line-height: 16px; }
+  dialog .sc-lead { margin: 0 0 12px; color: var(--fg-subtle); font-size: var(--fs-300); line-height: 20px; }
+  dialog .jn-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  dialog .jn-head h3 { margin: 0; }
+  dialog .jn-sub { margin: 4px 0 12px; color: var(--fg-muted); font-size: var(--fs-200); }
+  dialog .actions.sc-acts button.danger { background: transparent; color: var(--c-danger-fg); border-color: var(--c-danger-bold); }
+  dialog .actions.sc-acts button.danger:hover { background: var(--c-danger-bg); color: var(--c-danger-fg); border-color: var(--c-danger-bold); }
+  dialog .actions.sc-acts button:disabled { opacity: 1; background: var(--surface-sunken); color: var(--fg-muted); border-color: var(--border); cursor: default; }
   .ps-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   /* Generate (#335): four icons drawn by the hub's CLI, under the Image choice. */
   .ps-ibtns { display: contents; }
@@ -19081,6 +19124,71 @@ const IBX_ROW_UNDO_S = 10, IBX_BULK_UNDO_S = 30, IBX_CHUNK = 200, IBX_HIDE_S = 2
 // Questions last, so "this and earlier" is every question below the row.
 // #394 (P396): no Older questions group: a card asked again or written past is a row here.
 const IBX_GROUPS = [['check', 'Ready to check'], ['waiting', 'Waiting on you'], ['answer', 'Needs your answer']];
+// #459: a request to join is a question for you (Needs your answer).
+const ibxStage = r => r.kind === 'join' ? 'answer' : r.kind;
+// #459: a request to join a collaboration: who asks, what would go to their hub
+// (GET /api/slack/join-card, read once a card; the ticks are kept here across
+// repaints), and Let in / Decline (POST /api/slack/join-answer, skip = unticked).
+const IBX_JOIN = new Map();   // row id -> { card, skip: Set, loading, err, busy }
+const ibxKb = n => n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`;
+function ibxJoinLoad(r) {
+  const j = r.join || {};
+  const st = IBX_JOIN.get(r.id) || { card: null, skip: new Set(), loading: false, err: '', busy: false };
+  IBX_JOIN.set(r.id, st);
+  if (st.card || st.loading || (st.errAt && Date.now() - st.errAt < 30000)) return st;
+  st.loading = true;
+  api('/api/slack/join-card?projectId=' + encodeURIComponent(j.projectId || '') + '&req=' + encodeURIComponent(j.req || ''))
+    .then(d => { st.card = d.card || null; st.err = ''; })
+    .catch(e => { st.err = 'Could not read what would go: ' + joinErrWords(e); st.errAt = Date.now(); })
+    .finally(() => { st.loading = false; ibxRepaint(); });
+  return st;
+}
+function ibxJoinRow(r, all) {
+  const j = r.join || {}, st = ibxJoinLoad(r), c = st.card;
+  const who = j.name || 'Someone', hub = j.hub ? ` (${j.hub})` : '', proj = r.project || (c && c.project) || '';
+  const ck = (on, dis, attr) => `<input type="checkbox"${on ? ' checked' : ''}${dis ? ' disabled' : ''}${attr || ''}>`;
+  const line = (box, words, side, cls) => `<label class="ibx-jr${cls ? ' ' + cls : ''}">${box}<span class="ibx-jw">${words}</span>${side ? `<span class="ibx-js">${esc(side)}</span>` : ''}</label>`;
+  const dash = '<span class="ibx-jx" aria-hidden="true">–</span>';
+  let what = '';
+  if (c) {
+    const busy = st.busy || j.state === 'answering';
+    what = `<div class="ibx-jbox"><div class="ibx-jh">What goes to their hub</div>`
+      + line(ck(true, true), 'Name, icon and description', 'always')
+      + line(ck(true, true), 'The collaboration channel', 'always')
+      + `<div class="ibx-jh">Documents</div>`
+      + (c.docs || []).map(d => line(ck(!st.skip.has(d.path), busy, ` data-ibx-jdoc="${esc(d.path)}"`), esc(d.path), ibxKb(+d.size || 0))).join('')
+      + ((c.docs || []).length ? '' : line(dash, 'No text documents yet', '', 'off'))
+      + ((c.stays || []).length ? line(dash, esc(c.stays.join(', ')), 'stay here: only text documents go across', 'off') : '')
+      + line(dash, 'Shared/ (what others shared with you)', 'never', 'off')
+      + (c.code ? `<div class="ibx-jh">Code</div>` + line(ck(true, true), `Its address, <code>${esc(c.code)}</code>`, 'not the code') : '')
+      + `</div><p class="ibx-jnote">Never sent: folders on this hub, tasks, agents, the PO and its chat, usage.</p>`;
+  } else if (!st.err) what = '<p class="ibx-jnote">Reading what would go…</p>';
+  const why = st.err || j.why;
+  const sending = st.busy || j.state === 'answering';
+  return `<li class="ibx-row ibx-jrow" data-kind="join" data-ibx="${esc(r.id)}">`
+    + `<div class="ibx-meta"><span class="ibx-where">${r.projectId && typeof ldpSwatch === 'function' ? ldpSwatch(r.projectId) : ''}${esc(proj)}</span>`
+    + `<span class="pdp-age">${esc(slackClock(r.since))}</span></div>`
+    + `<span class="ibx-line">${esc(`${who}${hub} asks to join ${proj}`)}</span>`
+    + `<p class="ibx-jlead">They are in its collaboration channel <b>${esc(j.channel || (c && c.channel) || '')}</b>. Being in the channel does not let them in: you decide. If you let them in, their hub gets a copy of what is ticked.</p>`
+    + what + (why ? `<p class="ibx-jerr" role="alert">${esc(why)}</p>` : '')
+    + `<div class="ibx-jacts">` + (sending ? '<span class="ibx-jnote" role="status">Sending…</span>'
+      : `<button type="button" class="ibx-btn primary" data-ibx-join="letin"${c ? '' : ' disabled'}>Let in</button>`
+        + `<button type="button" class="ibx-btn" data-ibx-join="decline">Decline</button>`) + '</div></li>';
+}
+async function ibxJoinAnswer(id, verdict) {
+  const r = ibxFind(id), st = IBX_JOIN.get(id);
+  if (!r || !st || st.busy) return;
+  const j = r.join || {};
+  st.busy = true; st.err = ''; ibxRepaint();
+  try {
+    await api('/api/slack/join-answer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: j.projectId, req: j.req, verdict, skip: verdict === 'letin' ? [...st.skip] : [] }) });
+    toast(verdict === 'letin' ? `Letting ${j.name || 'them'} in: their hub gets the ${noun('one')}` : `Declined: ${j.name || 'they'} will see it`, 3500, 'ok');
+    j.state = 'answering';
+    ibxPoll();
+  } catch (e) { st.err = 'Not sent: ' + joinErrWords(e); }
+  st.busy = false; ibxRepaint();
+}
 const IBX_STATE = { running: 'running', stopped: 'stopped', done: 'Done', gone: 'not on the board' };
 function ibxWhere(r, all) {
   const who = r.isPo ? 'PO' : [r.ref, r.task].filter(Boolean).join(' ');
@@ -19168,6 +19276,7 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
   const href = r => '/session?room=' + encodeURIComponent(r.roomId) + (r.mid ? '&msg=' + encodeURIComponent(r.mid).replace(/%3A/gi, ':')
     + '&part=' + encodeURIComponent('inbox' + (r.part ? ',' + r.part : '')).replace(/%3A/gi, ':').replace(/%2C/gi, ',') : '');
   const row = r => {
+    if (r.kind === 'join') return ibxJoinRow(r, all);   // #459
     const line = String(r.line || r.reason || '').replace(/\*\*|__/g, '');
     const g = IBX.gone.get(r.id);
     if (g) {
@@ -19255,10 +19364,10 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
   // Under the project list (P287 drawing) the rows are cards in one flat list, no group headings:
   // the card's left bar says which (amber: answer or waiting, green: check).
   const groups = listed
-    ? IBX_GROUPS.map(([k]) => rows.filter(r => r.kind === k)
+    ? IBX_GROUPS.map(([k]) => rows.filter(r => ibxStage(r) === k)
       .map(r => row(r).replace('<li class="ibx-row', `<li data-stage="${k}" class="ibx-row`)).join('')).join('')
     : IBX_GROUPS.map(([k, title]) => {
-    const got = rows.filter(r => r.kind === k);
+    const got = rows.filter(r => ibxStage(r) === k);
     const live = ibxLiveN(got);
     return got.length ? `<li class="pdp-group" data-stage="${k}"><h3 class="pdp-head">${esc(title)} <span class="pdp-n">${live}</span></h3>`
       + `<ul class="pdp-list">${got.map(row).join('')}</ul></li>` : '';
@@ -19319,7 +19428,7 @@ function ibxPaint() {
 // them on load and when they change (session.html inboxStrip).
 function ibxStripCounts(pid) {
   const rows = IBX.data && pid ? ibxRows(IBX.data, 'project', pid).filter(ibxLive) : [];
-  const n = k => rows.filter(r => r.kind === k).length;
+  const n = k => rows.filter(r => ibxStage(r) === k).length;
   return { q: n('answer'), check: n('check'), wait: n('waiting') };
 }
 function ibxStrip() {
@@ -19741,6 +19850,14 @@ function ibxWire(box) {
     if (b && !(e.relatedTarget && b.contains(e.relatedTarget)) && document.activeElement !== b) markFrom('');
   });
   box.addEventListener('focusin', e => { const b = e.target.closest && e.target.closest('[data-ibx-earlier]'); markFrom(b ? b.dataset.ibxEarlier : ''); });
+  // #459: a document's tick on a join card is kept across repaints.
+  box.addEventListener('change', e => {
+    const c = e.target.closest && e.target.closest('[data-ibx-jdoc]');
+    const li = c && c.closest('li.ibx-row[data-ibx]'), st = li && IBX_JOIN.get(li.dataset.ibx);
+    if (!st) return;
+    if (c.checked) st.skip.delete(c.dataset.ibxJdoc); else st.skip.add(c.dataset.ibxJdoc);
+    IBX.sig = IBX.phSig = IBX.ldSig = '';
+  });
   box.addEventListener('keydown', e => { if (e.key === 'Escape' && IBX.confirm && !IBX.busyClose) { const id = IBX.confirm; IBX.confirm = ''; ibxRepaint(); const b = box.querySelector(`[data-ibx-earlier="${CSS.escape(id)}"]`); if (b) b.focus(); } });
   box.addEventListener('click', e => {
     const at = sel => e.target.closest && e.target.closest(sel);
@@ -19760,6 +19877,7 @@ function ibxWire(box) {
       openMsgLink(b.dataset.room, b.dataset.mid, 'inbox+reply,' + b.dataset.part);
       return;
     }
+    if ((b = at('[data-ibx-join]'))) { const li = b.closest('li.ibx-row[data-ibx]'); if (li) ibxJoinAnswer(li.dataset.ibx, b.dataset.ibxJoin); return; }
     if ((b = at('[data-ibx-dismiss]'))) { swDone(b); return; }
     if ((b = at('[data-ibx-close]'))) { ibxRowAct(b.dataset.ibxClose, 'Closed'); return; }
     if ((b = at('[data-ibx-done]'))) { ibxRowAct(b.dataset.ibxDone, 'Done'); return; }
@@ -19891,7 +20009,8 @@ function ldpModel() {
   const pinned = pins.filter(id => by.has(id) || pinCan(id))
     .map(id => by.get(id) || { pid: id, name: projectById(id).name, n: ldpCount(id) });
   const rest = projs.filter(p => !pins.includes(p.pid));
-  return { pinned, projs: ldpHeld('projs', rest, p => p.pid), loose: ldpHeld('loose', loose, e => e.key) };
+  const joins = (PREFS && PREFS.experimentalOn && PROJECTS && PROJECTS.summary && PROJECTS.summary.joins) || [];
+  return { pinned, projs: ldpHeld('projs', rest, p => p.pid), loose: ldpHeld('loose', loose, e => e.key), joins };
 }
 // #376: the projects you are in, the one picked in the list (ibxLdPid) and the
 // one whose PO chat or page is open (ldHere), are placed by the count each had
@@ -20038,6 +20157,19 @@ function ldpKindIcon(kind, cls) {
     + '<rect x=".9" y="1.6" width="10.2" height="8.8" rx="1.4" fill="var(--c-neutral-bold)" fill-opacity=".22" stroke="var(--c-neutral-bold)" stroke-width="1.2"/>'
     + '<path d="M3.2 4.6l1.8 1.4-1.8 1.4M6.4 7.8h2.4" stroke="var(--c-neutral-bold)" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
+// #459: a request to join a collaboration, before its project is here: a dashed
+// tile, the channel in italics and where it stands. A click opens its page.
+const LDP_JOIN_LOZ = { sending: ['warning', 'Waiting'], waiting: ['warning', 'Waiting'],
+  declined: ['danger', 'Declined'], failed: ['neutral', 'Not sent'] };
+function ldpJoinsHtml(joins) {
+  return (joins || []).map(j => {
+    const [tone, word] = LDP_JOIN_LOZ[j.state] || LDP_JOIN_LOZ.waiting;
+    const ch = joinChan(j);
+    return `<div class="ldp-item"><button type="button" class="ldp-row ldp-join" data-ldp-join="${esc(j.id)}" title="${esc(`${ch} · ${word}: open the request`)}">`
+      + `<span class="ldp-jt" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${CM_ICON.join}</svg></span>`
+      + `<span class="ldp-name">${esc(ch)}</span><span class="loz ${tone}">${esc(word)}</span></button></div>`;
+  }).join('');
+}
 function ldpHtml(m) {
   const cnt = ldpCount;
   // `k`: the row's key for ldpCount ('' for All); no pill when nothing waits.
@@ -20076,6 +20208,7 @@ function ldpHtml(m) {
     const rest = m.projs.length - LDP_N;
     h += `<button type="button" class="ldp-more" data-ldp-more="proj" aria-expanded="${LDP.more}">${esc(LDP.more ? 'Fewer' : `${rest} more ${noun(rest === 1 ? 'one' : 'many')}`)}</button>`;
   }
+  h += ldpJoinsHtml(m.joins);   // #459: requests to join, waiting under the projects
   h += svcSectionHtml(selAll, lp);   // #437: SERVICES, under the projects
   if (m.loose.length) {
     h += '<div class="ldp-sep" role="separator"></div>';
@@ -20340,7 +20473,7 @@ function ldpPaint() {
   rowExpandBeforeChange(el);
   // Keep focus on the same control across the repaint.
   const a = document.activeElement, keep = a && el.contains(a)
-    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
+    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-join', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
       + (a.hasAttribute('data-ldp-menu') ? '[data-ldp-menu]' : (a.classList.contains('ldp-row') ? '.ldp-row' : ''))
     : '';
   // #420: a project's thread rows are the same nodes after the repaint (moved
@@ -20628,6 +20761,8 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   box.addEventListener('pointerleave', () => { LDT.inAt = Date.now(); });
   box.addEventListener('focusout', () => { LDT.inAt = Date.now(); });
   box.addEventListener('click', (e) => {
+    const jb = e.target.closest('[data-ldp-join]');
+    if (jb && box.contains(jb)) { e.stopPropagation(); joinPageOpen(jb.getAttribute('data-ldp-join')); return; }
     const c = e.target.closest('[data-ldp-car]');
     if (c && box.contains(c)) { e.stopPropagation(); const pid = c.getAttribute('data-ldp-car'); ldtSetOpen(pid, !ldtIsOpen(pid)); return; }
     const t = e.target.closest('.ldp-trow');
@@ -22346,6 +22481,44 @@ function slackChannelDialogHtml(pj, typed, err) {
     + `<div class="actions sc-acts">${ch ? '<button type="button" id="slack-channel-rm" class="secondary sc-rm">Remove channel</button>' : ''}`
     + `<button type="button" id="slack-channel-cancel" class="secondary">Cancel</button><button type="button" id="slack-channel-ok">Save</button></div>`;
 }
+// #459: the other hubs in the collaboration: [{name, hub}] from the channel's state.
+const slackPeers = pj => (pj && pj.slackChannel && pj.slackChannel.status && pj.slackChannel.status.peers) || [];
+const slackPeersWords = peers => peers.map(p => [p.name, p.hub].filter(Boolean).join(' · ')).join(', ');
+function slackPeersHtml(peers) {
+  return `<span class="ps-peers">${peers.length ? `<span class="ps-dot" aria-hidden="true"></span>Connected with ${esc(slackPeersWords(peers))}`
+    : '<span class="ps-q">No other hub yet</span>'}</span>`;
+}
+async function slackLeaveChoose(pid) {
+  const pj = projectById(pid);
+  if (!pj || !pj.slackChannel) return;
+  const peers = slackPeers(pj), chan = slackChanName(pj.slackChannel);
+  const names = peers.map(p => p.hub ? `${p.name} (${p.hub})` : p.name).join(', ') || 'the others';
+  const dlg = pdModal();
+  let err = '';
+  for (;;) {
+    dlg.innerHTML = `<h3>Leave this collaboration?</h3>`
+      + `<p class="sc-lead">${esc(`Your hub stops sharing through ${chan} and tells ${names} that you left. Your copy of ${pj.name}, its documents and its chat stay here.`)}</p>`
+      + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+      + `<div class="actions sc-acts"><button type="button" id="leave-cancel" class="secondary">Cancel</button><button type="button" id="leave-ok" class="danger">Leave</button></div>`;
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector('#leave-cancel').focus();
+    const go = await new Promise(resolve => {
+      dlg.querySelector('#leave-cancel').onclick = () => resolve(false);
+      dlg.addEventListener('cancel', () => resolve(false), { once: true });
+      dlg.querySelector('#leave-ok').onclick = () => resolve(true);
+    });
+    if (!go) break;
+    try {
+      await api('/api/slack/leave', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: pid }) });
+      toast(`You left the collaboration; ${pj.name} stays here`, 3500, 'ok');
+      await refreshProjects(); renderRows();
+      break;
+    } catch (e) { err = 'Not left: ' + joinErrWords(e); }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
+}
 const SLACK_ERR = { not_a_slack_channel: 'That is not a Slack channel. Paste its link (in Slack: the channel’s name › Copy link), or its name and id (launch-team C0123ABCD).' };
 async function slackChannelChoose(pid) {
   let pj = projectById(pid);
@@ -22385,6 +22558,105 @@ async function slackChannelChoose(pid) {
   }
   dlg.classList.remove('sc-dlg');
   dlg.close();
+}
+
+// ---- #459: join a collaboration ---------------------------------------------
+// The hub's refusal as words: {"error":"refused","message":"…"} in api()'s Error.
+function joinErrWords(e) {
+  const m = (e && e.message) || '';
+  try { const j = JSON.parse(m.slice(m.indexOf('{'))); if (j && j.message) return j.message.replace(/^./, c => c.toUpperCase()); } catch {}
+  return histErr(e);
+}
+const joinChan = j => (j && j.channel) ? (j.channel.startsWith('#') || /^C[A-Z0-9]+$/.test(j.channel) ? j.channel : '#' + j.channel) : 'the channel';
+const joinDay = ts => ts ? new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+function joinDialogHtml(typed, err, busy) {
+  return `<h3>Join a collaboration</h3>`
+    + `<p class="sc-lead">${esc(nounText('Give the channel the {project}’s person set up. You must already be in it. Someone already in the collaboration lets you in; the {project} is set up here only then, with its documents.'))}</p>`
+    + `<div class="im-field sc-field"><label for="join-channel-in">Slack channel link, or name and id</label>`
+    + `<input type="text" id="join-channel-in" autocomplete="off" spellcheck="false" placeholder="https://….slack.com/archives/C…" value="${esc(typed || '')}"></div>`
+    + `<p class="sc-hint">${esc(nounText('Nothing else to fill: the {project}’s name, icon and documents come from them.'))}</p>`
+    + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+    + `<div class="actions sc-acts"><button type="button" id="join-cancel" class="secondary">Cancel</button>`
+    + `<button type="button" id="join-ok"${busy ? ' disabled' : ''}>${busy ? 'Asking…' : 'Ask to join'}</button></div>`;
+}
+async function joinAskFlow() {
+  const dlg = pdModal();
+  let typed = '', err = '';
+  for (;;) {
+    dlg.innerHTML = joinDialogHtml(typed, err, false);
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    const inp = dlg.querySelector('#join-channel-in');
+    inp.focus(); inp.select();
+    const value = await new Promise(resolve => {
+      dlg.querySelector('#join-cancel').onclick = () => resolve(null);
+      dlg.addEventListener('cancel', () => resolve(null), { once: true });
+      dlg.querySelector('#join-ok').onclick = () => resolve(inp.value.trim());
+      inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); resolve(inp.value.trim()); } };
+    });
+    if (value === null) break;
+    typed = value;
+    if (!value) { err = 'Give the channel’s link (in Slack: the channel’s name › Copy link), or its name and id.'; continue; }
+    dlg.innerHTML = joinDialogHtml(typed, '', true);
+    try {
+      const r = await api('/api/slack/join', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: value }) });
+      toast(`Asked to join through ${joinChan(r.join)}: someone in it lets you in`, 4000, 'ok');
+      await refreshProjects(); renderRows();
+      break;
+    } catch (e) {
+      err = SLACK_ERR[(/"error":\s*"([^"]+)"/.exec((e && e.message) || '') || [])[1]] || joinErrWords(e);
+    }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
+}
+// A pending request's page (the left panel's row): waiting, declined or not sent.
+const JOIN_LOZ = { sending: ['warning', 'Waiting to be let in'], waiting: ['warning', 'Waiting to be let in'],
+  declined: ['danger', 'Declined'], failed: ['neutral', 'Not sent'] };
+function joinPageHtml(j, err) {
+  const [tone, word] = JOIN_LOZ[j.state] || JOIN_LOZ.waiting;
+  const a = j.answer || {};
+  const sub = j.state === 'declined' ? [a.name, a.hub, slackClock(a.at)].filter(Boolean).join(' · ')
+    : `Asked at ${slackClock(j.at)} · ${nounText('no {project} here yet')}`;
+  const body = j.state === 'declined' ? ''
+    : j.state === 'failed' ? `<p class="sc-lead">${esc(j.why || 'Your hub could not post the request on the channel.')}</p>`
+    : `<p class="sc-lead">${esc(nounText('Your hub asked to join through this channel. Someone already in it decides. When they let you in, the {project} appears here with its documents.'))}</p>`;
+  const btns = j.state === 'declined' || j.state === 'failed'
+    ? `<button type="button" class="secondary" data-jp="cancel">Remove</button><button type="button" class="secondary" data-jp="again">Ask again</button>`
+    : `<button type="button" class="secondary" data-jp="cancel">Cancel request</button>`;
+  return `<div class="jn-head"><h3>${esc(joinChan(j))}</h3><span class="loz ${tone}">${esc(word)}</span></div>`
+    + `<p class="jn-sub">${esc(sub)}</p>` + body
+    + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+    + `<div class="actions sc-acts"><button type="button" class="secondary sc-rm" data-jp="close">Close</button>${btns}</div>`;
+}
+async function joinPageOpen(id) {
+  const find = () => ((PROJECTS && PROJECTS.summary && PROJECTS.summary.joins) || []).find(j => j.id === id);
+  let j = find(), err = '';
+  if (!j) return;
+  const dlg = pdModal();
+  for (;;) {
+    dlg.innerHTML = joinPageHtml(j, err);
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    const act = await new Promise(resolve => {
+      dlg.querySelectorAll('[data-jp]').forEach(b => { b.onclick = () => resolve(b.dataset.jp); });
+      dlg.addEventListener('cancel', () => resolve('close'), { once: true });
+      const last = dlg.querySelector('[data-jp]:last-child'); if (last) last.focus();
+    });
+    if (act === 'close') break;
+    try {
+      const r = await api(act === 'again' ? '/api/slack/join-again' : '/api/slack/join-cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+      toast(act === 'again' ? `Asked again through ${joinChan(j)}` : j.state === 'waiting' || j.state === 'sending'
+        ? 'Request cancelled' : 'Request removed', 3000, 'ok');
+      await refreshProjects(); renderRows();
+      if (act !== 'again' || !r.join) break;
+      j = { ...j, ...r.join }; err = '';
+    } catch (e) { err = joinErrWords(e); }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
 }
 
 // ---- A PO's past conversations ------------------------------------------------
@@ -22601,12 +22873,21 @@ function psSettingsRowsHtml(pj, phone) {
   } else rows.push({ k: 'PO', v: 'none', act: poChooseOffered(pj) ? 'po' : '', btn: 'Set up the PO…' });
   // #431: the collaboration channel (in Slack) the hub reads into the PO chat;
   // #436: only while Experimental is on (the hub sends no channel otherwise).
-  if (PREFS && PREFS.experimentalOn) rows.push({ k: 'Collaboration channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
+  // #459: who else is in it (the hubs greeted on the channel), and Leave… once one is.
+  if (PREFS && PREFS.experimentalOn) {
+    const peers = slackPeers(pj);
+    const left = !pj.slackChannel && pj.slackLeft && pj.slackLeft.at ? `<span class="ps-q">None · you left on ${esc(joinDay(pj.slackLeft.at))}</span>` : '';
+    rows.push({ k: 'Collaboration channel', v: (left || slackValueHtml(pj.slackChannel)) + (pj.slackChannel ? slackPeersHtml(peers) : ''),
+      act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…', two: !!pj.slackChannel,
+      more: peers.length ? { act: 'leave', btn: 'Leave…' } : null });
+    if (phone && peers.length) rows.push({ k: '', v: 'Leave this collaboration…', act: 'leave' });
+  }
   return rows.map(r => phone
     ? (r.act ? `<button type="button" class="ps-set ps-set-go" data-ps-act="${r.act}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span><span class="ps-go" aria-hidden="true">›</span></button>`
              : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span></div>`)
-    : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span>`
-      + (r.act ? `<button type="button" class="ps-btn" data-ps-act="${r.act}">${esc(r.btn || 'Change…')}</button>` : '<span></span>') + '</div>').join('');
+    : `<div class="ps-set${r.two ? ' ps-two' : ''}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span>`
+      + (r.act ? (r.more ? '<span class="ps-btns">' : '') + `<button type="button" class="ps-btn" data-ps-act="${r.act}">${esc(r.btn || 'Change…')}</button>`
+        + (r.more ? `<button type="button" class="ps-btn ps-danger" data-ps-act="${r.more.act}">${esc(r.more.btn)}</button></span>` : '') : '<span></span>') + '</div>').join('');
 }
 function psHint(pj, phone) {
   const keep = pj.key ? `Its folder, its id and its key ${pj.key} stay as they are.` : 'Its folder and its id stay as they are.';
@@ -23000,7 +23281,8 @@ function psOnce(pid, d, focus) {
           const sub = act === 'kind' ? () => kindChoose(pid) : act === 'key' ? () => keyChoose(pid)
             : act === 'tools' ? () => taskToolsChoose(pid) : act === 'past' ? () => pastList(pid)
             : act === 'po' ? () => projectSetupFlow({ projectId: pid })
-            : act === 'slack' ? () => slackChannelChoose(pid) : null;
+            : act === 'slack' ? () => slackChannelChoose(pid)
+            : act === 'leave' ? () => slackLeaveChoose(pid) : null;
           if (sub) finish({ sub, from: b.id || act });
         };
       });
@@ -25218,6 +25500,7 @@ const CM_ICON = {
   sub: '<path d="M6 4v9a3 3 0 0 0 3 3h9"/><path d="M14 12l4 4-4 4"/>',
   pick: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/>',
   po: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  join: '<path d="M4 9h15l-4-4"/><path d="M20 15H5l4 4"/>',
 };
 // A tool's own icon (toolIcon) where the item makes that tool's thing.
 const cmIcon = k => TOOL_GLYPH[k] ? toolIcon(k, 'glyph') : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CM_ICON[k]}</svg>`;
@@ -25236,6 +25519,9 @@ function createMenuItems(ctx) {
     name: 'New task…', sub: nounText('Choose its {project}') });
   items.push({ act: 'project', icon: 'board', tile: 't-board',
     name: nounText('New {project}…'), sub: 'A name, then code or documents' });
+  // #459: a project someone shares with you, by its channel (Experimental).
+  if (ctx.joinOffered) items.push({ act: 'join', icon: 'join', tile: 't-quiet',
+    name: 'Join a collaboration…', sub: nounText('A {project} someone shares with you, by its channel') });
   if (pj && ctx.poOffered) items.push({ rule: true }, { act: 'po', icon: 'po', tile: 't-quiet', proj: pj.id,
     name: `Set up the PO of ${pj.name}…`, sub: 'From a conversation you had, or a fresh one' });
   return items;
@@ -25255,7 +25541,8 @@ function createMenuCtx() {
   const task = crumbTask();
   const pj = crumbProject(task);
   const project = pj && pj.registered !== false && pj.id !== UNASSIGNED_ID ? pj : null;
-  return { project, task, poOffered: !!project && poChooseOffered(project) };
+  return { project, task, poOffered: !!project && poChooseOffered(project),
+    joinOffered: !!(PREFS && PREFS.experimentalOn) };
 }
 function closeCreateMenu(back) {
   const m = $('#create-menu');
@@ -25309,6 +25596,7 @@ $('#create-menu').addEventListener('click', (ev) => {
   } else if (act === 'pick') showNewSessionModal(createMenuCtx().project?.id || SELECTED_PROJECT, { choose: true });
   else if (act === 'project') projectSetupFlow();
   else if (act === 'po') projectSetupFlow({ projectId: it.dataset.proj });
+  else if (act === 'join') joinAskFlow();
 });
 document.addEventListener('click', (ev) => {
   if (!ev.target.closest('#create-menu') && !ev.target.closest('#new-btn')) closeCreateMenu();
@@ -27803,7 +28091,11 @@ function projMenuSettingsHtml(pj) {
       + `<span class="pm-name">${esc(nounText('Close {project}…'))}</span></button>`,
   ].filter(Boolean);
   const ico = typeof ldpSwatch === 'function' ? ldpSwatch(pj.id, 'pm-sw') : '';
-  return items.length ? `<div class="pm-rule"></div><div class="pm-head">${ico}${esc(pj.name)}</div>` + items.join('') : '';
+  // #459: a collaboration with other hubs says who with, under its name.
+  const peers = PREFS && PREFS.experimentalOn ? slackPeers(pj) : [];
+  const kind = pj.path ? nounText(isDocsProject(pj) ? 'Documents {project}' : 'Code {project}') : '';
+  const withLine = peers.length ? `<div class="pm-with">${kind ? esc(kind) + ' · ' : ''}<span class="ps-dot" aria-hidden="true"></span>with ${esc(slackPeersWords(peers))}</div>` : '';
+  return items.length ? `<div class="pm-rule"></div><div class="pm-head">${ico}${esc(pj.name)}</div>` + withLine + items.join('') : '';
 }
 // ---- The project switcher (#303, Layout A step 2): begin ---------------------
 // The bar's project name is the switcher: its menu lists the two or three
