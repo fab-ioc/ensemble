@@ -6,7 +6,8 @@ swShowNeeds and the last-conversation helpers run here in Node over a stand-in
 list (skipped without Node): on a desktop the list scrolls to Needs you and
 focuses its head (by project, the first row that needs you), and an empty
 middle opens the last conversation, else the first Needs you entry; on a phone
-it is the list, scrolled there. A list filter that would hide an entry gives
+it lands where #307 says: the PO's conversation, else the last one, else the
+list, and what waits is its Inbox pane. A list filter that would hide an entry gives
 way, and a PO remembered where the dock failed opens in its drawer. The wiring (the wordmark, `#needs` at load and on
 hashchange, a page saved on the old Needs you page) is read from the source.
 Since #306 a computer's list is hidden by default; then the wordmark and
@@ -37,6 +38,14 @@ JS = r"""
 %s
 const log = {};
 let PHONE = false, SELECTED_PROJECT = 'p1', SELECTED_SID = null, PH_CARDS = true, ALL_ROWS = [], calls = [];
+// A phone's panes (#307): goHome closes the one open and lands on the
+// project's PO conversation, else the last conversation (phOpenHome), else
+// the list; what waits (#needs, Show all) is the Inbox pane.
+let PH_FROM = 'x', PANE = null, PO_ROW = null, HOME_CONV = false;
+function phPane(p) { PANE = p; }
+const poRowOf = pj => PO_ROW;
+const phOpenHome = () => { calls.push('phOpenHome'); return HOME_CONV; };
+function phPanesClose() {}
 const store = new Map();
 const localStorage = { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => { calls.push('save'); store.set(k, String(v)); },
                        removeItem: k => store.delete(k) };
@@ -81,12 +90,20 @@ const document = { body, getElementById: id => id === 'sw-list' ? list : null,
 // The wordmark on a desktop: the middle empties, the list shows Needs you.
 reset(); goHome();
 log.homeDesk = { calls, focused, tab: head.attrs.tabindex, scrolled: head.scrolled, project: SELECTED_PROJECT, cards: PH_CARDS };
-// On a phone: the list, nothing to scroll to.
-reset(); PHONE = true; SELECTED_PROJECT = 'p1'; goHome();
-log.homePhone = { calls, focused, project: SELECTED_PROJECT };
-// #needs, the old Show all and a page saved on the old Needs you page, on a phone: the list.
-reset(); SELECTED_PROJECT = 'p1'; PH_CARDS = true; swShowNeeds();
-log.needsPhone = { calls, project: SELECTED_PROJECT, cards: PH_CARDS, focused, scrolled: head.scrolled };
+// On a phone (#307), panes closed: no PO and no conversation, the list, nothing to scroll to.
+reset(); PHONE = true; SELECTED_PROJECT = 'p1'; PANE = 'inbox'; goHome();
+log.homePhone = { calls, focused, project: SELECTED_PROJECT, cards: PH_CARDS, pane: PANE, from: PH_FROM };
+// The project's PO: its conversation, the project kept.
+reset(); SELECTED_PROJECT = 'p1'; PH_CARDS = true; PO_ROW = {}; goHome();
+log.homePhonePo = { calls, project: SELECTED_PROJECT, cards: PH_CARDS };
+PO_ROW = null;
+// No PO here, a conversation to go back to: that conversation.
+reset(); SELECTED_PROJECT = 'p1'; PH_CARDS = true; HOME_CONV = true; goHome();
+log.homePhoneConv = { calls, cards: PH_CARDS };
+HOME_CONV = false;
+// #needs, the old Show all and a page saved on the old Needs you page, on a phone: the Inbox pane.
+reset(); SELECTED_PROJECT = 'p1'; PH_CARDS = true; PANE = ''; swShowNeeds();
+log.needsPhone = { calls, project: SELECTED_PROJECT, cards: PH_CARDS, focused, pane: PANE };
 PHONE = false;
 // A desktop with a conversation open keeps it; Needs you comes into view.
 reset(); SELECTED_PROJECT = 'p1'; swShowNeeds();
@@ -117,8 +134,8 @@ store.set(SW_KEY + '-project', 'p1'); NEEDS = [{ pid: 'p1' }]; SW_SHOWN = 'froze
 reset(); goHome();
 log.filterFits = { project: swProject(), shown: SW_SHOWN };
 PHONE = true; NEEDS = [{ pid: '' }];
-reset(); swShowNeeds();
-log.filterPhone = swProject();
+reset(); PANE = ''; swShowNeeds();
+log.filterPhone = { pane: PANE, calls };
 PHONE = false; store.delete(SW_KEY + '-project');
 // A PO remembered where the dock failed to load: its drawer.
 reset(); PD.failed = 'no dock'; SELECTED_PROJECT = null; body.open = false; rememberConv({ po: 'p1' }); calls = []; swShowNeeds();
@@ -132,7 +149,7 @@ log.homeHidden = { calls, focused, project: SELECTED_PROJECT };
 reset(); SELECTED_PROJECT = 'p1'; swShowNeeds();
 log.needsHidden = { calls, focused };
 reset(); PHONE = true; goHome();
-log.homeHiddenPhone = calls;
+log.homeHiddenPhone = calls;   // (#307: no PO row, no conversation: the list)
 PHONE = false; LIST_SHOWN = true;
 console.log(JSON.stringify(log));
 """
@@ -161,12 +178,18 @@ class NeedsYouEntryPoints(unittest.TestCase):
         self.assertEqual(h["tab"], "-1", "a head takes the focus without joining the Tab order")
         self.assertEqual(h["scrolled"], {"block": "start"})
 
-    def test_on_a_phone_every_way_is_the_list(self):
-        self.assertEqual(self.r["homePhone"], {"calls": ["midLeave", "renderRows"], "focused": None, "project": None})
-        n = self.r["needsPhone"]
-        self.assertEqual((n["calls"], n["project"], n["cards"]), (["midLeave", "renderRows", "swRender"], None, False))
-        # #135 review 1: the list comes back where it was, then scrolls to Needs you.
-        self.assertEqual((n["focused"], n["scrolled"]), ("needs-head", {"block": "start"}))
+    def test_on_a_phone_every_way_lands_where_307_says(self):
+        # #307 (45838b8): a phone's home is a conversation; the Inbox, the task
+        # list and the switcher are panes over it. The wordmark closes the pane.
+        self.assertEqual(self.r["homePhone"], {"calls": ["midLeave", "phOpenHome", "renderRows"], "focused": None,
+                                               "project": None, "cards": True, "pane": "", "from": ""},
+                         "no PO and no conversation: the list")
+        self.assertEqual(self.r["homePhonePo"], {"calls": ["midLeave", "renderRows"], "project": "p1", "cards": False},
+                         "the project's PO conversation")
+        self.assertEqual(self.r["homePhoneConv"], {"calls": ["midLeave", "phOpenHome"], "cards": False},
+                         "else the last conversation")
+        # What waits (#needs, Show all, a page saved on the old Needs you page) is the Inbox pane, over what shows.
+        self.assertEqual(self.r["needsPhone"], {"calls": [], "project": "p1", "cards": True, "focused": None, "pane": "inbox"})
 
     def test_a_desktop_keeps_what_it_shows(self):
         n = self.r["needsKeeps"]
@@ -189,7 +212,8 @@ class NeedsYouEntryPoints(unittest.TestCase):
         self.assertEqual(self.r["filterHides"]["calls"][-1], "swRender")
         self.assertEqual((self.r["filterFits"]["project"], self.r["filterFits"]["shown"]), ("p1", "frozen"),
                          "one that hides nothing stays")
-        self.assertEqual(self.r["filterPhone"], "", "a phone too (an entry in no project)")
+        # #307: a phone's way there is its Inbox pane, which the list's filter does not narrow.
+        self.assertEqual(self.r["filterPhone"], {"pane": "inbox", "calls": []}, "a phone: the Inbox pane")
 
     def test_with_the_list_hidden_home_is_the_inbox(self):
         # #306: a computer's list is hidden by default.
@@ -197,7 +221,7 @@ class NeedsYouEntryPoints(unittest.TestCase):
         self.assertEqual(h["calls"], ["midLeave", "renderRows", "inbox"])
         self.assertEqual((h["focused"], h["project"]), (None, None))
         self.assertEqual(self.r["needsHidden"], {"calls": ["inbox"], "focused": None})
-        self.assertEqual(self.r["homeHiddenPhone"], ["midLeave", "renderRows"], "a phone: its list")
+        self.assertEqual(self.r["homeHiddenPhone"], ["midLeave", "phOpenHome", "renderRows"], "a phone: its list")
 
     def test_a_po_where_the_dock_failed_opens_in_its_drawer(self):
         self.assertIn("drawer:p1", self.r["poFailed"])
@@ -215,12 +239,18 @@ class NeedsYouEntryPoints(unittest.TestCase):
         hc = INDEX[INDEX.index("window.addEventListener('hashchange'"):]
         self.assertIn("if (location.hash !== '#needs') return;", hc[:300], "#needs while the page is open")
         self.assertIn("swShowNeeds();", hc[:300])
-        boot = INDEX[INDEX.index("const back = deepTask ? null : ensUpd.restore();"):]
-        self.assertIn("if (back.sb === 'needsyou') swShowNeeds();", boot, "a page saved on the old Needs you page")
+        # #308 (107ccf5) skips the restore for its deep links too; the projects are read first.
+        boot = INDEX[INDEX.index("const back = deepTask || deepRoom || deepTopic || deepInbox ? null : ensUpd.restore();"):]
+        self.assertIn("if (back.sb === 'needsyou') { if (!PROJECTS) await refreshProjects(); swShowNeeds(); }", boot,
+                      "a page saved on the old Needs you page")
         self.assertIn("} else if (location.hash === '#needs') {", boot, "#needs at load")
-        self.assertRegex(boot, r"else if \(!deepTask && !phoneNow\(\) && window\.ensBootOpen !== false\) \{[\s\S]*?openDefaultConv\(\);",
-                         "a desktop opens on the last conversation")
-        self.assertIn("if (!phone) rememberConv(sel);", fn(INDEX, "function swRender("))
+        # #307 (45838b8): a phone opens on its last conversation too, else a PO's; the
+        # setup wizard (a733140) opens on none.
+        self.assertRegex(boot, r"else if \(!deepTask && !wizardStatus\.show && window\.ensBootOpen !== false\) \{[\s\S]*?"
+                               r"if \(!phoneNow\(\)\) openDefaultConv\(\);\n\s*else if \(!phOpenHome\(\)\)",
+                         "a desktop opens on the last conversation, a phone on its home")
+        # #322 (98e6727): remembered before the list's early return, the list hidden too.
+        self.assertIn("if (!phone) rememberConv(swSelection());", fn(INDEX, "function swRender("))
         # Nothing left of the old ways in.
         for gone in ("SB_DEST", "needsYouHtml", "notifItemHtml", "openAttentionItem", "notif-btn", "notif-tray",
                      "po-pill", "poPillClick", "renderPoPill", "PROJ_GROUPBY", "notif-all"):
