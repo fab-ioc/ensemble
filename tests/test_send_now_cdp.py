@@ -95,6 +95,9 @@ async function main() {
         await open(A.team, theme); out[k+'-team']=await ev(look);
         await ev(`(() => { const i=document.getElementById('input'); i.value='@codex look at this'; i.dispatchEvent(new Event('input',{bubbles:true})); return 0; })()`);
         out[k+'-team-codex']=await ev(look);
+        // The box emptied again: since b502fca a page keeps its draft as it goes (pagehide), so the next view
+        // of the team would open with "@codex …" in its box.
+        await ev(`(() => { const i=document.getElementById('input'); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); return 0; })()`);
       }
     }
     // Alt+Enter and the menu send ``now``; Send, Ctrl+Enter do not; idle sends plainly.
