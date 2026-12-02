@@ -13355,8 +13355,10 @@ function openTaskFrom(a) {
 // Safari can show a valid link preview on a long press while never delivering
 // the short tap's compatibility click. Activate only navigation controls from
 // a short, stationary touch; the capture listener eats a late native click.
-// Buttons that send or answer are deliberately outside this list.
-const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
+// Buttons that send or answer are deliberately outside this list. The chat's
+// filter pills are in it: since #304 the Unread pill is the Threads view that
+// the hidden #threads-view toggle and its + menu mirror used to open.
+const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"], #chat-filters [data-filter]';
 let TAP_PRESS = null, TAP_DONE = null;
 document.addEventListener('touchstart', e => {
   TAP_PRESS = null;

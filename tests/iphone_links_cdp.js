@@ -82,17 +82,17 @@ async function main() {
       await tap('.task-card .tc-title');
       await until(`LANDED && LANDED.mid === ${JSON.stringify(A.source)}`);
       o.pointTarget=await pointVisible(A.source,'');
-      if(coarse){await tap('.phone-compose-tools > summary');await tap('[data-phone-action="threads-view"]');}
-      else await tap('#threads-view');
-      await until(`document.querySelector('#threads-view').getAttribute('aria-pressed')==='true' && !!document.querySelector('#msgs .thr-card.thr-open')`);
+      // #304: the Threads toggle (and its phone + menu mirror) is hidden for good;
+      // its list of threads with new replies (THR_LIST) is the Unread filter pill.
+      await tap('#chat-filters [data-filter="unread"]');
+      await until(`document.querySelector('#chat-filters [data-filter="unread"]').getAttribute('aria-pressed')==='true' && !!document.querySelector('#msgs .thr-card.thr-open')`);
       o.threadList=await visible('#msgs .thr-card.thr-open');
       await tap('#msgs .thr-card.thr-open');
       await until(`!document.querySelector('#thr-side').hidden && !!document.querySelector('#ts-frame').contentDocument?.querySelector('#msgs .msg')`);
       o.threadRow=await visible('#thr-side');
       await tap(coarse?'#ts-back':'#ts-close');
-      if(coarse){await tap('.phone-compose-tools > summary');await tap('[data-phone-action="threads-view"]');}
-      else await tap('#threads-view');
-      await until(`document.querySelector('#threads-view').getAttribute('aria-pressed')==='false' && !!document.querySelector('${status} .task-chip:not(.point-chip)')`);
+      await tap('#chat-filters [data-filter="all"]');
+      await until(`document.querySelector('#chat-filters [data-filter="unread"]').getAttribute('aria-pressed')==='false' && !!document.querySelector('${status} .task-chip:not(.point-chip)')`);
       await tap('#msgs .thr-open');
       await until(`!document.querySelector('#thr-side').hidden && !!document.querySelector('#ts-frame').contentDocument?.querySelector('#msgs .msg')`);
       o.thread=await visible('#thr-side');
