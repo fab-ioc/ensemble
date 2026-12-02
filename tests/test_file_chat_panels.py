@@ -288,12 +288,13 @@ async function main() {
     await p.click(row(TA));
     await p.until(TASK_IN(TA) + ` && PD.dock.frontOf('po-chat') === 'chat:' + ${JSON.stringify(TA)}`, 15000); await sleep(600);
     await p.evalIn(`(() => { const w = pdChatFrame().contentWindow; w.__polls = []; const f0 = w.fetch;
-      w.fetch = (u, o) => { if (String(u).startsWith('/api/room?')) w.__polls.push(Date.now()); return f0(u, o); }; return 0; })()`);
+      w.fetch = (u, o) => { if (String(u).startsWith('/api/room?')) w.__polls.push(Date.now()); return f0(u, o); };
+      w.__shown = 0; w.addEventListener('message', e => { if (e.data && e.data.ensemble === 'shown') w.__shown++; }); return 0; })()`);
     out.poWake = { before: await p.evalIn('({ off: pdChatFrame().contentWindow.chatOffScreen(), task: pdTask(), front: PD.dock.frontOf("po-chat") })') };
     const t0 = Date.now();
     await p.evalIn('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); 0');
     await p.until('!pdTask() && PD.dock.frontOf("po-chat") === "po-chat"', 10000); await sleep(3000);
-    out.poWake.after = await p.evalIn(`({ off: pdChatFrame().contentWindow.chatOffScreen(), polls: pdChatFrame().contentWindow.__polls.map(t => t - ${t0}), tabA: PD.rt.has('chat:' + ${JSON.stringify(TA)}),
+    out.poWake.after = await p.evalIn(`({ off: pdChatFrame().contentWindow.chatOffScreen(), polls: pdChatFrame().contentWindow.__polls.map(t => t - ${t0}), shown: pdChatFrame().contentWindow.__shown, tabA: PD.rt.has('chat:' + ${JSON.stringify(TA)}),
       poFrame: !!pdChatFrame() && PO_PANEL.parentNode === PD.els["po-chat"] })`);
     // Show in Workspace on a panelled task (A; the IDE action off the hub):
     // the task opens in its tab (#386: its one chat page), its Files tool
@@ -579,8 +580,11 @@ class FilesAndChatsAsPanels(unittest.TestCase):
         self.assertFalse(w["after"]["off"])
         self.assertTrue(w["after"]["poFrame"], "the PO's chat is in its tab")
         self.assertTrue(w["after"]["tabA"], "the task's tab stays")
-        # (On screen again it polls at its next 2 s tick, not at the off-screen rate.)
-        self.assertTrue([t for t in w["after"]["polls"] if t < 2500], f"it polls now, not in 30 s: {w['after']['polls']}")
+        # #456 (PO 5): its tab back in front tells the chat it is shown (as a
+        # task tab's is, #150), so it polls at once and opens at its latest
+        # message, not at its next tick nor at the off-screen rate.
+        self.assertGreaterEqual(w["after"]["shown"], 1, "the PO's chat is told it is shown")
+        self.assertTrue([t for t in w["after"]["polls"] if t < 1500], f"it polls now, not in 30 s: {w['after']['polls']}")
 
     def test_show_in_workspace_on_a_panelled_task_opens_it_in_its_tab(self):
         # #386: the task opens in its tab, which holds its one chat page.
