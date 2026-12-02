@@ -320,7 +320,15 @@ class TaskCut(unittest.TestCase):
         self.assertEqual(len(by["with-spec"]["specRev"]), 10)
         self.assertEqual(by["no-spec"]["specRev"], "")
         self.assertNotEqual(dashboard._spec_rev("a"), dashboard._spec_rev("b"))
-        self.assertLess(len(json.dumps(by["with-spec"])), 1500)
+        # A board card's brief (#316, adf81c8) carries the spec's first sentence, cut
+        # to task_brief.SPEC_SENTENCE_MAX: a sentence, not the spec; the rest of the
+        # row stays as small as it was.
+        import task_brief
+        goal = by["with-spec"]["brief"]["goal"]
+        self.assertLessEqual(len(goal), task_brief.SPEC_SENTENCE_MAX)
+        rest = {k: v for k, v in by["with-spec"].items() if k != "brief"}
+        self.assertLess(len(json.dumps(rest)), 1500)
+        self.assertLess(len(json.dumps(by["with-spec"])), 1500 + task_brief.SPEC_SENTENCE_MAX + 100)
 
 
 class SpecOnRequest(unittest.TestCase):
