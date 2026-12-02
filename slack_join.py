@@ -241,6 +241,7 @@ def request(text, now: float | None = None, background: bool = True) -> dict:
                "answer": {}, "lastTry": 0.0, "projectId": ""}
         d["joins"][rec["id"]] = rec
         _jsave(d)
+        _SENDING.add(rec["id"])     # from now on Cancel waits for the send
     _log(f"asking to join through {_label(rec['channel'])} ({rec['id']})")
     if background:
         threading.Thread(target=_send_request, args=(rec["id"], now), daemon=True, name="slack-join").start()
@@ -261,25 +262,67 @@ def _jupdate(jid: str, **fields) -> dict | None:
         return copy.deepcopy(r)
 
 
+def _settle(jid: str, **fields) -> dict | None:
+    """The send's outcome on its record, unless Cancel came while it was being
+    sent ("cancelling"): then the record goes, and the copy says so."""
+    with _JLOCK:
+        d = _jload()
+        r = d["joins"].get(jid)
+        if r is None:
+            return None
+        if r.get("state") == "cancelling":
+            d["joins"].pop(jid)
+            _jsave(d)
+            return {**copy.deepcopy(r), "cancelled": True}
+        r.update(fields)
+        _jsave(d)
+        return copy.deepcopy(r)
+
+
+_SENDING: set[str] = set()      # requests whose send runs now in this process (under _JLOCK)
+
+
 def _send_request(jid: str, now: float) -> None:
     with _JLOCK:
         d = _jload()
         rec, prefix = copy.deepcopy(d["joins"].get(jid)), d["prefix"]
-    if not rec or rec["state"] != "sending":
-        return
+        if not rec or rec["state"] != "sending":
+            if rec and rec["state"] == "cancelling":
+                d["joins"].pop(jid)     # cancelled before its send began: nothing to take back
+                _jsave(d)
+            _SENDING.discard(jid)
+            return
+        _SENDING.add(jid)
     text = f"{sc.hub_line(JOINING)}\n{control_line('join', {'req': rec['req']})}"
     try:
+        return _send_and_settle(jid, rec, text, now, prefix)
+    finally:
+        with _JLOCK:
+            _SENDING.discard(jid)
+
+
+def _send_and_settle(jid: str, rec: dict, text: str, now: float, prefix: str) -> None:
+    try:
         ts, prefix = _write(rec["channel"], text, "", prefix)
-        _jupdate(jid, state="waiting", ts=ts, why="", lastTry=now)
+        got = _settle(jid, state="waiting", ts=ts, why="", lastTry=now)
         _log(f"join request {jid} posted")
+        if got and got.get("cancelled"):
+            # #459 review 1: Cancel came during the send; the request is in the
+            # channel now, so take it back there too.
+            try:
+                _, prefix = _write(rec["channel"], f"{sc.hub_line(JOINING)}\n{control_line('cancel', {'req': rec['req']})}",
+                                   ts, prefix)
+                _log(f"join request {jid} cancelled after its send")
+            except Exception as e:      # noqa: BLE001
+                _log(f"cancel of {jid} not posted: {str(e)[:200]}")
     except slack_reader.ReadError as e:
         why = sc._clean(str(e))[:300]
         lead = "Maybe sent" if e.code == "unsure" else "Not sent"
-        _jupdate(jid, state="failed", why=f"{lead}: " + (sc.UNSURE_WHY if e.code == "unsure" else why))
+        _settle(jid, state="failed", why=f"{lead}: " + (sc.UNSURE_WHY if e.code == "unsure" else why))
         prefix = getattr(e, "prefix", "") or prefix
         _log(f"join request {jid} not sent: {why[:200]}")
     except Exception as e:      # noqa: BLE001 — never left "sending"
-        _jupdate(jid, state="failed", why=f"Not sent: {sc._clean(str(e))[:300]}")
+        _settle(jid, state="failed", why=f"Not sent: {sc._clean(str(e))[:300]}")
         _log(f"join request {jid} send error: {str(e)[:200]}")
     with _JLOCK:
         d = _jload()
@@ -293,9 +336,16 @@ def cancel(jid: str, background: bool = True) -> dict:
     sc._experimental()
     with _JLOCK:
         d = _jload()
-        rec = d["joins"].pop(str(jid or ""), None)
-        if rec is None:
+        rec = d["joins"].get(str(jid or ""))
+        if rec is None or rec.get("state") == "cancelling":
             raise sc.Refused("no such request.")
+        if rec.get("state") == "sending" and rec["id"] in _SENDING:
+            # #459 review 1: its send is under way; the sender takes it back
+            # once the post is there (or drops it if the post fails).
+            rec["state"] = "cancelling"
+            _jsave(d)
+            return {"id": rec["id"], "state": "removed"}
+        d["joins"].pop(rec["id"])
         _jsave(d)
     if rec.get("state") == "waiting" and rec.get("ts"):
         def tell():
@@ -531,6 +581,11 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
     if not ctl:
         return False
     verb, data = ctl
+    if not _same_author(st, fh["id"], it.get("authorId")):
+        # #459 review 1: a hub id is bound to the Slack person first seen
+        # posting it; another person writing that hub's line is not that hub.
+        _log(f"{verb} as {fh['id']} from another Slack person: ignored")
+        return True
     room_id = sc._po_room(project)
     author = it["author"]
     peers = st["peers"]
@@ -561,7 +616,7 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
                     did=did)
     elif verb == "cancel" and it["kind"] == "reply":
         jr = reqs.get(str(data.get("req") or ""))
-        if jr is not None and jr.get("state") == "open":
+        if jr is not None and jr.get("state") == "open" and jr.get("hubId") == fh["id"]:
             jr.update(state="withdrawn", answer={"at": float(it["ts"])})
     elif verb == "hello" and it["kind"] == "message":
         known = fh["id"] in peers
@@ -575,6 +630,22 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
         _notice(room_id, f"**{author}** left the collaboration ({fh['hub']})", "left", ch, author=author,
                 hub={"name": fh["hub"], "id": fh["id"]})
     _prune_reqs(st, now)
+    return True
+
+
+def _same_author(st: dict, hub: str, author_id) -> bool:
+    """Trust on first sight: the first Slack person seen posting as a hub id
+    owns it on this hub; a later post with that hub line by another person is
+    not that hub's. (Two hubs may share one person; one hub never has two.)
+    Slack alone cannot vouch for a hub never seen before: the channel's people
+    are the boundary, as for every hub post (#434)."""
+    author_id = str(author_id or "")
+    if not author_id:
+        return True
+    seen = st.setdefault("hubAuthors", {})
+    if seen.get(hub, author_id) != author_id:
+        return False
+    seen[hub] = author_id
     return True
 
 

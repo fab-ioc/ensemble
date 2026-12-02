@@ -233,6 +233,50 @@ class JoinTests(tsp.TwoHubTests):
         self.assertEqual([r["state"] for r in reqs.values()], ["withdrawn"])
         self.assertEqual(slack_join.inbox_rows(), [])
 
+    def test_cancel_while_the_request_is_being_sent_takes_it_back(self):
+        # #459 review 1: Cancel lands between the record and its post.
+        self.use("Mac hub")
+        real, seen = slack_join._write, []
+
+        def write(*a, **k):
+            if not seen:
+                with slack_join._JLOCK:
+                    [jid] = slack_join._jload()["joins"]
+                seen.append(slack_join.cancel(jid, background=False))
+            return real(*a, **k)
+        with mock.patch.object(slack_join, "_write", side_effect=write):
+            slack_join.request(LINK, now=self.clock, background=False)
+        self.assertEqual(seen, [{"id": seen[0]["id"], "state": "removed"}])
+        self.assertEqual(slack_join.joins(), [])
+        self.assertEqual([v for v, _ in self.controls()], ["join", "cancel"])
+        self.member_reads("Linux hub")                       # the request; its thread on the next read
+        reqs = self.member_reads("Linux hub")
+        self.assertEqual([r["state"] for r in reqs.values()], ["withdrawn"])
+        self.assertEqual(slack_join.inbox_rows(), [])
+        # Asking again on the channel is allowed at once.
+        self.use("Mac hub")
+        self.assertEqual(slack_join.request(LINK, now=self.clock, background=False)["state"], "waiting")
+
+    def test_another_slack_person_cannot_post_as_a_hub_seen_before(self):
+        # #459 review 1: the requester's hub is bound to the Slack person who
+        # posted the request; someone else writing its line cannot cancel it,
+        # and another hub cannot cancel a request that is not its own.
+        self.ask()
+        [req] = self.member_reads("Linux hub")
+        [(_, join_ts, _)] = self.slack.messages
+        joiner = slack_channel._split_hub_line(self.slack.messages[0][2])[0]
+        cancel = slack_join.control_line("cancel", {"req": req})
+        forged = [(tsp.ANN, f"{SET_AT + 900:.6f}", f"\U0001f916 Mac hub \u00b7 joining PO \u00b7 {joiner['id']}\n{cancel}"),
+                  (tsp.ME, f"{SET_AT + 901:.6f}", f"\U0001f916 Win hub \u00b7 joining PO \u00b7 h9999eeee\n{cancel}")]
+        parent = self.slack.messages[0]
+        _, replies = self.slack.threads.get((CHAN, join_ts), (parent, []))
+        self.slack.threads[(CHAN, join_ts)] = (parent, replies + forged)
+        self.member_reads("Linux hub")
+        reqs = self.member_reads("Linux hub")
+        self.assertEqual([r["state"] for r in reqs.values()], ["open"])
+        [row] = slack_join.inbox_rows()
+        self.assertEqual(row["hub"], "Mac hub")
+
     def test_both_sides_greet_once_and_never_loop(self):
         self.use("Linux hub")
         slack_join.hello("p1", background=False)

@@ -19153,7 +19153,9 @@ function ibxJoinRow(r, all) {
   if (c) {
     const busy = st.busy || j.state === 'answering';
     what = `<div class="ibx-jbox"><div class="ibx-jh">What goes to their hub</div>`
-      + line(ck(true, true), 'Name, icon and description', 'always')
+      // #459 review 1: what is really sent. Projects have no description;
+      // a picture icon is a file and stays, its colour goes (an initials tile is just that).
+      + line(ck(true, true), 'Name and icon colour', 'always')
       + line(ck(true, true), 'The collaboration channel', 'always')
       + `<div class="ibx-jh">Documents</div>`
       + (c.docs || []).map(d => line(ck(!st.skip.has(d.path), busy, ` data-ibx-jdoc="${esc(d.path)}"`), esc(d.path), ibxKb(+d.size || 0))).join('')
