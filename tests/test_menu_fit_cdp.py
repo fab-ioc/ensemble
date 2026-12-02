@@ -135,7 +135,11 @@ const MORE_LOOSE = `(() => { LDP.moreLoose = true; LDP.sig = ''; ldpPaint(); ret
     await until('typeof PROJECTS !== "undefined" && !!PROJECTS && PROJECTS.projects.length > 0 && typeof ALL_ROWS !== "undefined" && ALL_ROWS.some(r => r.roomId === ' + JSON.stringify(A.task) + ') && window.ensBooted === true', 30000);
     await evalIn(`(() => { SELECTED_PROJECT = ${JSON.stringify(A.pid)}; PROJECT_TAB = 'tasks'; renderRows(); return 0; })()`);
     await until('document.body.classList.contains("po-dock") && !!PD.dock', 30000);
-    await evalIn(`setAppearance(${JSON.stringify(theme)})`);
+    // Set as Settings › Appearance's Save sets it (#407): the 5 s settings sync
+    // held until the hub has the theme, else a read answered just before could
+    // put the page back on the previous one (seen in test_create_menu).
+    await evalIn(`(async () => { const done = cdTheme.holdSync(); try { await setAppearance(${JSON.stringify(theme)}); } finally { done(); } return 0; })()`);
+    await until(`document.documentElement.dataset.theme === ${JSON.stringify(theme)}`);
     await sleep(800);
     return { evalIn, until, clickAt, key, shot, close: () => send('Target.closeTarget', { targetId }) };
   };
