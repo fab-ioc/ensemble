@@ -118,6 +118,10 @@ class TheAskLine(unittest.TestCase):
             js_function(SRC, "chatWhen"),
             SRC[SRC.index("// ---- The open ask: what the task put"):SRC.index("// ---- The open ask: end")],
             js_line(SRC, "let ASK_SIG ="), js_function(SRC, "showAskLine"), js_function(SRC, "withHubRows"),
+            # withHubRows is hubRowsIn then the #430 join of a card's words (345fc96);
+            # with no card among the turns the join gives them back as they are.
+            js_function(SRC, "hubRowsIn"), js_line(SRC, "const isSlackRow ="),
+            js_line(SRC, "let JOINED_INTO ="), js_function(SRC, "joinAskWords"),
         ])
         r = subprocess.run([NODE, "-e", JS], input=json.dumps({"code": code}), capture_output=True,
                            text=True, encoding="utf-8", timeout=60)
@@ -168,9 +172,12 @@ class TheAskLine(unittest.TestCase):
             self.assertIn(decl, rule)
             self.assertIn(decl, SRC[SRC.index("  #msgs > .catchup {"):SRC.index("  #msgs > .catchup .cu-text")])
         self.assertIn("#ask-line .ask-link { color:var(--link); }", rule)
-        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b|rgb\(|opacity", rule))
+        # Comments name tasks ("#367: a quiet action", 0028f56): not colours.
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b|rgb\(|opacity", re.sub(r"/\*[\s\S]*?\*/", "", rule)))
         self.assertIn("#ask-line[hidden] { display:none; }", rule)
-        self.assertIn("#ask-line .ask-link::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }", SRC)
+        # A phone-sized target: since f7a3a04 the link itself is --touch-min tall
+        # (it was a 14px ::after hit area around it before).
+        self.assertIn("#ask-line .ask-link { min-height:var(--touch-min); }", SRC)
 
     def test_the_hubs_restart_row_goes_in_by_its_time(self):
         self.assertEqual(self.out["rows"], ["s:0", "s:1", "s:2", "rot1", "n" + self.out["rows"][4][1:], "s:3", "s:4",
