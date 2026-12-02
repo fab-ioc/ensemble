@@ -582,7 +582,13 @@ def element_attrs(src: str, tok: str) -> list[tuple[str, set[str]]]:
                 out.append((m.group(1).lower(), {"." + c for c in re.findall(r"[\w-]+", m.group(3))}
                             | {"#" + i for i in ids} | {"[" + d for d in data}))
         for m in re.finditer(rf"(\w+)\.className\s*=\s*['\"`][^'\"`]*(?<![\w-]){re.escape(name)}(?![\w-])", src):
-            out.append(("js:" + m.group(1), {tok}))
+            # Its data attributes set on the spot, as markup's are read above:
+            # `m.className = 'ldp-tmenu'; m.setAttribute('data-ldp-tmenu', id)` (#461).
+            near, v = src[m.end():m.end() + 400], re.escape(m.group(1))
+            data = re.findall(rf"\b{v}\.setAttribute\(\s*['\"](data-[\w-]+)['\"]", near)
+            data += ["data-" + re.sub(r"[A-Z]", lambda c: "-" + c.group(0).lower(), d)
+                     for d in re.findall(rf"\b{v}\.dataset\.(\w+)\s*=(?!=)", near)]
+            out.append(("js:" + m.group(1), {tok} | {"[" + d for d in data}))
     else:
         for m in re.finditer(rf"<(\w+)\b[^<>]*\bid=\"{re.escape(name)}\"[^<>]*>", src):
             cls = re.search(r"\bclass=\"([^\"]*)\"", m.group(0))
@@ -770,6 +776,16 @@ class ClickableHasHandler(unittest.TestCase):
             "const sv = document.getElementById('save'); sv?.addEventListener('click', save);")), [])
         self.assertEqual(len(unwired_clickables("p", page(css, body,
             "const sv = document.getElementById('save'); sv?.addEventListener('keydown', save);"))), 1)
+        # A button built in script carries the data attribute it is given there (#461's row ⋯).
+        css = ".mk-menu { cursor: pointer; }"
+        built = "const m = document.createElement('button'); m.className = 'mk-menu'; m.setAttribute('data-mk-menu', id);"
+        built2 = "const m = document.createElement('button'); m.className = 'mk-menu'; m.dataset.mkMenu = id;"
+        click = " box.addEventListener('click', e => { const t = e.target.closest('[data-mk-menu]'); if (t) open(t); });"
+        self.assertEqual(unwired_clickables("p", page(css, "", built + click)), [])
+        self.assertEqual(unwired_clickables("p", page(css, "", built2 + click)), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, "", built))), 1, "the attribute alone wires nothing")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", built.replace("m.setAttribute", "n.setAttribute") + click))), 1,
+                         "another element's attribute is not this one's")
 
 
 class TokenRedirect(unittest.TestCase):
