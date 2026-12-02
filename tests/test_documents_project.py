@@ -519,6 +519,7 @@ const PROJECTS = { projects: [
 ] };
 const document = { getElementById: () => null };
 var PD = { failed: '', lib: null };   // the PO screen's panels (not loaded here)
+var PREFS = null;                   // the hub's preferences (#459: Experimental off here)
 const HL = undefined;
 let DOCS_TASKS = false;
 %(deps)s
@@ -629,7 +630,7 @@ const gone = s => s.deleted.map(d => d.path);
 
 DEPS = ["esc", "agoSpan", "wsNorm", "wsSame", "wsJoin", "wsTabName", "wsFmtSize", "projectById", "registeredProjects",
         "poRowOf", "poDockProject", "poSplitProject", "poNoteHtml", "poAgent", "wsProjectForRow", "wsTaskFolder",
-        "wsHidden", "wsRowsHtml", "wsCtxKey", "drParse", "drContent", "drHighlight", "drRowHtml",
+        "wsHidden", "wsNmHtml", "wsRowsHtml", "wsCtxKey", "drParse", "drContent", "drHighlight", "drRowHtml",
         "WS_EMPTY", "WS_MAC", "WS_RECENT_KEY", "WS_ICON_TREE", "wsPanelHtml",
         "DOCS_TASKS_KEY", "docsTasksShown", "docsTasksSet", "docsApart", "docsInTask",
         "pointsCountText", "pointsCountTip", "projMenuSettingsHtml", "poChooseOffered", "pastCount"]

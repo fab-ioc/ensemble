@@ -548,7 +548,7 @@ class LeftPanelOrderInChrome(unittest.TestCase):
             time.sleep(1.1)  # the next project's conversation the later one
             if name == DELTA:
                 cls.delta_po = po["id"]
-                (home / LONG_FILE).write_text("# Notes\n", encoding="utf-8")
+                (home / LONG_FILE).write_text("# Delta notes with a long heading that does not fit its tab\n", encoding="utf-8")
                 cls.long_file = str(home / LONG_FILE)
                 (home / "a.md").write_text("# A\n", encoding="utf-8")
                 cls.short_file = str(home / "a.md")

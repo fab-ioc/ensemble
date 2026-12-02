@@ -729,6 +729,8 @@
   body { margin:0; height:100vh; height:var(--vv-h, 100dvh); display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:13px system-ui,-apple-system,sans-serif;
          /* viewport-fit=cover: clear of an iPhone's notch held sideways; zero elsewhere (#243). */
          padding-left:env(safe-area-inset-left, 0px); padding-right:env(safe-area-inset-right, 0px); }
+  /* #453: with the iOS keyboard up the page is pinned to the visible part (script). */
+  html.vv-kbd body { position:fixed; left:0; right:0; top:var(--vv-top, 0px); overflow:hidden; }
   header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--border); flex:0 0 auto; }
   header h1 { font-size:14px; margin:0; }
   /* A chat in a tab of its own: the way into the app, at the same place (#308). */
@@ -791,6 +793,11 @@
     font-size:var(--fs-200); line-height:16px; }
   .rot-line::before, .rot-line::after { content:''; flex:1 1 24px; border-top:1px solid var(--border-strong); }
   .rot-line span { flex:0 1 auto; max-width:80%; text-align:center; }
+  /* #451: a comment on someone else's issue, indented under the issue's card. */
+  .issue-note { margin:calc(-1 * var(--s-100)) 0 0 var(--s-600); padding:var(--s-100) var(--s-200);
+    border-left:2px solid var(--border); color:var(--fg-muted); font-size:var(--fs-200); line-height:18px; }
+  .issue-note > *, .issue-note p { display:inline; margin:0; }
+  .issue-note a { color:var(--link); }
   /* A turn's checkpoint, a restore (#197): a quiet line, what the turn changed,
      and Subtle buttons. Not a balloon, not a separator across the chat. */
   .cp-line { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--s-100); color:var(--fg-muted);
@@ -912,6 +919,22 @@
     color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
   .msg .from .thr-reply:hover { background:var(--hover); color:var(--fg); }
   .msg:not(:hover) .from .thr-reply:not(:focus-visible) { clip-path:inset(50%); }
+  /* #452: Make thread… beside it, in the same look. */
+  .msg .from .mk-thread { float:right; margin:-2px -4px 0 var(--s-200); padding:0 var(--s-100); background:transparent; border:none;
+    color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg .from .mk-thread:hover { background:var(--hover); color:var(--fg); }
+  .msg:not(:hover) .from .mk-thread:not(:focus-visible) { clip-path:inset(50%); }
+  .mk-thread:focus-visible, .mk-undo:focus-visible, .mk-wider:focus-visible, .mk-made a:focus-visible, #mk-back:focus-visible, #mk-close:focus-visible, .mk-row button:focus-visible {
+    outline:none; box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  /* Where messages were moved into a thread made afterwards: one quiet line,
+     the thread's title (the way in) and, for 10 minutes, Undo. */
+  .mk-undo { margin-left:6px; padding:0; background:transparent; border:none; border-radius:var(--r-100); color:var(--link); font:inherit; font-weight:500; cursor:pointer; }
+  .mk-undo:hover { text-decoration:underline; }
+  .mk-undo:disabled { color:var(--fg-muted); cursor:default; text-decoration:none; }
+  /* The top of such a thread: where it was made from. */
+  .mk-made { color:var(--fg-muted); font-size:var(--fs-200); line-height:16px; text-align:center; }
+  .mk-made a { border-radius:var(--r-100); color:var(--link); font-weight:500; text-decoration:none; }
+  .mk-made a:hover { text-decoration:underline; }
   /* The line under a thread's first message: its replies (the way in), who
      wrote, when, and where it stands. Unread: the "new" dot, the count at 600. */
   .thr-line, .thr-in { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200);
@@ -1055,6 +1078,60 @@
   #ts-back:hover, #ts-close:hover { background:var(--hover); color:var(--fg); }
   #thr-side:not(.layer) #ts-back, #thr-side.layer #ts-close { display:none; }
   #thr-side.layer #ts-back { min-height:var(--touch-min); }
+  /* #452: the picker of Make thread…, opened like a thread: beside the chat
+     on a wide screen, over it on a phone or a narrow window (.layer). */
+  #mk-side { flex:0 0 clamp(340px, 40%, 520px); display:flex; flex-direction:column; min-width:0; background:var(--surface); border-left:1px solid var(--border); }
+  #mk-side[hidden] { display:none; }
+  #mk-side.layer { position:fixed; inset:0; z-index:41; border-left:0; }
+  #mk-title { flex:1 1 auto; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; font-size:var(--fs-300, 14px); }
+  #mk-back, #mk-close { flex:0 0 auto; height:28px; padding:0 var(--s-200); background:transparent; border:1px solid transparent; border-radius:var(--r-200); color:var(--fg); font:inherit; cursor:pointer; }
+  #mk-close { width:28px; padding:0; font-size:18px; line-height:1; color:var(--fg-muted); }
+  #mk-back:hover, #mk-close:hover { background:var(--hover); color:var(--fg); }
+  #mk-side:not(.layer) #mk-back, #mk-side.layer #mk-close { display:none; }
+  #mk-body { flex:0 1 auto; min-height:0; overflow-y:auto; }
+  .mk-note { padding:var(--s-200) var(--s-300); border-bottom:1px solid var(--border); background:var(--surface-sunken); color:var(--fg-muted); font-size:var(--fs-200); line-height:16px; }
+  .mk-note b { color:var(--fg); font-weight:600; }
+  .mk-earlier, .mk-cut { padding:6px var(--s-300); border-bottom:1px solid var(--border); text-align:center; color:var(--fg-muted); font-size:var(--fs-100); line-height:16px; }
+  .mk-wider { padding:0; background:transparent; border:none; border-radius:var(--r-100); color:var(--link); font:inherit; font-size:var(--fs-200); font-weight:500; cursor:pointer; }
+  .mk-wider:hover { text-decoration:underline; }
+  .mk-wider:disabled { color:var(--fg-muted); cursor:default; text-decoration:none; }
+  .mk-pick { list-style:none; margin:0; padding:0; }
+  .mk-pick li { border-bottom:1px solid var(--border); }
+  .mk-pick li.on { background:var(--selected-bg); }
+  .mk-pick label { display:grid; grid-template-columns:18px minmax(0, 1fr); gap:var(--s-200); padding:6px var(--s-300); font-size:13px; line-height:18px; cursor:pointer; }
+  .mk-pick input { width:14px; height:14px; margin:2px 0 0; accent-color:var(--accent); cursor:pointer; }
+  .mk-meta { display:block; color:var(--fg-muted); font-size:var(--fs-200); }
+  .mk-meta .rl { height:18px; padding:0 6px; margin-right:2px; font-size:var(--fs-100); }
+  .mk-meta .rl.hub { padding:0; }
+  .mk-txt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+  .mk-why, .mk-here { display:inline-block; margin-left:4px; padding:0 4px; border-radius:var(--r-100); font-size:var(--fs-100); font-weight:600; line-height:16px; }
+  .mk-why { background:var(--c-progress-bg); color:var(--c-progress-fg); }
+  .mk-here { background:var(--c-discovery-bg); color:var(--c-discovery-fg); text-transform:uppercase; letter-spacing:.05em; }
+  .mk-foot { flex:0 0 auto; display:flex; flex-direction:column; gap:var(--s-200); padding:var(--s-300); border-top:1px solid var(--border); background:var(--surface); }
+  .mk-foot label { color:var(--fg-subtle); font-size:var(--fs-200); font-weight:600; }
+  #mk-name { height:32px; min-width:0; padding:0 var(--s-200); border:1px solid var(--border-strong); border-radius:var(--r-100); background:var(--surface); color:var(--fg); font:inherit; font-size:var(--fs-300, 14px); }
+  #mk-name:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  #mk-err { color:var(--c-danger-fg); font-size:var(--fs-200); line-height:16px; }
+  #mk-err[hidden] { display:none; }
+  .mk-row { display:flex; gap:var(--s-200); justify-content:flex-end; }
+  .mk-row button { height:24px; padding:0 var(--s-200); border:1px solid transparent; border-radius:var(--r-100); background:transparent; color:var(--fg-subtle); font:inherit; font-size:var(--fs-200); font-weight:500; cursor:pointer; }
+  .mk-row button:hover { background:var(--hover); color:var(--fg); }
+  .mk-row button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  .mk-row button.primary:hover { background:var(--accent); filter:brightness(1.08); }
+  .mk-row button:disabled, .mk-row button.primary:disabled { background:var(--surface); border-color:var(--border); color:var(--fg-muted); cursor:default; filter:none; }
+  @media (pointer:coarse) {
+    .msg .from .mk-thread { min-height:var(--touch-min); }
+    .msg:not(:hover) .from .mk-thread:not(:focus-visible) { clip-path:none; }
+    .msg .from .sh-share, .msg.slack .from .sl-reply-btn { min-height:var(--touch-min); }
+    .msg:not(:hover) .from .sh-share:not(:focus-visible) { clip-path:none; }
+    .sh-acts button, .sl-acts button, .sl-replybox button, .sl-replybox .sl-rb-in { min-height:var(--touch-min); }
+    .mk-undo, .mk-wider, .mk-made a, #mk-back { min-height:var(--touch-min); }
+    .mk-pick label { min-height:var(--touch-min); align-items:start; }
+    .mk-pick input { width:20px; height:20px; }
+    .mk-pick label { grid-template-columns:22px minmax(0, 1fr); }
+    #mk-name { height:var(--touch-min); font-size:var(--fs-400); }
+    .mk-row button { height:var(--touch-min); padding:0 var(--s-300); }
+  }
   #ts-frame { flex:1 1 auto; min-height:0; width:100%; border:0; background:var(--bg); }
   /* The thread page inside that frame: the frame's head is its head. */
   body.side > header, body.side #info, body.side #agentcol { display:none; }
@@ -1282,6 +1359,59 @@
   .sl-open { margin-left:auto; color:var(--link); font-size:var(--fs-200); font-weight:500; text-transform:none; letter-spacing:0; text-decoration:none; white-space:nowrap; }
   .sl-open:hover { text-decoration:underline; }
   .sl-open:focus-visible { outline:none; border-radius:var(--r-100); box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  /* #434 (P511): sharing with the collaborator, through the other hub. Share
+     with <collaborator>… sits with Copy link in a PO-chat balloon's header and
+     opens the confirm under it: exactly what goes, Cancel and Share. A row of
+     yours (You or PO, what it was and the post's state) quotes what went in a
+     sunken box; a row from the other hub has its person's amber label, the hub
+     and what it is, and Reply at its right; what answers a row sits under it. */
+  .msg .from .sh-share { float:right; margin:-2px -4px 0 var(--s-200); padding:0 var(--s-100); background:transparent; border:none; cursor:pointer;
+    color:var(--fg-muted); font-size:var(--fs-100); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg .from .sh-share:hover { background:var(--hover); color:var(--fg); }
+  .msg:not(:hover) .from .sh-share:not(:focus-visible) { clip-path:inset(50%); }
+  .sh-pop { margin-top:-4px; padding:10px 12px; border:1px solid var(--border-strong); border-radius:var(--r-300); background:var(--surface-overlay); box-shadow:var(--e-200); }
+  .sh-pop h3 { margin:0 0 6px; font-size:var(--fs-300, 13px); font-weight:600; color:var(--fg); }
+  .sh-pop .sh-q { margin:0 0 8px; padding:6px 10px; border-left:3px solid var(--border-strong); border-radius:0 var(--r-200) var(--r-200) 0;
+    background:var(--surface-sunken); color:var(--fg-subtle); white-space:pre-wrap; overflow-wrap:anywhere; max-height:12em; overflow-y:auto; }
+  .sh-pop .sh-hint { margin:0 0 8px; font-size:var(--fs-200); color:var(--fg-muted); }
+  .sh-err, .sl-rb-err { margin:0 0 8px; padding:6px 10px; border-radius:var(--r-200); font-size:var(--fs-200); background:var(--c-danger-bg); color:var(--c-danger-fg); }
+  .sh-acts, .sl-acts { display:flex; gap:var(--s-200); justify-content:flex-end; }
+  .sl-acts { justify-content:flex-start; margin-top:var(--s-200); }
+  .sh-acts button, .sl-acts button, .sl-replybox button { height:32px; padding:0 12px; border:1px solid var(--border-strong); border-radius:var(--r-200);
+    background:var(--surface); color:var(--fg); font:inherit; font-weight:500; cursor:pointer; white-space:nowrap; }
+  .sh-acts button:hover, .sl-acts button:hover, .sl-replybox button:hover { background:var(--hover); }
+  .sh-acts .sh-go, .sl-replybox .sl-rb-send { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  .sh-acts .sh-go:hover, .sl-replybox .sl-rb-send:hover { background:var(--accent-hover, var(--accent)); }
+  .sh-acts button:disabled, .sl-replybox button:disabled, .sl-acts button:disabled { opacity:.6; cursor:default; }
+  .msg.slack .from .sl-reply-btn { margin-left:auto; padding:0 var(--s-100); border:none; border-radius:var(--r-100); background:transparent; cursor:pointer;
+    color:var(--fg-muted); font-size:var(--fs-200); font-weight:400; text-transform:none; letter-spacing:0; line-height:16px; }
+  .msg.slack .from .sl-reply-btn:hover { background:var(--hover); color:var(--fg); }
+  .sh-share:focus-visible, .sh-acts button:focus-visible, .sl-acts button:focus-visible, .sl-reply-btn:focus-visible, .sl-replybox button:focus-visible,
+  .msg.slack a.sl-chip:focus-visible { outline:none; box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  .sl-replybox { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:-4px; }
+  .sl-replybox .sl-rb-in { flex:1; min-width:10em; height:32px; padding:0 8px; border:1px solid var(--border-strong); border-radius:var(--r-200);
+    background:var(--surface); color:var(--fg); font:inherit; }
+  .sl-replybox .sl-rb-in:focus-visible { outline:none; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .sl-replybox .sl-rb-x { width:32px; padding:0; color:var(--fg-muted); }
+  .sl-replybox .sl-rb-err { flex-basis:100%; margin:0; }
+  .msg.slack .sl-body { margin:4px 0 0; padding:6px 10px; border-radius:var(--r-200); background:var(--surface-sunken); color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .msg.slack .sl-chip { display:inline-flex; align-items:center; gap:6px; height:24px; margin:6px 0 0; padding:0 8px; border:1px solid var(--border); border-radius:var(--r-200);
+    background:var(--surface-sunken); color:var(--link); font-weight:500; text-decoration:none; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .msg.slack a.sl-chip:hover { text-decoration:underline; }
+  .msg.slack .sl-chip::before { content:"📄"; font-size:12px; }
+  .msg.slack .sl-muted { margin:4px 0 0; font-size:var(--fs-200); color:var(--fg-muted); overflow-wrap:anywhere; }
+  .msg.slack .sl-muted code { font-family:var(--font-mono, monospace); font-size:11.5px; color:var(--fg-subtle); }
+  .msg.slack .sl-online { margin:0 0 2px; font-size:var(--fs-200); color:var(--fg-muted); overflow-wrap:anywhere; }
+  .msg.slack .sl-state { margin:8px 0 0; padding:6px 10px; border-radius:var(--r-200); font-size:var(--fs-200); background:var(--c-warning-bg); color:var(--c-warning-fg); }
+  .msg.slack.sl-fail:not(.sl-down) { border-color:var(--c-warning-bold); }
+  .msg.slack .sl-thread { display:flex; flex-direction:column; gap:6px; margin:8px 0 0 12px; padding-left:10px; border-left:2px solid var(--border); }
+  .msg.slack .sl-card { border:1px solid var(--border); border-radius:var(--r-300); padding:8px 10px; background:var(--surface); }
+  .msg.slack .sl-card .from { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200); margin-bottom:3px; text-transform:none; letter-spacing:0; }
+  .msg.slack.sl-brake:not(.sl-resumed) { border-color:var(--c-warning-bold); background:var(--c-warning-bg); }
+  .msg.slack.sl-brake:not(.sl-resumed) .sl-text { color:var(--c-warning-fg); }
+  .msg.slack.sl-brake.sl-resumed { border-color:var(--border); background:var(--surface-sunken); }
+  .msg.slack.sl-brake.sl-resumed .sl-text { color:var(--fg-subtle); }
+  .msg.slack .sl-brake-why b { font-weight:600; }
   .msg.slack .sl-text { color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
   .msg.slack .sl-line { margin:2px 0 6px; padding:2px 0 2px 8px; border-left:3px solid var(--border-strong); color:var(--fg-subtle); overflow-wrap:anywhere; }
   .msg.slack .sl-line .lk { display:block; font-size:var(--fs-100); font-weight:600; color:var(--fg-muted); text-transform:uppercase; letter-spacing:.04em; }
@@ -1293,6 +1423,8 @@
   .msg.slack.sl-down .sl-text b { color:var(--fg); font-weight:600; }
   .sl-loz { display:inline-flex; align-items:center; height:16px; padding:0 6px; border-radius:var(--r-100); font-size:var(--fs-100); font-weight:600;
     line-height:16px; letter-spacing:.05em; text-transform:uppercase; background:var(--c-warning-bg); color:var(--c-warning-fg); }
+  .sl-loz.prog { background:var(--c-progress-bg); color:var(--c-progress-fg); }
+  .sl-loz.neutral { background:var(--c-neutral-bg); color:var(--c-neutral-fg); }
   .rl.hub { height:auto; padding:0; background:transparent; color:var(--fg-muted); font-weight:500; }
   .rl-note { margin-left:var(--s-100); color:var(--fg-subtle); font-weight:400; text-transform:none; letter-spacing:0; }
   .msg .from .to, .msg-fold .from .to { color:var(--fg-muted); font-weight:400; }
@@ -1937,10 +2069,18 @@
   }
   @media not all and (pointer: coarse) {
     #compose { margin:0 var(--s-300) var(--s-200); grid-template-columns:minmax(0,1fr) auto; }
-    #compose #input { grid-column:1; grid-row:1; }
+    #compose #editor { grid-column:1; grid-row:1; }
     #compose .ed-row { grid-column:2; grid-row:1; }
     #compose #hint { grid-row:2; }
     #compose #thr-also-l { grid-row:3; min-height:0; }
+    /* #453: the To line is a row of its own above the words; placed after
+       the box's row, it put the words a row under the buttons, as wide as
+       the words' column less the buttons'. (The workspace's box has no To line.) */
+    body:not(.workspace-compose) #compose #compose-destination { grid-row:1; }
+    body:not(.workspace-compose) #compose #editor { grid-row:2; }
+    body:not(.workspace-compose) #compose:not(:has(.ed-pt)) .ed-row { grid-row:2; }
+    body:not(.workspace-compose) #compose #hint { grid-row:3; }
+    body:not(.workspace-compose) #compose:not(:has(.ed-pt)) #thr-also-l { grid-row:4; }
     #compose:has(.ed-pt) .ed-row { grid-column:1; grid-row:auto; }
     #compose:has(.ed-pt) #thr-also-l { grid-row:auto; }
     #ask-line, #ask-line .ask-link, #ask-line .ask-detail summary { min-height:28px; line-height:28px; }
@@ -2111,6 +2251,8 @@
       <div class="ed-row">
         <details class="phone-compose-tools"><summary aria-label="Attach, add an ask, or chat filter">+</summary><div class="phone-tools-menu">
           <button type="button" data-phone-action="attach">Attach a file</button>
+          <!-- #454 (P501, P503): a phone gives a picture-only clipboard no Paste in a text box; this reads it. -->
+          <button type="button" data-phone-action="paste-image" hidden>Paste an image</button>
           <button type="button" data-phone-action="add-point">Add an ask</button>
           <button type="button" data-phone-action="mic">Dictate</button>
           <button type="button" data-phone-action="team-all">Team activity</button>
@@ -2139,6 +2281,17 @@
   <aside id="thr-side" hidden aria-label="Thread">
     <div class="ts-head"><button type="button" id="ts-back" title="Back to the chat">&lsaquo; Back</button><span id="ts-title">Thread</span><button type="button" id="ts-pen" class="thr-pen" title="Rename thread" aria-label="Rename thread" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5l3 3L5.5 13.5 2 14l.5-3.5z"/><path d="M9 4l3 3"/></svg></button><a id="ts-to-app" href="/" hidden aria-label="Open in Ensemble" title="Open this thread in Ensemble"><img src="/static/icons/favicon.svg" alt="" width="22" height="22"></a><button type="button" id="ts-close" title="Close the thread" aria-label="Close the thread">&times;</button></div>
     <iframe id="ts-frame" title="Thread" allow="microphone"></iframe>
+  </aside>
+  <!-- #452: Make thread… — the hub's picks among the main chat's messages, the person's choice. -->
+  <aside id="mk-side" hidden aria-label="Make a thread">
+    <div class="ts-head"><button type="button" id="mk-back" title="Back to the chat">&lsaquo; Back</button><span id="mk-title">Make a thread</span><button type="button" id="mk-close" title="Close without making a thread" aria-label="Close without making a thread">&times;</button></div>
+    <div id="mk-body"></div>
+    <div class="mk-foot">
+      <label for="mk-name">Thread title</label>
+      <input id="mk-name" type="text" maxlength="200" autocomplete="off" spellcheck="true">
+      <div id="mk-err" role="alert" hidden></div>
+      <div class="mk-row"><button type="button" id="mk-cancel">Cancel</button><button type="button" id="mk-go" class="primary" disabled>Make thread</button></div>
+    </div>
   </aside>
   <div id="agentcol"></div>
 </main>
@@ -2283,6 +2436,7 @@ document.addEventListener('click', e => {
   if (!action) return;
   action.closest('details').open = false;
   if (action.dataset.phoneAction === 'team-all' && WORKSPACE_COMPOSE && wcTeamToggle()) return;
+  if (action.dataset.phoneAction === 'paste-image') { pasteImageFromClipboard(); return; }
   document.getElementById(action.dataset.phoneAction).click();
 });
 // The shared box under the chats (f0a5f87): its Team activity is the chat's on
@@ -2303,6 +2457,21 @@ function wcTeamToggle() {
   showChatBar([], 0);
   return true;
 }
+// #454 (P501, P503): + › Paste an image reads the clipboard (Safari shows its
+// Paste bubble first) and attaches its pictures, as a paste would. The read
+// starts in the tap itself, as Safari asks. Offered where the clipboard can be read.
+(() => {
+  const item = document.querySelector('[data-phone-action="paste-image"]');
+  if (item) item.hidden = !(navigator.clipboard && typeof navigator.clipboard.read === 'function');
+})();
+function pasteImageFromClipboard() {
+  let got;
+  try { got = attClipboardImages(); } catch (e) { got = Promise.reject(e); }
+  got.then(files => {
+    if (files.length) { ATT.add(files, true); $('#input').focus(); }
+    else setText($('#hint'), 'No picture on the clipboard: copy one first, or use Attach a file.');
+  }, e => setText($('#hint'), 'No picture pasted: ' + ((e && e.message) || 'the clipboard could not be read') + '.'));
+}
 // Threads and Earlier messages: in the + menu whenever their buttons in the
 // chat's bar are offered (a phone has no such bar in a PO chat, #242).
 for (const id of ['threads-view', 'earlier-threads']) {
@@ -2320,13 +2489,45 @@ for (const id of ['threads-view', 'earlier-threads']) {
 if (TOUCH && window.visualViewport) {
   // Set only while the visible viewport is shorter than the page (the iOS
   // keyboard); otherwise 100dvh, so a stale reading can never shorten the page.
+  // #453 (P502): iOS keeps the page's height and scrolls the visual viewport
+  // down to the field (offsetTop), and scrolling the page back does not undo
+  // that; so the page on its own (not in a frame) is pinned to the visible
+  // part (html.vv-kbd), its box right above the keyboard. The keyboard is up
+  // only while a field has focus (#242, review 1): iOS may leave the viewport
+  // short after it went, and that must not leave the page pinned short.
+  const typing = () => {
+    let d = document;
+    for (let i = 0; i < 4; i++) {
+      const a = d.activeElement;
+      if (!a) return false;
+      if (a.tagName === 'IFRAME') { try { d = a.contentDocument; if (!d) return false; continue; } catch (e) { return false; } }
+      return a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'
+        || (a.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image|hidden)$/i.test(a.type || ''));
+    }
+    return false;
+  };
   const fitVisualViewport = () => {
     const root = document.documentElement.style;
-    if (visualViewport.height < window.innerHeight - 1) root.setProperty('--vv-h', Math.round(visualViewport.height) + 'px');
+    const kbd = visualViewport.height < window.innerHeight - 1 && typing();
+    if (kbd) root.setProperty('--vv-h', Math.round(visualViewport.height) + 'px');
     else root.removeProperty('--vv-h');
-    if (visualViewport.offsetTop > 0) window.scrollTo(0, 0);
+    const pin = kbd && window.top === window && Math.abs((visualViewport.scale || 1) - 1) < .01;
+    document.documentElement.classList.toggle('vv-kbd', pin);
+    if (pin) root.setProperty('--vv-top', Math.round(visualViewport.offsetTop) + 'px');
+    else root.removeProperty('--vv-top');
+    if (!pin && visualViewport.offsetTop > 0) window.scrollTo(0, 0);
   };
   visualViewport.addEventListener('resize', fitVisualViewport);
+  visualViewport.addEventListener('scroll', fitVisualViewport);
+  // Focus came or went, here or in a frame of this page (a thread beside the
+  // chat tells it through kbdTell): now, and again as the keyboard moves. The
+  // first check waits a tick: on a focusout the next field has no focus yet.
+  if (window.top === window) {
+    let timers = [];
+    window.kbdCheck = () => { timers.forEach(clearTimeout); timers = [0, 120, 400, 900].map(ms => setTimeout(fitVisualViewport, ms)); };
+    document.addEventListener('focusin', window.kbdCheck);
+    document.addEventListener('focusout', window.kbdCheck);
+  }
   fitVisualViewport();
 }
 // The dashboard sizes the chat to the keyboard only while a text field has
@@ -2364,7 +2565,7 @@ const unescPath = s => (s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 // A link target's GitHub-style anchor ("x.java#L887", "#L10-L20") is its line too.
 function splitLine(s) {
   s = s || '';
-  const m = s.match(/:(\d+)(?::\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
+  const m = s.match(/:(\d+)(?:[-:]\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
   return m && /\.\w{1,8}$/.test(s.slice(0, m.index))
     ? { path: s.slice(0, m.index), line: +m[1] } : { path: s, line: 0 };
 }
@@ -2644,12 +2845,21 @@ function mdLinkHtml(m, txt, target) {
   if (/^\/session\?/.test(t)) { const r = msgLinkOf(new URL(t, 'http://hub')); if (r) return msgLinkHtml(r, txt); }
   const task = t.match(/^(?:\/?\?task=)?(room-[0-9a-f]{8})$/);
   if (task) return taskLinkHtml(task[1], txt);
+  // "/fileview?path=" written without its host is this hub's file (#450): a
+  // file link like any other, so the hub's check and fix reach it too.
+  if (/^\/fileview\?/.test(t)) {
+    const h = hubUrlOf(location.origin + t);
+    if (h && h.file != null) return hubFileOk(h.file) ? (fileRefHtml(h.file, txt, h.line, 'text') ?? m) : txt;
+  }
   if (/^\/(?:fileview|session)?(?:\?|$)/.test(t)) return `<a href="${esc(t)}"${A_NEW}>${txt}</a>`;
   // A Markdown link target is a URL: %23 is #, %20 a space.
   let p = t;
   if (/%[0-9A-Fa-f]{2}/.test(p)) { try { p = decodeURIComponent(p); } catch (e) {} }
   const s = splitLine(p);
   // A target with spaces ("Documents/#9 Screen layout.md") is a file as much as one without.
+  // A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+  if (/^(?:\/|~\/)/.test(p) && /[?"]/.test(p) && !/[*<>|\n\t]/.test(p) && (fileExtOk(s.path) || /\/$/.test(p)))
+    return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   if (looksFilePath(p) || looksDirPath(p)) return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   // Linked only since #433: a link once the hub has the place, else its text.
   if (looksFilePath(p, true) || (SPACED_NAME_RE.test(s.path) && !notOneName(s.path)) || softPlace(s.path))
@@ -2731,6 +2941,10 @@ const LINK_RE = (() => {
 })();
 // The relative paths, and the bare names, linked before #433.
 const OLD_REL_RE = new RegExp(String.raw`^(?:(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:` + BARE_EXT + String.raw`))(?::\d+(?::\d+)?)?$`);
+// A file link drawn from a path written bare in running text (data-bare):
+// static/filelinks.js shows it as the file's readable name (issue 79 step 4),
+// the path in its title. [text](path) and a code span keep their words.
+const bareLink = h => h && h.replace(/(<a href="[^"]*"[^>]*?) (?=class="file-link)/, '$1 data-bare="1" ');
 const LINK_A = String.fromCharCode(0xE002), LINK_Z = String.fromCharCode(0xE003);
 const LINK_MARK_RE = new RegExp('[' + LINK_A + LINK_Z + ']', 'g');
 function linkify(t, keep) {
@@ -2746,7 +2960,7 @@ function linkify(t, keep) {
     if (url != null) {
       // A hub URL written bare shows the thing's name, not the address (#296).
       const [u, tail] = trimUrlTail(url), nm = hubUrlName(u);
-      return p1 + put(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null)) + tail;
+      return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
@@ -2767,7 +2981,7 @@ function linkify(t, keep) {
     let h = fileRefHtml(s.path, pth, s.line, 'text', '', soft);
     if (rel != null && /^\s$/.test(p4)) alts = withLeads(before + p4, pth, alts);
     if (h && alts.length) h = h.replace(/(<a href="[^"]*")(?=[^>]*class="file-link)/, `$1 data-alts="${esc(JSON.stringify(alts))}"`);
-    return h ? (p2 ?? p3 ?? p4) + put(h) + tail : m;
+    return h ? (p2 ?? p3 ?? p4) + put(bareLink(h)) + tail : m;
   });
 }
 // A folder whose last name has spaces, without a separator after it, may end
@@ -3623,7 +3837,7 @@ const FOLD_MIN = 10, FOLD_MAX = 25;
 // A line across the chat, not a balloon: a rotation, or the hub's row that it
 // was restarted (posted to a PO that was idle then: nothing was typed into it),
 // or that it closed a menu left open on an agent's screen (#253).
-const isHubRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'restart' || m.noticeKind === 'menuClosed');
+const isHubRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'restart' || m.noticeKind === 'menuClosed' || (m.noticeKind === 'issue' && m.issueNote != null));
 // A slash command the person ran from the chat, and what it printed (#253):
 // rows of the room a one-agent chat shows among its turns.
 const isCmdRow = m => !!m && m.kind === 'notice' && (m.noticeKind === 'command' || m.noticeKind === 'commandOutput');
@@ -3728,6 +3942,33 @@ const isPoMsg = m => !!m && m.kind === 'pomsg';
 // person, never theirs), or the line that the channel cannot be read or is
 // read again. The one line that wakes the PO is a hub input (kind slack).
 const isSlackRow = m => !!m && m.kind === 'notice' && m.noticeKind === 'slack';
+// #451: the hub's card for someone else's GitHub issue (Plan it / Not now), and a note of a comment on one.
+const isIssueCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.issueCard && Array.isArray(m.asks);
+const isIssueNote = m => !!m && m.kind === 'notice' && m.noticeKind === 'issue' && m.issueNote != null;
+// #451: a note sits right under its issue's card (after the card's earlier
+// notes) when the card is in this chat; otherwise where it came.
+function withIssueNotesUnder(items) {
+  const cards = new Set(items.filter(isIssueCard).map(m => m.id).filter(Boolean));
+  if (!cards.size) return items;
+  const under = m => isIssueNote(m) && cards.has(m.issueOf);
+  const notes = new Map(), out = [];
+  items.forEach(m => { if (under(m)) notes.set(m.issueOf, [...(notes.get(m.issueOf) || []), m]); });
+  items.forEach(m => {
+    if (under(m)) return;
+    out.push(m);
+    if (isIssueCard(m) && notes.has(m.id)) out.push(...notes.get(m.id));
+  });
+  return out;
+}
+// "Hub · 1h later — comment on #78 by Alex: “…” comment": its Markdown drawn.
+function issueNoteHtml(m, items, k) {
+  const card = m.issueOf ? items.find(c => c && c.id === m.issueOf) : null;
+  const s = card ? (Number(m.ts) || 0) - (Number(card.ts) || 0) : 0;
+  const later = s >= 86400 ? Math.round(s / 86400) + ' d later' : s >= 3600 ? Math.round(s / 3600) + 'h later'
+    : s >= 60 ? Math.round(s / 60) + ' min later' : '';
+  return `<div class="issue-note" role="note" data-mid="${esc(m.id || '')}" data-key="${esc(k)}">`
+    + `<span>Hub${later ? ' · ' + later : ''} — </span>${mdToHtml(String(m.text || ''))}</div>`;
+}
 const foldShort = t => { t = String(t || '').trim(); return t.length > 40 ? t.slice(0, 39) + '…' : t; };
 // ---- Who writes to whom ----------------------------------------------------
 // A header names the task, the PO and the person as the reader knows them:
@@ -4279,6 +4520,7 @@ function askShown(m) {
 const ASK_CACHE = new Map();
 function asksOf(m) {
   m = askShown(m);
+  if (isIssueCard(m) && m.id) return m.asks;
   if (!m || !m.id || m.from === 'user' || m.from === 'ensemble' || m.divider || m.kind === 'pomsg' || m.kind === 'notice' || m.askAudience === 'po') return [];
   if (typeof ROOM_OBJ !== 'undefined' && ROOM_OBJ && Array.isArray(ROOM_OBJ.participants)) {
     const sender = ROOM_OBJ.participants.find(p => p.identity === m.from);
@@ -4415,7 +4657,7 @@ function askCardHtml(m, a, total, P) {
   // at this question; aimed, the card is marked and Reply says so.
   const aimed = replyKey() === key;
   return `<div class="qa${aimed ? ' aimed' : ''}" data-ask="${esc(key)}">${head}<div class="qa-opts" role="group" aria-label="${esc('Answer: ' + hubUrlWords(a.question, m.id, a.n))}">${opts}`
-    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${replyBtnHtml(key, aimed)}</div></div>`;
+    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${isIssueCard(m) ? '' : replyBtnHtml(key, aimed)}</div></div>`;  // #451: an issue's card takes Plan it / Not now only
 }
 // A card's Reply (#408): "↩ Reply", or "Replying in the box ↓" while the box is aimed at it.
 function replyBtnHtml(key, on) {
@@ -4773,6 +5015,7 @@ function forCeo(m, N = CHAT_NAMES) {
   if (isPersons(m)) return true;
   if (m.cp || m.cpr) return true;     // a checkpoint: the person's way back (#197)
   if (isSlackRow(m)) return true;     // #431: a guest wrote to the project's channel
+  if (isIssueCard(m) || isIssueNote(m)) return true;     // #451: someone else's issue, for the CEO
   if (isHubInput(m) || isLandmark(m) || m.from === 'ensemble') return false;
   if (isPoMsg(m)) return namesCeo(m.text, N);
   if (isDecision(m)) return true;
@@ -5721,11 +5964,13 @@ function renderBubbles(items, opt = {}) {
   // A slash command as the transcript logged it, and a compaction's summary
   // (#253): the room's command record shows the one, nothing the other.
   // What a command printed is the terminal's text, drawn as such.
+  slNestedOf(items);
   items = items.filter(m => !(m && m.hidden)).map(m => m && m.noticeKind === 'commandOutput' && isCmdRow(m) && !/^```/.test(m.text || '')
     ? Object.assign({}, m, { text: '```\n' + String(m.text || '').replace(/`{3,}/g, '`` `') + '\n```' }) : m);
   const given = items;       // as the conversation has them, point lines and all (sendsToShow)
   items = withTaskBubble(items, ROOM_OBJ && ROOM_OBJ.spec, 'from');
   items = withCheckpoints(items, ROOM_OBJ && ROOM_OBJ.checkpoints);
+  items = withIssueNotesUnder(items);
   // The person's words as sent: the hub's "[point P12]" lines are the agent's.
   items = items.map(m => m && m.from === 'user' && (hasPointLines(m.text) || hasImagePlaceholders(m.text))
     ? Object.assign({}, m, { text: stripImagePlaceholders(stripPointLines(m.text)) }) : m);
@@ -5835,7 +6080,8 @@ function renderBubbles(items, opt = {}) {
   const ptBar = m => pointBarHtml(m, POINTS, href) + (m.joined || []).map(id => pointBarHtml({ id }, POINTS, href)).join('');
   // A balloon's own controls: Copy link, and in a PO chat's channel Reply in thread.
   const thr = typeof threadedView === 'function' && threadedView();
-  const actHtml = m => copyLinkHtml(m) + (thr ? replyInThreadHtml(m) : '');
+  // #452: floated right, the first is rightmost: Copy link, Reply in thread, Make thread… as drawn.
+  const actHtml = m => (thr ? makeThreadHtml(m) + replyInThreadHtml(m) : '') + copyLinkHtml(m) + shareBtnHtml(m);
   // The person's numbered points: a chip per item (pointItemsHtml).
   // An agent's asks: a card of quick answers in each one's place (askBodyHtml).
   const body = m => { if (m.from !== 'user') return askBodyHtml(m, POINTS, md, ptBar); const it = m.id ? pointItems(m.text) : null; return it ? pointItemsHtml(m, it, POINTS, href, md) : null; };
@@ -5862,6 +6108,7 @@ function renderBubbles(items, opt = {}) {
   const shown = sendsToShow(given);
   const due = shown.slice();
   const reacts = reactionsByMid(items, shown, md);
+  if (THREAD_MODE && !THR_BEFORE && THR_INFO && THR_INFO.made) rows.push(madeLineHtml(THR_INFO.made));
   if (tlist) rows.push(...threadListRows());
   else if (threadList) {
     const tids = THR_UNREAD.map(t => t.id).filter(t => t !== 'team:activity');
@@ -5872,7 +6119,7 @@ function renderBubbles(items, opt = {}) {
     if (THREAD_MODE && m.workLog) {
       if (!workLineShown) {
         workLineShown = true;
-        rows.push(`<button type="button" class="thr-work" data-key="thr-work:${workItems.length}:${WORK_LOG_OPEN ? 1 : 0}" data-last-mid="${esc(workLast.id || '')}" aria-expanded="${WORK_LOG_OPEN}"><strong>Work log · ${workItems.length} task reports and PO notes</strong><span class="preview">${esc(foldLine(workLast.text || ''))}</span></button>`);
+        rows.push(`<button type="button" class="thr-work" data-key="thr-work:${workItems.length}:${WORK_LOG_OPEN ? 1 : 0}" data-last-mid="${esc(workLast.id || '')}" aria-expanded="${WORK_LOG_OPEN}"><strong>Work log · ${workItems.length} task report${workItems.length === 1 ? '' : 's'} and PO notes</strong><span class="preview">${esc(foldLine(workLast.text || ''))}</span></button>`);
       }
       if (!WORK_LOG_OPEN) return;
     }
@@ -5895,9 +6142,12 @@ function renderBubbles(items, opt = {}) {
       rows.push(groupRowHtml(g, items, open));
       if (open) g.hidden.forEach(j => { shownNote(items[j]); rows.push(balloon(items[j], j)); });
     }
+    // #452: the first message moved into a thread made afterwards: one quiet line.
+    if (thr && !THREAD_MODE && m.moved && m.moved.thread) { rows.push(movedLineHtml(m)); return; }
     if (hiddenIn.has(i)) { if (quiet(m, i)) quietRows++; return; }
     if (plan[i] === 'line') {
       if (isCheckpoint(m)) { rows.push(cpLineHtml(m)); return; }
+      if (isIssueNote(m)) { rows.push(issueNoteHtml(m, items, k)); return; }
       rows.push(`<div class="rot-line" role="separator" data-mid="${esc(m.id || '')}" data-key="${esc(k)}"><span>${esc(isHubRow(m) ? m.text : rotationText(m.rotation || m.divider))}</span></div>`);
       return;
     }
@@ -5908,10 +6158,16 @@ function renderBubbles(items, opt = {}) {
     // #431: a Slack item is a row of its own; in the chat a reply in a
     // thread is only its mark ("Chris Lee replied to a thread: …").
     if (isSlackRow(m)) {
+      // #434: a reply of this hub's is drawn under what it answers.
+      if (thr && !THREAD_MODE && SL_NESTED.has(m.id)) return;
+      // An answer drawn under the row it answers has no mark of its own.
+      if (m.inThr && thr && !THREAD_MODE && /^slack:/.test(m.inThr) && slThreadRows(m.inThr).some(x => x.id === m.id)) return;
       keys.push(k);
       if (m.inThr && thr && !THREAD_MODE) { rows.push(threadMarkHtml(m)); return; }
       shownNote(m);
-      rows.push(slackRowHtml(m, thr && !THREAD_MODE ? (m.thr || []).map(t => threadLineHtml(t, false)).filter(Boolean) : []));
+      const tl = thr && !THREAD_MODE ? (m.thr || []) : [];
+      rows.push(slackRowHtml(m, tl.map(t => threadLineHtml(t, false)).filter(Boolean), tl.flatMap(slThreadRows)));
+      if (RP && RP.mid === m.id) rows.push(slReplyBoxHtml(m));
       return;
     }
     // In the channel "replied to a thread" goes above the balloon (as Slack
@@ -5923,6 +6179,7 @@ function renderBubbles(items, opt = {}) {
     const lines = thr && !THREAD_MODE ? (m.thr || []).map(t => threadLineHtml(t, m.from === 'user')).filter(Boolean) : [];
     shownNote(m);
     rows.push(balloon(m, i, lines.length > 0));
+    if (SH && SH.mid === m.id && slShare()) rows.push(sharePopHtml(m));
     if (thr) {
       if (mark && THREAD_MODE) rows.push(mark);
       rows.push(...lines);
@@ -5949,6 +6206,7 @@ function renderBubbles(items, opt = {}) {
       : '') + '</div>'));
   const focus = askFocusKeep(box);
   patchChildren(box, rows);
+  slAfterDraw();
   try { fillNowLines(); } catch (e) {}
   if (tlist) ageTick(box);
   focus();
@@ -8513,7 +8771,7 @@ function thrDraw(roomTs, d = THR_VIEW) {
   {
     let items = THR_OLDER.concat((d && d.items) || []).map(t => Object.assign(soloItems([t], 's', SOLO_AGENT, 1)[0], { id: t.mid },
       t.thr ? { thr: t.thr } : {}, t.inThr ? { inThr: t.inThr } : {}, t.alsoIn ? { alsoIn: t.alsoIn } : {},
-      t.workLog ? { workLog: true } : {}, t.steps ? { steps: t.steps } : {}, t.open ? { open: true } : {}));
+      t.workLog ? { workLog: true } : {}, t.moved ? { moved: t.moved } : {}, t.steps ? { steps: t.steps } : {}, t.open ? { open: true } : {}));
     items.forEach(m => { if (m.from === 'user' && m.text) m.text = stripRefBlocks(m.text); });
     if (!THREAD_MODE) {
       // A question card in a thread is drawn there, not in the chat (#379).
@@ -8861,6 +9119,12 @@ async function selRun(kind, action, ids, undo = true) {
     return true;
   } catch (e) { fail(null); return false; }
 }
+// #461: the dashboard's left panel deleted threads of this chat (`ids`): its lists read again.
+window.threadsChanged = (ids = []) => {
+  ids.forEach(id => LSEL.threads && LSEL.threads.sel.delete(id));
+  chatFiltersPaint();
+  if (THREADED && !THREAD_MODE) renderThreaded(true);
+};
 function selAct(kind, act, el) {
   const s = LSEL[kind], { live, arch } = selItems(kind);
   const isLive = new Set(live.map(x => x.id));
@@ -8970,14 +9234,93 @@ function threadMarkHtml(m) {
   const who = isSlackRow(m) ? esc((m.slack && m.slack.author) || 'Someone') + ' ' : '';
   return `<div class="thr-in${m.from === 'user' ? ' mine' : ''}" data-key="thr-in:${esc(m.id)}:${esc(m.inThr)}:${esc(title)}">${who}replied to a thread: <button type="button" class="thr-open" data-thr="${esc(m.inThr)}" title="Open the thread">${esc(title)}</button></div>`;
 }
-// #431: a Slack item's row (isSlackRow): who wrote it in the amber guest
-// label, where ("Slack · #launch-team", a reply in the thread, a comment on a
-// canvas), when, and Open in Slack; a canvas comment quotes its line; lines:
-// its thread line in the chat (a message with replies). The line that the
+// #431: a collaboration-channel item's row (isSlackRow). The line that the
 // channel cannot be read (kind down) is a sunken Hub row with its lozenge,
 // what cannot be read in bold; the line that it is read again, a plain one.
+// #434 (P508, P510, P511): the channel is only the transport between two
+// hubs, and the rows never name it nor link into it. A row of this hub's
+// (outgoing: You or PO, what it was, the post's state from slackPosts) quotes
+// what went; a row from the other hub (slack.hub) has its person's amber
+// label, the hub and what it is, and Reply; a file comes as a chip that opens
+// the copy in the file view; the brake row has Resume while it holds. lines:
+// the row's thread line in the chat; nested: what answers it, drawn under it.
 const SLACK_LINK_RE = /^https:\/\/(?:[a-z0-9-]+\.)+slack\.com\/|^https:\/\/slack\.com\/app_redirect\?/i;
-function slackRowHtml(m, lines = []) {
+let SH = null;              // the open "Share with …" confirm: {mid, busy, err}
+let RP = null;              // the open Reply box: {mid, text, busy, err}
+let SL_ROWS = new Map();    // the drawn items' channel rows, hidden ones too, by id
+let SL_NESTED = new Set();  // rows of this hub's drawn only under what they answer
+let SL_SIG = '';
+const slShare = () => (ROOM_OBJ && ROOM_OBJ.slackShare) || null;
+const slPost = id => ((ROOM_OBJ && ROOM_OBJ.slackPosts) || {})[id] || null;
+const slWho = () => { const s = slShare(); return (s && s.collaborator) || 'the collaboration'; };
+const slSig = room => JSON.stringify([room.slackPosts || null, room.slackBrake || null, room.slackShare || null]);
+const SL_STATE = { sending: ['Sharing', 'neutral'], sent: ['Shared', 'prog'], failed: ['Not sent', 'warn'], unsure: ['Maybe sent', 'warn'] };
+// The words a row shows: a file's own line (its title and the carrier's link) is the chip.
+function slWords(s) {
+  let t = String(s.text || '');
+  if (s.doc) t = t.split('\n').filter(l => !/^📄 /.test(l) && !SLACK_LINK_RE.test(l.trim())).join('\n');
+  if (s.fileComment) t = t.replace(/^💬 on “[\s\S]*?”:\s*/, '');      // its line is shown above it
+  return t.trim();
+}
+const slChipHtml = (p, name) => p
+  ? `<a class="sl-chip file-link" href="${fileHref(p)}"${A_NEW} title="${esc('Open ' + name + ' in the file view')}">${esc(name)}</a>`
+  : `<span class="sl-chip">${esc(name)}</span>`;
+// Where the hub copied a file that came in: "<Documents>/Shared/<hub>/".
+function slCopiedHtml(p) {
+  const parts = String(p || '').split('/'), i = parts.lastIndexOf('Shared');
+  const where = i > 0 ? parts.slice(i - 1, -1).join('/') + '/' : '';
+  return `<div class="sl-muted">${where ? `Copied to <code>${esc(where)}</code> · ` : ''}opens in the file view</div>`;
+}
+// {cls, from, body} of a row of this hub's: what the owner shared (You) or the PO sent because they asked.
+function slOutParts(m, s, at) {
+  const po = s.by === 'po', fc = s.fileComment, to = s.parentAuthor || slWho();
+  const note = fc ? `comment on ${fc.name || 'the file'} · sent to ${to}`
+    : po ? `sent to ${s.threadTs ? to : slWho()} · you asked`
+    : s.threadTs ? `reply · sent to ${to}` : `shared with ${slWho()}`;
+  const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
+  const loz = st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : '';
+  const words = slWords(s);
+  let why = p && (p.state === 'failed' || p.state === 'unsure') ? String(p.why || '') : '';
+  if (why && p.state === 'failed' && !/^not sent/i.test(why)) why = 'Not sent: ' + why;
+  const line = fc && fc.line ? `<div class="sl-online">On the line: “${esc(fc.line)}”</div>` : '';
+  const doc = s.doc ? slChipHtml(s.doc.path || '', s.doc.name || s.doc.title || 'file') : '';
+  const body = s.doc ? doc + (words ? `<div class="sl-muted">Note: ${esc(words)}</div>` : '')
+    : line + (words ? `<div class="sl-body">${esc(words)}</div>` : '');
+  return { cls: 'sl-out' + (p && p.state === 'failed' ? ' sl-fail' : ''),
+           from: `<span class="rl ${po ? 'po' : 'person'}">${po ? 'PO' : 'You'}</span><span class="rl-note">${esc(note)}</span>${at}${loz}`,
+           body: body + (why ? `<div class="sl-state">${esc(why)}</div>` : ''), key: p ? p.state + ':' + (p.why || '') : '' };
+}
+// {cls, from, body} of a row from the other hub (P508): its person, its hub and what it is.
+function slInParts(m, s, at, nested) {
+  const fc = s.fileComment;
+  const what = fc ? 'comment on ' + (fc.name || 'your file')
+    : s.kind === 'reply' ? (s.who || s.author || 'They') + ' replied' : s.doc ? 'shared a file' : 'shared with you';
+  const reply = !nested && slShare() && (s.kind === 'message' || s.kind === 'reply')
+    ? `<button type="button" class="sl-reply-btn" data-mid="${esc(m.id || '')}" title="${esc('Answer ' + (s.who || s.author || 'them') + ': it shows under this in their PO chat')}">Reply</button>` : '';
+  const words = slWords(s);
+  const line = fc && s.line ? `<div class="sl-online">On the line: “${esc(s.line)}”</div>` : '';
+  const doc = s.doc && s.doc.path ? slChipHtml(s.doc.path, s.doc.path.split('/').pop()) + slCopiedHtml(s.doc.path) : '';
+  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.who || s.author || 'Someone')}</span><span class="rl-note">${esc(what)}</span>${at}${reply}`,
+           body: line + (words ? `<div class="sl-text">${esc(words)}</div>` : '') + doc, key: reply ? 'r' : '' };
+}
+// What answers a row in the chat (its thread's rows after it, a post of this
+// hub's as the row it has): the last three, under it.
+function slThreadRows(tid) {
+  const ids = ((THR_META && THR_META[tid]) || {}).slack || [];
+  return ids.slice(1).map(id => {
+    const r = SL_ROWS.get(id), s = (r && r.slack) || {};
+    return s.kind === 'post' ? (s.rowMid && SL_ROWS.get(s.rowMid)) || null : r;
+  }).filter(Boolean).slice(-3);
+}
+function slNestedOf(items) {
+  SL_ROWS = new Map(items.filter(isSlackRow).map(m => [m.id, m]));
+  SL_NESTED = new Set();
+  for (const [tid, t] of Object.entries(THR_META || {})) {
+    if (!/^slack:/.test(tid) || !Array.isArray(t.slack)) continue;
+    t.slack.slice(1).forEach(id => { const s = (SL_ROWS.get(id) || {}).slack || {}; if (s.kind === 'post' && s.rowMid) SL_NESTED.add(s.rowMid); });
+  }
+}
+function slackRowHtml(m, lines = [], nested = []) {
   const s = m.slack || {}, id = esc(m.id || '');
   // An item shows when it was written in Slack; a Hub line, when the hub wrote it.
   const at = stampHtml(s.kind !== 'down' && s.kind !== 'up' && +s.ts > 0 ? +s.ts : m.ts);
@@ -8987,21 +9330,133 @@ function slackRowHtml(m, lines = []) {
     return `<div class="msg slack sl-down" data-mid="${id}" data-key="sl:${id}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
       + (s.kind === 'down' && s.label ? `<span class="sl-loz">${esc(s.label)}</span>` : '') + `${at}</div><div class="sl-text">${body}</div></div>`;
   }
-  // #437: a Service's hand-off (slack.service) is drawn by the same row: its
-  // where is the Service and what it names; any https link opens.
-  const where = s.service ? s.service + (s.where ? ' · ' + s.where : '')
-    : s.kind === 'reply' ? 'Slack · reply in the thread'
-    : s.kind === 'comment' ? `Slack · comment on the canvas "${s.canvasTitle || 'canvas'}"`
-    : 'Slack · ' + (s.channelName ? '#' + s.channelName : 'the channel');
-  const link = SLACK_LINK_RE.test(String(s.permalink || ''))
-    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open in Slack ↗</a>`
-    : s.service && /^https:\/\/\S+$/i.test(String(s.permalink || ''))
-      ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : '';
-  const quote = s.kind === 'comment' && s.line ? `<div class="sl-line"><span class="lk">On the line</span>${esc(s.line)}</div>` : '';
+  if (s.kind === 'brake') {
+    // #434: while it holds (the brake's own row), Resume; after, how it ended.
+    const b = (ROOM_OBJ && ROOM_OBJ.slackBrake) || null, on = !!(b && b.on && b.mid === m.id);
+    const n = +s.posts || (b && +b.posts) || 30;
+    const why = on ? `<b>Sharing paused:</b> this hub sent ${n} times in an hour through the collaboration. Nothing more goes until you resume.`
+      : `<b>Sharing was paused:</b> this hub sent ${n} times in an hour through the collaboration. It was resumed.`;
+    return `<div class="msg slack sl-brake${on ? '' : ' sl-resumed'}" data-mid="${id}" data-key="sl:${id}:${on ? 1 : 0}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
+      + `<span class="sl-loz${on ? '' : ' neutral'}">${on ? 'Sharing paused' : 'Resumed'}</span>${at}</div><div class="sl-text sl-brake-why">${why}</div>`
+      + (on ? '<div class="sl-acts"><button type="button" class="sl-resume" title="Let this hub share again: the count starts afresh">Resume</button></div>' : '') + '</div>';
+  }
+  const parts = slParts(m, s, at, false);
   const lk = lines.map(h => (/data-key="([^"]*)"/.exec(h) || [])[1] || '').join('|');
-  return `<div class="msg slack${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${lk}" data-from="ensemble">`
-    + `<div class="from"><span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(where)}</span>${at}${link}</div>`
-    + quote + `<div class="sl-text">${esc(s.text || m.text || '')}</div>` + lines.join('') + '</div>';
+  const nk = nested.map(x => x.id + ':' + slParts(x, x.slack || {}, '', true).key).join(',');
+  const under = nested.length ? `<div class="sl-thread">${nested.map(x => {
+    const xs = x.slack || {}, xp = slParts(x, xs, stampHtml(+xs.ts > 0 ? +xs.ts : x.ts), true);
+    return `<div class="sl-card ${xp.cls}" data-mid="${esc(x.id || '')}"><div class="from">${xp.from}</div>${xp.body}</div>`;
+  }).join('')}</div>` : '';
+  return `<div class="msg slack ${parts.cls}${s.kind === 'reply' && THREAD_MODE ? ' sl-reply' : ''}" data-mid="${id}" data-key="sl:${id}:${esc(parts.key)}:${lk}:${esc(nk)}" data-from="ensemble">`
+    + `<div class="from">${parts.from}</div>` + parts.body + lines.join('') + under + '</div>';
+}
+// #459: a join's rows: who let whom in (or declined), who left, and on the
+// joining hub what arrived. The person is a lozenge, as on a shared row.
+function slJoinParts(m, s, at) {
+  // P515: each hub shown by its person (who, toWho: the name, with the machine
+  // only for a person with two hubs in the channel), never by a hub name.
+  // As drawn: "You | let Dana Reyes in"; another hub's answer: "Sam | let Dana Reyes in".
+  const mine = !!s.mine, who2 = s.toWho || s.toName || 'someone';
+  const note = s.kind === 'joined' ? 'let you in'
+    : s.kind === 'left' ? 'left the collaboration'
+    : s.verdict === 'letin' ? 'let ' + who2 + ' in' : 'declined ' + who2;
+  const who = mine ? '<span class="rl person">You</span>' : `<span class="rl outside">${esc(s.who || s.author || 'Someone')}</span>`;
+  const docs = (Array.isArray(s.docPaths) ? s.docPaths : []).map((p, i) => slChipHtml(String(p), String((s.docs || [])[i] || String(p).split('/').pop()))).join('');
+  return { cls: mine ? 'sl-out' : 'sl-in', from: who + `<span class="rl-note">${esc(note)}</span>${at}`,
+           body: (s.text ? `<div class="sl-text">${esc(s.text)}</div>` : '') + docs, key: '' };
+}
+// A row's parts by what it is: this hub's, the other hub's, or one from
+// before #434 (a person typing in the channel, a Service's hand-off).
+function slParts(m, s, at, nested) {
+  if (s.kind === 'outgoing') return slOutParts(m, s, at);
+  if (s.kind === 'post') {
+    // Its row of this hub's, when drawn (the thread page has only the post).
+    const row = s.rowMid && SL_ROWS.get(s.rowMid);
+    if (row) return slOutParts(row, row.slack || {}, at);
+    const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
+    return { cls: 'sl-out', from: `<span class="rl hub">Sent from this hub</span>${at}${st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : ''}`,
+             body: `<div class="sl-body">${esc(slWords(s))}</div>`, key: p ? p.state : '' };
+  }
+  if (s.kind === 'joined' || s.kind === 'joinAnswer' || s.kind === 'left') return slJoinParts(m, s, at);
+  if (s.hub && s.hub.name) return slInParts(m, s, at, nested);
+  // #437: a Service's hand-off (slack.service) is drawn by the same row: its
+  // where is the Service and what it names; any https link opens (a Service
+  // is not the collaboration: its Slack link says so).
+  const where = s.service ? s.service + (s.where ? ' · ' + s.where : '')
+    : s.kind === 'reply' ? 'reply' : s.kind === 'comment' ? `comment on “${s.canvasTitle || 'a file'}”` : 'collaboration channel';
+  const link = s.service && /^https:\/\/\S+$/i.test(String(s.permalink || ''))
+    ? `<a class="sl-open" href="${esc(s.permalink)}" target="_blank" rel="noopener noreferrer">${SLACK_LINK_RE.test(String(s.permalink)) ? 'Open in Slack' : 'Open'} ↗</a>` : '';
+  const quote = s.kind === 'comment' && s.line ? `<div class="sl-line"><span class="lk">On the line</span>${esc(s.line)}</div>` : '';
+  return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.author || 'Someone')}</span><span class="rl-note">${esc(where)}</span>${at}${link}`,
+           body: quote + `<div class="sl-text">${esc(s.text || m.text || '')}</div>`, key: '' };
+}
+// #434 (P511): Share with <collaborator>… in a PO-chat balloon's header, and
+// its confirm under it: exactly what goes, then Cancel and Share.
+function shareBtnHtml(m) {
+  if (!slShare() || !m || !m.id || m.id === 'task' || !/:/.test(m.id) || m.kind === 'notice' || !String(m.text || '').trim()) return '';
+  const who = slWho();
+  return `<button type="button" class="sh-share" data-mid="${esc(m.id)}" title="${esc('Share exactly this message with ' + who + ': it shows in their PO chat as from you')}">Share with ${esc(who)}…</button>`;
+}
+function sharePopHtml(m) {
+  const who = slWho();
+  return `<div class="sh-pop" role="dialog" aria-label="${esc('Share this message with ' + who)}" data-mid="${esc(m.id)}" data-key="sh-pop:${esc(m.id)}">`
+    + `<h3>Share this message with ${esc(who)}?</h3><div class="sh-q">${esc(String(m.text || '').trim())}</div>`
+    + '<p class="sh-hint">Exactly this goes, nothing else of the chat. It shows in their PO chat as from you.</p>'
+    + (SH.err ? `<div class="sh-err" role="alert">${esc(SH.err)}</div>` : '')
+    + `<div class="sh-acts"><button type="button" class="sh-cancel">Cancel</button><button type="button" class="sh-go"${SH.busy ? ' disabled' : ''}>${SH.busy ? 'Sharing…' : 'Share'}</button></div></div>`;
+}
+function slReplyBoxHtml(m) {
+  const who = (m.slack && m.slack.author) || 'them';
+  return `<div class="sl-replybox" data-mid="${esc(m.id)}" data-key="sl-rb:${esc(m.id)}">`
+    + `<input type="text" class="sl-rb-in" maxlength="3000" autocomplete="off" aria-label="${esc('Reply to ' + who)}" placeholder="${esc('Reply to ' + who + '…')}">`
+    + `<button type="button" class="sl-rb-send"${RP.busy ? ' disabled' : ''}>${RP.busy ? 'Sending…' : esc('Send to ' + who)}</button>`
+    + '<button type="button" class="sl-rb-x" aria-label="Close the reply" title="Close the reply">×</button>'
+    + (RP.err ? `<div class="sl-rb-err" role="alert">${esc(RP.err)}</div>` : '') + '</div>';
+}
+const slRedraw = () => { if (LAST_ITEMS) renderBubbles(LAST_ITEMS, { force: true }); };
+// After a draw: a reply box drawn again keeps what was typed in it.
+function slAfterDraw() {
+  const box = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+  if (box && !box.value && RP.text) box.value = RP.text;
+}
+function slFail(r, e) {
+  if (e) return e.timeout ? 'the hub did not answer: look in the chat before trying again.' : 'the hub could not be reached.';
+  return (r && r.data && (r.data.message || r.data.error)) || 'the hub refused it.';
+}
+async function slShareGo() {
+  const sh = slShare();
+  if (!SH || SH.busy || !sh) return;
+  const mid = SH.mid;
+  SH.busy = true; SH.err = ''; slRedraw();
+  let why = '';
+  try { const r = await sendJson('/api/slack/share', { projectId: sh.projectId, messageId: mid }); if (!r.ok || !r.data || !r.data.ok) why = slFail(r); }
+  catch (e) { why = slFail(null, e); }
+  if (!SH || SH.mid !== mid) return;
+  SH = why ? { mid, busy: false, err: 'Not shared: ' + why } : null;
+  slRedraw();
+}
+async function slReplyGo() {
+  const sh = slShare(), inp = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+  if (!RP || RP.busy || !sh) return;
+  const mid = RP.mid, text = ((inp && inp.value) || RP.text || '').trim();
+  if (!text) { if (inp) inp.focus(); return; }
+  RP.text = text; RP.busy = true; RP.err = ''; slRedraw();
+  let why = '';
+  try { const r = await sendJson('/api/slack/share', { projectId: sh.projectId, replyTo: mid, text }); if (!r.ok || !r.data || !r.data.ok) why = slFail(r); }
+  catch (e) { why = slFail(null, e); }
+  if (!RP || RP.mid !== mid) return;
+  RP = why ? { mid, text, busy: false, err: 'Not sent: ' + why } : null;
+  slRedraw();
+}
+async function slResume(btn) {
+  const sh = slShare();
+  if (!sh || btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Resuming…';
+  let ok = false;
+  try { const r = await sendJson('/api/slack/resume', { projectId: sh.projectId }); ok = r.ok; } catch (e) {}
+  if (ok && ROOM_OBJ && ROOM_OBJ.slackBrake) ROOM_OBJ.slackBrake = Object.assign({}, ROOM_OBJ.slackBrake, { on: false });
+  if (!ok) { btn.disabled = false; btn.textContent = 'Resume'; btn.title = 'Not resumed: try again'; }
+  else slRedraw();
 }
 // A thread opens beside the channel (sideOpen). Inside a thread (the side
 // frame) it asks the channel page to switch; in a window of its own, a new tab.
@@ -9206,6 +9661,192 @@ function replyInThreadHtml(m) {
   if (!threadedView() || THREAD_MODE || !m || !m.id || m.id === 'task' || !/:/.test(m.id)) return '';
   return `<button type="button" class="thr-reply" data-mid="${esc(m.id)}" title="Reply to this message in a thread of its own">Reply in thread</button>`;
 }
+// ---- Make a thread afterwards (#452) ---------------------------------------
+// On a main-chat message of a PO chat, "Make thread…": the hub lists that
+// chat's messages from an hour before it (GET /api/room/thread/suggest), ticks
+// the ones about the same thing and says why; the person ticks or unticks and
+// makes the thread (POST /api/room/thread/make). Where they were, the chat
+// shows one quiet line with Undo for 10 minutes (/api/room/thread/unmake).
+let MK = null;              // the picker open: {mid, d, rows, pick, typed, busy, gen}
+const MK_UNDO_T = new Map(); // thread → the timer that takes its Undo away
+function makeThreadHtml(m) {
+  if (!threadedView() || THREAD_MODE || !m || !m.id || m.id === 'task' || !/:/.test(m.id) || m.moved) return '';
+  return `<button type="button" class="mk-thread" data-mid="${esc(m.id)}" title="Make a thread of this message and the ones about the same thing">Make thread…</button>`;
+}
+const mkPlural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function movedLineHtml(m) {
+  const v = m.moved, tid = String(v.thread), n = +v.n || 1;
+  const title = (THR_META[tid] && THR_META[tid].title) || 'the thread';
+  const left = ((+v.at || 0) + (+v.undoFor || 0)) * 1000 - Date.now();
+  // Undo goes at the end of its 10 minutes: drawn again then.
+  if (left > 0 && !MK_UNDO_T.has(tid)) MK_UNDO_T.set(tid, setTimeout(() => { MK_UNDO_T.delete(tid); renderThreaded(true); }, left + 500));
+  const undo = left > 0 ? `<button type="button" class="mk-undo" data-thr="${esc(tid)}" title="Put these messages back where they were">Undo</button>` : '';
+  return `<div class="rot-line mk-moved" role="note" data-mid="${esc(m.id || '')}" data-key="${esc(`mk-moved:${tid}:${n}:${left > 0 ? 1 : 0}:${title}`)}"><span>${mkPlural(n, 'message')} moved to thread <button type="button" class="thr-open" data-thr="${esc(tid)}">${esc(title)}</button>${undo}</span></div>`;
+}
+function madeLineHtml(v) {
+  const n = +v.n || 0;
+  return `<div class="mk-made" data-key="${esc(`mk-made:${n}:${v.at}`)}">Made from ${mkPlural(n, 'message')} of the <a href="/session?id=${encodeURIComponent(ROOM)}">main chat</a> · ${esc(hhmm(v.at))}</div>`;
+}
+async function mkUndo(btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  let r;
+  try { r = await sendJson('/api/room/thread/unmake', { roomId: ROOM, thread: btn.dataset.thr }); } catch (e) { r = { ok: false, status: 0 }; }
+  if (r.ok || r.status === 404) { renderThreaded(true); return; }
+  if (r.status === 400) { btn.textContent = 'too late to undo'; renderThreaded(true); return; }
+  btn.disabled = false;
+  btn.textContent = 'Undo (not done: try again)';
+}
+// The picker's rows: a card and the PO's words just before it are one row,
+// ticked together (the hub counts them as one message).
+function mkRows(items) {
+  const by = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
+  for (const it of items) {
+    if (used.has(it.id)) continue;
+    const ids = new Set([it.id, ...(it.with || []).filter(i => by.has(i) && !used.has(i))]);
+    ids.forEach(i => used.add(i));
+    const ms = items.filter(x => ids.has(x.id));
+    const head = ms.find(x => x.kind !== 'card') || ms[0];
+    const w = ms.find(x => x.why === 'picked') || ms.find(x => x.why && x.why !== 'with card') || ms.find(x => x.why);
+    out.push({ key: head.id, ids: ms.map(x => x.id), head, ticked: ms.some(x => x.ticked),
+               why: w ? (w.why === 'with card' ? 'card' : w.why) : '',
+               text: ms.map(x => x.kind === 'card' ? 'Ask: ' + x.text : x.text).join(' ') });
+  }
+  return out;
+}
+function mkWho(r) {
+  const k = r.head.kind;
+  if (k === 'human') return `<span class="rl person">${esc(CHAT_NAMES.operator || OPERATOR)}</span>`;
+  if (k === 'po' || k === 'card') return '<span class="rl po">PO</span>';
+  return `<span class="rl hub">${k === 'report' ? 'Report' : 'Hub'}</span>`;
+}
+const mkWhy = w => !w ? '' : w === 'picked' ? '<span class="mk-here">From here</span>' : `<span class="mk-why">${esc(w)}</span>`;
+// What the hub ticked and why, in a sentence.
+function mkSummary(rows) {
+  const hub = rows.filter(r => r.ticked);
+  if (hub.length <= 1) return `The hub ticked <b>only this message</b>: no other one here is about the same thing. Tick any that are.`;
+  const ws = new Set(hub.map(r => r.why)), parts = [];
+  const pts = [...ws].filter(w => /^P\d+[a-z]?$/.test(w));
+  if (pts.length) parts.push('the messages about ' + pts.map(p => `<b>${esc(p)}</b>`).join(', '));
+  if (ws.has('answer') || ws.has('reply')) parts.push('its answers');
+  if (ws.has('card')) parts.push('its card');
+  [...ws].filter(w => /^#\d+$/.test(w)).forEach(w => parts.push(`<b>${esc(w)}</b>`));
+  if (ws.has('quotes')) parts.push('the messages quoting it');
+  const list = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0] || '';
+  return `The hub ticked <b>${hub.length} of ${rows.length}</b>${list ? ': ' + list : ''}. Tick or untick any.`;
+}
+// The ticked rows: those listed now and those an earlier list showed (a
+// busy window lists only part of it: a tick stays when the list moves).
+const mkTicked = () => [...MK.known.keys()].filter(k => MK.pick.get(k));
+function mkErr(t) { const e = $('#mk-err'); if (e) { e.textContent = t || ''; e.hidden = !t; } }
+function mkCount() {
+  const go = $('#mk-go');
+  if (!go) return;
+  const n = MK && MK.d ? mkTicked().length : 0;
+  go.textContent = n ? `Make thread · ${mkPlural(n, 'message')}` : 'Make thread';
+  go.disabled = !n || !!(MK && MK.busy);
+}
+function mkPaint() {
+  const body = $('#mk-body');
+  if (!MK || !body) return;
+  const d = MK.d;
+  if (!d) { body.innerHTML = `<div class="mk-note">${esc(MK.err || 'The hub is reading the messages of the main chat…')}</div>`; mkCount(); return; }
+  const out = [`<div class="mk-note">${mkSummary(MK.rows)}</div>`,
+    `<div class="mk-earlier"><button type="button" class="mk-wider">Show an hour earlier</button> · from ${esc(hhmm(d.earlier))}</div>`];
+  if (d.cutBefore) out.push(`<div class="mk-cut">${mkPlural(d.cutBefore, 'earlier message')} not listed: too many to show at once.</div>`);
+  out.push('<ul class="mk-pick">' + MK.rows.map(r => {
+    const on = !!MK.pick.get(r.key);
+    return `<li${on ? ' class="on"' : ''}><label><input type="checkbox" data-k="${esc(r.key)}"${on ? ' checked' : ''}><span><span class="mk-meta">${mkWho(r)} ${esc(hhmm(r.head.ts))}${mkWhy(r.why)}</span><span class="mk-txt">${esc(r.text)}</span></span></label></li>`;
+  }).join('') + '</ul>');
+  if (d.cutAfter) out.push(`<div class="mk-cut">${mkPlural(d.cutAfter, 'later message')} not listed: too many to show at once.</div>`);
+  const listed = new Set(MK.rows.map(r => r.key)), away = mkTicked().filter(k => !listed.has(k)).length;
+  if (away) out.push(`<div class="mk-cut mk-away">${mkPlural(away, 'ticked message')} not listed now ${away === 1 ? 'stays' : 'stay'} ticked: ${away === 1 ? 'it goes' : 'they go'} into the thread too.</div>`);
+  body.innerHTML = out.join('');
+  mkCount();
+}
+// from: an earlier start ("Show an hour earlier"); the ticks the person
+// changed stay, a row new to the list comes with the hub's tick. fresh: the
+// list read again after a make was refused (only what is listed now counts).
+// A reply for a picker closed since, or for an older read, is dropped.
+async function mkLoad(from, fresh) {
+  const at = MK, gen = ++at.gen;
+  const w = $('#mk-body .mk-wider');
+  if (w) { w.disabled = true; w.textContent = 'Reading…'; }
+  let r;
+  try {
+    const res = await fetch('/api/room/thread/suggest?id=' + encodeURIComponent(ROOM) + '&mid=' + encodeURIComponent(at.mid) + (from != null ? '&from=' + encodeURIComponent(from) : ''));
+    r = { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+  } catch (e) { r = { ok: false, status: 0, data: null }; }
+  if (MK !== at || gen !== at.gen) return;
+  if (!r.ok || !r.data) {
+    const t = r.status === 404 ? 'This message cannot start a thread now: it is in a thread already, or no longer in the main chat.'
+      : 'The hub could not be reached: close this and try again.';
+    // A message that cannot start a thread: no list left to make one from.
+    if (at.d && r.status !== 404) { mkErr(t); if (w) { w.disabled = false; w.textContent = 'Show an hour earlier'; } }
+    else { at.d = null; at.rows = []; at.known = new Map(); at.err = t; mkErr(''); mkPaint(); }
+    return;
+  }
+  const d = r.data, rows = mkRows(d.items || []), was = at.pick;
+  if (fresh) at.known = new Map();
+  rows.forEach(x => at.known.set(x.key, x.ids));
+  at.pick = new Map([...at.known.keys()].map(k => [k, was.has(k) ? was.get(k) : rows.find(x => x.key === k).ticked]));
+  at.d = d; at.rows = rows;
+  if (!at.typed) $('#mk-name').value = d.title || '';
+  mkPaint();
+}
+function mkOpen(mid) {
+  const side = $('#mk-side');
+  if (!side || !mid) return;
+  MK = { mid, d: null, rows: [], known: new Map(), pick: new Map(), typed: false, busy: false, err: '', gen: 0 };
+  $('#mk-name').value = '';
+  mkErr('');
+  side.classList.toggle('layer', TS_NARROW.matches);
+  side.hidden = false;
+  mkPaint();
+  mkLoad(null);
+  (TS_NARROW.matches ? $('#mk-back') : $('#mk-name')).focus();
+}
+function mkClose() {
+  MK = null;
+  const side = $('#mk-side');
+  if (side) side.hidden = true;
+}
+async function mkMake() {
+  if (!MK || !MK.d || MK.busy) return;
+  const ids = mkTicked().flatMap(k => MK.known.get(k));
+  if (!ids.length) return;
+  const at = MK;
+  at.busy = true; mkErr(''); mkCount();
+  let r;
+  try { r = await sendJson('/api/room/thread/make', { roomId: ROOM, mid: at.mid, from: at.d.from, ids, title: $('#mk-name').value.trim() }); }
+  catch (e) { r = { ok: false, status: 0, data: { message: e.message } }; }
+  if (MK !== at) return;
+  at.busy = false;
+  if (r.ok) { mkClose(); renderThreaded(true); return; }
+  if (r.status === 404) {
+    // Some of them went into another thread meanwhile: the list read again.
+    mkErr('Some of these messages are in a thread now: the list was read again, check the ticks.');
+    mkLoad(at.d.from, true);
+    return;
+  }
+  mkErr('Not made: ' + ((r.data && r.data.message) || 'the hub could not be reached') + '.');
+  mkCount();
+}
+$('#mk-body').addEventListener('change', e => {
+  const c = e.target.closest && e.target.closest('input[data-k]');
+  if (!c || !MK) return;
+  MK.pick.set(c.dataset.k, c.checked);
+  c.closest('li').classList.toggle('on', c.checked);
+  mkCount();
+});
+$('#mk-body').addEventListener('click', e => { if (e.target.closest && e.target.closest('.mk-wider') && MK && MK.d && !e.target.disabled) mkLoad(MK.d.earlier); });
+$('#mk-name').addEventListener('input', () => { if (MK) MK.typed = true; });
+$('#mk-name').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); mkMake(); } });
+['#mk-back', '#mk-close', '#mk-cancel'].forEach(s => $(s).addEventListener('click', mkClose));
+$('#mk-go').addEventListener('click', mkMake);
+$('#mk-side').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); mkClose(); } });
+if (TS_NARROW.addEventListener) TS_NARROW.addEventListener('change', () => { const s = $('#mk-side'); if (s) s.classList.toggle('layer', TS_NARROW.matches); });
+// ---- Make a thread afterwards (#452): end ------------------------------------
 // The Threads toggle shows in a PO chat's channel.
 function showThreadsBtn() {
   const tv = $('#threads-view');
@@ -9429,7 +10070,9 @@ function refreshShow(room, ticket, sendsGen) {
     const hubRows = (room.messages || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || isCmdRow(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;
     const rowsChanged = hubRows !== HUB_ROWS_N;
     HUB_ROWS_N = hubRows;
-    const cpNow = cpSig(room.checkpoints), cpChanged = cpNow !== CP_SIG;
+    const slNow = slSig(room), slChanged = slNow !== SL_SIG;
+    SL_SIG = slNow;
+    const cpNow = cpSig(room.checkpoints), cpChanged = cpNow !== CP_SIG || slChanged;
     CP_SIG = cpNow;
     if (!THR_NOTED || THREADED !== !!room.threaded) { THR_NOTED = true; thrRemember(!!room.threaded); }
     THREADED = !!room.threaded;
@@ -12862,6 +13505,35 @@ $('#msgs').addEventListener('click', e => {
   if (cl) { copyLink(cl); return; }
   const to = e.target.closest && e.target.closest('.thr-open');
   if (to) { openThread(to.dataset.thr, ''); return; }
+  const mkb = e.target.closest && e.target.closest('.mk-thread');
+  if (mkb) { mkOpen(mkb.dataset.mid); return; }
+  // #434 (P511): Share with <collaborator>…, Reply on a row from the other hub, Resume.
+  const shb = e.target.closest && e.target.closest('.sh-share');
+  if (shb) {
+    SH = SH && SH.mid === shb.dataset.mid ? null : { mid: shb.dataset.mid, busy: false, err: '' };
+    slRedraw();
+    const go = SH && document.querySelector(`.sh-pop[data-mid="${CSS.escape(SH.mid)}"] .sh-go`);
+    if (go) go.focus();
+    return;
+  }
+  if (e.target.closest && e.target.closest('.sh-cancel')) { SH = null; slRedraw(); return; }
+  if (e.target.closest && e.target.closest('.sh-go')) { slShareGo(); return; }
+  const rpb = e.target.closest && e.target.closest('.sl-reply-btn');
+  if (rpb) {
+    RP = RP && RP.mid === rpb.dataset.mid ? null : { mid: rpb.dataset.mid, text: '', busy: false, err: '' };
+    slRedraw();
+    const inp = RP && document.querySelector(`.sl-replybox[data-mid="${CSS.escape(RP.mid)}"] .sl-rb-in`);
+    if (inp) inp.focus();
+    return;
+  }
+  if (e.target.closest && e.target.closest('.sl-rb-send')) { slReplyGo(); return; }
+  if (e.target.closest && e.target.closest('.sl-rb-x')) { RP = null; slRedraw(); return; }
+  const rsm = e.target.closest && e.target.closest('.sl-resume');
+  if (rsm) { slResume(rsm); return; }
+  const mku = e.target.closest && e.target.closest('.mk-undo');
+  if (mku) { mkUndo(mku); return; }
+  const mkm = e.target.closest && e.target.closest('.mk-made a');
+  if (mkm) { const h = embedHost(); if (h) { e.preventDefault(); h.postMessage({ type: 'thread-back', roomId: ROOM }, location.origin); } return; }
   const tr = e.target.closest && e.target.closest('.thr-reply');
   if (tr) { const t = THR_META && Object.values(THR_META).find(x => x.root === tr.dataset.mid && x.id !== 'team:activity'); openThread(t ? t.id : '', t ? '' : tr.dataset.mid); return; }
   if (e.target.closest && e.target.closest('.thr-more-btn')) { thrLoadUp(); return; }
@@ -13009,7 +13681,19 @@ function openTaskFrom(a) {
 // the short tap's compatibility click. Activate only navigation controls from
 // a short, stationary touch; the capture listener eats a late native click.
 // Buttons that send or answer are deliberately outside this list.
-const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
+// #434 (P511): the Reply box sends on Enter and closes on Escape; what is
+// typed is kept while the chat is drawn again. Escape closes Share's confirm.
+$('#msgs').addEventListener('input', e => { if (RP && e.target.classList && e.target.classList.contains('sl-rb-in')) RP.text = e.target.value; });
+$('#msgs').addEventListener('keydown', e => {
+  if (e.target.classList && e.target.classList.contains('sl-rb-in')) {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); slReplyGo(); }
+    else if (e.key === 'Escape') { e.preventDefault(); const mid = RP && RP.mid; RP = null; slRedraw(); const b = mid && document.querySelector(`.sl-reply-btn[data-mid="${CSS.escape(mid)}"]`); if (b) b.focus(); }
+  } else if (e.key === 'Escape' && SH && e.target.closest && e.target.closest('.sh-pop')) {
+    e.preventDefault(); const mid = SH.mid; SH = null; slRedraw();
+    const b = document.querySelector(`.sh-share[data-mid="${CSS.escape(mid)}"]`); if (b) b.focus();
+  }
+});
+const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, button.sh-share, button.sl-reply-btn, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
 let TAP_PRESS = null, TAP_DONE = null;
 document.addEventListener('touchstart', e => {
   TAP_PRESS = null;

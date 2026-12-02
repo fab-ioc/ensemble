@@ -74,6 +74,7 @@ import threading
 import time
 from pathlib import Path
 
+import agent_switch
 import experimental
 
 _d = None   # the dashboard module, set by bind()
@@ -458,10 +459,16 @@ def _kill(p) -> None:
             pass
 
 
+CLAUDE_OFF = "Claude is off in Settings, so no model run is made."
+
+
 def _run_claude(prompt: str, *, system: str = "", timeout: int = MODEL_TIMEOUT_S,
                 extra_args: tuple = ()) -> dict:
     """One ``claude -p`` run on the cheapest model. Returns {text, tokens,
     costUsd, error}. Tests mock this."""
+    if not agent_switch.is_on("claude"):
+        # #445: the last door, as slack_reader.run: no Claude run while it is off.
+        return {"text": "", "tokens": 0, "costUsd": 0.0, "error": CLAUDE_OFF}
     import slack_reader                                 # noqa: PLC0415 (its claude finder and env)
     cwd = os.path.join(tempfile.gettempdir(), "ensemble-services")
     os.makedirs(cwd, exist_ok=True)
@@ -541,6 +548,8 @@ class Ctx:
             raise ModelError("a check makes one model run at most")
         if not experimental.enabled():
             raise ModelError(experimental.REFUSAL)
+        if not agent_switch.is_on("claude"):
+            raise ModelError(CLAUDE_OFF)        # #445: switched off in Settings
         self.runs += 1
         res = _run_claude(str(prompt), system=str(system or ""), timeout=int(timeout),
                           extra_args=tuple(str(a) for a in extra_args))

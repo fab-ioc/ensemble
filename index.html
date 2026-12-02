@@ -686,6 +686,12 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);
   }
   body:not(.po-dock) { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  /* #453 (P502): the iOS keyboard keeps the page's height and scrolls the
+     visual viewport down to the field (offsetTop). The page follows it: the
+     body is pinned to the visible part, so a chat sized from --vv-h (the PO
+     dock's, a docked task's) has its box right above the keyboard, not above
+     the screen. Fixed panels stay put: the body has no transform. */
+  html.vv-kbd body { position: fixed; left: 0; right: 0; top: var(--vv-top, 0px); height: var(--vv-h, 100dvh); overflow: hidden; }
   /* The bar, left to right: where you are and the way back (the app / the
      project and its menu), what you can do here (a PO screen's Panels), then
      the global things: search, the PO, the plan, what needs you, you, Create.
@@ -842,6 +848,8 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     font-size: var(--fs-200); text-align: left; cursor: pointer;
   }
   .me-item:hover, .pm-item:hover { background: var(--hover); }
+  .pm-item.danger { color: var(--c-danger-fg); }
+  .pm-item.danger:hover { background: var(--c-danger-bg); }
   .pm-item.on { background: var(--selected-bg); color: var(--selected-fg); font-weight: 500; }
   .pm-item .pm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pm-item .pm-sw { flex: none; }
@@ -1874,6 +1882,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wsr-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-family: var(--font-mono); }
   .wsr.on .wsr-dir, .wsr.on .wsr-ln { color: inherit; }
   .wsr mark.match { padding: 0; border-radius: var(--r-100); font-weight: inherit; }
+  /* A Recent file with a readable name (#447): the name, then its path on a line of its own. */
+  .wsr.two { flex-direction: column; align-items: stretch; gap: 0; }
+  .wsr-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: var(--fs-100); line-height: 16px; color: var(--fg-muted); }
+  .wsr:hover .wsr-path { color: var(--fg-subtle); }   /* muted on --hover is under 4.5:1 in Light */
+  .wsr.on .wsr-path { color: inherit; }
   .scopebar { display: flex; align-items: center; gap: 8px; padding: 8px 0 4px; font-size: 12px; color: var(--fg-subtle); min-width: 0; }
   .scopebar .lbl { font-weight: 600; white-space: nowrap; }
   .scopebar select, .chp-repo { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--fg); max-width: 44ch; }
@@ -1894,6 +1907,14 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .wse .tw { width: 12px; flex: 0 0 auto; color: var(--fg-muted); font-size: 10px; }
   .wse .nm { overflow: hidden; text-overflow: ellipsis; }
   .wse.dir .nm { font-weight: 600; }
+  /* A readable name over the real one (#447): the file's heading or title,
+     then its name in mono, quieter, each cut with an ellipsis. */
+  .wse .nm.two { display: flex; flex-direction: column; min-width: 0; line-height: 16px; }
+  .wse.doc .nm { flex: 1 1 auto; }   /* fills its row: Documents' tags line up, before the date */
+  .wse .nm.two > span { overflow: hidden; text-overflow: ellipsis; }
+  .wse .nm-r { font-family: var(--font-mono); font-size: var(--fs-100); font-weight: 400; color: var(--fg-muted); }
+  .wse:hover .nm-r { color: var(--fg-subtle); }       /* muted on --hover is under 4.5:1 in Light */
+  .wse.on .nm-r { color: inherit; }
   .wse .sz { margin-left: auto; padding-left: 8px; color: var(--fg-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .wse.none { color: var(--fg-muted); cursor: default; white-space: normal; }   /* a sentence: it wraps in a narrow tree */
   .wse.none:hover { background: transparent; }
@@ -3462,7 +3483,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel #pref-retention-keep[hidden] { display: none; }
   #settings-panel .pref-seg { width: 100%; }
   #settings-panel .pref-seg button { flex: 1; font-size: 12px; padding: 6px 10px; }
-  #settings-panel #pref-nickname,
+  #settings-panel #pref-nickname { margin-top:var(--s-400); }   /* as it was drawn (P515 took the Hub name row away) */
   #settings-panel #pref-editor-cmd,
   #settings-panel #pref-stall-seconds,
   #settings-panel #pref-drain-minutes,
@@ -3589,6 +3610,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   }
   #agents-banner-dismiss:hover { color: var(--fg); background: var(--hover); }
   #settings-agents .agent-row { margin: 4px 0; font-size: 13px; }
+  /* #445: each agent's "Use in this hub" switch, a rule between agents. */
+  #settings-agents .agent-item + .agent-item { border-top: 1px solid var(--border); margin-top: var(--s-300); padding-top: var(--s-300); }
+  #settings-agents .agent-item .nt-on { font-weight: 400; margin-top: var(--s-200); }
+  #settings-agents .agent-rows { margin-bottom: var(--s-400); }
+  #settings-agents #agents-off-note { margin-top: var(--s-300); }
   #settings-agents .agent-row a { color: var(--link); }
   #settings-app .autostart-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 8px; }
   /* Notifications (#359): a switch for this device, a test, the devices. */
@@ -3760,6 +3786,26 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   dialog .im-field .su-cand.off b { color: var(--fg-muted); }
   dialog .su-list .su-more { margin-top: var(--s-200); }
   dialog #su-folder-note[data-alert], dialog #su-err { color: var(--c-danger-fg); }
+  /* Browse… beside a folder field (issue 77): the field takes the room, the button its words. */
+  .pick-row { display: flex; gap: var(--s-150, 6px); align-items: stretch; }
+  .pick-row input { flex: 1; min-width: 0; }
+  .pick-row button { flex: none; white-space: nowrap; }
+  dialog .pick-row button.secondary { padding: 0 var(--s-300, 12px); }
+  button.pick-browse.busy { opacity: .6; cursor: progress; }
+  button.pick-browse.busy::before { content: '⏳ '; }
+  .pick-say { margin: 4px 0 0; font-size: 12px; color: var(--fg-muted); }
+  .pick-say[data-alert] { color: var(--c-danger-fg); }
+  .pick-say:empty { display: none; }
+  /* The missing folder's question, in place of the buttons. */
+  .pick-ask { margin: 10px 0 16px; padding: var(--s-200, 8px) var(--s-250, 10px); border: 1px solid var(--border-strong);
+    background: var(--c-warning-bg); color: var(--fg); border-radius: var(--r-300, 8px); font-size: 13px; overflow-wrap: anywhere; }
+  .pick-ask[hidden] { display: none; }
+  .pick-ask b { display: block; margin-bottom: 2px; }
+  .pick-ask .cfg-hint { display: block; margin: 0; font-size: 12px; color: var(--fg-subtle); }
+  .pick-ask .actions { display: flex; gap: 8px; margin: 8px 0 0; }
+  dialog #su-actions[hidden] { display: none; }
+  #settings-panel .pref-row.pick-row { flex-direction: row; align-items: center; }
+  #settings-panel .pick-ask { max-width: 520px; }
   dialog #su-err:empty, dialog .kind-opt[hidden] { display: none; }
   dialog #su-closed-field:not([hidden]) { display: block; margin: var(--s-200) 0 0; }
   /* A PO's past conversations (pastList): one quiet row each, a button that opens it. */
@@ -4295,7 +4341,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp:empty { display: none; }
   .ldp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 3px 6px;
     border: 0; border-radius: var(--r-200); background: transparent; color: var(--fg); font: inherit; font-size: 12px; line-height: 1.4;
-    text-align: left; cursor: pointer; }
+    text-align: left; cursor: pointer; touch-action: manipulation; }
   .ldp-row:hover { background: var(--hover); }
   .ldp-row:focus-visible, .ldp-more:focus-visible, .ldp-dots:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
   .ldp-row[aria-current="true"], .ldp-row[data-cur] { background: var(--selected-bg); color: var(--selected-fg); font-weight: 600; }
@@ -4304,6 +4350,12 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* #370: a task's or session's 12px icon sits in the project tile's 22px column. */
   .ldp-row > svg.ldp-ico { margin: 0 5px; }
   .ldp-ico { flex: none; display: block; width: 12px; height: 12px; }
+  /* #459: a request to join, before its project is here. */
+  .ldp-jt { flex: none; box-sizing: border-box; width: 22px; height: 22px; display: grid; place-items: center;
+    border: 1px dashed var(--border-strong); border-radius: var(--r-100); color: var(--fg-muted); }
+  .ldp-jt svg { width: 12px; height: 12px; }
+  .ldp-join .ldp-name { font-style: italic; color: var(--fg-subtle); }
+  .ldp-join .loz { flex: none; }
   /* #388 (GitHub issue 54): what waits on you is the "Waiting for you" pair, as the project
      switcher's count (.pm-needs), on every row, the selected one included. */
   .ldp-n { flex: none; padding: 0 6px; border-radius: 8px; background: var(--c-warning-bg); color: var(--c-warning-fg);
@@ -4401,11 +4453,26 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp-tall .ldp-name { text-decoration: underline; }
   .ldp-tall:hover { color: var(--fg); }
   .ldp-tnote { cursor: default; }
+  /* #461 (GitHub issue 81, as drawn): a thread row's ⋯ takes its age's place while the
+     pointer rests on the row, the row is focused or its menu is open. */
+  .ldp-tline { position: relative; display: flex; min-width: 0; }
+  .ldp-tmenu { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 24px; height: 20px; padding: 0; border: 0; border-radius: var(--r-200);
+    background: var(--surface); color: var(--fg-subtle); font: inherit; line-height: 1; cursor: pointer; opacity: 0; pointer-events: none; }
+  .ldp-tline:hover .ldp-tmenu, .ldp-tline:has(> .ldp-trow:focus-visible) .ldp-tmenu, .ldp-tmenu:focus-visible, .ldp-tmenu[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+  .ldp-tline:hover .ldp-age, .ldp-tline:has(> .ldp-trow:focus-visible) .ldp-age, .ldp-tline:has(> .ldp-tmenu:focus-visible, > .ldp-tmenu[aria-expanded="true"]) .ldp-age { visibility: hidden; }
+  .ldp-tmenu:hover { background: var(--hover); color: var(--fg); }
+  .ldp-tline:hover > .ldp-trow, .ldp-tline:has(> .ldp-tmenu[aria-expanded="true"]) > .ldp-trow { background: var(--hover); }
+  .ldp-tmenu[aria-expanded="true"] { color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .ldp-tmenu:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
+  .pm-thr .ldp-tmenu { display: none; }
+  .dcm .ov-item kbd { float: right; margin-left: var(--s-300); font: inherit; font-size: var(--fs-100); color: var(--fg-muted); }
+  .cf-warn strong { font-weight: 600; }
+  .cf-warn { margin: -8px 0 18px; padding: 6px 8px; border-radius: var(--r-200); background: var(--c-warning-bg); color: var(--c-warning-fg); font-size: var(--fs-200); line-height: 16px; }
   .ldp-thr:empty { display: none; }
   .ldp-lifted .ldp-thr { pointer-events: none; }
   /* The phone's switcher: the current project's rows under it, 44px each. */
   #proj-menu .pm-thr { margin: 0 var(--s-100) var(--s-100) 22px; }
-  #proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tnote { min-height: var(--touch-min); font-size: var(--fs-200); }
+  #proj-menu .pm-thr > .ldp-trow, #proj-menu .pm-thr > .ldp-tline > .ldp-trow, #proj-menu .pm-thr > .ldp-tnote { min-height: var(--touch-min); font-size: var(--fs-200); }
   #proj-menu .pm-thr > .ldp-tall, #proj-menu .pm-thr > .ldp-tnote { font-size: var(--fs-100); }
   body.pin-dragging, body.pin-dragging * { cursor: grabbing !important; user-select: none; }
   .ibx-title.ibx-title-listed { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -4566,6 +4633,23 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ibx-meta { display: flex; flex-wrap: wrap; gap: var(--s-050) var(--s-200); margin-top: var(--s-050); color: var(--fg-muted); min-width: 0; }
   .ibx-where { min-width: 0; overflow-wrap: anywhere; }
   .ibx-more { margin-top: var(--s-100); }
+  /* #459: a request to join a collaboration (drawing ED-459-join, panel c): what would go, ticked. */
+  .ibx-jrow .ibx-meta { margin: 0 0 var(--s-050); }
+  .ibx-jrow .ibx-line { font-weight: 600; }
+  .ibx-jlead, .ibx-jnote { margin: var(--s-100) 0 0; color: var(--fg-subtle); overflow-wrap: anywhere; }
+  .ibx-jlead b { font-weight: 600; color: var(--fg); }
+  .ibx-jerr { margin: var(--s-100) 0 0; color: var(--c-warning-fg); background: var(--c-warning-bg); padding: var(--s-100) var(--s-200); border-radius: var(--r-100); overflow-wrap: anywhere; }
+  .ibx-jbox { margin-top: var(--s-200); padding: var(--s-100) var(--s-200); border: 1px solid var(--border); border-radius: var(--r-200); background: var(--surface); }
+  .ibx-jh { margin: var(--s-100) 0 var(--s-050); font-size: var(--fs-100); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-muted); }
+  .ibx-jr { display: flex; align-items: center; gap: var(--s-200); min-height: 22px; min-width: 0; }
+  .ibx-jr input { flex: none; margin: 0; accent-color: var(--accent); }
+  .ibx-jw { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--fg); }
+  .ibx-jw code { font-family: var(--font-mono); font-size: var(--fs-100); }
+  .ibx-jr.off .ibx-jw { color: var(--fg-muted); }
+  .ibx-js { flex: none; max-width: 50%; text-align: right; color: var(--fg-muted); font-size: var(--fs-100); font-variant-numeric: tabular-nums; }
+  .ibx-jx { flex: none; width: 13px; text-align: center; color: var(--fg-muted); }
+  .ibx-jacts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-100); margin-top: var(--s-200); }
+  @media (hover: none) { .ibx-jacts .ibx-btn { height: var(--touch-min); } .ibx-jr { min-height: var(--touch-min); } }
   .ibx-more > summary { cursor: pointer; color: var(--fg-subtle); font-size: var(--fs-200); border-radius: var(--r-100); width: fit-content; }
   .ibx-more > summary:hover { color: var(--fg); }
   .ibx-more > summary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
@@ -5045,6 +5129,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel #pref-ptiles button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-200); }
   #settings-panel #pref-ptiles .ptile { --pt: 16px; }
   .pm-head { display: flex; align-items: center; gap: 6px; }
+  .pm-with { display: flex; align-items: center; gap: 6px; padding: 0 10px var(--s-100); font-size: var(--fs-200); color: var(--fg-subtle); overflow-wrap: anywhere; }
   .pm-head .pm-sw { flex: none; }
   .dcm-rule { border-top: 1px solid var(--border); margin: 4px 0; }
   #proj-switch-ico { flex: none; display: flex; }
@@ -5053,6 +5138,19 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ibx-where .ldp-ico { display: inline-block; vertical-align: -1px; margin-right: 4px; }
   .ibx-where .ptile, .ibx-where .ldp-pic.ldp-ico { --pt: 16px; display: inline-grid; vertical-align: -4px; }
   .pm-head .ptile, .pm-head .ldp-pic.pm-sw { --pt: 16px; }
+  /* #443: Close project's confirm (projClose), as drawn in Documents/#443 Close project. */
+  dialog.cp-dlg { width: 520px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 20px; }
+  dialog.cp-dlg h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+  dialog.cp-dlg p { margin: 0 0 10px; font-size: 13px; line-height: 1.55; color: var(--fg-subtle); }
+  dialog.cp-dlg p b { color: var(--fg); font-weight: 600; }
+  dialog.cp-dlg .cp-path { font-family: var(--font-mono); font-size: var(--fs-200); color: var(--fg); overflow-wrap: anywhere; }
+  dialog.cp-dlg .cp-run { margin: 4px 0 12px; padding: 10px 12px; background: var(--c-warning-bg); color: var(--c-warning-fg); border-radius: var(--r-200); font-size: 13px; line-height: 1.5; }
+  dialog.cp-dlg .cp-run b { font-weight: 600; }
+  dialog.cp-dlg .cp-run ul { margin: 4px 0 0; padding-left: 18px; }
+  dialog.cp-dlg .cp-err { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--c-danger-fg); }
+  dialog.cp-dlg .cp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  dialog.cp-dlg .rm-btn.danger { border-color: var(--c-danger-fg); }
+  dialog.cp-dlg .rm-btn:disabled { cursor: progress; color: var(--fg-muted); border-color: var(--border); }
   /* The settings dialog (projSettings). */
   dialog.ps-dlg { width: 560px; max-width: calc(100vw - 16px); box-sizing: border-box; }
   dialog.ps-dlg h3.ps-h { margin: 0; display: flex; align-items: center; gap: 8px; }
@@ -5109,6 +5207,16 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* #431: the project's Slack channel: muted "None" and when it was read; an amber lozenge says why it cannot be read. */
   .ps-v .ps-q { color: var(--fg-muted); }
   .ps-v .loz { margin-left: 4px; vertical-align: middle; }
+  /* #459: the channel, and under it who else is in the collaboration. */
+  /* Two lines want the width: the buttons go under them, not beside. */
+  .ps-set.ps-two { grid-template-columns: 150px 1fr; row-gap: 0; }
+  .ps-set.ps-two .ps-v { white-space: normal; padding: 6px 0 4px; }
+  .ps-set.ps-two > .ps-btn, .ps-set.ps-two > .ps-btns { grid-column: 2; justify-self: start; margin-bottom: 8px; }
+  .ps-peers { display: block; font-size: var(--fs-200); color: var(--fg-subtle); }
+  .ps-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; flex: none; width: 8px; height: 8px; border-radius: var(--r-full); background: var(--c-success-bold); }
+  .ps-btns { display: inline-flex; gap: 6px; }
+  .ps-btn.ps-danger { color: var(--c-danger-fg); }
+  .ps-btn.ps-danger:hover { background: var(--c-danger-bg); }
   dialog .sc-field input { font-family: var(--font-mono); font-size: 12px; }
   dialog .sc-state { margin: 12px 0 0; padding: 8px 10px; border-radius: var(--r-200); background: var(--surface-sunken); color: var(--fg-subtle); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
   dialog .sc-state.warn { background: var(--c-warning-bg); color: var(--c-warning-fg); }
@@ -5121,6 +5229,15 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   dialog .actions.sc-acts button.secondary { background: transparent; color: var(--fg); border-color: var(--border); }
   dialog .actions.sc-acts button.secondary:hover { background: var(--hover); border-color: var(--border-strong); color: var(--fg); }
   dialog.sc-dlg { width: 480px; max-width: calc(100vw - 16px); box-sizing: border-box; }
+  /* #459: joining a collaboration; its request's page; Leave. */
+  dialog .sc-hint { margin: 6px 0 0; color: var(--fg-muted); font-size: var(--fs-200); line-height: 16px; }
+  dialog .sc-lead { margin: 0 0 12px; color: var(--fg-subtle); font-size: var(--fs-300); line-height: 20px; }
+  dialog .jn-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  dialog .jn-head h3 { margin: 0; }
+  dialog .jn-sub { margin: 4px 0 12px; color: var(--fg-muted); font-size: var(--fs-200); }
+  dialog .actions.sc-acts button.danger { background: transparent; color: var(--c-danger-fg); border-color: var(--c-danger-bold); }
+  dialog .actions.sc-acts button.danger:hover { background: var(--c-danger-bg); color: var(--c-danger-fg); border-color: var(--c-danger-bold); }
+  dialog .actions.sc-acts button:disabled { opacity: 1; background: var(--surface-sunken); color: var(--fg-muted); border-color: var(--border); cursor: default; }
   .ps-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   /* Generate (#335): four icons drawn by the hub's CLI, under the Image choice. */
   .ps-ibtns { display: contents; }
@@ -5170,7 +5287,9 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   }
   @media (max-width: 640px), (max-width: 1024px) and (pointer: coarse) {
     /* The phone's menu offers its settings in one item (phone.html). */
-    #proj-menu .pm-set:not(.proj-settings-btn) { display: none; }
+    #proj-menu .pm-set:not(.proj-settings-btn):not(.proj-close-btn) { display: none; }
+    dialog.cp-dlg { padding: 16px; }
+    dialog.cp-dlg .cp-acts .rm-btn { height: auto; min-height: var(--touch-min); flex: 1 1 auto; }
     /* At the top (the keyboard), the screen's width less 8px gutters, 44px targets, 16px type in the field. */
     dialog.ps-dlg { width: calc(100vw - 16px); max-width: none; max-height: calc(var(--vv-h, 100dvh) - 24px); margin: 12px auto auto; padding: 16px; }
     dialog.ps-dlg h3.ps-h { font-size: 17px; }
@@ -5479,7 +5598,9 @@ window.DOC_LISTENERS_PAUSED = false;
   <div class="settings-section" id="settings-projects">
     <h4 data-noun="{Projects} folder">Projects folder</h4>
     <label class="pref-label" for="pref-projects-root" data-noun="Where {projects} live">Where projects live</label>
-    <div class="pref-row"><input type="text" id="pref-projects-root" autocomplete="off" spellcheck="false"><button type="button" class="po-btn def" id="pref-projects-root-save">Save folder</button></div>
+    <div class="pref-row pick-row"><input type="text" id="pref-projects-root" autocomplete="off" spellcheck="false"><button type="button" class="po-btn def pick-browse" id="pref-projects-root-browse" data-for="pref-projects-root" hidden>Browse…</button><button type="button" class="po-btn def" id="pref-projects-root-save">Save folder</button></div>
+    <p class="cfg-hint pick-say" id="pref-projects-root-say" role="status"></p>
+    <div class="pick-ask" id="pref-projects-root-ask" role="alertdialog" aria-labelledby="pref-projects-root-ask-q" hidden><b id="pref-projects-root-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint"></span><div class="actions"><button type="button" class="po-btn def" id="pref-projects-root-make">Make it</button><button type="button" class="po-btn" id="pref-projects-root-nomake">Cancel</button></div></div>
     <p class="cfg-hint" id="pref-projects-root-note" data-noun="Choose an empty folder before creating {a project}. An existing {projects} folder stays where it is.">Choose an empty folder before creating a project. An existing projects folder stays where it is.</p>
   </div>
   <div class="settings-section" id="settings-remote">
@@ -5497,6 +5618,7 @@ window.DOC_LISTENERS_PAUSED = false;
     <h4>Coding agents</h4>
     <div class="agent-rows"></div>
     <button type="button" class="po-btn def" id="agents-recheck">Check again</button>
+    <p class="cfg-hint" id="agents-off-note">Off: the hub starts no agent of that kind and reads none of its usage. A seat that names it runs on the other kind from its next start. Nothing is deleted; switching it on again brings it back.</p>
   </div>
   <div class="settings-section" id="settings-feedback">
     <h4>Feedback</h4>
@@ -5512,7 +5634,7 @@ window.DOC_LISTENERS_PAUSED = false;
     <h4>Agent models</h4>
     <h5 class="sp-sub">Which agent</h5>
     <!-- P205: the kind every seat the hub chooses goes to while it is usable. -->
-    <div class="pref-row">
+    <div class="pref-row" id="pref-prefer-row">
       <span class="pref-label" id="pref-prefer-label">Prefer</span>
       <div class="seg pref-seg" id="pref-prefer" role="group" aria-labelledby="pref-prefer-label">
         <button type="button" data-val="claude">Claude</button>
@@ -5521,23 +5643,26 @@ window.DOC_LISTENERS_PAUSED = false;
       </div>
     </div>
     <p class="cfg-hint" id="pref-prefer-note">Claude or Codex: new tasks, reviews, handovers and PO switches go to that agent whenever it is usable, at any percent below its limit; the other one is used only while it is spent (at 100%, stopped by its limit or a login, or not installed), and it comes back at the next start once it is usable. Weekly pacing is not used then. Balanced: the hub moves work to the agent with more room, by the warning and the week's pace below. A task that keeps its agents is not moved either way.</p>
+    <!-- #445: while a kind is off in Coding agents, Prefer is not offered. -->
+    <p class="cfg-hint" id="pref-prefer-off" hidden></p>
     <h5 class="sp-sub">Models</h5>
-    <div class="pref-row" style="margin-top: 16px;">
+    <div class="pref-row" id="pref-model-claude-row" style="margin-top: 16px;">
       <label class="pref-label" for="pref-model-claude">Claude model</label>
       <select id="pref-model-claude" class="pref-select" data-kind="claude" data-field="model" disabled></select>
     </div>
     <!-- What runs, in words: a phone's select cuts a long choice short. -->
     <p class="cfg-hint" id="pref-model-claude-note" role="status" hidden></p>
-    <div class="pref-row">
+    <div class="pref-row" id="pref-model-codex-row">
       <label class="pref-label" for="pref-model-codex">Codex model</label>
       <select id="pref-model-codex" class="pref-select" data-kind="codex" data-field="model" disabled></select>
     </div>
     <p class="cfg-hint" id="pref-model-codex-note" role="status" hidden></p>
-    <div class="pref-row">
+    <div class="pref-row" id="pref-effort-codex-row">
       <label class="pref-label" for="pref-effort-codex">Codex reasoning effort</label>
       <select id="pref-effort-codex" class="pref-select" data-kind="codex" data-field="effort" disabled></select>
     </div>
     <p class="cfg-hint" id="pref-effort-codex-note" role="status" hidden></p>
+    <p class="cfg-hint" id="pref-models-off" hidden><em></em></p>
     <p class="cfg-hint">What an agent the hub starts runs on when its seat names no model: task owners, reviewers, POs, handovers and PO switches. A seat that names a model keeps it. A change applies from each agent's next start. It is passed at launch: Claude's and Codex's own settings are never changed.</p>
     <h5 class="sp-sub">Task agents’ tools</h5>
     <div class="pref-row" style="margin-top: 16px;">
@@ -5741,13 +5866,13 @@ window.DOC_LISTENERS_PAUSED = false;
     </div>
     <p class="cfg-hint">Compresses command output for task owners and reviewers on their next launch. PO rooms, adopted sessions and your own terminals are never changed.</p>
     <div class="pref-row" style="margin-top: 14px;">
-      <span class="pref-label">Cheap reader for POs and task owners</span>
+      <span class="pref-label">Cheap reader for every agent</span>
       <div class="seg pref-seg" id="pref-reader-tasks">
         <button type="button" data-val="on">On</button>
         <button type="button" data-val="off">Off</button>
       </div>
     </div>
-    <p class="cfg-hint">POs and task owners hand the reading of files, docs and logs to a helper on Haiku, which costs about a fortieth of Opus per token, and keep only its answers. It uses fewer tokens, but a search takes longer. Applies from their next launch; reviewers never get it.</p>
+    <p class="cfg-hint">Every agent the hub launches (owners, reviewers, POs) reads files, docs and logs through a helper on Haiku, which costs about a fortieth of Opus per token, and keeps only its answers; a reviewer still reads the diff itself. It uses fewer tokens, but a search takes longer. Applies from their next launch.</p>
     <h5 class="sp-sub">Plans</h5>
     <div class="pref-row" style="margin-top: 14px;">
       <span class="pref-label">Plan picture</span>
@@ -6046,7 +6171,7 @@ const unescPath = s => (s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 // A link target's GitHub-style anchor ("x.java#L887", "#L10-L20") is its line too.
 function splitLine(s) {
   s = s || '';
-  const m = s.match(/:(\d+)(?::\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
+  const m = s.match(/:(\d+)(?:[-:]\d+)?$/) || s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/);
   return m && /\.\w{1,8}$/.test(s.slice(0, m.index))
     ? { path: s.slice(0, m.index), line: +m[1] } : { path: s, line: 0 };
 }
@@ -6326,12 +6451,21 @@ function mdLinkHtml(m, txt, target) {
   if (/^\/session\?/.test(t)) { const r = msgLinkOf(new URL(t, 'http://hub')); if (r) return msgLinkHtml(r, txt); }
   const task = t.match(/^(?:\/?\?task=)?(room-[0-9a-f]{8})$/);
   if (task) return taskLinkHtml(task[1], txt);
+  // "/fileview?path=" written without its host is this hub's file (#450): a
+  // file link like any other, so the hub's check and fix reach it too.
+  if (/^\/fileview\?/.test(t)) {
+    const h = hubUrlOf(location.origin + t);
+    if (h && h.file != null) return hubFileOk(h.file) ? (fileRefHtml(h.file, txt, h.line, 'text') ?? m) : txt;
+  }
   if (/^\/(?:fileview|session)?(?:\?|$)/.test(t)) return `<a href="${esc(t)}"${A_NEW}>${txt}</a>`;
   // A Markdown link target is a URL: %23 is #, %20 a space.
   let p = t;
   if (/%[0-9A-Fa-f]{2}/.test(p)) { try { p = decodeURIComponent(p); } catch (e) {} }
   const s = splitLine(p);
   // A target with spaces ("Documents/#9 Screen layout.md") is a file as much as one without.
+  // A POSIX name may hold ? or " (#450 review 2): an absolute target written as a link is that file.
+  if (/^(?:\/|~\/)/.test(p) && /[?"]/.test(p) && !/[*<>|\n\t]/.test(p) && (fileExtOk(s.path) || /\/$/.test(p)))
+    return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   if (looksFilePath(p) || looksDirPath(p)) return fileRefHtml(s.path, txt, s.line, 'text') ?? m;
   // Linked only since #433: a link once the hub has the place, else its text.
   if (looksFilePath(p, true) || (SPACED_NAME_RE.test(s.path) && !notOneName(s.path)) || softPlace(s.path))
@@ -6413,6 +6547,10 @@ const LINK_RE = (() => {
 })();
 // The relative paths, and the bare names, linked before #433.
 const OLD_REL_RE = new RegExp(String.raw`^(?:(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}|\w[\w-]*\.(?:` + BARE_EXT + String.raw`))(?::\d+(?::\d+)?)?$`);
+// A file link drawn from a path written bare in running text (data-bare):
+// static/filelinks.js shows it as the file's readable name (issue 79 step 4),
+// the path in its title. [text](path) and a code span keep their words.
+const bareLink = h => h && h.replace(/(<a href="[^"]*"[^>]*?) (?=class="file-link)/, '$1 data-bare="1" ');
 const LINK_A = String.fromCharCode(0xE002), LINK_Z = String.fromCharCode(0xE003);
 const LINK_MARK_RE = new RegExp('[' + LINK_A + LINK_Z + ']', 'g');
 function linkify(t, keep) {
@@ -6428,7 +6566,7 @@ function linkify(t, keep) {
     if (url != null) {
       // A hub URL written bare shows the thing's name, not the address (#296).
       const [u, tail] = trimUrlTail(url), nm = hubUrlName(u);
-      return p1 + put(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null)) + tail;
+      return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
@@ -6449,7 +6587,7 @@ function linkify(t, keep) {
     let h = fileRefHtml(s.path, pth, s.line, 'text', '', soft);
     if (rel != null && /^\s$/.test(p4)) alts = withLeads(before + p4, pth, alts);
     if (h && alts.length) h = h.replace(/(<a href="[^"]*")(?=[^>]*class="file-link)/, `$1 data-alts="${esc(JSON.stringify(alts))}"`);
-    return h ? (p2 ?? p3 ?? p4) + put(h) + tail : m;
+    return h ? (p2 ?? p3 ?? p4) + put(bareLink(h)) + tail : m;
   });
 }
 // A folder whose last name has spaces, without a separator after it, may end
@@ -9704,6 +9842,35 @@ function agentModelOptions(kind) {
   }
   return opts;
 }
+// #445: a kind switched off hides Prefer and that kind's model rows, and says so.
+function agentsOffNow() {
+  const off = PREFS && Array.isArray(PREFS.agentsOff) ? PREFS.agentsOff : AGENTS_OFF;
+  return off.filter(k => k === 'claude' || k === 'codex');
+}
+function renderAgentsOff() {
+  const off = agentsOffNow(), kind = off.length === 1 ? off[0] : '';
+  const name = AGENT_KIND_NAME[kind] || '', left = kind ? AGENT_KIND_NAME[kind === 'claude' ? 'codex' : 'claude'] : '';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('pref-prefer-row', !kind);
+  show('pref-prefer-note', !kind);
+  const preferOff = document.getElementById('pref-prefer-off');
+  if (preferOff) {
+    preferOff.hidden = !kind;
+    preferOff.textContent = kind ? `${name} is off in Coding agents: every seat runs on ${left}. Prefer comes back, as it was set, when ${name} is on again.` : '';
+  }
+  show('pref-model-claude-row', kind !== 'claude');
+  show('pref-model-claude-note', kind !== 'claude');
+  for (const id of ['pref-model-codex-row', 'pref-model-codex-note', 'pref-effort-codex-row', 'pref-effort-codex-note']) {
+    show(id, kind !== 'codex');
+  }
+  const modelsOff = document.getElementById('pref-models-off');
+  if (modelsOff) {
+    modelsOff.hidden = !kind;
+    modelsOff.firstElementChild.textContent = kind === 'codex'
+      ? 'No Codex model or Codex reasoning effort rows while Codex is off.'
+      : kind === 'claude' ? 'No Claude model row while Claude is off.' : '';
+  }
+}
 function renderAgentModels() {
   const fill = (id, opts, value) => {
     const sel = document.getElementById(id);
@@ -9852,6 +10019,7 @@ function renderPrefs() {
     if (!preset && one && document.activeElement !== one) one.value = w.one;
     if (!preset && many && document.activeElement !== many) many.value = w.many;
   }
+  renderAgentsOff();
   const preferSeg = document.getElementById('pref-prefer');
   if (preferSeg) {
     const value = ['claude', 'codex'].includes(PREFS.preferAgent) ? PREFS.preferAgent : 'balanced';
@@ -9927,6 +10095,8 @@ function renderPrefs() {
   if (root) root.disabled = !!PROJECTS?.projects?.length;
   const rootSave = document.getElementById('pref-projects-root-save');
   if (rootSave) rootSave.disabled = !!PROJECTS?.projects?.length;
+  const rootBrowse = document.getElementById('pref-projects-root-browse');
+  if (rootBrowse) { rootBrowse.hidden = !folderBrowseOn(); rootBrowse.disabled = !!PROJECTS?.projects?.length; }
   const remote = document.getElementById('pref-remote-enabled');
   if (remote) remote.checked = !!PREFS.remoteAccessEnabled;
   const remoteNote = document.getElementById('pref-remote-note');
@@ -10369,12 +10539,17 @@ async function checkAgents(refresh) {
   let info = null;
   try { info = await api('/api/app/agents' + (refresh ? '?refresh=1' : '')); } catch { return; }
   if (!info || !Array.isArray(info.agents)) return;
-  const line = a => !a.installed
-    ? `${esc(a.name)} is not installed. <a href="${esc(a.installUrl)}" target="_blank" rel="noopener">Install ${esc(a.name)}</a>`
-    : a.signedIn === false ? `${esc(a.name)} is not signed in. ${esc(a.signIn)}`
-    : `${esc(a.name)} is ready.`;
+  const line = (a, bold) => {
+    const n = bold ? `<strong>${esc(a.name)}</strong>` : esc(a.name);
+    return !a.installed
+      ? `${n} is not installed. <a href="${esc(a.installUrl)}" target="_blank" rel="noopener">Install ${esc(a.name)}</a>`
+      : a.signedIn === false ? `${n} is not signed in. ${esc(a.signIn)}`
+      : `${n} is ready.`;
+  };
+  AGENTS_OFF = Array.isArray(info.off) ? info.off : [];
   const rows = document.querySelector('#settings-agents .agent-rows');
-  if (rows) rows.innerHTML = info.agents.map(a => `<p class="agent-row">${line(a)}</p>`).join('');
+  if (rows) rows.innerHTML = info.agents.map(a => `<div class="agent-item" data-kind="${esc(a.key)}">`
+    + `<p class="agent-row">${line(a, true)}</p>${agentSwitchHtml(a, info.agents)}</div>`).join('');
   const banner = document.getElementById('agents-banner');
   if (!banner) return;
   // Only when no agent is ready: one is enough, and Settings lists the rest.
@@ -10388,6 +10563,50 @@ async function checkAgents(refresh) {
   document.getElementById('agents-banner-text').innerHTML =
     'Ensemble needs Claude Code or Codex. ' + missing.map(line).join(' ');
   banner.hidden = false;
+}
+// #445: an agent kind switched off in Settings › Coding agents.
+let AGENTS_OFF = [];
+const AGENT_KIND_NAME = { claude: 'Claude', codex: 'Codex' };
+function agentSwitchHtml(a, all) {
+  if (!a.installed && a.on !== false) return '';   // nothing to switch off
+  const k = a.key, other = all.find(x => x.key !== k);
+  const otherName = other ? (AGENT_KIND_NAME[other.key] || other.name) : 'the other kind';
+  const name = AGENT_KIND_NAME[k] || a.name;
+  const box = `<label class="nt-on"><input type="checkbox" class="agent-on" data-kind="${esc(k)}"`
+    + `${a.on !== false ? ' checked' : ''}${a.lockedWhy ? ' disabled' : ''}> Use in this hub</label>`;
+  const why = a.lockedWhy ? a.lockedWhy
+    : a.on === false ? `Off: the hub starts no ${name} agent and reads no ${name} usage. Seats that name ${name} run on ${otherName} from their next start; one running now finishes its turn.`
+    : '';
+  return box + `<p class="nt-what agent-on-why" role="status"${why ? '' : ' hidden'}>${esc(why)}</p>`;
+}
+async function setAgentOn(box) {
+  const k = box.dataset.kind;
+  const off = AGENTS_OFF.filter(x => x !== k);
+  if (!box.checked) off.push(k);
+  box.disabled = true;
+  try {
+    const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ agentsOff: off }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.checked = !box.checked;
+      box.disabled = false;
+      const why = box.closest('.agent-item')?.querySelector('.agent-on-why');
+      if (why) { why.textContent = body.message || body.error || `Not changed (HTTP ${r.status}).`; why.hidden = false; }
+      toast('Not changed: ' + (body.message || body.error || `HTTP ${r.status}`), 5000, 'err');
+      return;
+    }
+    PREFS = body; renderPrefs();
+    toast('preference saved', 1500, 'ok');
+  } catch (e) {
+    box.checked = !box.checked; box.disabled = false;
+    toast('Not changed: ' + e.message, 5000, 'err');
+    return;
+  }
+  await checkAgents();
+  renderAgentModels();
+  try { await loadAgentOptions(); } catch {}
+  try { refreshUsage(); } catch {}
 }
 // Start at sign-in: the app only (a checkout has install-task.ps1 / install-launchd.sh).
 async function initAutostart() {
@@ -10412,13 +10631,26 @@ async function initAutostart() {
 function initSetupSettings() {
   const root = document.getElementById('pref-projects-root');
   const rootSave = document.getElementById('pref-projects-root-save');
-  rootSave?.addEventListener('click', async () => {
+  const ask = document.getElementById('pref-projects-root-ask');
+  const say = folderSayer(document.getElementById('pref-projects-root-say'));
+  // A folder that is not there is made only after asking (issue 77).
+  const save = async make => {
+    const want = root.value.trim();
     try {
-      const want = root.value.trim();
-      const r = await api('/api/settings', {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectsRoot:want})});
+      const r = await api('/api/settings', {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(make ? {projectsRoot:want, makeFolder:true} : {projectsRoot:want})});
+      ask.hidden = true; say('');
       PREFS = r; renderPrefs(); toast('Projects folder saved', 2500, 'ok');
-    } catch(e) { toast('Projects folder not changed: ' + e.message, 5000, 'err'); }
-  });
+    } catch(e) {
+      const miss = folderMissingIn(e);
+      if (miss) { ask.querySelector('.cfg-hint').textContent = nounText(`${miss} is made, and new {projects} are made in it.`); ask.hidden = false; return; }
+      ask.hidden = true; say(nounText('The {projects} folder was not changed: ') + histErr(e), true);
+    }
+  };
+  rootSave?.addEventListener('click', () => save(false));
+  document.getElementById('pref-projects-root-make')?.addEventListener('click', () => save(true));
+  document.getElementById('pref-projects-root-nomake')?.addEventListener('click', () => { ask.hidden = true; root.focus(); });
+  root?.addEventListener('input', () => { ask.hidden = true; say(''); });
+  document.getElementById('pref-projects-root-browse')?.addEventListener('click', ev => folderBrowse(ev.currentTarget, root, say));
   // #436: the Experimental switch; the projects follow (a collaboration channel shows only while on).
   document.getElementById('pref-experimental')?.addEventListener('change', async ev => {
     await setPref('experimental', ev.target.checked);
@@ -11424,6 +11656,7 @@ const WSF_SHOWN = 200;        // files listed for a query; the rest are counted
 const WSF_Q_MAX = 500;        // the hub's own limit on a query
 const WSF_MIN_TEXT = 2;       // characters before a text search runs
 const WSF_LIST_TTL = 30000;   // a file list older than this is read again when the box is used
+const WSF_TITLES_RETRY = 3000;   // a list whose readable names are not all read yet is read again this soon
 // What a letter is worth where it lands: at the start of the file's name, of
 // a word (after / \ _ - . or a space) or of a camelCase hump; inside the
 // file's own name; right after the letter before it. Letters jumped over cost
@@ -11498,19 +11731,34 @@ function wsFuzzy(query, path, lower) {
   if (lp.startsWith(lq, base)) score += WSF_AT_NAME;   // and the name starts with the query
   return { score: score - n * 0.01, hits };            // then the shorter path
 }
-// The files a query finds, best first: the first `max`, how many in all, and
-// every path found (a longer query only ever finds fewer, so the next letter
-// typed searches those alone). `lower` is the paths through wsfLower, in the
-// same order, when the caller keeps them.
-function wsFuzzyRank(query, files, max, lower) {
+// Best first: the higher score, then the shorter path, then the path A to Z.
+const wsfOrder = (a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+// How a query finds one file (issue 79 step 3): by its real path, or by its
+// readable name (`title`, #447) in its folder, "Documents/A Slack channel per
+// shared initiative". The better of the two counts; on a tie the readable
+// name, which is what the row shows first. `at` says which one `hits` count
+// through: 'title' (the folder, then the readable name) or 'path'.
+function wsFuzzyBoth(query, path, lower, title) {
+  const r = wsFuzzy(query, path, lower);
+  if (!title) return r && { score: r.score, hits: r.hits, at: 'path' };
+  const t = wsFuzzy(query, path.slice(0, path.lastIndexOf('/') + 1) + title);
+  if (t && (!r || t.score >= r.score)) return { score: t.score, hits: t.hits, at: 'title' };
+  return r && { score: r.score, hits: r.hits, at: 'path' };
+}
+// The files a query finds, best first (wsfOrder): the first `max`, how many in
+// all, and every path found (a longer query only ever finds fewer, so the next
+// letter typed searches those alone). `lower` is the paths through wsfLower,
+// in the same order, when the caller keeps them; `titles` the readable name of
+// each path that has one ({path: name}), matched as well as the path.
+function wsFuzzyRank(query, files, max, lower, titles) {
   const all = [];
   for (let i = 0; i < files.length; i++) {
-    const p = files[i], lp = lower ? lower[i] : undefined, r = wsFuzzy(query, p, lp);
-    if (r) all.push({ path: p, score: r.score, hits: r.hits, lp });
+    const p = files[i], lp = lower ? lower[i] : undefined, t = titles && titles[p] || '', r = wsFuzzyBoth(query, p, lp, t);
+    if (r) all.push({ path: p, score: r.score, hits: r.hits, at: r.at, title: t, lp });
   }
   const pool = all.map(x => x.path), poolLower = lower ? all.map(x => x.lp) : null;
-  all.sort((a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits })), total: all.length, pool, poolLower };
+  all.sort(wsfOrder);
+  return { items: all.slice(0, max || WSF_SHOWN).map(x => ({ path: x.path, score: x.score, hits: x.hits, at: x.at, title: x.title })), total: all.length, pool, poolLower };
 }
 // "name.py:120" goes to line 120 of what "name.py" finds.
 function wsGotoQuery(raw) {
@@ -11599,13 +11847,22 @@ function wsFindNote(f) {
   if (r.listTruncated) parts.push(`Only the first ${wsfCount(r.filesListed, 'file', 'files')} were searched.`);
   return parts.join(' ');
 }
-// The rows a query finds, as HTML: name first, then its folder, both marked.
+// The rows a query or Recent finds, as HTML (#447's drawing): the readable
+// name (`title`, else the file's own name), then its path, folder and real
+// name, on a line of its own; the letters found marked where they were found.
+// `at` 'title': in the folder and the readable name (wsFuzzyBoth). Else the
+// hits count through the path: a file whose name is its readable name has
+// them on its name in the first line, one with a readable name of its own on
+// the path line. A readable name that is the file's own name is no name of
+// its own (Recent may pass one).
 function wsGotoHtml(uid, items) {
   return items.map((it, i) => {
-    const b = it.path.lastIndexOf('/') + 1;
-    return `<div class="wsr" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
-      + `<span class="wsr-nm">${wsMarkAt(it.path.slice(b), it.hits, b)}</span>`
-      + (b ? `<span class="wsr-dir">${wsMarkAt(it.path.slice(0, b - 1), it.hits, 0)}</span>` : '') + '</div>';
+    const b = it.path.lastIndexOf('/') + 1, dir = it.path.slice(0, b), real = it.path.slice(b);
+    const own = it.title && it.title !== real ? it.title : '';
+    const nm = it.at === 'title' ? wsMarkAt(it.title, it.hits, b) : own ? esc(own) : wsMarkAt(real, it.hits, b);
+    const path = own && it.at !== 'title' ? wsMarkAt(it.path, it.hits, 0) : wsMarkAt(dir, it.hits, 0) + esc(real);
+    return `<div class="wsr two" role="option" id="${uid}-r${i}" aria-selected="false" data-i="${i}" title="${esc(it.path)}">`
+      + `<span class="wsr-nm">${nm}</span><span class="wsr-path">${path}</span></div>`;
   }).join('');
 }
 function wsHitsHtml(uid, rows) {
@@ -11747,14 +12004,16 @@ function wsRevealTidy(open, tmp, dirs, roots) {
 // The recent files a filter finds, most recent first (a filter narrows the
 // list, it never reorders it). Each is shown as its path under its root, with
 // the root's name in front when that is not the Workspace's first root.
-function wsRecentItems(recent, roots, q) {
+// `named(path)`: the file's readable name when it differs from its file name
+// (#447), shown first on its row; the filter still reads the path.
+function wsRecentItems(recent, roots, q, named) {
   const out = [];
   for (const r of recent) {
     const root = wsRootOf(roots, r.path);
     const rel = root ? wsNamesUnder(root.path, r.path).join('/') : r.path.replace(/\\/g, '/');
     const shown = root && roots[0] && root !== roots[0] ? root.label + '/' + rel : rel;
     const m = wsFuzzy(q, shown);
-    if (m) out.push({ abs: r.path, path: shown, hits: m.hits });
+    if (m) out.push({ abs: r.path, path: shown, hits: m.hits, title: (named && named(r.path)) || '' });
   }
   return out;
 }
@@ -11854,6 +12113,13 @@ function wsPanelHtml(o) {
     </div>
   </div>`;
 }
+// A tree row's name (#447): the readable name, and under it the real one in
+// mono when they differ (a code file, anything in a checkout: one line).
+function wsNmHtml(name, title) {
+  return title && title !== name
+    ? `<span class="nm two"><span class="nm-t">${esc(title)}</span><span class="nm-r">${esc(name)}</span></span>`
+    : `<span class="nm">${esc(name)}</span>`;
+}
 // The tree's HTML is a pure function of the view's state, so expanded folders
 // and the selection are preserved by construction. It is written to the DOM
 // only when it actually differs — the refresh tick normally touches nothing.
@@ -11899,10 +12165,10 @@ function wsRowsHtml(v, dir) {
     }
     if (e.type === 'dir') {
       const open = v.open.has(p);
-      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span><span class="nm">${esc(e.name)}</span>${more(e.name, t)}</div>`
+      return `<div class="wse dir${v.mark && wsSame(v.mark, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw">${open ? '▾' : '▸'}</span>${wsNmHtml(e.name, e.title)}${more(e.name, t)}</div>`
         + `<div class="wsk" data-dir="${esc(p)}"${open ? '' : ' hidden'}>${open ? wsRowsHtml(v, p) : ''}</div>`;
     }
-    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span><span class="nm">${esc(e.name)}</span><span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
+    return `<div class="wse file${wsSame(v.mark || v.sel, p) ? ' on' : ''}" data-path="${esc(p)}" data-mt="${e.mtime || 0}"${attrs(t)}><span class="tw"></span>${wsNmHtml(e.name, e.title)}<span class="sz">${wsFmtSize(e.size)}</span>${more(e.name, t)}</div>`;
   }).join('');
   // The server stops at 2000 entries. Say so rather than quietly showing a
   // folder that looks complete and isn't.
@@ -12006,6 +12272,94 @@ function wsDragMark(v, el, path, kind, title) {
   return el;
 }
 const wsTabName = p => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+// ---- Readable names: begin ---------------------------------------------------
+// The name a person reads for a file (#447, GitHub issue 79): its Markdown
+// heading, its page's title, else its name with spaces; the hub works it out
+// (readable_names.py). Kept per path: a folder's listing (/api/dir's `title`)
+// fills it, and a path no listing showed (a tab put back after a reload, a
+// Recent file) is asked of /api/files/names, 200 at a time. A path the hub
+// would not name is kept as its file name, so it is not asked again until it
+// is WS_NAMES_TTL old: a file shown outside the listed folders (a tab, a
+// Recent file) may have a new heading since. The tab, the file panel and its
+// window, and Recent show it; the path bar, the tooltips and every link keep
+// the real path.
+const WS_NAMES = new Map();               // wsNameKey(path) -> {t: the name shown, at: when it was known}
+const WS_NAMES_ASK = new Map();           // wsNameKey(path) -> path, waiting to be asked
+const WS_NAMES_MAX = 200, WS_NAMES_TTL = 30000;
+let WS_NAMES_T = 0, WS_NAMES_BUSY = false;
+// A path's key: case kept, except on a hub whose files ignore case (Windows,
+// macOS), so Foo.md and foo.md on Linux keep a name each.
+const wsNameKey = p => {
+  const k = (p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/');
+  return typeof PLATFORM !== 'undefined' && !/^(win32|darwin)$/.test(PLATFORM.os) ? k : k.toLowerCase();
+};
+const wsReadable = p => { const e = WS_NAMES.get(wsNameKey(p)); return (e && e.t) || wsTabName(p); };
+// Keep a name; true when what a tab would show changed.
+function wsNameSet(p, title) {
+  const k = wsNameKey(p), was = wsReadable(p);
+  WS_NAMES.delete(k);                     // kept newest last, so the oldest goes first
+  WS_NAMES.set(k, { t: title || wsTabName(p), at: Date.now() });
+  WS_NAMES_ASK.delete(k);
+  if (WS_NAMES.size > 50000) WS_NAMES.delete(WS_NAMES.keys().next().value);
+  return was !== wsReadable(p);
+}
+// The names a folder's listing gave (an entry with no `title` reads as its name).
+function wsNamesFromDir(dir, entries) {
+  let changed = false;
+  for (const e of entries || []) if (!e.link && wsNameSet(wsJoin(dir, e.name), e.title)) changed = true;
+  if (changed) wsNamesChanged();
+}
+// Ask for the paths whose name is not known yet, together, a moment later.
+function wsNamesWant(paths) {
+  const old = Date.now() - WS_NAMES_TTL;
+  for (const p of paths) {
+    const k = p && wsNameKey(p), e = k && WS_NAMES.get(k);
+    if (k && (!e || e.at < old)) WS_NAMES_ASK.set(k, p);
+  }
+  if (WS_NAMES_ASK.size && !WS_NAMES_T && !WS_NAMES_BUSY) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+async function wsNamesAsk() {
+  WS_NAMES_T = 0;
+  if (WS_NAMES_BUSY || !WS_NAMES_ASK.size) return;
+  WS_NAMES_BUSY = true;
+  const paths = [...WS_NAMES_ASK.values()].slice(0, WS_NAMES_MAX), sent = Date.now();
+  let changed = false;
+  try {
+    const d = await api('/api/files/names?q=' + encodeURIComponent(JSON.stringify({ paths })));
+    const names = (d && d.names) || [];
+    paths.forEach((p, i) => {
+      // A listing read while this was on its way is as new: it wins.
+      const e = WS_NAMES.get(wsNameKey(p));
+      if (e && e.at >= sent) { WS_NAMES_ASK.delete(wsNameKey(p)); return; }
+      if (wsNameSet(p, typeof names[i] === 'string' ? names[i] : '')) changed = true;
+    });
+  } catch (e) {
+    paths.forEach(p => WS_NAMES_ASK.delete(wsNameKey(p)));   // shown by their file names; not asked in a loop
+  } finally { WS_NAMES_BUSY = false; }
+  if (changed) wsNamesChanged();
+  if (WS_NAMES_ASK.size) WS_NAMES_T = setTimeout(wsNamesAsk, 60);
+}
+// A name shown changed: the tab rows, the file panels' titles and frames, and
+// an open Recent list say it now. Each paints only what differs.
+function wsNamesChanged() {
+  WS_VIEWS.forEach(v => {
+    wsPaintTabs(v);
+    if (v.find && v.find.recent) wsfPaint(v);
+    v.frames.forEach((f, k) => { const t = v.tabs.find(x => wsNorm(x.path) === k); if (t && f.title !== wsReadable(t.path)) f.title = wsReadable(t.path); });
+  });
+  pdFileTitles();
+}
+// Each file panel's title is its readable name (Dock's tab, title bar and window).
+function pdFileTitles() {
+  const d = typeof PD !== 'undefined' && PD.dock;
+  if (!d || !PD.rt.size) return;
+  for (const [id, e] of PD.rt) {
+    if (e.kind !== 'file') continue;
+    const t = wsReadable(e.path);
+    try { if (d.title(id) !== t) d.setTitle(id, t); } catch (err) {}
+  }
+}
+// ---- Readable names: end -----------------------------------------------------
 const wsTabEl = (strip, path) => [...strip.querySelectorAll('.wst-tab')].find(e => wsSame(e.dataset.path, path));
 // The tab row, rewritten only when a tab opens, closes, switches or goes
 // missing, so a refresh never replaces a tab under the pointer. Keyboard focus
@@ -12015,9 +12369,11 @@ function wsPaintTabs(v) {
   if (!strip) return;
   // Files as panels: no tab is the pane's (files are panels, the roadmap the Roadmap tool's, #389).
   const tabs = wsPanelsMode() ? [] : v.tabs;
+  wsNamesWant(tabs.map(t => t.path));
   const html = tabs.map((t, i) => {
     // The roadmap's tab is its own view, which says so when it is not written yet.
-    const on = wsSame(t.path, v.sel), name = wsTabName(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
+    // A tab reads the file's readable name (#447); its tooltip keeps the path.
+    const on = wsSame(t.path, v.sel), name = wsReadable(t.path), gone = t.missing && !wsIsRoadmap(v, t.path);
     return `<div class="wst-tab${on ? ' on' : ''}${gone ? ' gone' : ''}" role="tab" id="${v.uid}-${i}" aria-selected="${on}" tabindex="${on ? 0 : -1}"`
       + ` data-path="${esc(t.path)}" title="${esc(tildeify(t.path) + (gone ? ' (no longer exists)' : ''))}" aria-label="${esc(name + (gone ? ', no longer exists' : ''))}">`
       + `<span class="wst-nm">${esc(name)}</span>`
@@ -12116,7 +12472,7 @@ function wsPaintViewNow(v, box) {
   if (key && !v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12405,7 +12761,8 @@ function wsPanelAdd(v, t, where) {
   v.panels.set(k, { id, el, path: t.path, at: Date.now() });
   PD.rt.set(id, { kind: 'file', v, path: t.path, el });
   let res = null;
-  try { res = PD.dock.addPanel({ id, title: wsTabName(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
+  wsNamesWant([t.path]);   // named by its readable name once known (pdFileTitles)
+  try { res = PD.dock.addPanel({ id, title: wsReadable(t.path), el, closable: true, menuItems: pdWithCommon((pid, ctx) => wsPanelMenuItems(v, t.path, ctx)) }, where); } catch (e) { res = null; }
   if (res !== 'added') { v.panels.delete(k); PD.rt.delete(id); return false; }
   wsPanelPaint(v, t);
   wsPanelsRemember();
@@ -12432,7 +12789,7 @@ function wsPanelPaint(v, t) {
   } else if (!v.frames.has(key)) {
     const f = document.createElement('iframe');
     f.className = 'wsp-frame on';
-    f.title = wsTabName(t.path);
+    f.title = wsReadable(t.path);
     f.setAttribute('allow', 'clipboard-write');
     f.src = wsFileUrl(v, t.path) + '&st=' + encodeURIComponent(JSON.stringify(t.st));
     stage.appendChild(f);
@@ -12714,8 +13071,9 @@ function wsDocsNodeHtml(v, st, rm) {
   const head = `<div class="wse dir wsroot documents" data-docs="1" title="${esc(nounText('The roadmap, then the reports and design notes of the {project}’s tasks, newest first'))}">`
     + `<span class="tw">${open ? '▾' : '▸'}</span><span class="nm">Documents</span><span class="wsroot-kind">documents</span></div>`;
   if (!open) return head + '<div class="wsk" data-docs="1" hidden></div>';
-  const row = (path, name, tag, tip, when, attr) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
-    + `<span class="tw"></span><span class="nm">${esc(name)}</span>${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
+  // real: the file's name under the readable one (#447), when the hub sent one.
+  const row = (path, name, tag, tip, when, attr, real) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
+    + `<span class="tw"></span>${wsNmHtml(real || name, real ? name : '')}${tag ? `<span class="wse-tag">${esc(tag)}</span>` : ''}<span class="sz">${esc(when)}</span></div>`;
   const rmWhen = rm && rm.exists && rm.mtime ? wsDocsDate(rm.mtime) : rm && !rm.exists ? 'not written yet' : '';
   let body = row(wsRoadmapPath(v), 'Roadmap', '', nounText('ROADMAP.md, always first: the {project}’s roadmap, which you and the PO both edit')
     + (rm && rm.exists && rm.mtime ? ' · saved ' + wsDocsWhen(rm.mtime) : ''), rmWhen,
@@ -12724,13 +13082,18 @@ function wsDocsNodeHtml(v, st, rm) {
   if (!s.data) return head + `<div class="wsk" data-docs="1">${body}<div class="wse none">${s.err ? 'The documents could not be read: ' + esc(s.err) : 'Loading the documents…'}</div></div>`;
   const d = s.data, items = d.items || [];
   const dir = d.dir ? tildeify(d.dir) : nounText('the {project}’s Documents folder');
-  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, named after the task (“#12 Title.html” for a page, “#12 Title.md” for text).</div>`;
+  // #446's simple names: the task's reference, then the title in lower case.
+  const ex = ((wsDocsProject(v) || {}).key || 'ED') + '-12-short-title';
+  if (!items.length) body += `<div class="wse none">No documents yet. Tasks put their reports and design notes in ${esc(dir)}, each starting with its task’s reference (“${esc(ex)}.html” for a page, “${esc(ex)}.md” for text).</div>`;
   // A plan's page and its Markdown share a title (P371): those rows say which is which.
-  const named = it => it.title || wsTabName(it.path), seen = new Map();
+  // Its readable name (#447: heading, page title, name with spaces), else the
+  // title an old "#12 Title.md" gives; its task's reference (ED-24), else #12.
+  const named = it => it.readable || it.title || wsTabName(it.path), seen = new Map();
   for (const it of items) seen.set(named(it), (seen.get(named(it)) || 0) + 1);
   const label = it => { const n = named(it), ext = /\.[^./\\]+$/.exec(wsTabName(it.path));
     return seen.get(n) > 1 && ext ? n + ext[0].toLowerCase() : n; };
-  body += items.map(it => row(it.path, label(it), it.inCode ? 'docs' : it.no ? '#' + it.no : '', wsDocsTip(it), wsDocsDate(it.mtime), '')).join('');
+  body += items.map(it => row(it.path, label(it), it.ref || (it.inCode ? 'docs' : it.no ? '#' + it.no : ''), wsDocsTip(it), wsDocsDate(it.mtime), '',
+                             it.readable ? wsTabName(it.path) : '')).join('');
   if (d.truncated) body += `<div class="wse none">The ${items.length.toLocaleString('en-US')} newest only; the rest are in ${esc(dir)}.</div>`;
   return head + `<div class="wsk" data-docs="1">${body}</div>`;
 }
@@ -12748,7 +13111,13 @@ function wsDocsFindPool(v, rootPath) {
   if (!wsDocsProject(v)) return [];
   const d = v.docsList && v.docsList.data, out = [], rp = wsRoadmapPath(v);
   if (!wsUnder(rootPath, rp)) out.push({ abs: rp, path: 'Documents/ROADMAP.md' });
-  for (const it of (d && d.items) || []) if (!wsUnder(rootPath, it.path)) out.push({ abs: it.path, path: 'Documents/' + (it.rel || wsTabName(it.path)) });
+  for (const it of (d && d.items) || []) {
+    if (wsUnder(rootPath, it.path)) continue;
+    const path = 'Documents/' + (it.rel || wsTabName(it.path));
+    // its readable name (#447), matched as well (issue 79 step 3)
+    const title = it.readable && it.readable !== path.slice(path.lastIndexOf('/') + 1) ? it.readable : '';
+    out.push(title ? { abs: it.path, path, title } : { abs: it.path, path });
+  }
   return out;
 }
 // The Documents folder, when Text search has to search it besides its root.
@@ -12854,6 +13223,7 @@ async function wsFetchDir(v, dir) {
   try {
     const d = await api('/api/dir?path=' + encodeURIComponent(dir));
     v.dirs.set(dir, { entries: d.entries || [], error: '', gen: ++WS_DIR_GEN });
+    wsNamesFromDir(dir, d.entries);
   } catch (e) {
     v.dirs.set(dir, { entries: [], error: e.message || 'failed', gen: ++WS_DIR_GEN });
   } finally { globalThis.EnsembleProgress?.clear('workspace:' + dir); }
@@ -13093,12 +13463,23 @@ function wsfSize(v) {
 }
 // The file list for Go to file, read when the box is used and again once it
 // is WSF_LIST_TTL old. A list that comes back the same repaints nothing.
-async function wsfList(v) {
+// One whose readable names are not all read yet (`titlesPartial`: the hub
+// stopped reading headings at its time budget) is read again sooner, after
+// `wait`: WSF_TITLES_RETRY, doubled each time a list brings no new name, up to
+// WSF_LIST_TTL. While Go to file is on screen a timer reads it then (`force`);
+// typing in the box never reads it before then.
+async function wsfList(v, force) {
   const f = v.find, root = wsfRoot(v);
   if (!root) return;
   const key = wsNorm(root.path);
-  if (f.listing === key || (f.list && f.list.key === key && !f.list.error && Date.now() - f.list.at < WSF_LIST_TTL
-                            && !docsFindStale(v, f.list))) return;
+  if (f.listing === key) return;
+  if (!force && f.list && f.list.key === key && !f.list.error
+      && Date.now() - f.list.at < (f.list.partial ? f.list.wait : WSF_LIST_TTL) && !docsFindStale(v, f.list)) {
+    // A partial list used again before its wait, its timer spent off screen
+    // (the box was put back): read it when the wait is over.
+    if (f.list.partial && !f.titlesTimer) wsfTitlesLater(v, key);
+    return;
+  }
   f.listing = key;
   let list;
   try {
@@ -13107,7 +13488,10 @@ async function wsfList(v) {
     // are when the list arrives ("Task folders" may have changed meanwhile).
     const apart = v.ctx.docs ? await docsApartOf(v) : null;
     const files = apart ? (d.files || []).filter(p => !docsApartPath(p, apart)) : d.files || [];
-    list = { key, root: d.root || root.path, files, truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
+    // Each file's readable name, when it has one (issue 79 step 3), matched as well.
+    const titles = d.titles && typeof d.titles === 'object' ? d.titles : {};
+    list = { key, root: d.root || root.path, files, titles, tkey: JSON.stringify(titles), partial: !!d.titlesPartial,
+             truncated: !!d.truncated, max: d.max || 0, at: Date.now(), error: '',
              tasks: v.ctx.docs ? docsTasksShown() : undefined };
   } catch (e) {
     list = { key, root: root.path, files: null, truncated: false, max: 0, at: Date.now(), error: e.message || 'failed',
@@ -13116,11 +13500,32 @@ async function wsfList(v) {
     if (f.listing === key) f.listing = '';
   }
   const old = f.list;
-  if (old && old.key === key && old.files && list.files && old.files.length === list.files.length
-      && old.files.join('\n') === list.files.join('\n')) { old.at = list.at; old.tasks = list.tasks; return; }
-  f.list = list;
-  f.pool = null;
-  if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  const same = old && old.key === key && old.files && list.files && old.files.length === list.files.length
+      && old.files.join('\n') === list.files.join('\n') && old.tkey === list.tkey;
+  f.titlesTries = list.partial && same ? (f.titlesTries || 0) + 1 : 0;
+  list.wait = list.partial ? Math.min(WSF_TITLES_RETRY * 2 ** f.titlesTries, WSF_LIST_TTL) : WSF_LIST_TTL;
+  if (same) {
+    old.at = list.at; old.tasks = list.tasks; old.partial = list.partial; old.wait = list.wait;
+  } else {
+    f.list = list;
+    f.pool = null;
+    if (f.mode === 'files' && wsfRoot(v) && wsNorm(wsfRoot(v).path) === key) { wsfRank(v); wsfPaint(v); }
+  }
+  wsfTitlesLater(v, key);
+}
+// A list with names still to read is read again after its `wait`, while the
+// box is on screen in Go to file; else the next use of the box reads it. One
+// timer per box; none once the wait has grown to WSF_LIST_TTL.
+function wsfTitlesLater(v, key) {
+  const f = v.find;
+  clearTimeout(f.titlesTimer);
+  f.titlesTimer = 0;
+  if (!f.list || f.list.key !== key || !f.list.partial || !(f.list.wait < WSF_LIST_TTL)) return;
+  f.titlesTimer = setTimeout(() => {
+    f.titlesTimer = 0;
+    const root = wsfRoot(v);
+    if (f.mode === 'files' && v.el && v.el.isConnected && root && wsNorm(root.path) === key) wsfList(v, true);
+  }, Math.max(0, f.list.at + f.list.wait - Date.now()));
 }
 function wsfRank(v) {
   const f = v.find, l = f.list, q = wsGotoQuery(f.q).q;
@@ -13128,14 +13533,16 @@ function wsfRank(v) {
   const lq = wsfNormQ(q).toLowerCase();
   if (!l.lower) l.lower = l.files.map(wsfLower);
   const narrow = f.pool && f.pool.at === l.at && lq.startsWith(f.pool.q);
-  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower);
+  const r = wsFuzzyRank(q, narrow ? f.pool.paths : l.files, WSF_SHOWN, narrow ? f.pool.lower : l.lower, l.titles);
   f.pool = { at: l.at, q: lq, paths: r.pool, lower: r.poolLower };
   // The project's documents outside the listed folder are found too.
   let items = r.items, total = r.total;
   const extra = wsDocsFindPool(v, l.root);
   if (extra.length) {
-    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN), abs = new Map(extra.map(e => [e.path, e.abs]));
-    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort((a, b) => b.score - a.score).slice(0, WSF_SHOWN);
+    const titles = {};
+    for (const e of extra) if (e.title) titles[e.path] = e.title;
+    const x = wsFuzzyRank(q, extra.map(e => e.path), WSF_SHOWN, null, titles), abs = new Map(extra.map(e => [e.path, e.abs]));
+    items = items.concat(x.items.map(it => ({ ...it, abs: abs.get(it.path) }))).sort(wsfOrder).slice(0, WSF_SHOWN);
     total += x.total;
   }
   f.ranked = { items, total, root: l.root };
@@ -13212,13 +13619,13 @@ function wsfEnsure(v) {
   if (docsFindStale(v, f.list) || docsFindStale(v, f.res)) docsFindReset(f);
   if (!root || !wsfOn(f)) return;
   if (f.mode === 'files') {
-    if (!f.list || f.list.key !== wsNorm(root.path)) wsfList(v);
+    if (!f.list || f.list.key !== wsNorm(root.path) || f.list.partial) wsfList(v);
     else if (!f.ranked) wsfRank(v);
   } else if (!f.res && !f.pending && f.q.length >= WSF_MIN_TEXT) wsfSearch(v);
 }
 // Recent files in the box: the list takes the tree's place with its own
 // filter, so a Go to file or text query waits, untouched, for it to close.
-function wsRecentRank(v) { v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq); }
+function wsRecentRank(v) { wsNamesWant(v.recent.map(r => r.path)); v.find.ritems = wsRecentItems(v.recent, v.roots, v.find.rq, wsReadable); }
 // Recent on or off. It opens on the file shown before the one showing, so
 // Enter goes back to it. `focus` puts the typing in the filter (the shortcut,
 // a click with a mouse); a tap leaves the phone's keyboard down.
@@ -13711,10 +14118,8 @@ function drShow(rv, box, root, file, text, keep) {
   // A file pasted into the comment box, or dropped on it, goes with the comment.
   box.onpaste = e => {
     if (!v.draft || !e.target.matches('.dcx textarea')) return;
-    const files = attFiles(e.clipboardData);
-    if (!files.length) return;
-    e.preventDefault();
-    drAtt(v, v.draft).add(files, true);
+    const d = v.draft;
+    attPasteInto(e, { add: (files, pasted) => drAtt(v, d).add(files, pasted) });
   };
   const onDcx = e => !!(v.draft && e.target.closest && e.target.closest('.dcx') && e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
   box.ondragover = e => { if (onDcx(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } };
@@ -16558,7 +16963,7 @@ function pdPanelName(k) {
   if (PD_TITLES[k]) return PD_TITLES[k];
   const e = PD.rt.get(k);
   if (!e) return k;
-  if (e.kind === 'file') return wsTabName(e.path);
+  if (e.kind === 'file') return wsReadable(e.path);
   if (e.kind === 'thread') return e.title || 'Thread';
   const r = ALL_ROWS.find(x => x.roomId === e.room);
   return r ? pdRowTitle(r) : 'Chat';
@@ -18503,7 +18908,7 @@ function pdProjectName() { return (projectById(PD.pid) || {}).name || ''; }
 // its tab, title bar, the Panels menu and its window's name at once): the
 // conversation's task, or the PO's chat; a chat panel's task, renamed. Here
 // when the middle changes (pdPlaceChat) and after each refresh of the rows. A
-// file panel is named by its path, which is also its id: nothing to follow.
+// file panel is named by its readable name (#447, pdFileTitles), its id the path.
 // On a phone (the narrow dock, tabs that scroll sideways) a task's
 // conversation tab keeps reading "Chat"; the PO's is its project's name too,
 // cut short (.pd-tab-name) so the row grows by little.
@@ -18517,6 +18922,7 @@ function pdSyncTitles() {
     const r = ALL_ROWS.find(x => x.roomId === e.room);
     if (r) { try { d.setTitle(id, pdRowTitle(r)); } catch (err) {} }
   }
+  pdFileTitles();
   pdTabExtrasSync();
   pdRoadmapSync();
 }
@@ -18713,6 +19119,73 @@ const IBX_ROW_UNDO_S = 10, IBX_BULK_UNDO_S = 30, IBX_CHUNK = 200, IBX_HIDE_S = 2
 // Questions last, so "this and earlier" is every question below the row.
 // #394 (P396): no Older questions group: a card asked again or written past is a row here.
 const IBX_GROUPS = [['check', 'Ready to check'], ['waiting', 'Waiting on you'], ['answer', 'Needs your answer']];
+// #459: a request to join is a question for you (Needs your answer).
+const ibxStage = r => r.kind === 'join' ? 'answer' : r.kind;
+// #459: a request to join a collaboration: who asks, what would go to their hub
+// (GET /api/slack/join-card, read once a card; the ticks are kept here across
+// repaints), and Let in / Decline (POST /api/slack/join-answer, skip = unticked).
+const IBX_JOIN = new Map();   // row id -> { card, skip: Set, loading, err, busy }
+const ibxKb = n => n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`;
+function ibxJoinLoad(r) {
+  const j = r.join || {};
+  const st = IBX_JOIN.get(r.id) || { card: null, skip: new Set(), loading: false, err: '', busy: false };
+  IBX_JOIN.set(r.id, st);
+  if (st.card || st.loading || (st.errAt && Date.now() - st.errAt < 30000)) return st;
+  st.loading = true;
+  api('/api/slack/join-card?projectId=' + encodeURIComponent(j.projectId || '') + '&req=' + encodeURIComponent(j.req || ''))
+    .then(d => { st.card = d.card || null; st.err = ''; })
+    .catch(e => { st.err = 'Could not read what would go: ' + joinErrWords(e); st.errAt = Date.now(); })
+    .finally(() => { st.loading = false; ibxRepaint(); });
+  return st;
+}
+function ibxJoinRow(r, all) {
+  const j = r.join || {}, st = ibxJoinLoad(r), c = st.card;
+  const who = j.who || j.name || 'Someone', proj = r.project || (c && c.project) || '';
+  const ck = (on, dis, attr) => `<input type="checkbox"${on ? ' checked' : ''}${dis ? ' disabled' : ''}${attr || ''}>`;
+  const line = (box, words, side, cls) => `<label class="ibx-jr${cls ? ' ' + cls : ''}">${box}<span class="ibx-jw">${words}</span>${side ? `<span class="ibx-js">${esc(side)}</span>` : ''}</label>`;
+  const dash = '<span class="ibx-jx" aria-hidden="true">–</span>';
+  let what = '';
+  if (c) {
+    const busy = st.busy || j.state === 'answering';
+    what = `<div class="ibx-jbox"><div class="ibx-jh">What goes to their hub</div>`
+      // #459 review 1: what is really sent. Projects have no description;
+      // a picture icon is a file and stays, its colour goes (an initials tile is just that).
+      + line(ck(true, true), 'Name and icon colour', 'always')
+      + line(ck(true, true), 'The collaboration channel', 'always')
+      + `<div class="ibx-jh">Documents</div>`
+      + (c.docs || []).map(d => line(ck(!st.skip.has(d.path), busy, ` data-ibx-jdoc="${esc(d.path)}"`), esc(d.path), ibxKb(+d.size || 0))).join('')
+      + ((c.docs || []).length ? '' : line(dash, 'No text documents yet', '', 'off'))
+      + ((c.stays || []).length ? line(dash, esc(c.stays.join(', ')), 'stay here: only text documents go across', 'off') : '')
+      + line(dash, 'Shared/ (what others shared with you)', 'never', 'off')
+      + (c.code ? `<div class="ibx-jh">Code</div>` + line(ck(true, true), `Its address, <code>${esc(c.code)}</code>`, 'not the code') : '')
+      + `</div><p class="ibx-jnote">Never sent: folders on this hub, tasks, agents, the PO and its chat, usage.</p>`;
+  } else if (!st.err) what = '<p class="ibx-jnote">Reading what would go…</p>';
+  const why = st.err || j.why;
+  const sending = st.busy || j.state === 'answering';
+  return `<li class="ibx-row ibx-jrow" data-kind="join" data-ibx="${esc(r.id)}">`
+    + `<div class="ibx-meta"><span class="ibx-where">${r.projectId && typeof ldpSwatch === 'function' ? ldpSwatch(r.projectId) : ''}${esc(proj)}</span>`
+    + `<span class="pdp-age">${esc(slackClock(r.since))}</span></div>`
+    + `<span class="ibx-line">${esc(`${who} asks to join ${proj}`)}</span>`
+    + `<p class="ibx-jlead">They are in its collaboration channel <b>${esc(j.channel || (c && c.channel) || '')}</b>. Being in the channel does not let them in: you decide. If you let them in, their hub gets a copy of what is ticked.</p>`
+    + what + (why ? `<p class="ibx-jerr" role="alert">${esc(why)}</p>` : '')
+    + `<div class="ibx-jacts">` + (sending ? '<span class="ibx-jnote" role="status">Sending…</span>'
+      : `<button type="button" class="ibx-btn primary" data-ibx-join="letin"${c ? '' : ' disabled'}>Let in</button>`
+        + `<button type="button" class="ibx-btn" data-ibx-join="decline">Decline</button>`) + '</div></li>';
+}
+async function ibxJoinAnswer(id, verdict) {
+  const r = ibxFind(id), st = IBX_JOIN.get(id);
+  if (!r || !st || st.busy) return;
+  const j = r.join || {};
+  st.busy = true; st.err = ''; ibxRepaint();
+  try {
+    await api('/api/slack/join-answer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: j.projectId, req: j.req, verdict, skip: verdict === 'letin' ? [...st.skip] : [] }) });
+    toast(verdict === 'letin' ? `Letting ${j.name || 'them'} in: their hub gets the ${noun('one')}` : `Declined: ${j.name || 'they'} will see it`, 3500, 'ok');
+    j.state = 'answering';
+    ibxPoll();
+  } catch (e) { st.err = 'Not sent: ' + joinErrWords(e); }
+  st.busy = false; ibxRepaint();
+}
 const IBX_STATE = { running: 'running', stopped: 'stopped', done: 'Done', gone: 'not on the board' };
 function ibxWhere(r, all) {
   const who = r.isPo ? 'PO' : [r.ref, r.task].filter(Boolean).join(' ');
@@ -18800,6 +19273,7 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
   const href = r => '/session?room=' + encodeURIComponent(r.roomId) + (r.mid ? '&msg=' + encodeURIComponent(r.mid).replace(/%3A/gi, ':')
     + '&part=' + encodeURIComponent('inbox' + (r.part ? ',' + r.part : '')).replace(/%3A/gi, ':').replace(/%2C/gi, ',') : '');
   const row = r => {
+    if (r.kind === 'join') return ibxJoinRow(r, all);   // #459
     const line = String(r.line || r.reason || '').replace(/\*\*|__/g, '');
     const g = IBX.gone.get(r.id);
     if (g) {
@@ -18829,7 +19303,8 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
     }
     let acts = '';
     // #408: an open question's card: Reply opens it with the box aimed at the card.
-    const reply = r.kind === 'answer' && r.mid && /^ask:\d+$/.test(r.part || '')
+    // #451: a card the hub asks itself takes only its options, no reply.
+    const reply = r.kind === 'answer' && r.mid && /^ask:\d+$/.test(r.part || '') && !r.hubCard
       ? `<button type="button" class="ibx-btn ibx-reply" data-ibx-reply data-room="${esc(r.roomId)}" data-mid="${esc(r.mid)}" data-part="${esc(r.part)}" title="Reply: open it with the send box aimed at this question"><span aria-hidden="true">↩</span> Reply</button>` : '';
     if (n) {
       acts = `<button type="button" class="ibx-btn" data-ibx-close="${esc(r.id)}" title="Close this question without an answer">Close</button>`
@@ -18887,10 +19362,10 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
   // Under the project list (P287 drawing) the rows are cards in one flat list, no group headings:
   // the card's left bar says which (amber: answer or waiting, green: check).
   const groups = listed
-    ? IBX_GROUPS.map(([k]) => rows.filter(r => r.kind === k)
+    ? IBX_GROUPS.map(([k]) => rows.filter(r => ibxStage(r) === k)
       .map(r => row(r).replace('<li class="ibx-row', `<li data-stage="${k}" class="ibx-row`)).join('')).join('')
     : IBX_GROUPS.map(([k, title]) => {
-    const got = rows.filter(r => r.kind === k);
+    const got = rows.filter(r => ibxStage(r) === k);
     const live = ibxLiveN(got);
     return got.length ? `<li class="pdp-group" data-stage="${k}"><h3 class="pdp-head">${esc(title)} <span class="pdp-n">${live}</span></h3>`
       + `<ul class="pdp-list">${got.map(row).join('')}</ul></li>` : '';
@@ -18951,7 +19426,7 @@ function ibxPaint() {
 // them on load and when they change (session.html inboxStrip).
 function ibxStripCounts(pid) {
   const rows = IBX.data && pid ? ibxRows(IBX.data, 'project', pid).filter(ibxLive) : [];
-  const n = k => rows.filter(r => r.kind === k).length;
+  const n = k => rows.filter(r => ibxStage(r) === k).length;
   return { q: n('answer'), check: n('check'), wait: n('waiting') };
 }
 function ibxStrip() {
@@ -19373,6 +19848,14 @@ function ibxWire(box) {
     if (b && !(e.relatedTarget && b.contains(e.relatedTarget)) && document.activeElement !== b) markFrom('');
   });
   box.addEventListener('focusin', e => { const b = e.target.closest && e.target.closest('[data-ibx-earlier]'); markFrom(b ? b.dataset.ibxEarlier : ''); });
+  // #459: a document's tick on a join card is kept across repaints.
+  box.addEventListener('change', e => {
+    const c = e.target.closest && e.target.closest('[data-ibx-jdoc]');
+    const li = c && c.closest('li.ibx-row[data-ibx]'), st = li && IBX_JOIN.get(li.dataset.ibx);
+    if (!st) return;
+    if (c.checked) st.skip.delete(c.dataset.ibxJdoc); else st.skip.add(c.dataset.ibxJdoc);
+    IBX.sig = IBX.phSig = IBX.ldSig = '';
+  });
   box.addEventListener('keydown', e => { if (e.key === 'Escape' && IBX.confirm && !IBX.busyClose) { const id = IBX.confirm; IBX.confirm = ''; ibxRepaint(); const b = box.querySelector(`[data-ibx-earlier="${CSS.escape(id)}"]`); if (b) b.focus(); } });
   box.addEventListener('click', e => {
     const at = sel => e.target.closest && e.target.closest(sel);
@@ -19392,6 +19875,7 @@ function ibxWire(box) {
       openMsgLink(b.dataset.room, b.dataset.mid, 'inbox+reply,' + b.dataset.part);
       return;
     }
+    if ((b = at('[data-ibx-join]'))) { const li = b.closest('li.ibx-row[data-ibx]'); if (li) ibxJoinAnswer(li.dataset.ibx, b.dataset.ibxJoin); return; }
     if ((b = at('[data-ibx-dismiss]'))) { swDone(b); return; }
     if ((b = at('[data-ibx-close]'))) { ibxRowAct(b.dataset.ibxClose, 'Closed'); return; }
     if ((b = at('[data-ibx-done]'))) { ibxRowAct(b.dataset.ibxDone, 'Done'); return; }
@@ -19523,7 +20007,8 @@ function ldpModel() {
   const pinned = pins.filter(id => by.has(id) || pinCan(id))
     .map(id => by.get(id) || { pid: id, name: projectById(id).name, n: ldpCount(id) });
   const rest = projs.filter(p => !pins.includes(p.pid));
-  return { pinned, projs: ldpHeld('projs', rest, p => p.pid), loose: ldpHeld('loose', loose, e => e.key) };
+  const joins = (PREFS && PREFS.experimentalOn && PROJECTS && PROJECTS.summary && PROJECTS.summary.joins) || [];
+  return { pinned, projs: ldpHeld('projs', rest, p => p.pid), loose: ldpHeld('loose', loose, e => e.key), joins };
 }
 // #376: the projects you are in, the one picked in the list (ibxLdPid) and the
 // one whose PO chat or page is open (ldHere), are placed by the count each had
@@ -19670,6 +20155,19 @@ function ldpKindIcon(kind, cls) {
     + '<rect x=".9" y="1.6" width="10.2" height="8.8" rx="1.4" fill="var(--c-neutral-bold)" fill-opacity=".22" stroke="var(--c-neutral-bold)" stroke-width="1.2"/>'
     + '<path d="M3.2 4.6l1.8 1.4-1.8 1.4M6.4 7.8h2.4" stroke="var(--c-neutral-bold)" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
+// #459: a request to join a collaboration, before its project is here: a dashed
+// tile, the channel in italics and where it stands. A click opens its page.
+const LDP_JOIN_LOZ = { sending: ['warning', 'Waiting'], waiting: ['warning', 'Waiting'],
+  declined: ['danger', 'Declined'], failed: ['neutral', 'Not sent'] };
+function ldpJoinsHtml(joins) {
+  return (joins || []).map(j => {
+    const [tone, word] = LDP_JOIN_LOZ[j.state] || LDP_JOIN_LOZ.waiting;
+    const ch = joinChan(j);
+    return `<div class="ldp-item"><button type="button" class="ldp-row ldp-join" data-ldp-join="${esc(j.id)}" title="${esc(`${ch} · ${word}: open the request`)}">`
+      + `<span class="ldp-jt" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${CM_ICON.join}</svg></span>`
+      + `<span class="ldp-name">${esc(ch)}</span><span class="loz ${tone}">${esc(word)}</span></button></div>`;
+  }).join('');
+}
 function ldpHtml(m) {
   const cnt = ldpCount;
   // `k`: the row's key for ldpCount ('' for All); no pill when nothing waits.
@@ -19708,6 +20206,7 @@ function ldpHtml(m) {
     const rest = m.projs.length - LDP_N;
     h += `<button type="button" class="ldp-more" data-ldp-more="proj" aria-expanded="${LDP.more}">${esc(LDP.more ? 'Fewer' : `${rest} more ${noun(rest === 1 ? 'one' : 'many')}`)}</button>`;
   }
+  h += ldpJoinsHtml(m.joins);   // #459: requests to join, waiting under the projects
   h += svcSectionHtml(selAll, lp);   // #437: SERVICES, under the projects
   if (m.loose.length) {
     h += '<div class="ldp-sep" role="separator"></div>';
@@ -19972,7 +20471,7 @@ function ldpPaint() {
   rowExpandBeforeChange(el);
   // Keep focus on the same control across the repaint.
   const a = document.activeElement, keep = a && el.contains(a)
-    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
+    ? ['data-ldp', 'data-ldp-proj', 'data-ldp-join', 'data-ldp-pmenu', 'data-ldp-smenu', 'data-ldp-pin', 'data-ldp-room', 'data-ldp-sid', 'data-ldp-more', 'data-ldp-car'].map(k => a.hasAttribute(k) ? `[${k}="${CSS.escape(a.getAttribute(k))}"]` : '').join('')
       + (a.hasAttribute('data-ldp-menu') ? '[data-ldp-menu]' : (a.classList.contains('ldp-row') ? '.ldp-row' : ''))
     : '';
   // #420: a project's thread rows are the same nodes after the repaint (moved
@@ -19995,8 +20494,10 @@ function ldpPaint() {
 // threads.summary on /api/projects says whether there are any, for the caret)
 // and patched in place: a poll never redraws them, and their order holds while
 // the pointer or the keyboard is in the list (ldpHeld's rule). Unfolded
-// projects are kept in localStorage 'cd-ldp-open'; picking a project unfolds it.
-var LDT = { open: null, data: new Map(), busy: new Set(), inAt: 0, timer: 0 };
+// projects are kept in localStorage 'cd-ldp-open'. A click picks a project and
+// leaves its fold alone; a double-click (or a double tap) folds or unfolds it.
+// gen: per project, bumped by a delete (#461): a read begun before it is stale.
+var LDT = { open: null, data: new Map(), busy: new Set(), gen: new Map(), inAt: 0, timer: 0 };
 var LDT_KEY = 'cd-ldp-open', LDT_N = 5, LDT_POLL_MS = 15000;
 function ldtOpenSet() {
   if (!LDT.open) {
@@ -20044,6 +20545,7 @@ async function ldtFetch(pid) {
   const room = ldtRoom(pid);
   if (!room || LDT.busy.has(pid)) return;
   LDT.busy.add(pid);
+  const gen = LDT.gen.get(pid) || 0;
   const pj = projectById(pid), po = pj && poRowOf(pj);
   const was = LDT.data.get(pid);
   const d = { list: was ? was.list : null, err: false, at: Date.now(),
@@ -20057,6 +20559,8 @@ async function ldtFetch(pid) {
     else d.err = true;
   } catch (e) { d.err = true; }
   LDT.busy.delete(pid);
+  // #461 review 1: a thread was deleted while this read was out: it may still list it; read again.
+  if ((LDT.gen.get(pid) || 0) !== gen) return ldtFetch(pid);
   const had = ldtCan(pid);
   LDT.data.set(pid, d);
   // None after all: the caret goes (and the group with it).
@@ -20113,12 +20617,37 @@ function ldtRowEl(pid, key, w) {
   b.className = 'ldp-trow';
   b.setAttribute('data-ldp-trow', w.main ? '' : w.id);
   b.innerHTML = '<span class="ldp-tdot" aria-hidden="true"></span><span class="ldp-name"></span><span class="ldp-n" hidden></span><span class="ldp-age"></span>';
-  return b;
+  if (w.main) return b;
+  // #461: a thread's row and its ⋯ (Open, Open as a tab, Delete thread…) in one line;
+  // the line is the group's child that holds the key. The ⋯ is no Tab stop: the row
+  // opens the same menu with Shift+F10 or the menu key, and Delete asks at once.
+  b.removeAttribute('data-ldp-tkey');
+  const line = document.createElement('div');
+  line.className = 'ldp-tline';
+  line.setAttribute('data-ldp-tkey', key);
+  const m = document.createElement('button');
+  m.type = 'button'; m.className = 'ldp-tmenu'; m.tabIndex = -1;
+  m.setAttribute('data-ldp-tmenu', w.id);
+  m.setAttribute('data-ldp-tpid', pid);
+  m.setAttribute('aria-haspopup', 'menu');
+  m.setAttribute('aria-expanded', 'false');
+  m.textContent = '⋯';
+  line.append(b, m);
+  return line;
 }
+// The row button of a group's child: itself, or the button in a thread's line (#461).
+const ldtBtn = e => e && (e.classList.contains('ldp-tline') ? e.querySelector('.ldp-trow') : e);
 const ldtSet = (el, k, v) => { if (el && el[k] !== v) el[k] = v; };
 const ldtAttr = (el, k, v) => { if (!el) return; if (v == null || v === false) { if (el.hasAttribute(k)) el.removeAttribute(k); } else if (el.getAttribute(k) !== String(v)) el.setAttribute(k, String(v)); };
 // One row brought up to date, touching only what changed.
 function ldtRowSet(b, w, shown, pname) {
+  const line = b.classList.contains('ldp-tline') ? b : null;
+  b = ldtBtn(b);
+  if (line) {
+    const m = line.querySelector('.ldp-tmenu'), t = w.title || 'A thread';
+    ldtAttr(m, 'aria-label', 'Actions for ' + t);
+    ldtAttr(m, 'title', 'Actions for ' + t);
+  }
   const name = b.querySelector('.ldp-name');
   if (w.note) { ldtSet(name, 'textContent', w.note); return; }
   if (w.all != null) {
@@ -20224,6 +20753,104 @@ function ldtPick(b, tab) {
   const tid = b.getAttribute('data-ldp-trow');
   ldtOpen(pid, tid, { tab: tab && !!tid, title: b.querySelector('.ldp-name')?.textContent || '' });
 }
+// ---- #461 (GitHub issue 81, as drawn): delete a thread from its row ------------
+// A thread row's ⋯ (or a right click, Shift+F10, the menu key) opens Open · Open as
+// a tab · Delete thread…; the Delete key asks at once. Delete is the hub's one
+// thread delete (POST /api/room/threads, action delete: the chat's Threads list's),
+// which takes the thread's balloons out of the lists and the chat and keeps the
+// transcript, the points, files and tasks. Offered on every thread (the hub has no
+// "unused"), never on Main chat or All N threads…; a thread in use (an open question
+// in it, or a running task that reports in it) is offered with an amber line.
+function ldtThread(pid, tid) {
+  const d = LDT.data.get(pid);
+  return (d && d.list && d.list.find(t => t.id === tid)) || null;
+}
+// The task row a thread's `task` ref (#27, ED-27) names, in this project.
+function ldtTaskRow(pid, ref) {
+  const m = /^(?:#|([A-Za-z][A-Za-z0-9]*)-)(\d+)$/.exec(String(ref || '').trim());
+  if (!m) return null;
+  const no = +m[2];
+  let key = '';
+  try { key = (projectById(pid).key || '').toUpperCase(); } catch (e) {}
+  if (m[1] && m[1].toUpperCase() !== key) return null;
+  return ALL_ROWS.find(x => x.roomId && x.no === no && (x.projectId || '') === pid) || null;
+}
+function ldtMenu(dots, pid, tid, rect) {
+  const t = ldtThread(pid, tid), title = (t && t.title) || dots.closest('.ldp-tline')?.querySelector('.ldp-name')?.textContent || 'A thread';
+  const it = (act, label, extra) => `<button type="button" role="menuitem" class="ov-item dcm-item" data-act="${act}"${extra || ''}>${label}</button>`;
+  ldpMenuOpen(dots, rect, 'Actions for ' + title, `<div class="dcm-head">${esc(title)}</div>`
+    + it('open', 'Open')
+    + it('tab', 'Open as a tab <kbd>Ctrl/⌘-click</kbd>')
+    + '<div class="dcm-rule" role="separator"></div>'
+    + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="delete" aria-haspopup="dialog">Delete thread…</button>`,
+  '[data-ldp-tmenu]', item => {
+    const a = item.dataset.act;
+    ldpMenuClose();
+    if (a === 'delete') ldtDelete(pid, tid);
+    else ldtOpen(pid, tid, { tab: a === 'tab', title });
+    return true;
+  });
+}
+function ldtDaysAgo(ts) {
+  const a = thrAge(ts);
+  return !a ? '' : a === 'today' ? 'today' : a === '1 d' ? 'yesterday' : a.replace(' d', ' days ago');
+}
+async function ldtDelete(pid, tid) {
+  const room = ldtRoom(pid), t = ldtThread(pid, tid);
+  if (!room || !t) return;
+  const title = t.title || 'A thread', n = (t.replies || 0) + 1;
+  let pname = '';
+  try { pname = projectById(pid).name || ''; } catch (e) {}
+  const last = ldtDaysAgo(t.updatedAt || t.lastAt);
+  const warn = [];
+  const q = t.openQuestions || 0;
+  if (q) warn.push([`${q} open question${q === 1 ? '' : 's'}`, ` in it ${q === 1 ? 'goes' : 'go'} back to the main chat and ${q === 1 ? 'stays' : 'stay'} in the Inbox until you answer ${q === 1 ? 'it' : 'them'}.`]);
+  const tr = t.task ? ldtTaskRow(pid, t.task) : null;
+  if (tr && tr.isLive) warn.push([`${taskNoText(tr)} is running`, ' and reports here. The task is not touched; its next report starts the thread again.']);
+  const back = document.activeElement;
+  const ok = await showConfirmDialog({
+    title: `Delete the thread “${title}”?`,
+    message: `Its ${n} message${n === 1 ? '' : 's'} leave${n === 1 ? 's' : ''} the thread list and the ${pname ? pname + ' ' : ''}PO chat.`
+      + (last ? ` Last message ${last}.` : '')
+      + '\n\nKept: the transcript, your points, files and tasks. A new message in it later starts it again.',
+    warn, confirmLabel: 'Delete thread', danger: true });
+  if (!ok) { if (back && back.isConnected) back.focus(); return; }
+  // Where the focus goes after: the next row of its group, else the one before.
+  const line = document.querySelector(`#ld-projs [data-ldp-thr="${CSS.escape(pid)}"] > [data-ldp-tkey="${CSS.escape('t:' + tid)}"]`);
+  const sib = line && (line.nextElementSibling || line.previousElementSibling);
+  const sibKey = sib && sib.getAttribute('data-ldp-tkey');
+  let out = {}, okd = false;
+  try {
+    const r = await fetch('/api/room/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: room, action: 'delete', threads: [tid] }) });
+    out = await r.json().catch(() => ({}));
+    okd = r.ok && Array.isArray(out.threads);
+  } catch (e) {}
+  if (!okd) { toast('Not deleted: ' + (out.message || out.error || 'the hub did not answer. Try again.'), 5000, 'err'); return; }
+  // The row goes at once: out of what was read, and the group drawn though the pointer is on it.
+  // A read already out answers from before the delete: it is dropped and made again (ldtFetch).
+  LDT.gen.set(pid, (LDT.gen.get(pid) || 0) + 1);
+  const d = LDT.data.get(pid);
+  if (d && d.list) d.list = d.list.filter(x => x.id !== tid);
+  // On screen: the chat goes back to Main; a tab of it closes.
+  const shown = ldtShown(pid);
+  if (shown.has(tid)) { try { thrMain(room); } catch (e) {} }
+  for (const [id, e] of [...PD.rt]) {
+    if (e.kind === 'thread' && e.room === room && (e.tid === tid || e.wcAlias === tid)) { try { PD.dock.removePanel(id); } catch (err) {} }
+  }
+  // The chat's own lists (its Threads filter, thread ▾) read again.
+  const f = PO_PANEL.querySelector(`iframe.po-session[data-room="${CSS.escape(room)}"]`);
+  try { f && f.contentWindow && f.contentWindow.threadsChanged && f.contentWindow.threadsChanged([tid]); } catch (e) {}
+  const g = document.querySelector(`#ld-projs [data-ldp-thr="${CSS.escape(pid)}"]`);
+  if (g) ldtPaint(g, false);
+  ldtPaintAll();
+  if (g && sibKey) {
+    const to = g.querySelector(`:scope > [data-ldp-tkey="${CSS.escape(sibKey)}"]`);
+    const btn = ldtBtn(to) || g.querySelector('.ldp-trow');
+    if (btn) btn.focus();
+  }
+  toast(`Deleted the thread “${title}”.`, 3000, 'ok');
+}
 // The phone's project switcher (#307): the current project's rows under its row there, 44px each.
 // Drawn at once from what was read (review 1: not at the next tick), and kept under
 // the row a search shows (`g`: the group the search took out of its list).
@@ -20260,8 +20887,17 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   box.addEventListener('pointerleave', () => { LDT.inAt = Date.now(); });
   box.addEventListener('focusout', () => { LDT.inAt = Date.now(); });
   box.addEventListener('click', (e) => {
+    const jb = e.target.closest('[data-ldp-join]');
+    if (jb && box.contains(jb)) { e.stopPropagation(); joinPageOpen(jb.getAttribute('data-ldp-join')); return; }
     const c = e.target.closest('[data-ldp-car]');
     if (c && box.contains(c)) { e.stopPropagation(); const pid = c.getAttribute('data-ldp-car'); ldtSetOpen(pid, !ldtIsOpen(pid)); return; }
+    const tm = e.target.closest('[data-ldp-tmenu]');   // #461: a thread row's ⋯
+    if (tm && box.contains(tm)) {
+      e.stopPropagation();
+      if (LDP_MENU && LDP_MENU.btn === tm) { ldpMenuClose(); return; }
+      ldtMenu(tm, tm.getAttribute('data-ldp-tpid'), tm.getAttribute('data-ldp-tmenu'), tm.getBoundingClientRect());
+      return;
+    }
     const t = e.target.closest('.ldp-trow');
     if (t && box.contains(t)) { e.stopPropagation(); ldtPick(t, e.ctrlKey || e.metaKey); }
   }, true);
@@ -20271,11 +20907,31 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   });
   // A middle press would scroll the panel: not on a thread row.
   box.addEventListener('mousedown', (e) => { if (e.button === 1 && e.target.closest('.ldp-trow')) e.preventDefault(); });
+  // A double-click on a project row folds it: it selects no text.
+  box.addEventListener('mousedown', (e) => { if (e.button === 0 && e.detail > 1 && e.target.closest('.ldp-row[data-ldp-proj]')) e.preventDefault(); });
   // The keyboard tree (the drawing's mark 7): ↑/↓ move over the rows, → unfolds a
   // project (again: its first thread), ← folds it (on a thread: back to its
   // project), Enter opens, Ctrl/⌘+Enter opens a thread as a tab.
+  // #461: a right click, Shift+F10 or the menu key on a thread row opens its menu
+  // (at the pointer, or under its ⋯ from the keyboard).
+  box.addEventListener('contextmenu', (e) => {
+    const t = e.target.closest && e.target.closest('.ldp-tline');
+    const m = t && box.contains(t) && t.querySelector('[data-ldp-tmenu]');
+    if (!m) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const kb = !(e.button === 2 && (e.clientX || e.clientY));
+    const rect = kb ? m.getBoundingClientRect() : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+    ldtMenu(m, m.getAttribute('data-ldp-tpid'), m.getAttribute('data-ldp-tmenu'), rect);
+  }, true);
   box.addEventListener('keydown', (e) => {
     const t = e.target;
+    // #461: Delete on a focused thread row asks to delete it.
+    if (e.key === 'Delete' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && t.matches && t.matches('.ldp-tline > .ldp-trow')) {
+      e.preventDefault();
+      ldtDelete(t.getAttribute('data-ldp-tpid'), t.getAttribute('data-ldp-trow'));
+      return;
+    }
     if (e.altKey || e.shiftKey || !t.matches || !t.matches('.ldp-row, .ldp-trow, .ldp-more')) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key !== 'Enter') return;
@@ -20331,7 +20987,8 @@ function ldpMenuOpen(b, rect, label, html, dotsSel, act) {
   docsMenuPlace(el, rect);
   const dots = b.matches(dotsSel) ? b : (b.closest('.ldp-item') || b).querySelector(dotsSel);
   if (dots) dots.setAttribute('aria-expanded', 'true');
-  const away = e => { if (!(e.target && e.target.nodeType === 1 && el.contains(e.target))) ldpMenuClose(); };
+  // A press on its own ⋯ leaves it to that ⋯'s click, which closes it (#461: else it opened again).
+  const away = e => { if (!(e.target && e.target.nodeType === 1 && (el.contains(e.target) || (dots && dots.contains(e.target))))) ldpMenuClose(); };
   const key = e => { if (e.key === 'Escape') { e.preventDefault(); const f = dots; ldpMenuClose(); if (f) f.focus(); } };
   document.addEventListener('pointerdown', away, true);
   document.addEventListener('scroll', away, { capture: true, passive: true });
@@ -20425,13 +21082,17 @@ function ldpProjMenu(b, pid, rect) {
     + (on ? it('up', 'Move up', at <= 0) + it('down', 'Move down', at >= pins.length - 1) : '')
     + '<div class="dcm-rule" role="separator"></div>'
     + it('rename', nounText('Rename {project}…'))
-    + it('settings', nounText('{Project} settings…')),
+    + it('settings', nounText('{Project} settings…'))
+    // #443: last, after a rule, in danger text (as drawn).
+    + (pj.registered && pid !== UNASSIGNED_ID && !pj.service ? '<div class="dcm-rule" role="separator"></div>'
+      + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="close" aria-haspopup="dialog">${esc(nounText('Close {project}…'))}</button>` : ''),
   '[data-ldp-pmenu]', it => {
     const a = it.dataset.act;
     const kb = document.activeElement === it;
     ldpMenuClose();
     // #390: Open is a switch, not the row's pick: All stays All.
     if (a === 'open') { ldSelSet(pid); projPick(pid); ibxRepaint(); }
+    else if (a === 'close') projClose(pid, document.querySelector(`#ld-projs [data-ldp-pmenu="${CSS.escape(pid)}"]`));
     else if (a === 'pin' || a === 'up' || a === 'down') {
       if (a === 'pin') pinToggle(pid); else pinMove(pid, a === 'up' ? -1 : 1);
       // Back on the row's ⋯, wherever the row went: the next Move is one Enter away.
@@ -20937,6 +21598,8 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
   // in the left strip (its button, then a project row) would lose it: note it at the
   // first press there, before the dock closes it, and forget it on a press elsewhere.
   let keptFly = null;
+  // A project row's last click, for its double-click: { pid, t }.
+  let lastPick = null;
   window.addEventListener('pointerdown', (e) => {
     const inLeft = e.target.closest && e.target.closest('#list-dock, #list-dock-panels, #ld-inbox');
     const open = document.body.classList.contains('po-dock') && PD.dock && !PD.dock.narrow() ? PD.dock.flyOpen() : null;
@@ -20975,12 +21638,22 @@ ibxSideWire(document.getElementById('ld-ibx-body'));
     const pid = b.getAttribute('data-ldp-proj');
     // A tool out on the right (the Board, P287) stays out and shows the project picked.
     if (pid) {
+      // A double-click (or a double tap) on a project row folds or unfolds its
+      // threads; its second click picks nothing again (the first one did). A
+      // click from the keyboard (detail 0) only picks. The second tap of a double
+      // tap may come with detail 1: two taps on one row within 400 ms count too.
+      const now = Date.now(), prev = lastPick;
+      lastPick = null;
+      if (e.detail > 0 && prev && prev.pid === pid && (e.detail === 2 || (e.detail === 1 && now - prev.t < 400))) {
+        if (ldtCan(pid)) ldtSetOpen(pid, !ldtIsOpen(pid));
+        return;
+      }
+      if (e.detail === 1) lastPick = { pid, t: now };
       const fly = (document.body.classList.contains('po-dock') && PD.dock && !PD.dock.narrow() ? PD.dock.flyOpen() : null) || keptFly;
       keptFly = null;
       // The row is the computer's Inbox filter, picked by hand (#328): it picks
       // this project (All gives way) and opens it. Other switches keep All (#390).
       ldpScope('project'); ldSelSet(pid); projPick(pid); ibxRepaint();
-      ldtSetOpen(pid, true);     // #420: picking a project unfolds its threads
       // The PO screen switches to the new project's after this click: slide the
       // tool back out once it shows that project.
       if (fly) {
@@ -21338,6 +22011,8 @@ function makePoWords(v) {
              'Choose a conversation with one agent, or start a fresh PO.'],
     unsupported: [`It is a ${agent} conversation: only a Claude or a Codex conversation can be made a PO.`,
                   'Choose a Claude or a Codex conversation.'],
+    agent_off: [`${agent.charAt(0).toUpperCase() + agent.slice(1).toLowerCase()} is off in Settings.`,
+                'Switch it on in Settings › Coding agents, or choose another conversation.'],
     not_installed: [`${agent.charAt(0).toUpperCase() + agent.slice(1).toLowerCase()} is not installed on this machine.`,
                     `Install ${agent}, or choose another conversation.`],
     other_project: [`It belongs to the ${noun('one')} ${q('project')}.`,
@@ -21419,6 +22094,46 @@ async function poSwitchFlow(pid, err, confirmMsg, typed) {
   if (out.needsConfirm) return poSwitchFlow(pid, '', out.message, go);
   return poSwitchFlow(pid, out.message || `${r.status} ${out.error || r.statusText}`, '', go);
 }
+// ---- The computer's own folder window (GitHub issue 77) ---------------------
+// Browse… beside a folder field, only on a page opened on the hub's own
+// computer (the window opens there): /api/config says which picker it has.
+function folderBrowseOn() { return !!(RUNTIME_CFG && RUNTIME_CFG.folderPicker); }
+// A line under a folder field: say(text, alert).
+function folderSayer(el) {
+  return (text, alert) => {
+    if (!el) return;
+    el.textContent = text || '';
+    if (alert) el.dataset.alert = '1'; else delete el.dataset.alert;
+  };
+}
+// The folder a refusal names as not there yet (a 409 folder_missing), or ''.
+function folderMissingIn(e) {
+  const m = /^409 (\{.*\})$/s.exec((e && e.message) || '');
+  if (!m) return '';
+  try { const o = JSON.parse(m[1]); return o.error === 'folder_missing' ? (o.folder || '') : ''; } catch { return ''; }
+}
+// Opens the window at the folder typed (else the projects folder), waits for
+// it, and puts the folder chosen in the field, as if typed. A cancel leaves
+// the field as it was; anything else says why, in red, under it.
+async function folderBrowse(btn, input, say) {
+  if (!btn || !input || btn.classList.contains('busy')) return;
+  btn.classList.add('busy'); btn.setAttribute('aria-busy', 'true');
+  say('Waiting for the folder window… It may be behind this browser.');
+  let r;
+  try {
+    r = await api('/api/folder/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                         body: JSON.stringify({ start: input.value.trim() }) });
+  } catch (e) { r = { state: 'failed', error: 'The folder window could not open: ' + histErr(e) }; }
+  btn.classList.remove('busy'); btn.removeAttribute('aria-busy');
+  if (!input.isConnected) return;
+  if (r && r.state === 'chosen' && r.path) {
+    say('');
+    input.value = r.path;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  } else if (r && r.state === 'cancelled') say('');
+  else say((r && r.error) || 'The folder window could not open.', true);
+}
 // A conversation offered in the dialog, by the key the list selects it by.
 function setupKey(c) { return (c && (c.roomId || c.sessionId)) || ''; }
 // The line under the folder: what registering it would find (the hub's
@@ -21451,7 +22166,7 @@ function setupFolderNote(st) {
   }
   const unchanged = nounText(' Registering it changes nothing in it. Conversations already started in it show under the {project}, because they work there.');
   if (f.exists) return { text: (f.isGit ? 'A git repository.' : 'A folder that is there already.') + unchanged };
-  return { text: 'This folder is not there yet: it is made when you confirm, as a new git repository.' };
+  return { text: `This folder does not exist. ${nounText('Create {project}')} asks before making it, as a new git repository.` };
 }
 // The code folder's hint while it is empty: the folder named after the
 // project that confirming uses (the hub's new_project_folders, `st.folder`).
@@ -21530,6 +22245,7 @@ function setupDialogHtml(st) {
   const fresh = `<div class="im-field su-sub" id="su-fresh-field"${st.choice === 'fresh' ? '' : ' hidden'}><label for="su-agent">Agent</label>`
     + `<select id="su-agent">${setupAgentsHtml(st)}</select></div>`;
   const note = setupFolderNote(st);
+  const noteHtml = `<p class="cfg-hint" id="su-folder-note" role="status"${note.alert ? ' data-alert="1"' : ''}>${esc(note.text)}${note.project ? ` <button type="button" class="secondary su-open-proj" data-proj="${esc(note.project.id)}">Open it</button>` : ''}</p>`;
   const po = st.inline ? `<p class="cfg-hint">Set up its PO later with Set up the PO… on the ${noun('one')}’s page.</p>`
     : `<div class="im-field" role="radiogroup" aria-labelledby="su-po-label"><span class="su-legend" id="su-po-label">Its PO <small>the task you talk to about the ${noun('one')}: its other tasks report to it</small></span>`
       + opt('su-po', 'conv', 'A conversation you already had', 'It continues as the PO, in the folder it was started in, and the hub tells it what a PO does.', st.choice === 'conv',
@@ -21547,14 +22263,29 @@ function setupDialogHtml(st) {
       + opt('su-kind', 'code', nounText('Code {project}'), 'Its tasks work in the code folder, or in copies or worktrees of it.', st.kind !== 'documents')
       + opt('su-kind', 'documents', nounText('Documents {project}'), nounText('A folder of files in the {projects} folder, named after the {project}. Its tasks work directly in it, and every version of every file is kept.'), st.kind === 'documents')
       + `</div>`
-      + `<div class="im-field" id="su-path-field"${st.kind === 'documents' ? ' hidden' : ''}><label for="su-path">Code folder <small>made if it is not there</small></label>`
-      + `<input type="text" id="su-path" value="${esc(st.path || '')}" placeholder="${esc(setupPathHint(st))}" autocomplete="off" spellcheck="false"></div>`
-      + `<div class="im-field"><label for="su-name">${esc(nounText('{Project} name'))}</label><input type="text" id="su-name" value="${esc(st.name || '')}" autocomplete="off"></div>`
-      + `<p class="cfg-hint" id="su-folder-note" role="status"${note.alert ? ' data-alert="1"' : ''}>${esc(note.text)}${note.project ? ` <button type="button" class="secondary su-open-proj" data-proj="${esc(note.project.id)}">Open it</button>` : ''}</p>`
+      + `<div class="im-field" id="su-path-field"${st.kind === 'documents' ? ' hidden' : ''}><label for="su-path">Code folder</label>`
+      + `<div class="pick-row"><input type="text" id="su-path" value="${esc(st.path || '')}" placeholder="${esc(setupPathHint(st))}" autocomplete="off" spellcheck="false">`
+      + (folderBrowseOn() ? `<button type="button" class="secondary pick-browse" id="su-browse">Browse…</button>` : '') + `</div>`
+      + `<p class="cfg-hint pick-say" id="su-path-say" role="status"></p>`
+      // The line about the folder: under the code folder, or under the name that names a documents one.
+      + (st.kind === 'documents' ? '' : noteHtml) + `</div>`
+      + `<div class="im-field" id="su-name-field"><label for="su-name">${esc(nounText('{Project} name'))}</label><input type="text" id="su-name" value="${esc(st.name || '')}" autocomplete="off">`
+      + (st.kind === 'documents' ? noteHtml : '') + `</div>`
       : `<p class="cfg-hint">The other tasks of ${esc(st.project.name)} report to its PO, and its conversation leads the ${esc(noun('one'))}’s page.</p>`)
     + po
     + `<p class="cfg-hint" id="su-err" role="alert">${esc(st.err || '')}</p>`
-    + `<div class="actions"><button id="su-ok">${isNew ? esc(nounText('Create {project}')) : 'Set up the PO'}</button><button id="su-cancel" class="secondary">Cancel</button></div>`;
+    + `<div class="actions" id="su-actions"><button id="su-ok">${isNew ? esc(nounText('Create {project}')) : 'Set up the PO'}</button><button id="su-cancel" class="secondary">Cancel</button></div>`
+    + (isNew ? `<div class="pick-ask" id="su-ask" role="alertdialog" aria-labelledby="su-ask-q" hidden><b id="su-ask-q">This folder does not exist. Make it?</b><span class="cfg-hint" id="su-ask-what"></span>`
+      + `<div class="actions"><button type="button" id="su-make">Make it</button><button type="button" id="su-nomake" class="secondary">Cancel</button></div></div>` : '');
+}
+// The code folder typed that is not there yet: confirming makes it, so the
+// dialog asks first (issue 77). '' for a folder that is there, a documents
+// one, or the one named after the {project} (made without asking).
+function setupMissingFolder(st) {
+  const f = st.folder;
+  if (st.mode !== 'new' || st.kind === 'documents' || !f || f.derived || f.relative || !f.folder) return '';
+  if (!(st.path || '').trim()) return '';
+  return !f.exists && !f.isFile ? f.folder : '';
 }
 // What confirming asks of the hub, or the sentence saying what is missing.
 // {error} | {how: 'conv', cand, target} | {how: 'fresh', body} | {how: 'none', body}.
@@ -21569,10 +22300,13 @@ function setupSubmit(st) {
     const note = setupFolderNote(st);
     if (note.alert) return { error: note.text };
     target = { name, kind: docs ? 'documents' : 'code', path: docs ? '' : path };
+    // Said yes to making it: only for the folder it was asked about.
+    if (!docs && path && st.makeFolder === path) target.makeFolder = true;
   } else target = { projectId: st.project.id };
   if (st.inline || st.choice === 'none') {
     if (!isNew) return { error: nounText('Choose how the {project} gets its PO.') };
-    return { how: 'none', body: { name: target.name, kind: target.kind, path: docs ? ((st.folder && st.folder.folder) || target.name) : target.path } };
+    return { how: 'none', body: { name: target.name, kind: target.kind, path: docs ? ((st.folder && st.folder.folder) || target.name) : target.path,
+                                  ...(target.makeFolder ? { makeFolder: true } : {}) } };
   }
   if (!st.choice) return { error: nounText('Choose how the {project} gets its PO.') };
   if (st.choice === 'fresh') {
@@ -21695,11 +22429,17 @@ async function projectSetupFlow(opts) {
     dlg.querySelectorAll('input[name="su-kind"]').forEach(i => i.onchange = () => {
       st.kind = i.value;
       $d('#su-path-field').hidden = st.kind === 'documents';
+      const note = $d('#su-folder-note');
+      if (note) $d(st.kind === 'documents' ? '#su-name-field' : '#su-path-field').appendChild(note);
+      hideAsk();
       count(); reload();
     });
     const path = $d('#su-path'), name = $d('#su-name');
+    const browse = $d('#su-browse');
+    if (browse) browse.onclick = () => folderBrowse(browse, path, folderSayer($d('#su-path-say')));
     if (path) path.oninput = () => {
       st.path = path.value;
+      hideAsk();
       if (!nameTouched) { st.name = guess(st.path); name.value = st.name; }
       reload();
     };
@@ -21714,6 +22454,25 @@ async function projectSetupFlow(opts) {
     if (closed) closed.onchange = () => { st.closed = closed.checked; };
     $d('#su-cancel').onclick = () => finish(null);
     $d('#su-ok').onclick = submit;
+    const make = $d('#su-make'), nomake = $d('#su-nomake');
+    // Yes is for the folder typed now: another one is asked about again.
+    if (make) make.onclick = () => { st.makeFolder = (st.path || '').trim(); hideAsk(); submit(); };
+    if (nomake) nomake.onclick = () => { hideAsk(); const p = $d('#su-path'); if (p) p.focus(); };
+  }
+  // The missing folder's question takes the buttons' place until answered.
+  function askMake(folder) {
+    const ask = $d('#su-ask'), acts = $d('#su-actions'), btn = $d('#su-ok');
+    if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
+    if (!ask) return;
+    ask.dataset.folder = folder;
+    $d('#su-ask-what').textContent = nounText(`${folder} is made, as a new git repository, and the {project} is created in it.`);
+    ask.hidden = false; if (acts) acts.hidden = true;
+    $d('#su-make').focus();
+  }
+  function hideAsk() {
+    const ask = $d('#su-ask'), acts = $d('#su-actions');
+    if (ask) ask.hidden = true;
+    if (acts) acts.hidden = false;
   }
   dlg.onchange = ev => {
     if (ev.target.name === 'su-cand') { st.sel = ev.target.value; st.closed = false; const cb = $d('#su-closed'); if (cb) cb.checked = false; paintPo(); count(); }
@@ -21732,6 +22491,8 @@ async function projectSetupFlow(opts) {
     if (setupIsDocs(st) && st.choice === 'conv') await counted;    // the box would have been on
     const s = setupSubmit(st);
     if (s.error) { fail(s.error); return; }
+    const missing = setupMissingFolder(st);
+    if (missing && st.makeFolder !== (st.path || '').trim()) { fail(''); askMake(missing); return; }
     btn.classList.add('busy');
     try {
       if (s.how === 'none') {
@@ -21751,6 +22512,9 @@ async function projectSetupFlow(opts) {
       await makePoOpen(resp);
     } catch (e) {
       _toastEl().hidden = true;        // the dialog says why, beside what to change
+      // Not there after all (the line below the folder was not yet asked again): ask.
+      const miss = folderMissingIn(e);
+      if (miss) { fail(''); askMake(miss); return; }
       fail(histErr(e));
     }
   }
@@ -21773,6 +22537,8 @@ function openProjectPage(pid) {
 document.addEventListener('click', async (ev) => {
   const choose = ev.target.closest('.po-choose');
   if (choose) { projectSetupFlow({ projectId: choose.dataset.proj }); return; }
+  const pcb = ev.target.closest('.proj-close-btn');
+  if (pcb) { projClose(pcb.dataset.proj, $('#proj-switch')); return; }
   const psb = ev.target.closest('.proj-settings-btn, .proj-rename-btn');
   if (psb) { projSettings(psb.dataset.proj, { rename: psb.classList.contains('proj-rename-btn') }); return; }
   const ttb = ev.target.closest('.task-tools-btn');
@@ -21881,6 +22647,47 @@ function slackChannelDialogHtml(pj, typed, err) {
     + `<div class="actions sc-acts">${ch ? '<button type="button" id="slack-channel-rm" class="secondary sc-rm">Remove channel</button>' : ''}`
     + `<button type="button" id="slack-channel-cancel" class="secondary">Cancel</button><button type="button" id="slack-channel-ok">Save</button></div>`;
 }
+// #459: the other hubs in the collaboration: [{name, hub, label}] from the channel's state.
+// P515: a hub is shown by its person (label: the name, with the machine only
+// when that person has two hubs in the channel).
+const slackPeers = pj => (pj && pj.slackChannel && pj.slackChannel.status && pj.slackChannel.status.peers) || [];
+const slackPeerName = p => p.label || p.name || 'someone';
+const slackPeersWords = peers => peers.map(slackPeerName).join(', ');
+function slackPeersHtml(peers) {
+  return `<span class="ps-peers">${peers.length ? `<span class="ps-dot" aria-hidden="true"></span>Connected with ${esc(slackPeersWords(peers))}`
+    : '<span class="ps-q">No other hub yet</span>'}</span>`;
+}
+async function slackLeaveChoose(pid) {
+  const pj = projectById(pid);
+  if (!pj || !pj.slackChannel) return;
+  const peers = slackPeers(pj), chan = slackChanName(pj.slackChannel);
+  const names = peers.map(slackPeerName).join(', ') || 'the others';
+  const dlg = pdModal();
+  let err = '';
+  for (;;) {
+    dlg.innerHTML = `<h3>Leave this collaboration?</h3>`
+      + `<p class="sc-lead">${esc(`Your hub stops sharing through ${chan} and tells ${names} that you left. Your copy of ${pj.name}, its documents and its chat stay here.`)}</p>`
+      + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+      + `<div class="actions sc-acts"><button type="button" id="leave-cancel" class="secondary">Cancel</button><button type="button" id="leave-ok" class="danger">Leave</button></div>`;
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector('#leave-cancel').focus();
+    const go = await new Promise(resolve => {
+      dlg.querySelector('#leave-cancel').onclick = () => resolve(false);
+      dlg.addEventListener('cancel', () => resolve(false), { once: true });
+      dlg.querySelector('#leave-ok').onclick = () => resolve(true);
+    });
+    if (!go) break;
+    try {
+      await api('/api/slack/leave', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: pid }) });
+      toast(`You left the collaboration; ${pj.name} stays here`, 3500, 'ok');
+      await refreshProjects(); renderRows();
+      break;
+    } catch (e) { err = 'Not left: ' + joinErrWords(e); }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
+}
 const SLACK_ERR = { not_a_slack_channel: 'That is not a Slack channel. Paste its link (in Slack: the channel’s name › Copy link), or its name and id (launch-team C0123ABCD).' };
 async function slackChannelChoose(pid) {
   let pj = projectById(pid);
@@ -21920,6 +22727,105 @@ async function slackChannelChoose(pid) {
   }
   dlg.classList.remove('sc-dlg');
   dlg.close();
+}
+
+// ---- #459: join a collaboration ---------------------------------------------
+// The hub's refusal as words: {"error":"refused","message":"…"} in api()'s Error.
+function joinErrWords(e) {
+  const m = (e && e.message) || '';
+  try { const j = JSON.parse(m.slice(m.indexOf('{'))); if (j && j.message) return j.message.replace(/^./, c => c.toUpperCase()); } catch {}
+  return histErr(e);
+}
+const joinChan = j => (j && j.channel) ? (j.channel.startsWith('#') || /^C[A-Z0-9]+$/.test(j.channel) ? j.channel : '#' + j.channel) : 'the channel';
+const joinDay = ts => ts ? new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+function joinDialogHtml(typed, err, busy) {
+  return `<h3>Join a collaboration</h3>`
+    + `<p class="sc-lead">${esc(nounText('Give the channel the {project}’s person set up. You must already be in it. Someone already in the collaboration lets you in; the {project} is set up here only then, with its documents.'))}</p>`
+    + `<div class="im-field sc-field"><label for="join-channel-in">Slack channel link, or name and id</label>`
+    + `<input type="text" id="join-channel-in" autocomplete="off" spellcheck="false" placeholder="https://….slack.com/archives/C…" value="${esc(typed || '')}"></div>`
+    + `<p class="sc-hint">${esc(nounText('Nothing else to fill: the {project}’s name, icon and documents come from them.'))}</p>`
+    + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+    + `<div class="actions sc-acts"><button type="button" id="join-cancel" class="secondary">Cancel</button>`
+    + `<button type="button" id="join-ok"${busy ? ' disabled' : ''}>${busy ? 'Asking…' : 'Ask to join'}</button></div>`;
+}
+async function joinAskFlow() {
+  const dlg = pdModal();
+  let typed = '', err = '';
+  for (;;) {
+    dlg.innerHTML = joinDialogHtml(typed, err, false);
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    const inp = dlg.querySelector('#join-channel-in');
+    inp.focus(); inp.select();
+    const value = await new Promise(resolve => {
+      dlg.querySelector('#join-cancel').onclick = () => resolve(null);
+      dlg.addEventListener('cancel', () => resolve(null), { once: true });
+      dlg.querySelector('#join-ok').onclick = () => resolve(inp.value.trim());
+      inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); resolve(inp.value.trim()); } };
+    });
+    if (value === null) break;
+    typed = value;
+    if (!value) { err = 'Give the channel’s link (in Slack: the channel’s name › Copy link), or its name and id.'; continue; }
+    dlg.innerHTML = joinDialogHtml(typed, '', true);
+    try {
+      const r = await api('/api/slack/join', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: value }) });
+      toast(`Asked to join through ${joinChan(r.join)}: someone in it lets you in`, 4000, 'ok');
+      await refreshProjects(); renderRows();
+      break;
+    } catch (e) {
+      err = SLACK_ERR[(/"error":\s*"([^"]+)"/.exec((e && e.message) || '') || [])[1]] || joinErrWords(e);
+    }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
+}
+// A pending request's page (the left panel's row): waiting, declined or not sent.
+const JOIN_LOZ = { sending: ['warning', 'Waiting to be let in'], waiting: ['warning', 'Waiting to be let in'],
+  declined: ['danger', 'Declined'], failed: ['neutral', 'Not sent'] };
+function joinPageHtml(j, err) {
+  const [tone, word] = JOIN_LOZ[j.state] || JOIN_LOZ.waiting;
+  const a = j.answer || {};
+  const sub = j.state === 'declined' ? [a.name, slackClock(a.at)].filter(Boolean).join(' · ')
+    : `Asked at ${slackClock(j.at)} · ${nounText('no {project} here yet')}`;
+  const body = j.state === 'declined' ? ''
+    : j.state === 'failed' ? `<p class="sc-lead">${esc(j.why || 'Your hub could not post the request on the channel.')}</p>`
+    : `<p class="sc-lead">${esc(nounText('Your hub asked to join through this channel. Someone already in it decides. When they let you in, the {project} appears here with its documents.'))}</p>`;
+  const btns = j.state === 'declined' || j.state === 'failed'
+    ? `<button type="button" class="secondary" data-jp="cancel">Remove</button><button type="button" class="secondary" data-jp="again">Ask again</button>`
+    : `<button type="button" class="secondary" data-jp="cancel">Cancel request</button>`;
+  return `<div class="jn-head"><h3>${esc(joinChan(j))}</h3><span class="loz ${tone}">${esc(word)}</span></div>`
+    + `<p class="jn-sub">${esc(sub)}</p>` + body
+    + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
+    + `<div class="actions sc-acts"><button type="button" class="secondary sc-rm" data-jp="close">Close</button>${btns}</div>`;
+}
+async function joinPageOpen(id) {
+  const find = () => ((PROJECTS && PROJECTS.summary && PROJECTS.summary.joins) || []).find(j => j.id === id);
+  let j = find(), err = '';
+  if (!j) return;
+  const dlg = pdModal();
+  for (;;) {
+    dlg.innerHTML = joinPageHtml(j, err);
+    dlg.classList.add('sc-dlg');
+    if (!dlg.open) dlg.showModal();
+    const act = await new Promise(resolve => {
+      dlg.querySelectorAll('[data-jp]').forEach(b => { b.onclick = () => resolve(b.dataset.jp); });
+      dlg.addEventListener('cancel', () => resolve('close'), { once: true });
+      const last = dlg.querySelector('[data-jp]:last-child'); if (last) last.focus();
+    });
+    if (act === 'close') break;
+    try {
+      const r = await api(act === 'again' ? '/api/slack/join-again' : '/api/slack/join-cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+      toast(act === 'again' ? `Asked again through ${joinChan(j)}` : j.state === 'waiting' || j.state === 'sending'
+        ? 'Request cancelled' : 'Request removed', 3000, 'ok');
+      await refreshProjects(); renderRows();
+      if (act !== 'again' || !r.join) break;
+      j = { ...j, ...r.join }; err = '';
+    } catch (e) { err = joinErrWords(e); }
+  }
+  dlg.classList.remove('sc-dlg');
+  if (dlg.open) dlg.close();
 }
 
 // ---- A PO's past conversations ------------------------------------------------
@@ -22136,12 +23042,21 @@ function psSettingsRowsHtml(pj, phone) {
   } else rows.push({ k: 'PO', v: 'none', act: poChooseOffered(pj) ? 'po' : '', btn: 'Set up the PO…' });
   // #431: the collaboration channel (in Slack) the hub reads into the PO chat;
   // #436: only while Experimental is on (the hub sends no channel otherwise).
-  if (PREFS && PREFS.experimentalOn) rows.push({ k: 'Collaboration channel', v: slackValueHtml(pj.slackChannel), act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…' });
+  // #459: who else is in it (the hubs greeted on the channel), and Leave… once one is.
+  if (PREFS && PREFS.experimentalOn) {
+    const peers = slackPeers(pj);
+    const left = !pj.slackChannel && pj.slackLeft && pj.slackLeft.at ? `<span class="ps-q">None · you left on ${esc(joinDay(pj.slackLeft.at))}</span>` : '';
+    rows.push({ k: 'Collaboration channel', v: (left || slackValueHtml(pj.slackChannel)) + (pj.slackChannel ? slackPeersHtml(peers) : ''),
+      act: 'slack', btn: pj.slackChannel ? 'Change…' : 'Set…', two: !!pj.slackChannel,
+      more: peers.length ? { act: 'leave', btn: 'Leave…' } : null });
+    if (phone && peers.length) rows.push({ k: '', v: 'Leave this collaboration…', act: 'leave' });
+  }
   return rows.map(r => phone
     ? (r.act ? `<button type="button" class="ps-set ps-set-go" data-ps-act="${r.act}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span><span class="ps-go" aria-hidden="true">›</span></button>`
              : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span></div>`)
-    : `<div class="ps-set"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span>`
-      + (r.act ? `<button type="button" class="ps-btn" data-ps-act="${r.act}">${esc(r.btn || 'Change…')}</button>` : '<span></span>') + '</div>').join('');
+    : `<div class="ps-set${r.two ? ' ps-two' : ''}"><span class="ps-k">${esc(r.k)}</span><span class="ps-v">${r.v}</span>`
+      + (r.act ? (r.more ? '<span class="ps-btns">' : '') + `<button type="button" class="ps-btn" data-ps-act="${r.act}">${esc(r.btn || 'Change…')}</button>`
+        + (r.more ? `<button type="button" class="ps-btn ps-danger" data-ps-act="${r.more.act}">${esc(r.more.btn)}</button></span>` : '') : '<span></span>') + '</div>').join('');
 }
 function psHint(pj, phone) {
   const keep = pj.key ? `Its folder, its id and its key ${pj.key} stay as they are.` : 'Its folder and its id stay as they are.';
@@ -22535,7 +23450,8 @@ function psOnce(pid, d, focus) {
           const sub = act === 'kind' ? () => kindChoose(pid) : act === 'key' ? () => keyChoose(pid)
             : act === 'tools' ? () => taskToolsChoose(pid) : act === 'past' ? () => pastList(pid)
             : act === 'po' ? () => projectSetupFlow({ projectId: pid })
-            : act === 'slack' ? () => slackChannelChoose(pid) : null;
+            : act === 'slack' ? () => slackChannelChoose(pid)
+            : act === 'leave' ? () => slackLeaveChoose(pid) : null;
           if (sub) finish({ sub, from: b.id || act });
         };
       });
@@ -24481,7 +25397,13 @@ async function refresh({ now = false, until = 0 } = {}) {
       const showProjectProgress = !PROJECTS;
       if (showProjectProgress) globalThis.EnsembleProgress?.set(projectProgressKey, {phase: 'Loading projects'});
       // Which attention item is a PO's is known only once the projects are.
-      apiProjects().then(p => { PROJECTS = p; _projFailed = false; renderAttention(); if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); svcLoad(); })
+      apiProjects().then(p => {
+        // #443: the open project closed elsewhere (another tab, another computer): the page goes home.
+        const gone = SELECTED_PROJECT && SELECTED_PROJECT !== UNASSIGNED_ID && PROJECTS && (PROJECTS.projects || []).some(x => x.id === SELECTED_PROJECT)
+          && Array.isArray(p.projects) && !p.projects.some(x => x.id === SELECTED_PROJECT) ? SELECTED_PROJECT : '';
+        PROJECTS = p; _projFailed = false; renderAttention();
+        if (gone) projGone(gone);
+        if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); svcLoad(); })
         .catch(() => { if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); } })
         .finally(() => { if (showProjectProgress) globalThis.EnsembleProgress?.clear(projectProgressKey); _projInFlight = false; });
     }
@@ -24747,6 +25669,7 @@ const CM_ICON = {
   sub: '<path d="M6 4v9a3 3 0 0 0 3 3h9"/><path d="M14 12l4 4-4 4"/>',
   pick: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8M8 14h5"/>',
   po: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  join: '<path d="M4 9h15l-4-4"/><path d="M20 15H5l4 4"/>',
 };
 // A tool's own icon (toolIcon) where the item makes that tool's thing.
 const cmIcon = k => TOOL_GLYPH[k] ? toolIcon(k, 'glyph') : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CM_ICON[k]}</svg>`;
@@ -24765,6 +25688,9 @@ function createMenuItems(ctx) {
     name: 'New task…', sub: nounText('Choose its {project}') });
   items.push({ act: 'project', icon: 'board', tile: 't-board',
     name: nounText('New {project}…'), sub: 'A name, then code or documents' });
+  // #459: a project someone shares with you, by its channel (Experimental).
+  if (ctx.joinOffered) items.push({ act: 'join', icon: 'join', tile: 't-quiet',
+    name: 'Join a collaboration…', sub: nounText('A {project} someone shares with you, by its channel') });
   if (pj && ctx.poOffered) items.push({ rule: true }, { act: 'po', icon: 'po', tile: 't-quiet', proj: pj.id,
     name: `Set up the PO of ${pj.name}…`, sub: 'From a conversation you had, or a fresh one' });
   return items;
@@ -24784,7 +25710,8 @@ function createMenuCtx() {
   const task = crumbTask();
   const pj = crumbProject(task);
   const project = pj && pj.registered !== false && pj.id !== UNASSIGNED_ID ? pj : null;
-  return { project, task, poOffered: !!project && poChooseOffered(project) };
+  return { project, task, poOffered: !!project && poChooseOffered(project),
+    joinOffered: !!(PREFS && PREFS.experimentalOn) };
 }
 function closeCreateMenu(back) {
   const m = $('#create-menu');
@@ -24838,6 +25765,7 @@ $('#create-menu').addEventListener('click', (ev) => {
   } else if (act === 'pick') showNewSessionModal(createMenuCtx().project?.id || SELECTED_PROJECT, { choose: true });
   else if (act === 'project') projectSetupFlow();
   else if (act === 'po') projectSetupFlow({ projectId: it.dataset.proj });
+  else if (act === 'join') joinAskFlow();
 });
 document.addEventListener('click', (ev) => {
   if (!ev.target.closest('#create-menu') && !ev.target.closest('#new-btn')) closeCreateMenu();
@@ -24854,7 +25782,8 @@ let AGENT_OPTIONS = [{ key: 'claude', displayName: 'Claude' }];
 async function loadAgentOptions() {
   try {
     const a = await api('/api/agents');
-    if (Array.isArray(a) && a.length) AGENT_OPTIONS = a.filter(x => x.installed !== false);
+    // #445: a kind switched off in Settings is not offered either.
+    if (Array.isArray(a) && a.length) AGENT_OPTIONS = a.filter(x => x.installed !== false && x.on !== false);
   } catch {}
 }
 function agentSelect(sel) {
@@ -24863,7 +25792,7 @@ function agentSelect(sel) {
   // first. Offering it means the save fails loudly instead.
   const opts = AGENT_OPTIONS.some(o => o.key === sel) || !sel
     ? AGENT_OPTIONS
-    : AGENT_OPTIONS.concat([{ key: sel, displayName: sel + ' (not installed)' }]);
+    : AGENT_OPTIONS.concat([{ key: sel, displayName: sel + (agentsOffNow().includes(sel) ? ' (off in Settings)' : ' (not installed)') }]);
   return `<select class="duo-agent">` + opts.map(o =>
     `<option value="${esc(o.key)}"${o.key === sel ? ' selected' : ''}>${esc(o.displayName || o.key)}</option>`
   ).join('') + `</select>`;
@@ -25002,7 +25931,7 @@ function showNewSessionModal(projectId, opts) {
   const agentsBox = $('#ns-agents');
   // No model named: the seat runs on the one chosen in Settings (Agent
   // models), and follows a later change of it.
-  addAgentRow(agentsBox, 'claude', '', 'engineer');
+  addAgentRow(agentsBox, AGENT_OPTIONS.some(o => o.key === 'claude') ? 'claude' : (AGENT_OPTIONS[0]?.key || 'claude'), '', 'engineer');
   if (follow) $('#ns-task').value = `Follow-up of ${followNo}${follow.no ? ` (${detailTitle(follow)})` : ''}.\n\n`;
   $('#ns-title').focus();
   // New task…: the chooser opens (a select opens only on a click, so
@@ -26419,9 +27348,12 @@ function renderUsage() {
     : 'Plan allowance — click for detail';
 
   $('#usage-sub').textContent = '— account-wide, not per task';
-  $('#usage-list').innerHTML = usageBrakeHtml() + sources.map(usageSourceHtml).join('');
+  // #445: a kind switched off is not read; one line says why it is missing.
+  const off = (Array.isArray(USAGE.off) ? USAGE.off : []).filter(k => AGENT_KIND_NAME[k]);
+  const offNote = off.map(k => `<div class="usage-pace usage-off"><em>No ${esc(AGENT_KIND_NAME[k])} section: it is off in Settings, so its usage is not read.</em></div>`).join('');
+  $('#usage-list').innerHTML = usageBrakeHtml() + sources.map(usageSourceHtml).join('') + offNote;
   $('#usage-foot').textContent =
-    'Claude and Codex have separate allowances — they are never added together. '
+    (off.length ? '' : 'Claude and Codex have separate allowances — they are never added together. ')
     + 'These windows are shared by every task on this machine, so they say nothing '
     + 'about what any one task cost.';
 
@@ -27157,6 +28089,151 @@ document.getElementById('bar-crumbs').addEventListener('click', (e) => {
 });
 // ---- The breadcrumb: end -----------------------------------------------------
 
+// ---- Close a project (#443, GitHub issue 76): begin -------------------------
+// Close project… on a project row's menu in the left list and in the bar's
+// project menu opens one confirm, as drawn (Documents/#443 Close project):
+// the project leaves this hub's list, Board and Inbox; nothing on disk
+// changes; New project on the same folder brings it back. What runs of it
+// (its PO, its tasks) is named and stopped first (/api/projects/close with
+// stopRunning and the rooms it named: one started since is shown, not stopped).
+async function cpPost(body) {
+  const r = await fetch('/api/projects/close', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                  body: JSON.stringify(body) });
+  let out = {};
+  try { out = await r.json(); } catch (e) {}
+  return { status: r.status, body: out || {} };
+}
+function cpRunName(r) {
+  return r.isPo ? 'its PO' : [r.ref, r.title].filter(Boolean).join(' ') || 'a task';
+}
+function cpDialogHtml(s) {
+  const a = s.about, run = a.running || [], n = run.length;
+  const where = a.path || a.home || '';
+  const kept = n ? ' Stopped tasks keep their chats and their work.' : '';
+  const stays = n ? ' Stopped tasks stay stopped until you start them.' : '';
+  const go = s.busy ? (n ? 'Stopping…' : 'Closing…') : s.err ? 'Try again' : n ? `Stop ${n} and close` : nounText('Close {project}');
+  let note = '';
+  if (s.notStopped && s.notStopped.length) {
+    const names = s.notStopped.map(r => r.isPo ? 'Its PO' : r.ref || cpRunName(r));
+    note = `<p class="cp-err" role="alert">${esc(names.join(', '))} could not be stopped. ${esc(nounText('The {project} was not closed.'))}</p>`;
+  } else if (s.more) {
+    note = `<p class="cp-err" role="alert">${esc(nounText('Something of it started meanwhile: it is listed above. The {project} was not closed.'))}</p>`;
+  } else if (s.err) {
+    // What was named and stopped before the save failed stays stopped (#443 review 1).
+    const after = s.stoppedSome ? nounText(' The {project} stays open; what was running is stopped.') : ' Nothing was changed.';
+    note = `<p class="cp-err" role="alert">${esc(nounText('The {project} was not closed'))}: the hub could not save the change (${esc(s.err)}).${esc(after)}</p>`;
+  }
+  return `<h3 id="cp-h">${esc(nounText('Close the {project}'))} ${esc(a.name || '')}?</h3>`
+    + (n ? `<div class="cp-run"><b>${n} ${n === 1 ? 'is' : 'are'} running and will be stopped first:</b>`
+      + `<ul>${run.map(r => `<li>${esc(cpRunName(r))}</li>`).join('')}</ul></div>` : '')
+    + `<p>It leaves this hub's list, the Board and the Inbox. <b>Nothing is deleted:</b> its folders, its code, its Documents, its roadmap and its PO's handover stay on disk as they are.${kept}</p>`
+    + `<p>To bring it back, use <b>${esc(nounText('New {project}'))}</b> on the same folder:<br><span class="cp-path">${esc(where)}</span></p>`
+    + `<p>It comes back as it was: its tasks with their numbers and chats, its PO and the PO's chat, its key, icon and settings.${stays}</p>`
+    + note
+    + `<div class="cp-acts"><button type="button" class="rm-btn" id="cp-cancel"${s.busy ? ' disabled' : ''}>Cancel</button>`
+    + `<button type="button" class="rm-btn danger" id="cp-go"${s.busy ? ' disabled' : ''}>${esc(go)}</button></div>`;
+}
+// The confirm; resolves true once the project is closed.
+async function projClose(pid, from) {
+  const pj = projectById(pid);
+  if (!pj || !pj.registered || pid === UNASSIGNED_ID) return false;
+  let res;
+  try { res = await cpPost({ projectId: pid, check: true }); }
+  catch (e) { toast(nounText('The {project} was not closed: ') + e.message, 6000, 'err'); return false; }
+  if (res.status === 404) { projClosed(pid, null); return true; }
+  if (res.status !== 200) {
+    toast(nounText('The {project} was not closed: ') + (res.body.message || res.body.error || res.status), 6000, 'err');
+    return false;
+  }
+  const dlg = pdModal();
+  const s = { about: res.body, err: '', notStopped: null, more: false, busy: false };
+  return new Promise(resolve => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      dlg.removeEventListener('cancel', onCancel);
+      dlg.removeEventListener('click', onBack);
+      dlg.classList.remove('cp-dlg');
+      dlg.removeAttribute('aria-labelledby');
+      if (dlg.open) dlg.close();
+      if (!v && from && from.isConnected) from.focus();
+      resolve(v);
+    };
+    // Escape, or a click outside the dialog, is Cancel (not while it works).
+    const onCancel = (ev) => { if (ev.target !== dlg) return; ev.preventDefault(); if (!s.busy) finish(false); };
+    const onBack = (ev) => {
+      if (ev.target !== dlg || s.busy) return;
+      const b = dlg.getBoundingClientRect();
+      if (ev.clientX < b.left || ev.clientX > b.right || ev.clientY < b.top || ev.clientY > b.bottom) finish(false);
+    };
+    const paint = () => {
+      dlg.innerHTML = cpDialogHtml(s);
+      dlg.querySelector('#cp-cancel').onclick = () => finish(false);
+      dlg.querySelector('#cp-go').onclick = go;
+      if (!s.busy) dlg.querySelector('#cp-cancel').focus();
+    };
+    const go = async () => {
+      if (s.busy) return;
+      const run = s.about.running || [];
+      s.busy = true; s.err = ''; s.more = false; s.notStopped = null; s.stoppedSome = false;
+      paint();
+      let r;
+      try { r = await cpPost({ projectId: pid, stopRunning: run.length > 0, shown: run.map(x => x.roomId) }); }
+      catch (e) { r = { status: 0, body: { reason: e.message } }; }
+      s.busy = false;
+      const b = r.body || {};
+      if (r.status === 200 || r.status === 404) { finish(true); projClosed(pid, r.status === 200 ? b : null); return; }
+      if (r.status === 409 && b.error === 'running') { s.about = { ...s.about, running: b.running || [] }; s.more = true; }
+      else if (r.status === 409 && b.error === 'not_stopped') { s.about = { ...s.about, running: b.running || [] }; s.notStopped = b.running || []; }
+      else {
+        s.err = b.reason || b.message || b.error || ('the hub answered ' + r.status);
+        // The list as it is now: what was stopped before the failure is off it.
+        if (Array.isArray(b.running)) s.about = { ...s.about, running: b.running };
+        s.stoppedSome = Array.isArray(b.stopped) && b.stopped.length > 0;
+      }
+      if (done) return;
+      paint();
+      // What ran and was stopped meanwhile leaves the list's dots now.
+      refresh({ now: true });
+    };
+    dlg.classList.add('cp-dlg');
+    dlg.setAttribute('aria-labelledby', 'cp-h');
+    dlg.addEventListener('cancel', onCancel);
+    dlg.addEventListener('click', onBack);
+    paint();
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector('#cp-cancel').focus();
+  });
+}
+// Closed: out of this page now, not at the next poll. A page that showed it
+// goes home (projGone); the list, Board and Inbox follow their polls, asked now.
+function projClosed(pid, body) {
+  const name = (body && body.closed && body.closed.name) || (projectById(pid) || {}).name || '';
+  if (PROJECTS && Array.isArray(PROJECTS.projects)) PROJECTS = { ...PROJECTS, projects: PROJECTS.projects.filter(p => p.id !== pid) };
+  projGone(pid);
+  _projTs = 0;
+  refresh({ now: true });
+  ibxPoll();
+  if (name) toast(nounText('Closed the {project} ') + name + '.', 4000);
+}
+// A project gone from /api/projects (closed here or in another tab): what of
+// it this page showed gives way, as Home does.
+function projGone(pid) {
+  if (!pid) return;
+  if (LD_SEL && LD_SEL.sel === pid) ldSelSet('');
+  const open = SELECTED_SID ? ALL_ROWS.find(r => r.sessionId === SELECTED_SID) : null;
+  const here = SELECTED_PROJECT === pid;
+  if (!here && !(open && open.projectId === pid)) return;
+  midLeave();
+  if (SELECTED_SID) closeDetail();
+  if (PO_PEEK) poClosePeek();
+  if (here) { SELECTED_PROJECT = null; PH_CARDS = phoneNow(); }
+  if (typeof syncProjSwitch === 'function') syncProjSwitch();
+  renderRows();
+}
+// ---- Close a project: end ---------------------------------------------------
+
 // The project's settings, under the projects in its menu: its kind, its key,
 // its PO's past conversations and, for a documents project without one,
 // setting up its PO. They were
@@ -27178,9 +28255,16 @@ function projMenuSettingsHtml(pj) {
       + `<span class="pm-name">Past PO conversations (${pastCount(pj)})…</span></button>` : '',
     poChooseOffered(pj) ? `<button class="pm-item pm-set po-choose" data-proj="${esc(pj.id)}" title="Make a conversation you already had, or a fresh one, its PO: the other tasks report to it, and its conversation joins this page">`
       + `<span class="pm-name">Set up the PO…</span></button>` : '',
+    // #443: last, in danger text; on a phone too (with Project settings…). #437: not a Service.
+    pj.service ? '' : `<button class="pm-item pm-set proj-close-btn danger" data-proj="${esc(pj.id)}" aria-haspopup="dialog" title="${esc(nounText('It leaves this hub\'s list; nothing on disk is deleted'))}">`
+      + `<span class="pm-name">${esc(nounText('Close {project}…'))}</span></button>`,
   ].filter(Boolean);
   const ico = typeof ldpSwatch === 'function' ? ldpSwatch(pj.id, 'pm-sw') : '';
-  return items.length ? `<div class="pm-rule"></div><div class="pm-head">${ico}${esc(pj.name)}</div>` + items.join('') : '';
+  // #459: a collaboration with other hubs says who with, under its name.
+  const peers = PREFS && PREFS.experimentalOn ? slackPeers(pj) : [];
+  const kind = pj.path ? nounText(isDocsProject(pj) ? 'Documents {project}' : 'Code {project}') : '';
+  const withLine = peers.length ? `<div class="pm-with">${kind ? esc(kind) + ' · ' : ''}<span class="ps-dot" aria-hidden="true"></span>with ${esc(slackPeersWords(peers))}</div>` : '';
+  return items.length ? `<div class="pm-rule"></div><div class="pm-head">${ico}${esc(pj.name)}</div>` + withLine + items.join('') : '';
 }
 // ---- The project switcher (#303, Layout A step 2): begin ---------------------
 // The bar's project name is the switcher: its menu lists the two or three
@@ -29043,7 +30127,10 @@ function fitVisualViewport() {
   if (typing) { if (h < tall - 4) VV_KBD = { w, h }; }
   else if (!left) { VV_KBD = null; VV_BASE.set(w, h); }
   const stuck = !typing && left;
-  if (typing && vv.height < h - 1) {
+  // A phone's page follows the keyboard (html.vv-kbd, #453); not while pinch-zoomed.
+  const kbd = typing && vv.height < h - 1;
+  document.documentElement.classList.toggle('vv-kbd', kbd && isPhone() && Math.abs((vv.scale || 1) - 1) < .01);
+  if (kbd) {
     root.setProperty('--vv-h', Math.round(vv.height) + 'px');
     root.setProperty('--vv-top', Math.round(vv.offsetTop) + 'px');
     root.setProperty('--vv-safe', '0px');   // the keyboard covers the home indicator
@@ -29365,12 +30452,15 @@ async function renameSession(sid, label) {
 }
 
 // Confirmation modal: returns true on confirm, false on cancel/dismiss.
-function showConfirmDialog({title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false}) {
+// `warn`: lines said in the amber "needs you" pair under the message (#461);
+// a line given as [lead, rest] has its lead in bold.
+function showConfirmDialog({title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false, warn = []}) {
   return new Promise(resolve => {
     const dlg = pdModal();
     dlg.innerHTML = `
       <h3>${esc(title)}</h3>
       <p style="color: var(--fg-subtle); margin: 6px 0 18px; font-size: 13px; line-height: 1.55; white-space: pre-wrap;">${esc(message)}</p>
+      ${(warn || []).map(w => `<div class="cf-warn">${Array.isArray(w) ? `<strong>${esc(w[0])}</strong>${esc(w[1])}` : esc(w)}</div>`).join('')}
       <div class="actions" style="justify-content: flex-end; margin-bottom: 0;">
         <button id="cf-cancel" class="secondary">${esc(cancelLabel)}</button>
         <button id="cf-ok"${danger ? ' style="background: var(--c-danger-fg); color: white;"' : ''}>${esc(confirmLabel)}</button>
@@ -30530,6 +31620,9 @@ if ('serviceWorker' in navigator) {
   initAutostart();
   initSetupSettings();
   document.getElementById('agents-recheck')?.addEventListener('click', () => checkAgents(true));
+  document.querySelector('#settings-agents .agent-rows')?.addEventListener('change', ev => {
+    if (ev.target.matches('input.agent-on')) setAgentOn(ev.target);
+  });
   document.getElementById('agents-banner-dismiss')?.addEventListener('click', () => {
     const b = document.getElementById('agents-banner');
     try { localStorage.setItem('ens-agents-hidden', b.dataset.sig || ''); } catch {}

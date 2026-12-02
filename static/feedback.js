@@ -16,11 +16,9 @@
       <label>Title<input id="feedback-title" maxlength="200" required autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"></label>
       <label>Description<textarea id="feedback-description" maxlength="20000" required placeholder="What happened, or what would help? Paste screenshots here."></textarea></label>
       <div id="feedback-images"></div>
-      <p class="feedback-hint">Images stay in this dialog. Named submitters can download and attach them on GitHub after sending; anonymous posts omit images.</p>
+      <p class="feedback-hint" id="feedback-images-hint">Images stay in this dialog. You can attach them on GitHub after sending.</p>
       <label class="feedback-check"><input type="checkbox" id="feedback-technical" checked>Include technical details</label>
-      <label class="feedback-check"><input type="checkbox" id="feedback-anonymous">Send anonymously</label>
-      <label id="feedback-name-label">Your name (for named relay feedback)<input id="feedback-name" maxlength="100" autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"></label>
-      <p class="feedback-hint">Screenshots and free text can still reveal who you are.</p>
+      <p class="feedback-who" id="feedback-who" hidden></p>
       <div class="feedback-actions"><button class="po-btn primary" type="submit" id="feedback-preview-button">Preview</button><button class="po-btn def" type="button" id="feedback-close">Close</button></div>
     </form>
     <section id="feedback-preview" aria-label="Exactly what will be posted" hidden>
@@ -50,7 +48,6 @@
     revision++; draft = null; completed = false; el('feedback-preview').hidden = true;
     el('feedback-preview-button').className = 'po-btn primary';
     el('feedback-preview-button').textContent = 'Preview';
-    el('feedback-name-label').hidden = el('feedback-anonymous').checked;
     status('');
   };
   function sending(value) {
@@ -70,9 +67,10 @@
     a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
   }
   const hasText = () => !!(el('feedback-title').value || el('feedback-description').value || images.length);
-  // Blank again: title, text, images, kind and preview. Name and the two
-  // checkboxes are the sender's preferences and stay.
+  // Blank again: title, text, images, kind and preview. The technical
+  // details box is the sender's preference and stays.
   function reset() {
+    pasteRound++;
     for (const item of images) URL.revokeObjectURL(item.url);
     images.length = 0; el('feedback-images').replaceChildren();
     el('feedback-title').value = ''; el('feedback-description').value = ''; el('feedback-kind').value = 'bug';
@@ -111,7 +109,7 @@
     } else {
       const number = (/\/issues\/(\d+)$/.exec(url) || [])[1];
       what.replaceChildren('Issue ', anchor(url, number ? '#' + number : 'on GitHub'), ` was created in ${sent.repo}, ` +
-        (sent.route === 'gh' ? `posted as GitHub user ${sent.login}.` : sent.anonymous ? 'posted anonymously through the relay.' : 'posted through the relay with your typed name.'));
+        (sent.route === 'gh' ? `posted as GitHub user ${sent.login}.` : sent.anonymous ? 'posted anonymously through the relay.' : 'posted through the relay with your name.'));
       if (images.length && !sent.anonymous) downloads('issue');
       if (sent.warning) { hint.append(hint.hidden ? '' : ' ', sent.warning); hint.hidden = false; }
     }
@@ -120,7 +118,23 @@
   // Opened from Settings, the focus comes back to what opened Settings (or the
   // avatar) when the dialog closes, however it closes.
   let returnTo = null;
+  // Who sends (#451, P517): the CEO's hub without a name; anyone else's with
+  // the name the hub knows its user by, nothing to type. The server decides
+  // the same on its own; this line only says so.
+  function showWho(who) {
+    const line = el('feedback-who');
+    line.textContent = who.owner ? 'Sent without a name. Your name, paths and links are removed before it is posted.'
+      : (who.name || who.login ? `Sent as ${who.name || who.login}${who.name ? '' : ', your GitHub login'}.`
+        : 'Sent from your own GitHub account: GitHub opens with your text filled in.') +
+        " The hub's owner decides whether it is planned.";
+    line.hidden = false;
+    el('feedback-images-hint').textContent = who.owner ? 'Images stay in this dialog; anonymous posts omit them.'
+      : 'Images stay in this dialog. You can attach them on GitHub after sending.';
+  }
+  const askWho = () => fetch('/api/feedback/who').then(r => r.ok ? r.json() : Promise.reject())
+    .then(showWho).catch(() => {});
   window.feedbackOpen = () => {
+    askWho();
     const from = document.activeElement;
     let back = null;
     if (window.closeSettings) back = window.closeSettings(false); else el('settings-panel').hidden = true;
@@ -146,10 +160,38 @@
   dialog.addEventListener('cancel', e => { e.stopPropagation(); if (busy) e.preventDefault(); });
   dialog.addEventListener('keydown', e => { if (e.key === 'Escape') e.stopPropagation(); });
   el('feedback-form').addEventListener('input', invalidate);
+  // Pictures still being got ready, all of them: a Preview waits for them.
+  // Clear starts a new round (`pasteRound`): what an older one brings is dropped.
+  const preparing = new Set();
+  let pasteRound = 0;
+  const prepared = work => {
+    const round = pasteRound;
+    const p = work.then(got => { if (round === pasteRound) keepImages(got); },
+                        err => { if (round === pasteRound) status('No picture pasted: ' + err.message + '.'); })
+      .finally(() => preparing.delete(p));
+    preparing.add(p);
+  };
+  // A pasted picture is kept as a PNG, JPEG, GIF or WebP: a HEIC or a TIFF
+  // (an iPhone or a Mac clipboard) is drawn again first, an untyped one
+  // typed by its bytes, one sent as HTML taken out (static/attach.js).
   el('feedback-description').addEventListener('paste', e => {
-    const files = attImages(e.clipboardData);
-    if (!files.length) return;
-    e.preventDefault(); invalidate();
+    const dt = e.clipboardData;
+    let files = attTake(dt, f => attLooksImage(f) || !f.type);
+    if (!files.length) files = attHtmlImage(dt);
+    if (files.length) {
+      // Words beside the pictures (copied cells) paste as ever; a caption only in the HTML is put in.
+      if (!attPasteText(dt, files)) { e.preventDefault(); attInsertText(e.target, attPasteCaption(dt, files)); }
+      invalidate();
+      prepared(Promise.all(files.map(f => attPrepare(f).catch(() => f))));
+    } else if (attSaysImage(dt) && !attPasteText(dt, []) && !attPasteCaption(dt, []) && navigator.clipboard && navigator.clipboard.read) {
+      e.preventDefault();
+      prepared(attClipboardImages().then(got => Promise.all(got.map(attPrepare))));
+    }
+  });
+  const keepImages = got => {
+    const files = got.filter(f => ATT_TYPES.includes(f.type));
+    if (!files.length) { status(got.length ? 'Only pictures can be kept here.' : 'No picture on the clipboard.'); return; }
+    invalidate();
     for (const file of files) {
       if (images.length >= 5 || file.size > 20 * 1024 * 1024) { status('Keep up to five images, at most 20 MB each.'); break; }
       const item = {url: URL.createObjectURL(file), name: 'screenshot.' + ({'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'}[file.type] || 'png')};
@@ -163,15 +205,16 @@
       button.onclick = () => { URL.revokeObjectURL(item.url); images.splice(images.indexOf(item), 1); figure.remove(); invalidate(); };
       figure.append(button); el('feedback-images').append(figure);
     }
-  });
+  };
   el('feedback-form').onsubmit = async e => {
     e.preventDefault(); if (busy) return;
+    while (preparing.size) await Promise.all([...preparing]);
+    if (busy) return;
     const current = ++revision; sending(true); status('Preparing preview…');
     try {
       const ua = navigator.userAgent;
       const result = await post('preview', {kind: el('feedback-kind').value, title: el('feedback-title').value,
-        description: el('feedback-description').value, name: el('feedback-name').value,
-        anonymous: el('feedback-anonymous').checked, technical: el('feedback-technical').checked,
+        description: el('feedback-description').value, technical: el('feedback-technical').checked,
         browser: /Firefox/.test(ua) ? 'Firefox' : /Edg/.test(ua) ? 'Edge' : /Chrome/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'Other',
         page: location.pathname, width: innerWidth});
       if (current !== revision) return;
@@ -179,8 +222,9 @@
       el('feedback-post-title').textContent = result.title; el('feedback-post-body').textContent = result.body;
       el('feedback-route').textContent = `Repository: ${result.repo}. Requested labels: feedback, ${result.kind}. ` +
         (result.route === 'gh' ? `Posted as GitHub user ${result.login}.` : result.route === 'relay' ?
-          (result.anonymous ? 'Posted anonymously through the relay.' : 'Posted through the relay with your typed name.') :
-          'No relay configured. GitHub requires login and posts under your account. This is not anonymous.') +
+          (result.anonymous ? 'Posted anonymously through the relay.' : 'Posted through the relay with your name.') :
+          result.anonymous ? 'No relay configured. GitHub requires login and posts under your account. This is not anonymous.'
+            : 'GitHub opens with your text filled in and posts it under your GitHub account.') +
         (result.route !== 'relay' ? ' GitHub may omit labels without repository permission; the kind is included in the body.' : '');
       el('feedback-send').textContent = result.route === 'browser' ? 'Continue to GitHub options' : 'Send';
       el('feedback-send').hidden = false; el('feedback-preview').hidden = false;

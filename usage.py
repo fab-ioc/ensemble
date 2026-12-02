@@ -1270,10 +1270,25 @@ def _read_codex_pools(now: float, files, app_server) -> dict:
 # Cache + scheduler
 # ---------------------------------------------------------------------------
 
+# Whether a kind is used by the hub (#445): one switched off in Settings ›
+# Coding agents is not read (no CLI is started for it) and not shown. The
+# dashboard sets it to agent_switch.is_on; on its own, every kind is on.
+kind_on = lambda kind: True                                  # noqa: E731
+_WAKE = threading.Event()
+
+
+def wake() -> None:
+    """Read again now, not at the next interval: a kind was switched on or off."""
+    _WAKE.set()
+
+
 def refresh() -> dict:
     """Read both sources and replace the cache. Called only by the scheduler
-    (and by tests) — never from a request path."""
-    sources = {"claude": read_claude(), "codex": read_codex()}
+    (and by tests) — never from a request path. A kind switched off is not
+    read."""
+    readers = {"claude": read_claude, "codex": read_codex}
+    on = _kinds_on()
+    sources = {k: read() for k, read in readers.items() if k in on}
     try:
         plans = plan_weights.detect()
     except Exception:  # a tier read must never invalidate allowance readings
@@ -1283,17 +1298,25 @@ def refresh() -> dict:
         _STATE["plans"] = plans
         _STATE["checkedAt"] = time.time()
         _STATE["state"] = "ready"
-        return _snapshot_locked()
+        return _snapshot_locked(on)
+
+
+def _kinds_on() -> frozenset:
+    """The kinds the hub uses now. Read before taking ``_LOCK``, never under
+    it: the switch is a settings read, and saving settings takes ``_LOCK``
+    (remark_codex) while it holds the settings lock."""
+    return frozenset(k for k in ("claude", "codex") if kind_on(k))
 
 
 def snapshot() -> dict:
     """The cached readings. Pure dict copy — no network, no file I/O, no
     blocking — so the dashboard's poll can never wait on the remote call."""
+    on = _kinds_on()
     with _LOCK:
-        return _snapshot_locked()
+        return _snapshot_locked(on)
 
 
-def _snapshot_locked() -> dict:
+def _snapshot_locked(on: frozenset = frozenset(("claude", "codex"))) -> dict:
     sources = _STATE["sources"]
     snap = {
         "state": _STATE["state"],
@@ -1303,14 +1326,17 @@ def _snapshot_locked() -> dict:
         "ageShownS": AGE_SHOWN_S,
         "warnPercent": WARN_PERCENT,
         "alarmPercent": ALARM_PERCENT,
-        "plans": copy.deepcopy(_STATE["plans"]),
+        "plans": copy.deepcopy({k: v for k, v in (_STATE["plans"] or {}).items()
+                                if k in on}),
         # Deep-copied: callers (the endpoint, the MCP tool) must not be able to
         # mutate the cache the poller owns.
         "sources": [copy.deepcopy(sources[k]) for k in ("claude", "codex")
-                    if k in sources],
+                    if k in sources and k in on],
     }
     snap["alerts"] = alerts(snap["sources"])
     snap["notices"] = notices(snap["sources"])
+    # #445: a kind switched off in Settings is not read; the tray says so.
+    snap["off"] = [k for k in ("claude", "codex") if k not in on]
     return snap
 
 
@@ -1391,12 +1417,15 @@ def start_scheduler(interval_s: int = REFRESH_INTERVAL_S) -> None:
             try:
                 refresh()
             except Exception as e:                           # keep the loop alive
+                on = _kinds_on()
                 with _LOCK:
                     _STATE["state"] = "ready"
                     _STATE["sources"] = {
-                        "claude": _unavailable("claude", _scrub(f"poller error ({type(e).__name__})")),
-                        "codex": _unavailable("codex", _scrub(f"poller error ({type(e).__name__})")),
+                        k: _unavailable(k, _scrub(f"poller error ({type(e).__name__})"))
+                        for k in ("claude", "codex") if k in on
                     }
-            time.sleep(max(30, int(interval_s)))
+            # A switch in Settings › Coding agents reads again at once (#445).
+            _WAKE.wait(max(30, int(interval_s)))
+            _WAKE.clear()
 
     threading.Thread(target=loop, daemon=True, name="plan-usage").start()

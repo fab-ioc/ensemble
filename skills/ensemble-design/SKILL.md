@@ -633,7 +633,7 @@ act on the original tab.
 **Each open file is a panel of the dock** (#150, the CEO's P105). Where the page has the dock (a
 PO screen, an open task's: `pdPanelsOn()`), a file opened from a Workspace's tree is a closable
 panel of its own (`file:<path>`, `wsPanelShow`), as IntelliJ's editor tabs are: its tab is the
-file's name, its tooltip the path (`pdTabTips`), its ⋯ holds *Show in the tree* and *Open in new
+file's readable name (see *Readable file names*), its tooltip the path (`pdTabTips`), its ⋯ holds *Show in the tree* and *Open in new
 window* above Dock's own. The first file opens beside the conversation, at its right, while the row has room for
 one more (`pdFits`: the dock's width less the strip, against what the row's panels need at the
 least, `pdNeedW`; else it is a tab of the conversation's stack, since a row that overflows is
@@ -722,12 +722,15 @@ same thing in two (the CEO's P49). A task's Workspace has no such node.
   (`wsRoadmapPaint`, the one `#rm-panel`, parked by `rmPark` before a Workspace is rebuilt so a
   draft survives).
 - **Then newest first**, by the file's time, in the order the hub sends. A row is a tree file row:
-  the title (the file's name without `#12 ` and `.md`; a page, `.html`, is titled the same way, and
-  two rows of one title, a plan's page and its Markdown, show their extension: `Plan.html`,
-  `Plan.md`), the task's number as a quiet `.wse-tag`
-  (`#12`, or `docs` for the code's), the date where a file's size would be; its folder, task, full
+  the readable name (#447: the hub's `readable`, the Markdown heading or the page's title; else the
+  title an old name gives, without `#12 ` and `.md`), with the file's real name under it in mono
+  when the two differ (`wsNmHtml`, as in the tree); two rows of one title, a plan's page and its
+  Markdown, show their extension (`Plan.html`, `Plan.md`); the task as a quiet `.wse-tag`: its
+  reference (`ED-24`, the hub's `ref`, read only with the project's own key), else `#12`, or `docs`
+  for the code's; the date where a file's size would be; its folder, task, full
   time and size are its tooltip. One click opens it in a tab. No links inside a row.
-- **Empty says what would fill it** (§5.5): where tasks put documents and how they are named. A
+- **Empty says what would fill it** (§5.5): where tasks put documents and how they are named
+  (`ED-12-short-title.html` for a page, `.md` for text, with the project's key). A
   capped list says where the rest are. Loading and unreadable are plain `.wse.none` rows.
 - **Found like any file:** Go to file ranks the documents outside the folder it lists
   (`wsDocsFindPool`, named "Documents/…"), and Text search also searches the Documents folder when
@@ -745,6 +748,26 @@ The project **Changes** tab uses the same idea for code: uncommitted files on to
 are any, then **Landed on main**, a commit at a time (a merge counts as one), newest first: the
 task's `.tno` link, the subject without `Merge #NN: `, when, then its files as the Changes rows
 (the first 8, then "+N more"). A file opens that commit's diff, with line comments of its own.
+
+### Readable file names (#447)
+
+A file is shown as a person reads it (GitHub issue 79): its Markdown's first `# ` heading, its page's
+`<title>`, else a document's name with spaces; code and config keep their names, and so does
+everything inside a git checkout (not the projects folder's own backup repo). The hub works it out (`readable_names.py`); the page never guesses.
+The drawing is `Documents/ED-447-readable-file-names/ED-447-readable-names-look.png`.
+
+- **The tree** (`wsNmHtml`): the readable name in the row's type, and under it the real name in mono,
+  `--fs-100`, `--fg-muted` (`--fg-subtle` on hover, since muted on `--hover` is under 4.5:1 in Light;
+  inherited on a selected row). When they are the same, one line, as before. Folders too.
+- **Documents** rows use the same two lines; **Recent** puts the name over the path (see each).
+- **Tabs, file panels, their windows, the file header:** the readable name (`wsReadable`, from the
+  `WS_NAMES` cache that folder listings and `/api/files/names` fill; keyed with the path's case on
+  Linux, asked again once 30 s old so a saved heading shows, a listing read meanwhile winning). The tooltip, the path bar, the
+  header's second line (`ED-24-retry.md · Markdown · 5 KB`), comments, drags and links keep the real
+  name and path.
+- **Rules:** tokens only, nothing under `--fs-100`, no opacity for the quiet line. The Files tree is not
+  in the full-names-on-hover helper (§4 *The task list*): a cut name there ends in `…`; widen the
+  column to read it.
 
 ### Changes: the files and the diff
 
@@ -794,7 +817,8 @@ Workspace's first root only: the task's folder in a task, the project's folder i
 - **Go to file:** the letters typed, in order, anywhere in the path (`wsptabs` finds
   `workspace_tabs.py`), best first: the file's own name, word starts and runs of letters count most.
   Each row is the name, then its folder in `--fg-muted`; the matched letters are `mark.match`
-  (`--match-bg`). `name:120` opens at line 120.
+  (`--match-bg`). `name:120` opens at line 120. Go to file still names and matches files by their real
+  path; matching the readable name too is #448's.
 - **Search in files:** a heading per file (name, folder, count), then its lines: line number in the
   gutter's mono, the line from a little before its first match, every match `mark.match`. Leading
   indentation is dropped; a cut line shows `…`.
@@ -827,6 +851,10 @@ one place to go to a file.
 - **Rows are Go to file's rows** (`wsGotoHtml`): the name, then its folder under its root in
   `--fg-muted`, the root's name in front when it is not the Workspace's first root, matched letters
   `mark.match`. **A filter narrows, it never reorders**: most recent stays first.
+- **Every row reads its name first** (#447, as drawn, `.wsr.two`): the readable name, else the file's
+  name, in the row's type, then under it the path as above, in mono `--fs-100` `--fg-muted`
+  (`--fg-subtle` on hover, inherited when selected), matched letters marked. The filter reads the
+  path only until #448.
 - **It opens on the file shown before the one showing**, so the shortcut and Enter go back to it.
 - **A recent file opens as it was left** (view, Wrap, marked line, scroll), through the one tab path
   (`wsOpenTabAt`): its tab if open, else a new tab with the state it last reported. Capped at 30,
@@ -1211,6 +1239,17 @@ a thread shown in place has the box (picked, the project shown again, a task clo
 tab clicked: `wcPanelTarget('po-chat')`), and so does a thread tab brought to the front. Its frame is
 `iframe.po-thread`, never `.dp-session` / `.po-session`, so a balloon link (`sendGotoMsg`) goes to
 the chat, which opens the thread here.
+**Make thread… (#452)**: a main-chat balloon of a PO chat has a third header action, `button.mk-thread`, in
+Reply in thread's look (shown on hover/focus, always on a coarse pointer). It opens `aside#mk-side`, laid
+out like `#thr-side` (a column beside the chat; `.layer` over it on `TS_NARROW`, with Back): a
+`--surface-sunken` summary band (`.mk-note`, what the hub ticked and why), "Show an hour earlier · from
+HH:MM" (`.mk-wider`), the rows (`ul.mk-pick`, a real checkbox in a label; ticked `--selected-bg`; the
+reason as a `--c-progress-bg/-fg` lozenge, the message it was opened on as an uppercase "From here"
+`--c-discovery-bg/-fg` lozenge; a card and the PO's words before it are one row), and a foot with the
+title field, Cancel (subtle) and the primary "Make thread · N messages". Rows a busy window leaves out
+are said (`.mk-cut`). After it, the main chat shows one `.rot-line.mk-moved` ("N messages moved to
+thread ‹title›", the title a `.thr-open`, then a link-styled `.mk-undo` for 10 minutes), and the thread
+opens on a centred muted `.mk-made` line ("Made from N messages of the main chat · HH:MM").
 On a phone both are tabs of the one column, as everything is. **Still interim**: the PO's two (Switch agent, the PO's task) wait in
 its header's ⋯, marked `data-interim="dock-menu"`, until they follow the same hook. The Board's own **⤢** (`.pd-board-max`, beside its view
 switch) takes the whole width and gives it back. **No Panels ▾ on a computer** (#386; it was
@@ -1343,6 +1382,11 @@ per page, so both docks' windows find their way back (the page's own `pdKeepPopK
   The tab row is `--touch-min` tall (plus its 1px rule) and scrolls sideways; the dock fills the
   height under the chrome (`--vv-h`). An open task's tabs sit straight under the bar (no gap, no
   border: `body.dp-docked main`), and its own `×` is gone (the bar's `←` closes it).
+- **Phone keyboard (#453):** iOS keeps the page's height and scrolls the visual viewport down to
+  the field. While a phone types, the page is pinned to the visible part (`html.vv-kbd body`, at
+  `--vv-top`, `--vv-h` tall; index.html and a /session page of its own): so the box sits right
+  above the keyboard. Nothing may size a chat from `--vv-h` without also following `--vv-top`, and
+  a phone keyboard test scrolls the visual viewport (`offsetTop`), not only shortens it.
 - **Keys** (the library's): F6 / Shift+F6 go between the stacks, the arrow keys along a stack's tabs;
   Tab reaches a stack's front tab only.
 
@@ -1378,7 +1422,8 @@ a message is directed with its `@codex` / `@claude` prefix, which the placeholde
   Hovered or held it is an `--accent` line across the box, focused the `--focus-ring`. A phone has no bar.
   A menu opening upward from the workspace's box (its frame is as tall as the box) gets room above
   it: the frame grows up over the chats, clear there, and keeps its place, so they do not move (P227).
-  The menu contains Attach, Add an ask and Team activity. Send remains visible. A thread's
+  The menu contains Attach, Paste an image (where the clipboard can be read: an iPhone offers no Paste
+  in a text box for a picture-only clipboard, #454), Add an ask and Team activity. Send remains visible. A thread's
   "Also send to chat" is a quiet line under the input, never in its row. The hint says only what
   happens to a send (sending, an error, a blocked reason); an empty hint takes no room. Latest lives beside Send, never over a
   balloon. The placeholder only names the recipient; routing and shortcuts remain in its title.
@@ -1582,8 +1627,10 @@ self-contained component, so a later layout can host it elsewhere.
   (`.ldp-tall`, muted, underlined), which opens that filter. Rows are 24px `.ldp-trow`: the unread
   dot (`.ldp-tdot`, `--c-discovery-bold`), the name cut with an ellipsis, the amber pill for a
   thread that needs you, the age as thread ▾ shows it (`.ldp-age`, `--fs-100` `--fg-muted`). The
-  thread on screen is `--selected-fg` 600 with an inset 2px `--accent` bar. Selecting a project
-  unfolds it; the caret folds it without changing the selection; the fold state is per browser
+  thread on screen is `--selected-fg` 600 with an inset 2px `--accent` bar. A click selects a project
+  and leaves its fold alone; a double-click or a double tap on the row folds or unfolds it (its
+  second click selects nothing again, and rows are `touch-action: manipulation`, so a double tap
+  never zooms); the caret folds it without changing the selection; the fold state is per browser
   (`cd-ldp-open`). **Rows are stable**: `LDT`'s groups are kept out of `LDP.sig` and patched in place
   (dot, pill, age, current), and a new, gone or reordered row waits while the pointer or the
   keyboard is in the list (as `LDP_HOLD_MS`). A click shows the thread in place in the PO chat
@@ -1593,6 +1640,16 @@ self-contained component, so a later layout can host it elsewhere.
   the project's ⋯, pin or grip. On a phone the project switcher (`#proj-menu`) puts the current
   project's Main chat and 3 latest under its row (`.pm-thr`, `--touch-min` rows, no caret). The top
   bar's thread ▾ stays.
+  **Deleting a thread** (#461, GitHub issue 81): each thread row (never Main chat or All N threads…)
+  is a `.ldp-tline` holding the row and a 24×20 ⋯ (`.ldp-tmenu`, not a Tab stop) that takes the age's
+  place while the pointer is on the row, the row has the keyboard focus or its menu is open. The ⋯,
+  a right click, Shift+F10 or the menu key open the `.dcm` menu Open · Open as a tab (its `kbd`
+  Ctrl/⌘-click) · rule · **Delete thread…** (danger, last); the Delete key on the row asks at once.
+  It asks with the page's confirm (Cancel focused, **Delete thread** danger), naming what goes and
+  what is kept, with an amber `.cf-warn` line (its lead in bold) for an open question in the thread
+  or a running task reporting in it. It is the hub's one thread delete (`POST /api/room/threads`):
+  the row goes, the focus goes to the next row, the chat goes back to Main if the thread was on
+  screen, its tab closes, and a toast says it. The phone's `.pm-thr` rows have no ⋯.
   Which scope: a loose task open in the middle, else the PO screen's project, else the one the
   bar names (`ibxLdPid()`). While the
   Inbox is on screen or on its strip the bar's **Inbox N** gives way (`body.ld-ibx`); in its own
@@ -2153,7 +2210,7 @@ phone still draws the page wider than its screen (Safari's Request Desktop Websi
     open and at the same reading position through status/report refreshes in the same room;
     switching rooms starts a new disclosure.
 13. **A compact composer, always reachable.** One input row with Send, a 44px `+` menu for
-    Attach / Add an ask / Team activity, and a 44px Latest arrow when needed. Team activity's
+    Attach / Paste an image / Add an ask / Team activity, and a 44px Latest arrow when needed. Team activity's
     menu item states whether it is folded or shown. The agents' state is not in the composer:
     the header says it once (#232);
     focus adds a fixed `--focus-ring` inset; text content expands the input. Keep the placeholder short,
