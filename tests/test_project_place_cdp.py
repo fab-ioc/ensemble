@@ -10,13 +10,16 @@ each), Abacus notes with none. Checked:
 * the unpinned go by Inbox count, then by name, then (the two Cat shelters) by
   id: Bee, Cat, Cat, Dog, Abacus; the Cats keep their id order at every step,
   also when the later one by id speaks;
-* a click on the top one (Bee) opens its PO chat, which lowers its count to 0,
-  and no row moves: the project you are in keeps the count it had;
+* a click on the top one (Bee) opens its PO chat, which marks its answer seen;
+  since #394 (P395, e25dea9) a seen answer stays to check until Done, so its
+  count stays 1; its row's Done then lowers it to 0, and no row moves: the
+  project you are in keeps the place it had;
 * then its PO and its task speak, and you write in its PO chat: nothing moves;
 * a question from Dog's PO raises Dog's count: Dog goes to the top;
-* a click on Cat: nothing moves while the pointer is over the list; once it has
-  left (and 2 s passed) Bee, no longer the one you are in, takes its place by
-  its count (0, after Abacus by name) and Cat keeps its own;
+* a click on Cat (seen, then Done, as Bee): nothing moves while the pointer is
+  over the list; once it has left (and 2 s passed) Bee, no longer the one you
+  are in, takes its place by its count (0, after Abacus by name) and Cat keeps
+  its own;
 * the page threw nothing meanwhile.
 
 Screenshots go to $ENSEMBLE_SHOTS when it is set. Skipped without Node or
@@ -88,6 +91,12 @@ async function main() {
   const cnt = name => `ldpCount(${J(P[name])})`;
   // the pointer away from the list, the hold over (2 s), the polls in
   const settle = async () => { await mouse('mouseMoved', 900, 600); await sleep(4000); };
+  // The PO chat of a project in front has marked its answer seen (#209).
+  const seenIn = name => until(`[...document.querySelectorAll('iframe')].some(f => { try { const w = f.contentWindow;
+    return w.eval('ROOM') === ${J(A.po[name])} && w.eval('POINTS.items.length > 0 && POINTS.items.every(p => p.seen)'); } catch (e) { return false; } })`, 20000).catch(() => false);
+  // Its Inbox row's Done (the request it sends once its Undo has passed), then the Inbox read again.
+  const done = name => evalIn(`(async () => { const r = ibxRows(IBX.data, 'project', ${J(P[name])}).find(x => x.kind === 'check');
+    if (!r) return false; await ibxRowSend(r); await ibxPoll(); return true; })()`);
   const cats = async () => (await projRows()).filter(r => r.name === 'Cat shelter').map(r => r.proj);
   const step = async (k) => { await settle(); out.steps[k] = { order: await names(), cats: await cats(), counts: await counts(), pd: await evalIn('PD.pid') }; await shot('place-' + k); };
   const open = async (name) => {
@@ -103,7 +112,11 @@ async function main() {
     // ---- open the top one: its PO chat in front marks its answer seen, its count falls
     await open('Bee keeping');
     out.steps.clickedUnder = { order: await names() };
-    out.beeSeen = !!(await until(`${cnt('Bee keeping')} === 0`, 20000).catch(() => false));
+    out.beeSeen = !!(await seenIn('Bee keeping'));
+    await sleep(1500);
+    out.beeSeenN = await evalIn(cnt('Bee keeping'));
+    out.beeDone = await done('Bee keeping');
+    out.beeZero = !!(await until(`${cnt('Bee keeping')} === 0`, 20000).catch(() => false));
     await step('opened');
     // ---- work in it: its PO and its task speak, you write
     await hub('bee-agent'); await step('agent');
@@ -117,7 +130,9 @@ async function main() {
     await open('Cat shelter');
     await sleep(1500);
     out.steps.catUnder = { order: await names() };
-    out.catSeen = !!(await until(`${cnt('Cat shelter')} === 0`, 20000).catch(() => false));
+    out.catSeen = !!(await seenIn('Cat shelter'));
+    out.catDone = await done('Cat shelter');
+    out.catZero = !!(await until(`${cnt('Cat shelter')} === 0`, 20000).catch(() => false));
     await step('cat');
   } finally {
     out.errors = c.errors;
@@ -193,7 +208,8 @@ class ProjectKeepsItsPlaceInChrome(unittest.TestCase):
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
         args = {**lpo.chrome_profile.node_args(), "tmp": cls.tmp.name,
-                "base": f"http://127.0.0.1:{cls.server.server_address[1]}", "ids": cls.ids, "shots": shots}
+                "base": f"http://127.0.0.1:{cls.server.server_address[1]}", "ids": cls.ids, "po": cls.po,
+                "shots": shots}
         script = base / "project_place_cdp.js"
         script.write_text(CDP_JS, encoding="utf-8")
         steps = {
@@ -254,7 +270,10 @@ class ProjectKeepsItsPlaceInChrome(unittest.TestCase):
         self.assertEqual(self.s("start")["counts"]["Bee keeping"], "1")
 
     def test_opening_the_top_one_lowers_its_count_and_moves_nothing(self):
-        self.assertTrue(self.got["beeSeen"], "its PO chat in front marked its answer seen: count 0")
+        self.assertTrue(self.got["beeSeen"], "its PO chat in front marked its answer seen")
+        self.assertEqual(self.got["beeSeenN"], 1, "seen, it is still to check until Done (#394, P395)")
+        self.assertTrue(self.got["beeDone"])
+        self.assertTrue(self.got["beeZero"], "its row's Done: count 0")
         self.assertEqual(self.s("opened")["pd"], self.ids["Bee keeping"])
         self.assertEqual(self.s("opened")["counts"]["Bee keeping"], "", "its row shows its real count")
         self.assertEqual(self.got["steps"]["clickedUnder"]["order"], START)
@@ -272,6 +291,8 @@ class ProjectKeepsItsPlaceInChrome(unittest.TestCase):
     def test_once_in_another_the_first_takes_its_place_by_count(self):
         self.assertEqual(self.got["steps"]["catUnder"]["order"], self.s("dogUp")["order"], "nothing moves under the pointer")
         self.assertTrue(self.got["catSeen"])
+        self.assertTrue(self.got["catDone"])
+        self.assertTrue(self.got["catZero"])
         self.assertEqual(self.s("cat")["order"], ["Dog walks", "Cat shelter", "Cat shelter", "Abacus notes", "Bee keeping"])
 
     def test_the_page_threw_nothing(self):
