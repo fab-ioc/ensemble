@@ -390,6 +390,10 @@ vm.runInContext(code + `
   const withTaskBubble = items => items, rotationText = () => '', readingPlace = () => null, keepPlace = () => {};
   const showChatBar = () => {}, applyComments = () => {}, showLatest = () => {}, markLanded = () => {}, landPending = () => {};
   const showAskLine = () => {};
+  // A Slack collaboration's rows (#434, 5bf5c41) have their own tests (test_slack_posts); none are drawn here.
+  // With no collaboration set up no balloon offers Share with …
+  const slNestedOf = () => {}, slAfterDraw = () => {}, SL_NESTED = new Set(), shareBtnHtml = () => '';
+  let RP = null, SH = null;                     // no Slack reply box, no share pop open
   let PM_IDX = new Map(), PM_SIG = ''; const pmIndex = () => PM_IDX, pmPlain = t => t;
   let CU_POINT = null, CU_SHOWN = false, CU_OPENED = true, CU_SNAP = null;
   const readTick = () => {}, catchUpOpen = () => {}, refHref = (room, mid) => '?msg=' + mid;
