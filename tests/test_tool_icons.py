@@ -40,7 +40,10 @@ from tests import chrome_profile  # noqa: E402
 from tools import make_tool_icons  # noqa: E402
 
 INDEX = (ROOT / "index.html").read_text(encoding="utf-8")
-TOOLS = ["points", "changes", "workspace", "board", "spec"]
+TOOLS = ["points", "changes", "workspace", "board", "spec"]   # every drawing and its colour
+# The PO screen's strip on a computer: #311 (dfeed89) took Needs you ("points") out of the
+# Dock; its drawing and colour are still the renderer's, checked with the others below.
+STRIP = ["changes", "workspace", "board", "spec"]
 THEMES = ["light", "dark", "dim", "paper", "contrast", "fjord", "intellij-dark"]
 SHOT_THEMES = ["light", "dark", "fjord"]
 
@@ -119,7 +122,7 @@ async function main() {
         const tok = await p.evalIn(`Object.fromEntries(['points', 'changes', 'workspace', 'board', 'spec', 'list'].map(id => [id, __tok('--tool-' + id)]))`);
         // Hovered: each button in turn.
         const hov = [];
-        for (const id of ${TOOLS}) { await p.hover(`#po-dock .dk-strip-btn[data-dk-auto="${id}"]`); await sleep(120);
+        for (const id of ${STRIP}) { await p.hover(`#po-dock .dk-strip-btn[data-dk-auto="${id}"]`); await sleep(120);
           hov.push((await p.evalIn(`__ti('#po-dock .dk-strip-btn[data-dk-auto="${id}"]')`))[0]); }
         await p.hover('#list-dock .dk-strip-btn'); await sleep(120);
         hov.push((await p.evalIn('__ti("#list-dock .dk-strip .dk-strip-btn")'))[0]);
@@ -166,7 +169,7 @@ async function main() {
   console.log(JSON.stringify(out));
 }
 main().catch(e => { console.error(e && e.stack || e); process.exit(1); });
-""".replace("${THEMES}", json.dumps(THEMES)).replace("${SHOT_THEMES}", json.dumps(SHOT_THEMES)).replace("${TOOLS}", json.dumps(TOOLS))
+""".replace("${THEMES}", json.dumps(THEMES)).replace("${SHOT_THEMES}", json.dumps(SHOT_THEMES)).replace("${STRIP}", json.dumps(STRIP))
 
 
 class TheDrawings(unittest.TestCase):
@@ -250,7 +253,7 @@ class TheIcons(unittest.TestCase):
     def test_both_strips_hold_their_icons_in_their_colours(self):
         for t, g in self.got["desk"].items():
             with self.subTest(theme=t):
-                self.assertEqual([b["id"] for b in g["right"]], TOOLS)
+                self.assertEqual([b["id"] for b in g["right"]], STRIP)
                 self.assertEqual([b["id"] for b in g["left"]], ["list"])
                 for b in g["right"] + g["left"]:
                     self.assertIn(f"ti ti-{b['id']} ti-s-glyph", b["cls"])
@@ -258,7 +261,7 @@ class TheIcons(unittest.TestCase):
                     self.assertGreaterEqual(contrast(b["icon"], b["bg"]), 3, (t, b))
                     self.assertGreaterEqual(contrast(b["icon"], b["strip"]), 3, (t, b))
                 # Each in its own colour, the token's.
-                self.assertEqual(len({b["icon"] for b in g["right"] + g["left"]}), 6, g["right"])
+                self.assertEqual(len({b["icon"] for b in g["right"] + g["left"]}), len(STRIP) + 1, g["right"])
 
     def test_a_hovered_button_keeps_its_icon_legible(self):
         for t, g in self.got["desk"].items():
@@ -278,7 +281,7 @@ class TheIcons(unittest.TestCase):
         for t, g in self.got["phone"].items():
             with self.subTest(theme=t):
                 rows = {r["id"]: r for r in g["rows"]}
-                for id_ in TOOLS:
+                for id_ in STRIP:
                     self.assertIn(f"ti ti-{id_}", rows[id_]["cls"])
                     self.assertGreaterEqual(contrast(rows[id_]["icon"], rows[id_]["bg"]), 3, rows[id_])
                 self.assertEqual(rows["po-chat"]["cls"], "", "the chat has no tool icon")
