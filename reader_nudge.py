@@ -421,6 +421,10 @@ def handle(data, folder: str, after: int = AFTER_DEFAULT, every: int = EVERY_DEF
     session = str(data.get("session_id") or "")
     if not session:
         return None
+    # A subagent's calls (the reader, Explore) come under the parent's
+    # session with an agent_id: they are the hand-off, not the parent's sweep.
+    if data.get("agent_id"):
+        return None
     event = data.get("hook_event_name")
     if event not in {"PostToolUse", "UserPromptSubmit"}:
         return None

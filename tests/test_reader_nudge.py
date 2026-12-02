@@ -241,6 +241,22 @@ class Handle(unittest.TestCase):
         self.assertIsNone(rn.handle("junk", self.dir, environ=ON))
         self.assertIsNone(rn.handle({**data, "hook_event_name": "PreToolUse"}, self.dir, environ=ON))
 
+    def test_a_subagents_calls_are_neither_reminded_nor_counted(self):
+        # PO pre-merge check: the reader's and Explore's calls reach the hook
+        # under the parent's session_id, told apart by agent_id.
+        def read(name, agent=""):
+            data = {"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Read",
+                    "tool_input": {"file_path": f"/r/{name}"}}
+            return rn.handle({**data, "agent_id": agent} if agent else data, self.dir, environ=ON)
+        self.assertEqual([read(f"x{i}.py", agent="a1b2") for i in range(5)], [None] * 5)
+        self.assertEqual(os.listdir(self.dir), [])
+        self.assertIsNone(read("a.py"))
+        self.assertIsNone(read("b.py"))
+        self.assertIsNone(read("y.py", agent="a1b2"))
+        self.assertTrue(read("c.py"))                       # the parent's own third read
+        state = json.loads(Path(self.dir, "s1.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["run"], 3)
+
     def test_a_broken_state_file_starts_over_and_old_files_are_pruned(self):
         Path(self.dir, "s1.json").write_text("{not json", encoding="utf-8")
         old = Path(self.dir, "old.json")
