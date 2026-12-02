@@ -53,6 +53,21 @@ class ListTests(unittest.TestCase):
                 mock.patch.object(experimental, "os_user", return_value="Alice "):
             self.assertTrue(experimental.allowed())
 
+    def test_the_owner_is_the_ceos_users_only(self):
+        # #451: the CEO's own users, hashes only; a colleague on the
+        # Experimental list is never taken for the CEO.
+        self.assertEqual(len(experimental.OWNER), 2)
+        for h in experimental.OWNER:
+            self.assertRegex(h, r"^[0-9a-f]{24}$")
+        self.assertLess(experimental.OWNER, experimental.ALLOWED)
+        colleague = experimental.name_hash("bob")
+        with mock.patch.object(experimental, "OWNER", frozenset({experimental.name_hash("alice")})), \
+                mock.patch.object(experimental, "ALLOWED", frozenset({experimental.name_hash("alice"), colleague})):
+            for name, owner in (("Alice ", True), ("bob", False), ("", False)):
+                with mock.patch.object(experimental, "os_user", return_value=name):
+                    self.assertEqual(experimental.is_owner(), owner, name)
+                    self.assertEqual(experimental.allowed(), bool(name), name)
+
     def test_an_unknown_user_is_not_allowed(self):
         with mock.patch.object(experimental, "ALLOWED", frozenset({experimental.name_hash("")})), \
                 mock.patch.object(experimental, "os_user", return_value=""):

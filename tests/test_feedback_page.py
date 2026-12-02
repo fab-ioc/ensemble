@@ -33,11 +33,11 @@ async function main() {
         out.geometry.push(await inside(`(()=>{const d=document.getElementById('feedback-dialog'), r=d.getBoundingClientRect(), f=document.getElementById('feedback-title'), s=getComputedStyle(d), b=getComputedStyle(document.getElementById('feedback-preview-button')); return {width:innerWidth,height:innerHeight,theme:document.documentElement.dataset.theme,left:r.left,right:r.right,top:r.top,bottom:r.bottom,scroll:d.scrollWidth,client:d.clientWidth,font:parseFloat(getComputedStyle(f).fontSize),button:document.getElementById('feedback-preview-button').getBoundingClientRect().height,fg:s.color,bg:s.backgroundColor,bfg:b.color,bbg:b.backgroundColor,open:d.open}})()`));
       }
       if(width===360) {
-        await inside(`document.getElementById('feedback-title').value='Alice bug'; document.getElementById('feedback-description').value='/'+'Us'+'ers/Alice/private'; document.getElementById('feedback-anonymous').checked=true; document.getElementById('feedback-anonymous').dispatchEvent(new Event('input',{bubbles:true}));
+        await inside(`document.getElementById('feedback-title').value='Alice bug'; document.getElementById('feedback-description').value='/'+'Us'+'ers/Alice/private'; document.getElementById('feedback-title').dispatchEvent(new Event('input',{bubbles:true}));
           const dt=new DataTransfer(); dt.items.add(new File(['image'], 'Alice-laptop.png', {type:'image/png'})); document.getElementById('feedback-description').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true}));
           document.getElementById('feedback-form').requestSubmit();`);
         await until(`!document.querySelector('#test-frame').contentDocument.getElementById('feedback-preview').hidden`);
-        out.preview=await inside(`({title:document.getElementById('feedback-post-title').textContent,body:document.getElementById('feedback-post-body').textContent,route:document.getElementById('feedback-route').textContent,images:document.querySelectorAll('#feedback-images a[download]').length,nameHidden:getComputedStyle(document.getElementById('feedback-name-label')).display})`);
+        out.preview=await inside(`({title:document.getElementById('feedback-post-title').textContent,body:document.getElementById('feedback-post-body').textContent,route:document.getElementById('feedback-route').textContent,images:document.querySelectorAll('#feedback-images a[download]').length,who:document.getElementById('feedback-who').textContent,fields:document.querySelectorAll('#feedback-form input:not([type=checkbox]):not(#feedback-title)').length,checks:document.querySelectorAll('#feedback-form input[type=checkbox]').length})`);
         await inside(`document.getElementById('feedback-send').click()`);
         await until(`document.querySelector('#test-frame').contentDocument.querySelector('#feedback-status a')`);
         out.fallback=await inside(`({text:document.getElementById('feedback-status').textContent,url:document.querySelector('#feedback-status a').href,description:document.getElementById('feedback-description').value})`);
@@ -58,7 +58,8 @@ class FeedbackPage(unittest.TestCase):
     def setUpClass(cls):
         # The default relay is live: a Send here must never reach it (it files real issues), so the relay is "down".
         offline = patch.object(feedback.urllib.request, 'build_opener', side_effect=feedback.urllib.error.URLError('test: no network'))
-        with patch.object(browser, 'CDP_JS', SCRIPT), patch.object(feedback, 'output', return_value=''), patch.object(feedback, 'identities', return_value=['Alice']), offline:
+        with patch.object(browser, 'CDP_JS', SCRIPT), patch.object(feedback, 'output', return_value=''), patch.object(feedback, 'identities', return_value=['Alice']), offline, \
+                patch.object(feedback.experimental, 'is_owner', return_value=True):
             browser.AppearancePage.setUpClass.__func__(cls)
 
     @classmethod
@@ -68,7 +69,9 @@ class FeedbackPage(unittest.TestCase):
     def test_preview_scrub_images_fallback_edit_and_entries(self):
         self.assertNotIn('Alice', self.got['preview']['title'] + self.got['preview']['body'])
         self.assertEqual(self.got['preview']['images'], 1)
-        self.assertEqual(self.got['preview']['nameHidden'], 'none')
+        # #451: the CEO's hub: one grey line, no name field, no anonymous box.
+        self.assertTrue(self.got['preview']['who'].startswith('Sent without a name.'), self.got['preview']['who'])
+        self.assertEqual((self.got['preview']['fields'], self.got['preview']['checks']), (0, 1))
         self.assertIn('not anonymous', self.got['fallback']['text'])
         self.assertEqual(self.got['fallback']['description'], '/' + 'Us' + 'ers/Alice/private')
         self.assertTrue(self.got['invalidated'])

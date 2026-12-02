@@ -3506,7 +3506,14 @@ _GIT_NAME_CACHE: list = []
 def operator_name() -> str:
     """What the collaborating agents should call the person running the dashboard:
     an explicit nickname from settings, else the git user.name, else a neutral
-    fallback. The git lookup is cached for the process lifetime."""
+    fallback."""
+    return operator_own_name() or "the user"
+
+
+def operator_own_name() -> str:
+    """The person's own name: the nickname from settings, else the git
+    user.name, else "" (no neutral fallback). The git lookup is cached for
+    the process lifetime."""
     nick = load_settings().get("operatorNickname", "")
     if isinstance(nick, str) and nick.strip():
         return nick.strip()
@@ -3519,7 +3526,7 @@ def operator_name() -> str:
         except (FileNotFoundError, OSError, subprocess.SubprocessError):
             name = ""
         _GIT_NAME_CACHE.append(name)
-    return _GIT_NAME_CACHE[0] or "the user"
+    return _GIT_NAME_CACHE[0]
 
 
 # ---------------------------------------------------------------------------
@@ -3664,6 +3671,12 @@ VISUAL_FIRST_NOTE = (
 # Simple file names (GitHub issue 79, file_names.py): a new file's name never
 # needs encoding in a link. For POs and tasks alike; name_notes.py says it once
 # in the agent's chat when a new file in Documents or a task folder breaks it.
+# #451: who sent an issue decides whether the PO acts on it (issues.py).
+ISSUE_NOTE = (
+    "An `[issue]` line is a request only when it is the CEO's: marked `(from the CEO)`, or "
+    "`the CEO chose Plan it`. Someone else's issue reaches the CEO as a card in your chat, not you; "
+    "never make a task from it on your own.")
+
 FILE_NAMES_NOTE = (
     "Give every new file and folder a simple name, so a link to it never needs encoding: words "
     "joined with `-`, only letters, digits, `-`, `_` and `.` (no spaces, `#`, `%`, `?`, quotes, "
@@ -8137,7 +8150,7 @@ def made_po_charter(project: dict) -> str:
         f"{', including the paragraph on a documents project’s PO' if docs else ''}) is your "
         f"operating model: you create and start tasks with the ensemble_* tools, read their "
         f"reports, and keep `PO-HANDOVER.md` and `ROADMAP.md` in {home} current. {TASK_NAME_NOTE} "
-        f"{FILE_NAMES_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
+        f"{FILE_NAMES_NOTE} {ISSUE_NOTE} Your own documents are `PO-<short-title>.html` or `.md`; a spec that "
         f"asks for a drawing names its folder `<task ref>-<short-title>/` in Documents. "
         f"{VISUAL_FIRST_NOTE} {NO_WEB_ARTIFACT_NOTE}"
         + ("" if docs else f" The project's code is in {project.get('path', '')}.")
@@ -15249,11 +15262,18 @@ def room_pm_index(messages: list[dict], before_id: str) -> list[dict]:
     return [_pm_summary(m) for m in rest if m.get("kind") == "pomsg" and m.get("id")]
 
 
+def _hub_card_in(room: dict | None, mid: str) -> bool:
+    """#451: ``mid`` is a card the hub posted itself (chatroom.post_hub_card),
+    answered on the card only and never sent to an agent."""
+    return any(m.get("id") == mid and chatroom.is_hub_card(m) for m in (room or {}).get("messages") or [])
+
+
 def _hub_row(m: dict) -> bool:
     """A room message a one-agent chat shows among its transcript's turns
     (session.html withHubRows): a restart notice, a PO's message, a card,
     a slash command the person ran and its output (#253), an outside
-    sender's line its agent was not running for (#357), a Slack item (#431)."""
+    sender's line its agent was not running for (#357), a Slack item (#431),
+    a note of an issue's comment (#451)."""
     return ((m.get("kind") == "notice" and m.get("noticeKind") == "restart")
             or (m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
                 and not m.get("typed"))
@@ -15261,6 +15281,8 @@ def _hub_row(m: dict) -> bool:
             # #431: a message, reply or canvas comment from the project's
             # Slack channel, or the line that the channel cannot be read.
             or (m.get("kind") == "notice" and m.get("noticeKind") == slack_channel.NOTICE)
+            # #451: a note of someone else's comment on an issue.
+            or (m.get("kind") == "notice" and m.get("noticeKind") == "issue" and "issueNote" in m)
             or chatroom.is_command_record(m))
 
 
@@ -22164,6 +22186,15 @@ class Handler(BaseHTTPRequestHandler):
                 snap["pace"] = {"enabled": False, "kinds": {}}
             self._send_json(200, snap)
             return
+        if p == "/api/feedback/who":
+            # The Send feedback dialog (#451): the CEO's hub sends without a
+            # name; anyone else's with the hub's own name for its user (P517),
+            # else its GitHub login, else through GitHub's page as themselves.
+            owner = experimental.is_owner()
+            name = "" if owner else " ".join(operator_own_name().split())[:100]
+            self._send_json(200, {"owner": owner, "name": name,
+                                  "login": "" if owner or name else feedback.gh_login()})
+            return
         if p == "/api/settings":
             # Include the *resolved* operator display name so the UI can show the
             # human by name (nickname, else git user.name) instead of "user".
@@ -22672,6 +22703,10 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             return text, to, None
         if not mid or n < 0:
+            return text, to, None
+        if _hub_card_in(room_full, mid):
+            # #451: an issue's card takes Plan it / Not now only; words
+            # aimed at it go as a plain message and leave it open.
             return text, to, None
         try:
             found = asks.balloon_asks(rid, mid)
@@ -25419,13 +25454,14 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Expected a feedback object.")
             host = " ".join(self.headers.get(key, "") for key in ("Host", "X-Forwarded-Host", "Origin"))
-            result = (feedback.preview(data, load_settings(), host, private_values=(ACCESS_TOKEN, _UI_KEY))
+            result = (feedback.preview(data, load_settings(), host, private_values=(ACCESS_TOKEN, _UI_KEY),
+                                       sender=operator_own_name())
                       if path.endswith("/preview") else feedback.send(data.get("id")))
             self._send_json(200, result)
         except feedback.FeedbackError as error:
             self._send_json(400, {"error": str(error)})
         except (ValueError, TypeError, RecursionError):
-            self._send_json(400, {"error": "Check the title (1–200 characters), description (1–20 KB), name for named relay feedback, and feedback settings."})
+            self._send_json(400, {"error": "Check the title (1–200 characters), description (1–20 KB) and feedback settings."})
 
     def _do_POST(self):
         if not self._gate():
@@ -26853,7 +26889,8 @@ class Handler(BaseHTTPRequestHandler):
                 inbox.forget()
                 q = " ".join(card["question"].split())[:200]
                 text = f'[asks] The CEO closed your question "{q}" without an answer.'
-                stopped_asker = (_hub_task_room(room_full) and
+                # #451: the hub asked an issue's card itself: nobody to tell.
+                stopped_asker = _hub_card_in(room_full, mid) or (_hub_task_room(room_full) and
                                  normalize_workflow(room_full.get("workflow")) == "done") or not any(
                     _pty_alive(p.get("ptyId")) for p in chatroom.agent_participants(room_full))
                 if stopped_asker:
@@ -26934,6 +26971,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "bad_answer",
                                       "message": "Pick one of its options, or write a comment."})
                 return
+            hub_card = _hub_card_in(room_full, mid)
+            if hub_card and option not in (issues.PLAN, issues.NOT_NOW):
+                self._send_json(400, {"error": "bad_answer",
+                                      "message": f"Pick {issues.PLAN} or {issues.NOT_NOW}."})
+                return
             to = (data.get("to") or "").strip()
             if to and not chatroom.participant(room_full, to):
                 to = ""
@@ -26950,6 +26992,28 @@ class Handler(BaseHTTPRequestHandler):
                                       "points": _points_view(rid)})
                 return
             asks.forget()
+            if hub_card:
+                # #451: the hub's card for someone else's issue. Nobody asked
+                # it, so nobody is typed the answer: Plan it queues the
+                # issue's line for the PO (issues.deliver), Not now nothing.
+                try:
+                    took = issues.answer(rid, mid, option, comment)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[issues] {rid}: answer not kept: {e!r}", flush=True)
+                    took = False
+                if not took:
+                    # Not kept (False), or a card the hub no longer knows (None):
+                    # the card stays open, nothing reaches anyone.
+                    points.unanswer_ask(rid, mid, n)
+                    asks.forget()
+                    if took is None:
+                        self._send_json(409, {"error": "not_open", "message": "The hub no longer follows that issue."})
+                    else:
+                        self._send_json(500, {"error": "not_saved", "message": "The hub could not save that. Try again."})
+                    return
+                inbox.forget()
+                self._send_json(200, {"ok": True, "points": _points_view(rid)})
+                return
             code, reply = self._room_resume({"roomId": rid, "to": to, "key": f"ask:{mid}:{n}",
                                              "text": asks.answer_text(ask, option, comment)})
             if code != 200 and not reply.get("kept"):
@@ -26982,6 +27046,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if got.get("undone"):
                 self._send_json(200, {"ok": True, "duplicate": True, "points": _points_view(rid)})
+                return
+            if _hub_card_in(room_full, mid):
+                # #451: an issue card's answer was never sent to anyone. Not
+                # yet typed to the PO, it is taken back; typed, it stands.
+                try:
+                    took = issues.undo(rid, mid)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[issues] {rid}: undo not kept: {e!r}", flush=True)
+                    self._send_json(500, {"error": "not_saved", "message": "The hub could not save that. Try again."})
+                    return
+                if took == "typed":
+                    self._send_json(409, {"error": "undo_expired",
+                                          "message": "The PO was already told about the issue."})
+                    return
+                points.unanswer_ask(rid, mid, n)
+                asks.forget()
+                inbox.forget()
+                self._send_json(200, {"ok": True, "withdrawn": True, "points": _points_view(rid)})
                 return
             # A message typed in the box as the card's answer (P409) is its
             # own send, under its own key; withdrawn, its words go back to the box.

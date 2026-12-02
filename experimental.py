@@ -53,6 +53,14 @@ ALLOWED = frozenset({
     # "0123456789abcdef01234567",   # a colleague's user (example: print the hash, paste it here)
 })
 
+# The CEO's own users (#451): only these hubs send feedback anonymously, and
+# only their issues reach the PO at once. Never derived from ``ALLOWED``, so a
+# colleague on the Experimental list is never taken for the CEO.
+OWNER = frozenset({
+    "b9639e62308693e31a4303b3",     # the product owner's hub user (Linux)
+    "1769e97a0924dd5437c8d902",     # the product owner's Mac user
+})
+
 SETTING = "experimental"            # Hub Settings' switch, in settings.json; off by default
 REFUSAL = ("Slack and the other experimental features are off on this hub: "
            "they are for the people on its list, with Experimental switched on in Settings.")
@@ -98,6 +106,12 @@ def allowed() -> bool:
     """Is the person running this hub on the list?"""
     name = os_user()
     return bool(name) and name_hash(name) in ALLOWED
+
+
+def is_owner() -> bool:
+    """Is the hub run by the CEO, one of ``OWNER``'s users? (#451)"""
+    name = os_user()
+    return bool(name) and name_hash(name) in OWNER
 
 
 def switched_on() -> bool:
