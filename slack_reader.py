@@ -272,7 +272,14 @@ def check_init(init: dict, queries=(), used: str = DEFAULT_PREFIX) -> str:
     if writes:
         raise ReadError("the Claude run had Slack write tools, which must be refused: " + ", ".join(writes),
                         "write_tool", prefix=used)
-    if any(used + TOOL_FOR[q.kind] not in tools for q in queries if q.kind not in OPTIONAL_KINDS):
+    missing = [q for q in queries if used + TOOL_FOR[q.kind] not in tools]
+    # An optional read's tool may be absent from a connected Slack (that read then
+    # fails alone, ``no_tool``); with no Slack tool and no connected Slack server
+    # in the run, it is the connector that is absent, as for any other read.
+    connected = any(t.startswith(used) for t in tools) or any(
+        "slack" in str(s.get("name") or "").lower() and str(s.get("status")) == "connected"
+        for s in init.get("mcp_servers") or [] if isinstance(s, dict))
+    if any(q.kind not in OPTIONAL_KINDS for q in missing) or (missing and not connected):
         e = _not_connected(init)
         e.prefix = used
         raise e

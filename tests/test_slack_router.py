@@ -631,3 +631,56 @@ def test_a_source_that_keeps_failing_alone_is_named_once_the_others_answer(tmp_p
     (tmp_path / "watchlist.json").write_text(json.dumps(watch))
     response = router.check(ctx)
     assert "cannot read #other-chat after 4 checks" in response["ask"]
+
+
+def test_search_with_many_pages_follows_the_hits_on_the_last_page(tmp_path):
+    (tmp_path / "watchlist.json").write_text(json.dumps({"channels": [], "threads": [], "personIds": ["U0PERSON1"]}))
+    (tmp_path / "routing.md").write_text("| Match | Initiative |\n| --- | --- |\n")
+    stamps = [f"17999{90 - i:02d}000.000100" for i in range(8)]          # newest first, one a page
+
+    class PagedSearch(ConnectorCtx):
+        TOOLS = ["slack_search_public_and_private"]
+
+        def read_slack(self, queries, *, prefix=""):
+            search = [q for q in queries if q.kind == "search"][0]
+            at = int(search.args.get("cursor", "page0")[4:])
+            self.search = {"results": _hit(stamps[at]),
+                           "pagination_info": {"next_cursor": f"page{at + 1}" if at + 1 < len(stamps) else ""}}
+            return super().read_slack([search], prefix=prefix)
+
+    ctx = PagedSearch(tmp_path)
+    for _ in stamps:
+        router.check(ctx)
+
+    state = json.loads((tmp_path / "state.json").read_text())
+    followed = {t["ts"] for t in json.loads((tmp_path / "watchlist.json").read_text())["threads"]}
+    assert followed == set(stamps)
+    assert state["discovery"]["pages"] == {}
+    assert abs(state["discovery"]["last"]["U0PERSON1"] - float(stamps[0])) < 1
+
+
+def test_a_profile_only_or_search_only_run_without_slack_is_not_connected_not_a_missing_tool(tmp_path):
+    import slack_reader
+
+    for query in (slack_reader.Query("discover:profile", "profile", {}),
+                  slack_reader.Query("discover:search:U0PERSON1", "search", {"query": "from:<@U0PERSON1>"})):
+        lines = [json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"], "mcp_servers": []}),
+                 json.dumps({"type": "result", "subtype": "success"})]
+        try:
+            slack_reader.read_stream(lines, [query], "mcp__claude_ai_Slack__")
+        except slack_reader.ReadError as error:
+            assert error.code == "not_connected"
+        else:
+            raise AssertionError("no Slack connector must fail the run")
+        lines[0] = json.dumps({"type": "system", "subtype": "init", "tools": [],
+                               "mcp_servers": [{"name": "claude.ai Slack", "status": "needs-auth"}]})
+        try:
+            slack_reader.read_stream(lines, [query], "mcp__claude_ai_Slack__")
+        except slack_reader.ReadError as error:
+            assert error.code == "not_signed_in"
+        else:
+            raise AssertionError("a signed-out Slack connector must fail the run")
+        lines[0] = json.dumps({"type": "system", "subtype": "init", "tools": [],
+                               "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}]})
+        result, _ = slack_reader.read_stream(lines, [query], "mcp__claude_ai_Slack__")
+        assert result.errors[query.label].code == "no_tool"

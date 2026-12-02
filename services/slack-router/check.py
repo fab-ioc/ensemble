@@ -123,7 +123,6 @@ def _recent(value, cutoff):
 
 FOLLOW = 14 * 86400          # a thread is followed this long after the person's last message in it
 THREADS_PER_CHECK = 10       # thread reads in one check; the rest wait their turn
-SEARCH_PAGES = 5             # pages of one search round
 
 
 def _sub(parent, key):
@@ -346,6 +345,9 @@ def check(ctx):
                     "profile lookup, so the person is not known; add personIds to the watch list") + ". Tried again in a day.")
             else:
                 ctx.log(f"{query.label}: {getattr(error, 'code', 'error')}: {error}")
+                if query.kind == "search" and query.args.get("cursor"):
+                    # A cursor Slack no longer takes: the round starts over; nothing was marked done.
+                    search_pages.pop(query.label.rsplit(":", 1)[-1], None)
             continue
         if not isinstance(answer, dict):
             continue
@@ -377,9 +379,9 @@ def check(ctx):
             root = str(hit.get("thread_ts") or hit["ts"])
             if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search", str(hit.get("workspace") or "")):
                 watch_changed = True
-        count = int(page.get("n", 0) or 0) + 1
-        if answer.get("next") and answer.get("more") is not False and count < SEARCH_PAGES:
-            search_pages[pid] = {"cursor": str(answer["next"]), "newest": newest, "n": count, "query": query.args["query"]}
+        if answer.get("next") and answer.get("more") is not False:
+            # One page a check, however many there are: the mark moves only when all are read.
+            search_pages[pid] = {"cursor": str(answer["next"]), "newest": newest, "query": query.args["query"]}
         else:
             search_pages.pop(pid, None)
             search_last[pid] = newest
