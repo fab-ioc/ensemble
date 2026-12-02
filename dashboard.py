@@ -7748,6 +7748,13 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                       # Its Slack channel, set by hand (#431, slack_channel.py).
                       **({"slackChannel": slack_channel.sanitize(meta.get("slackChannel"))}
                          if slack_channel.sanitize(meta.get("slackChannel")) else {}),
+                      # #459: when this hub left its collaboration, and the code
+                      # address a joined project came with.
+                      **({"slackLeft": {"at": float(meta["slackLeft"].get("at") or 0),
+                                        "name": str(meta["slackLeft"].get("name") or "")[:80]}}
+                         if isinstance(meta.get("slackLeft"), dict) else {}),
+                      **({"collabCode": str(meta["collabCode"])[:300]}
+                         if isinstance(meta.get("collabCode"), str) and meta["collabCode"] else {}),
                       # The built-in Service it is (#437, service_hub.py), set by the hub only.
                       **({"service": meta["service"]}
                          if service_hub.NAME_RE.match(str(meta.get("service") or "")) else {}),
@@ -7828,6 +7835,39 @@ def _folder_taken(folder: str, taken: set[str]) -> bool:
 
 
 NEW_CODE_SUBFOLDER = "code"
+
+
+def make_joined_project(name: str) -> str:
+    """#459: the project a joined collaboration is set up as: a documents
+    project in a fresh folder under the projects root, with a PO chat that
+    is not started (no PO is woken; it starts when its person writes in it).
+    Returns its id; raises RuntimeError."""
+    base = str(PROJECTS_ROOT / project_folder_name(name))
+    home, n = base, 2
+    while os.path.exists(home) or closed_project_on_folder(home) is not None:
+        home = f"{base}-{n}"
+        n += 1
+    ok, proj, msg = register_project(home, name, "documents", reopen=False)
+    if not ok:
+        raise RuntimeError(msg)
+    pid = proj["id"]
+    set_project_kind(pid, "documents")
+    project = find_project(pid) or proj
+    work = po_work_folder(project)
+    room = chatroom.create_room(f"{name} PO"[:120], [{"identity": "claude", "agent": "claude"}])
+    rid = room["id"]
+    full = chatroom.get_room(rid, public=False)
+    full.update(cwd=work, mode="solo", launched=False, projectId=pid, sharedCwd=True,
+                spec=made_po_charter(project), workspace={"mode": "inplace"})
+    part = chatroom.agent_participants(full)[0]
+    part["cwd"] = work
+    part["madePoAt"] = time.time()
+    chatroom.update_room(full)
+    assign_session_project(rid, pid)
+    ok, msg = set_project_po(pid, rid)
+    if not ok:
+        raise RuntimeError(msg)
+    return pid
 
 
 def new_project_folders(name: str, projects: list[dict] | None = None) -> tuple[str, str]:

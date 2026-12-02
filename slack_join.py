@@ -1,0 +1,828 @@
+"""Join a collaboration (#459, P512, P513): built on the hub pipe of #434.
+
+A collaboration has no owner: once joined it is a shared space of peers.
+Each hub keeps its own copy of the project, each person shares what they
+choose (#434), and anyone can leave. The one role is at join time: being in
+the channel is not being let in, so a join needs one answer from a person
+already in. Every hub already in gets the card; the first answer counts.
+
+**Control posts.** Hub posts as in #434 (the hub line first, so they are
+known as a hub's and never shown back to their own hub), whose second line
+is ``⇄ ensemble <verb> <base64 JSON>``. Nobody reads them; they are never
+shown as shared rows:
+
+* ``join`` (top level, by the joining hub): ``{req}``. Its author (the Slack
+  account the joining hub posts with) is the person who asks.
+* ``letin`` / ``decline`` (in the join's thread, by a hub already in):
+  ``{req, to, toName, toHub}``; a ``letin`` also carries the project
+  (``{name, colour, code}``), its documents (``[{id: canvas, path}]``, each
+  sent as a canvas the way #434 sends a file), the names of the files that
+  stay, and the other members (``[{id, name, hub}]``).
+* ``cancel`` (in the join's thread, by the joining hub): ``{req}``.
+* ``hello`` (top level, by a hub whose project just set the channel) and
+  ``hello-back`` (in the hello's thread, by a hub that did not know the
+  sender yet; never answered: no loop).
+* ``left`` (top level): the sender stopped sharing through the channel.
+
+**The joining hub** keeps its requests in ``DASHBOARD_DIR/slack/joins.json``
+(no project exists yet). Each waiting request's thread is read as often as
+the channels are (``slack_channel.poll_min``); the first ``letin`` or
+``decline`` addressed to this hub is the answer. A ``letin`` sets up a
+documents project from what arrived: its name and colour, the channel, the
+documents in its Documents folder at the paths they had, the members as the
+channel's peers, and a first row in its PO chat. No PO is woken.
+
+**A hub already in** sees a ``join`` in its channel read
+(``slack_channel.read_project``), keeps it in the channel state
+(``joinReqs``) and shows it as an Inbox card (``inbox_rows``). Let in or
+Decline (``answer``) posts the answer; another hub's answer closes the card.
+
+Everything here is behind Experimental, like #434.
+"""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import os
+import re
+import threading
+import time
+import uuid
+
+import durable
+import experimental
+import slack_channel as sc
+import slack_reader
+
+ARROW = "⇄"
+VERBS = ("join", "letin", "decline", "cancel", "hello", "hello-back", "left")
+_CTL = re.compile(r"^[ \t*_]*" + ARROW + r"[ \t]*ensemble[ \t]+(?P<verb>[a-z-]{2,16})"
+                  r"(?:[ \t]+(?P<data>[A-Za-z0-9+/=]{0,8000}))?[ \t*_]*$")
+JOINING = "joining"         # the project part of a join request's hub line: there is no project yet
+MAX_DOCS = 40               # documents sent with one Let in
+MAX_LISTED = 200            # files looked at in a Documents folder for the card
+DOC_EXTS = (".md", ".markdown")
+KEEP_DONE_S = 30 * 86400    # an answered or withdrawn request is kept this long
+
+_JLOCK = threading.Lock()   # joins.json
+_SENDING: set[str] = set()  # answers being sent: (project id, req)
+
+
+def _d():
+    return sc._d
+
+
+def _log(msg: str) -> None:
+    sc._log(f"join: {msg}")
+
+
+# ---------------------------------------------------------------------------
+# The control line
+# ---------------------------------------------------------------------------
+
+def control_line(verb: str, data: dict | None = None) -> str:
+    raw = json.dumps(data or {}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return f"{ARROW} ensemble {verb} {base64.b64encode(raw).decode('ascii')}"
+
+
+def control_of(body) -> tuple[str, dict] | None:
+    """``(verb, data)`` of a hub post's body (its text without the hub line),
+    or None for a post that is not a control post."""
+    s = sc._plain(str(body or "").split("\n", 1)[0]) if body else ""
+    first = str(body or "").replace("\r\n", "\n").lstrip("\n").split("\n", 1)[0].strip()
+    m = _CTL.match(first) or _CTL.match(s)
+    if not m or m.group("verb") not in VERBS:
+        return None
+    data = {}
+    if m.group("data"):
+        try:
+            data = json.loads(base64.b64decode(m.group("data"), validate=True).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return (m.group("verb"), data) if isinstance(data, dict) else None
+
+
+def _words(v, n: int = 120) -> str:
+    return sc._clean(v)[:n]
+
+
+# ---------------------------------------------------------------------------
+# A control post going out
+# ---------------------------------------------------------------------------
+
+def _write(ch: dict, text: str, thread_ts: str, prefix: str) -> tuple[str, str]:
+    """One message to the channel. Returns (its time, prefix); raises
+    slack_reader.ReadError. An unsure send that gave its time back counts as sent."""
+    try:
+        sent, prefix = slack_reader.write(slack_reader.Write(
+            slack_reader.SEND, text, channel=ch["id"], thread_ts=thread_ts or ""), prefix)
+    except slack_reader.ReadError as e:
+        if e.code == "unsure" and e.sent is not None and e.sent.ts:
+            return e.sent.ts, e.prefix or prefix
+        raise
+    return sent.ts, prefix
+
+
+def _project_post(project_id: str, ch: dict, text: str, thread_ts: str = "") -> str:
+    """A control post of a project's hub: noted as its own (never shown back)
+    and its thread watched. Returns its time; raises slack_reader.ReadError."""
+    with sc._LOCK:
+        prefix = sc._state_for(project_id, ch)["prefix"]
+    try:
+        ts, prefix = _write(ch, text, thread_ts, prefix)
+    except slack_reader.ReadError as e:
+        if getattr(e, "prefix", ""):
+            with sc._LOCK:
+                st = sc._state_for(project_id, ch)
+                st["prefix"] = e.prefix
+                sc._save(project_id, st)
+        raise
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        st["prefix"] = prefix or st["prefix"]
+        if ts:
+            st["ownPosts"] = (st["ownPosts"] + [str(ts)])[-200:]
+            st["threads"].setdefault(str(thread_ts or ts), float(thread_ts or ts))
+        sc._save(project_id, st)
+    return ts
+
+
+def _notice(room_id: str, text: str, kind: str, ch: dict, **extra) -> None:
+    if room_id:
+        _d().chatroom.post_notice(room_id, sc.SENDER, text, {
+            "noticeKind": sc.NOTICE, "slack": {"kind": kind, "channel": ch["id"],
+                                               "channelName": ch.get("name") or "", **extra}})
+
+
+# ---------------------------------------------------------------------------
+# The joining hub
+# ---------------------------------------------------------------------------
+
+def _joins_file():
+    return _d().DASHBOARD_DIR / "slack" / "joins.json"
+
+
+def _jload() -> dict:
+    try:
+        d = json.loads(_joins_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    if not isinstance(d.get("joins"), dict):
+        d["joins"] = {}
+    if not isinstance(d.get("prefix"), str):
+        d["prefix"] = ""
+    return d
+
+
+def _jsave(d: dict) -> None:
+    f = _joins_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".json.tmp")
+        durable.write_tmp(tmp, json.dumps(d, indent=2, ensure_ascii=False))
+        tmp.replace(f)
+    except OSError as e:
+        _log(f"cannot save the join requests: {e}")
+
+
+def _project_on(channel_id: str) -> dict | None:
+    for p in _d().load_projects():
+        ch = sc.sanitize(p.get("slackChannel"))
+        if ch and ch["id"] == channel_id:
+            return p
+    return None
+
+
+def _label(ch: dict) -> str:
+    return f"#{ch['name']}" if ch.get("name") else ch["id"]
+
+
+def view(rec: dict) -> dict:
+    """What the left panel and the request's page show."""
+    ch = rec.get("channel") or {}
+    return {"id": rec["id"], "state": rec["state"], "channel": _label(ch), "channelId": ch.get("id") or "",
+            "channelUrl": ch.get("url") or "", "at": rec.get("at") or 0, "why": rec.get("why") or "",
+            "answer": copy.deepcopy(rec.get("answer") or {}), "projectId": rec.get("projectId") or ""}
+
+
+def joins() -> list[dict]:
+    """The join requests the left panel shows (newest first); [] while
+    Experimental is off. A joined one is shown as its project, not here."""
+    if not experimental.enabled():
+        return []
+    with _JLOCK:
+        d = _jload()
+    out = [view(r) for r in d["joins"].values() if r.get("state") in ("sending", "waiting", "declined", "failed")]
+    return sorted(out, key=lambda r: -float(r["at"]))
+
+
+def request(text, now: float | None = None, background: bool = True) -> dict:
+    """The person's Join a collaboration: the channel, nothing else. The hub
+    posts the request there; the request waits for someone already in.
+    Returns its view; raises sc.Refused."""
+    now = time.time() if now is None else now
+    sc._experimental()
+    ref = sc.parse_ref(text)
+    if ref is None:
+        raise sc.Refused("give the channel's link, or its name and id.")
+    if _project_on(ref["id"]):
+        raise sc.Refused("a project on this hub already uses this channel: open it from the left panel.")
+    with _JLOCK:
+        d = _jload()
+        if any((r.get("channel") or {}).get("id") == ref["id"] and r.get("state") in ("sending", "waiting")
+               for r in d["joins"].values()):
+            raise sc.Refused("you already asked to join through this channel.")
+        rec = {"id": "j-" + uuid.uuid4().hex[:10], "req": "r" + uuid.uuid4().hex[:10],
+               "channel": {**ref, "setAt": now}, "at": now, "state": "sending", "why": "", "ts": "",
+               "answer": {}, "lastTry": 0.0, "projectId": ""}
+        d["joins"][rec["id"]] = rec
+        _jsave(d)
+    _log(f"asking to join through {_label(rec['channel'])} ({rec['id']})")
+    if background:
+        threading.Thread(target=_send_request, args=(rec["id"],), daemon=True, name="slack-join").start()
+    else:
+        _send_request(rec["id"])
+    with _JLOCK:
+        return view(_jload()["joins"].get(rec["id"]) or rec)
+
+
+def _jupdate(jid: str, **fields) -> dict | None:
+    with _JLOCK:
+        d = _jload()
+        r = d["joins"].get(jid)
+        if r is None:
+            return None
+        r.update(fields)
+        _jsave(d)
+        return copy.deepcopy(r)
+
+
+def _send_request(jid: str) -> None:
+    with _JLOCK:
+        d = _jload()
+        rec, prefix = copy.deepcopy(d["joins"].get(jid)), d["prefix"]
+    if not rec or rec["state"] != "sending":
+        return
+    text = f"{sc.hub_line(JOINING)}\n{control_line('join', {'req': rec['req']})}"
+    try:
+        ts, prefix = _write(rec["channel"], text, "", prefix)
+        _jupdate(jid, state="waiting", ts=ts, why="", lastTry=time.time())
+        _log(f"join request {jid} posted")
+    except slack_reader.ReadError as e:
+        why = sc._clean(str(e))[:300]
+        lead = "Maybe sent" if e.code == "unsure" else "Not sent"
+        _jupdate(jid, state="failed", why=f"{lead}: " + (sc.UNSURE_WHY if e.code == "unsure" else why))
+        prefix = getattr(e, "prefix", "") or prefix
+        _log(f"join request {jid} not sent: {why[:200]}")
+    except Exception as e:      # noqa: BLE001 — never left "sending"
+        _jupdate(jid, state="failed", why=f"Not sent: {sc._clean(str(e))[:300]}")
+        _log(f"join request {jid} send error: {str(e)[:200]}")
+    with _JLOCK:
+        d = _jload()
+        d["prefix"] = prefix or d["prefix"]
+        _jsave(d)
+
+
+def cancel(jid: str, background: bool = True) -> dict:
+    """Cancel request (waiting), or Remove (declined, not sent): the request
+    goes; a waiting one tells the hubs already in, whose cards close."""
+    sc._experimental()
+    with _JLOCK:
+        d = _jload()
+        rec = d["joins"].pop(str(jid or ""), None)
+        if rec is None:
+            raise sc.Refused("no such request.")
+        _jsave(d)
+    if rec.get("state") == "waiting" and rec.get("ts"):
+        def tell():
+            try:
+                with _JLOCK:
+                    prefix = _jload()["prefix"]
+                _write(rec["channel"], f"{sc.hub_line(JOINING)}\n{control_line('cancel', {'req': rec['req']})}",
+                       rec["ts"], prefix)
+            except Exception as e:      # noqa: BLE001 — the request is gone here all the same
+                _log(f"cancel of {jid} not posted: {str(e)[:200]}")
+        if background:
+            threading.Thread(target=tell, daemon=True, name="slack-join").start()
+        else:
+            tell()
+    return {"id": rec["id"], "state": "removed"}
+
+
+def again(jid: str, now: float | None = None, background: bool = True) -> dict:
+    """Ask again, on a declined (or not sent) request: a new request on the same channel."""
+    sc._experimental()
+    with _JLOCK:
+        rec = copy.deepcopy(_jload()["joins"].get(str(jid or "")))
+    if rec is None or rec.get("state") not in ("declined", "failed"):
+        raise sc.Refused("only a declined or unsent request can be asked again.")
+    cancel(jid, background=background)
+    ch = rec["channel"]
+    return request(ch.get("url") or (f"#{ch['name']} {ch['id']}" if ch.get("name") else ch["id"]),
+                   now=now, background=background)
+
+
+def _due_joins(now: float) -> list[dict]:
+    with _JLOCK:
+        d = _jload()
+    every = sc.poll_min() * 60
+    return [copy.deepcopy(r) for r in d["joins"].values()
+            if r.get("state") == "waiting" and r.get("ts") and now - float(r.get("lastTry") or 0) >= every]
+
+
+def read_joins(now: float | None = None) -> list[str]:
+    """Reads each waiting request's thread for its answer. Returns the ids answered."""
+    if not experimental.enabled() or not _d().agent_switch.is_on("claude"):
+        return []
+    now = time.time() if now is None else now
+    done = []
+    for rec in _due_joins(now):
+        try:
+            if _read_join(rec, now):
+                done.append(rec["id"])
+        except Exception as e:      # noqa: BLE001 — tried again at the next poll
+            _log(f"read of {rec['id']} failed: {str(e)[:200]}")
+    return done
+
+
+def _answer_in(rec: dict, replies) -> tuple | None:
+    """The first Let in or Decline addressed to this hub in the request's
+    thread: (verb, data, reply, hub)."""
+    me = sc.hub_id()
+    for r in sorted(replies, key=lambda m: float(m.ts)):
+        fh = sc.from_hub({"kind": "reply", "text": r.text})
+        ctl = control_of(fh["text"]) if fh else None
+        if ctl and ctl[0] in ("letin", "decline") and ctl[1].get("req") == rec["req"] \
+                and ctl[1].get("to") == me:
+            return ctl[0], ctl[1], r, fh
+    return None
+
+
+def _read_join(rec: dict, now: float) -> bool:
+    ch = rec["channel"]
+    _jupdate(rec["id"], lastTry=now)
+    with _JLOCK:
+        prefix = _jload()["prefix"]
+    label = f"thread:{rec['ts']}"
+    res, prefix = slack_reader.run([sc._thread_query(ch["id"], rec["ts"], label)], prefix)
+    ans = res.answers.get(label)
+    with _JLOCK:
+        d = _jload()
+        d["prefix"] = prefix or d["prefix"]
+        _jsave(d)
+    if ans is None:
+        err = res.errors.get(label)
+        _log(f"the thread of {rec['id']} could not be read: {str(err)[:200]}")
+        return False
+    found = _answer_in(rec, list(ans.get("replies") or []))
+    if not found:
+        return False
+    verb, data, r, fh = found
+    who = {"name": sc._clean(r.author)[:80] or "someone", "hub": fh["hub"], "hubId": fh["id"], "at": float(r.ts)}
+    if verb == "decline":
+        _jupdate(rec["id"], state="declined", answer=who)
+        _log(f"{rec['id']} declined by {who['hub']}")
+        return True
+    ids = [str(x.get("id") or "") for x in data.get("docs") or [] if isinstance(x, dict)][:MAX_DOCS]
+    ids = [i for i in ids if re.fullmatch(r"F[A-Z0-9]{8,}", i)]
+    canvases = {}
+    if ids:
+        canvases, prefix = sc._read_canvases(ids, prefix)
+        with _JLOCK:
+            d = _jload()
+            d["prefix"] = prefix or d["prefix"]
+            _jsave(d)
+    if not experimental.enabled():
+        return False
+    pid = set_up(rec, data, who, canvases, now)
+    _jupdate(rec["id"], state="joined", answer=who, projectId=pid)
+    _log(f"{rec['id']} let in by {who['hub']}: project {pid}")
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Setting the project up from what arrived
+# ---------------------------------------------------------------------------
+
+def _safe_rel(path) -> str:
+    """A document's path as sent, kept only when it is a plain relative
+    Markdown path inside Documents (not in Shared/)."""
+    p = str(path or "").replace("\\", "/").strip().lstrip("/")
+    parts = [x for x in p.split("/") if x not in ("", ".")]
+    if not parts or any(x == ".." or x.startswith(".") for x in parts) or parts[0].lower() == "shared":
+        return ""
+    if not parts[-1].lower().endswith(DOC_EXTS) or len("/".join(parts)) > 300:
+        return ""
+    return "/".join(parts)
+
+
+def _free_name(name: str) -> str:
+    taken = {str(p.get("name") or "").lower() for p in _d().load_projects()}
+    base = " ".join(str(name or "").split())[:80] or "Shared project"
+    out, n = base, 2
+    while out.lower() in taken:
+        out = f"{base} ({n})"
+        n += 1
+    return out
+
+
+def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float) -> str:
+    """The joined project, from what arrived: a documents project with its
+    name and colour, the channel set, its documents in Documents, the members
+    known as the channel's peers, and a PO chat whose first row says who let
+    you in. Returns the project's id."""
+    proj_in = data.get("project") if isinstance(data.get("project"), dict) else {}
+    pid = _d().make_joined_project(_free_name(proj_in.get("name") or ""))
+    proj = _d().find_project(pid)
+    colour = str(proj_in.get("colour") or "")
+    metas = {}
+    if re.fullmatch(r"#[0-9A-Fa-f]{6}|[a-z]{3,12}", colour):
+        metas["colour"] = colour
+    code = sc._clean(proj_in.get("code") or "")[:300]
+    if code:
+        metas["collabCode"] = code
+    ch = {**{k: v for k, v in rec["channel"].items() if k != "setAt"}, "setAt": float(who["at"])}
+    metas["slackChannel"] = sc.sanitize(ch)
+    _d()._set_project_metas(pid, metas)
+    proj = _d().find_project(pid) or proj
+    docs_dir = _d().project_documents_dir(proj, persist=True)
+    root = os.path.realpath(docs_dir)
+    arrived, missing = [], []
+    for x in (data.get("docs") or [])[:MAX_DOCS]:
+        if not isinstance(x, dict):
+            continue
+        rel = _safe_rel(x.get("path"))
+        fid = str(x.get("id") or "")
+        if not rel:
+            continue
+        if fid not in canvases:
+            missing.append(rel)
+            continue
+        path = os.path.join(docs_dir, *rel.split("/"))
+        real = os.path.realpath(path)
+        if os.path.commonpath([root, real]) != root:
+            continue
+        _, body = sc._split_hub_line(canvases[fid])
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.commonpath([root, os.path.realpath(os.path.dirname(path))]) != root:
+                continue
+            tmp = path + ".tmp"
+            durable.write_tmp(tmp, body if body.endswith("\n") else body + "\n")
+            os.replace(tmp, path)
+            arrived.append(rel)
+        except OSError as e:
+            _log(f"{rel} not written: {e}")
+            missing.append(rel)
+    ch = metas["slackChannel"]
+    with sc._LOCK:
+        st = sc._state_for(pid, ch)
+        st["peers"][who["hubId"]] = {"name": who["name"], "hub": who["hub"], "at": now}
+        for m in data.get("members") or []:
+            if isinstance(m, dict) and sc._HUB_ID.fullmatch(str(m.get("id") or "")) and m["id"] != sc.hub_id():
+                st["peers"].setdefault(m["id"], {"name": _words(m.get("name"), 80), "hub": _words(m.get("hub"), 40),
+                                                 "at": now})
+        sc._save(pid, st)
+    stays = [_words(s, 120) for s in (data.get("stays") or []) if isinstance(s, str)][:20]
+    name = (_d().find_project(pid) or {}).get("name") or ""
+    first = who["name"].split()[0] if who["name"] else "their"
+    parts = [f"You are in **{name}**. "
+             + (f"{len(arrived)} document{'s' if len(arrived) != 1 else ''} arrived" if arrived
+                else "No documents arrived")]
+    if stays:
+        parts.append(f"; {len(stays)} file{'s' if len(stays) != 1 else ''} stay on {first}'s hub ({', '.join(stays)})")
+    if missing:
+        parts.append(f"; {len(missing)} could not be read ({', '.join(missing[:5])})")
+    text = "".join(parts) + "."
+    if code:
+        text += (f" Code: {code}, not copied; you need your own access to it. Clone it, then set this "
+                 "project's Code folder.")
+    _notice(_d().find_project(pid).get("poRoomId") or "", f"**{who['name']}** let you in ({who['hub']}): {text}",
+            "joined", ch, author=who["name"], hub={"name": who["hub"], "id": who["hubId"]},
+            text=text, docs=arrived, stays=stays, code=code)
+    return pid
+
+
+# ---------------------------------------------------------------------------
+# A hub already in: the requests, and the other control posts
+# ---------------------------------------------------------------------------
+
+def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float, after: list) -> bool:
+    """A control post read in a project's channel (under ``sc._LOCK``, in
+    ``read_project``): handled here and never shown as a shared row. Posts
+    to make in answer (a hello back) go to ``after``. False for a hub post
+    that is not a control post."""
+    ctl = control_of(fh["text"])
+    if not ctl:
+        return False
+    verb, data = ctl
+    room_id = sc._po_room(project)
+    author = it["author"]
+    peers = st["peers"]
+    reqs = st.setdefault("joinReqs", {})
+    if verb == "join" and it["kind"] == "message":
+        req = str(data.get("req") or "")
+        if re.fullmatch(r"r[0-9a-f]{10}", req) and req not in reqs:
+            reqs[req] = {"req": req, "ts": it["ts"], "hubId": fh["id"], "hub": fh["hub"], "name": author,
+                         "at": now, "state": "open", "why": ""}
+    elif verb in ("letin", "decline") and it["kind"] == "reply":
+        req = str(data.get("req") or "")
+        jr = reqs.get(req)
+        to, to_name = str(data.get("to") or ""), _words(data.get("toName"), 80)
+        to_hub = _words(data.get("toHub"), 40)
+        if jr is not None:
+            to_name, to_hub = jr.get("name") or to_name, jr.get("hub") or to_hub
+        if verb == "letin" and sc._HUB_ID.fullmatch(to) and to != sc.hub_id():
+            peers[to] = {"name": to_name, "hub": to_hub, "at": now}
+        if jr is not None and jr.get("state") in ("open", "answering"):
+            # The first answer counts: this card closes with who answered.
+            jr.update(state="answered", answer={"verdict": verb, "name": author, "hub": fh["hub"],
+                                                "at": float(it["ts"]), "mine": False})
+            did = "let" if verb == "letin" else "declined"
+            whom = f"{to_name or 'someone'}" + (f" ({to_hub})" if to_hub else "")
+            what = f"let {whom} in" if verb == "letin" else f"declined {whom}"
+            _notice(room_id, f"**{author}** {what} ({fh['hub']})", "joinAnswer", ch, author=author,
+                    hub={"name": fh["hub"], "id": fh["id"]}, verdict=verb, toName=to_name, toHub=to_hub,
+                    did=did)
+    elif verb == "cancel" and it["kind"] == "reply":
+        jr = reqs.get(str(data.get("req") or ""))
+        if jr is not None and jr.get("state") == "open":
+            jr.update(state="withdrawn", answer={"at": float(it["ts"])})
+    elif verb == "hello" and it["kind"] == "message":
+        known = fh["id"] in peers
+        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+        if not known:
+            after.append(("hello-back", it["ts"]))
+    elif verb == "hello-back" and it["kind"] == "reply":
+        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+    elif verb == "left" and it["kind"] == "message":
+        peers.pop(fh["id"], None)
+        _notice(room_id, f"**{author}** left the collaboration ({fh['hub']})", "left", ch, author=author,
+                hub={"name": fh["hub"], "id": fh["id"]})
+    _prune_reqs(st, now)
+    return True
+
+
+def _prune_reqs(st: dict, now: float) -> None:
+    reqs = st.get("joinReqs") or {}
+    st["joinReqs"] = {k: v for k, v in reqs.items()
+                      if v.get("state") in ("open", "answering") or now - float(v.get("at") or 0) <= KEEP_DONE_S}
+
+
+def after_read(project: dict, ch: dict, after: list) -> None:
+    """The posts a read asked for (a hello back), sent once it saved."""
+    for verb, thread in after:
+        try:
+            _project_post(project["id"], ch, f"{sc.hub_line(project.get('name') or '')}\n{control_line(verb)}",
+                          thread)
+        except Exception as e:      # noqa: BLE001 — the other hub knows this one from its next post
+            _log(f"{verb} not posted: {str(e)[:200]}")
+
+
+def hello(project_id: str, background: bool = True) -> None:
+    """A project that just set its channel greets the hubs already there."""
+    if not experimental.enabled():
+        return
+    proj = _d().find_project(project_id)
+    ch = sc.sanitize((proj or {}).get("slackChannel"))
+    if not ch or not sc._po_room(proj):
+        return
+
+    def go():
+        try:
+            _project_post(project_id, ch, f"{sc.hub_line(proj.get('name') or '')}\n{control_line('hello')}")
+        except Exception as e:      # noqa: BLE001 — the others learn this hub from its first share
+            _log(f"hello not posted: {str(e)[:200]}")
+    if background:
+        threading.Thread(target=go, daemon=True, name="slack-hello").start()
+    else:
+        go()
+
+
+# ---------------------------------------------------------------------------
+# The card: what goes, and the answer
+# ---------------------------------------------------------------------------
+
+def _git_remote(path: str) -> str:
+    if not path:
+        return ""
+    try:
+        import subprocess
+        out = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True,
+                             text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    url = out.stdout.strip() if out.returncode == 0 else ""
+    # A remote with a password or token in it is never sent.
+    return "" if re.search(r"//[^/@\s]+:[^/@\s]+@", url) else url[:300]
+
+
+def documents_of(project: dict) -> dict:
+    """What the card lists: ``{docs: [{path, size}], stays: [path], code}``:
+    the Markdown files of Documents (not Shared/), the other files (they stay:
+    only text documents go across), and a code project's repository address."""
+    docs, stays = [], []
+    try:
+        root = _d().project_documents_dir(project, persist=False)
+    except Exception:       # noqa: BLE001
+        root = ""
+    if root and os.path.isdir(root):
+        n = 0
+        for dirpath, dirnames, files in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root)
+            dirnames[:] = sorted(x for x in dirnames if not x.startswith(".")
+                                 and not (rel_dir == "." and x.lower() == "shared"))
+            for f in sorted(files):
+                if f.startswith(".") or f.endswith(".tmp"):
+                    continue
+                n += 1
+                if n > MAX_LISTED:
+                    break
+                rel = os.path.normpath(os.path.join(rel_dir, f)).replace(os.sep, "/")
+                full = os.path.join(dirpath, f)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    continue
+                if f.lower().endswith(DOC_EXTS) and size <= sc.CANVAS_MAX - 200 and len(docs) < MAX_DOCS:
+                    docs.append({"path": rel, "size": size})
+                else:
+                    stays.append(rel)
+    code = _git_remote(project.get("path") or "") if project.get("kind") != "documents" else ""
+    return {"docs": docs, "stays": stays, "code": code}
+
+
+def inbox_rows() -> list[dict]:
+    """The open join requests of every project, for the Inbox ("Needs your
+    answer"); [] while Experimental is off."""
+    if not experimental.enabled():
+        return []
+    out = []
+    for p in _d().load_projects():
+        ch = sc.sanitize(p.get("slackChannel"))
+        if not ch or not sc._po_room(p):
+            continue
+        with sc._LOCK:
+            st = sc._load(p["id"])
+        if not st or st.get("channel") != ch["id"]:
+            continue
+        for jr in (st.get("joinReqs") or {}).values():
+            if jr.get("state") not in ("open", "answering"):
+                continue
+            out.append({"projectId": p["id"], "project": p.get("name") or "", "req": jr["req"],
+                        "name": jr.get("name") or "someone", "hub": jr.get("hub") or "",
+                        "channel": sc._chan_label(ch, st), "at": jr.get("at") or 0,
+                        "state": jr["state"], "why": jr.get("why") or ""})
+    return sorted(out, key=lambda r: float(r["at"]))
+
+
+def card(project_id: str, req: str) -> dict:
+    """One request's card in full: who asks, and what would go."""
+    sc._experimental()
+    proj, ch = sc._project_channel(project_id)
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        jr = copy.deepcopy((st.get("joinReqs") or {}).get(str(req or "")))
+    if jr is None:
+        raise sc.Refused("no such request.")
+    return {**jr, "projectId": project_id, "project": proj.get("name") or "", "channel": sc._chan_label(ch, st),
+            **documents_of(proj)}
+
+
+def answer(project_id: str, req: str, verdict: str, skip=(), now: float | None = None,
+           background: bool = True) -> dict:
+    """Let in (``letin``) or Decline (``decline``) on a request's card. Let in
+    sends the project's name and colour, the channel, its Markdown documents
+    but the ones unticked (``skip``: their paths), and a code project's
+    repository address; never a local path, a task, an agent, the PO or its
+    chat, or usage. Returns ``{state}``; raises sc.Refused."""
+    now = time.time() if now is None else now
+    sc._experimental()
+    if verdict not in ("letin", "decline"):
+        raise sc.Refused("the answer is letin or decline.")
+    proj, ch = sc._project_channel(project_id)
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        jr = (st.get("joinReqs") or {}).get(str(req or ""))
+        if jr is None:
+            raise sc.Refused("no such request.")
+        if jr.get("state") != "open":
+            raise sc.Refused("this request was answered already." if jr.get("state") == "answered"
+                             else "this request is being answered." if jr.get("state") == "answering"
+                             else "this request was withdrawn.")
+        jr.update(state="answering", why="")
+        sc._save(project_id, st)
+        jr = copy.deepcopy(jr)
+    args = (project_id, jr, verdict, [str(s) for s in (skip or [])], now)
+    if background:
+        threading.Thread(target=_send_answer, args=args, daemon=True, name="slack-join").start()
+    else:
+        _send_answer(*args)
+    return {"state": "answering"}
+
+
+def _send_answer(project_id: str, jr: dict, verdict: str, skip: list, now: float) -> None:
+    proj = _d().find_project(project_id) or {}
+    ch = sc.sanitize(proj.get("slackChannel"))
+    if not ch:
+        return
+    line = sc.hub_line(proj.get("name") or "")
+    data = {"req": jr["req"], "to": jr["hubId"], "toName": jr.get("name") or "", "toHub": jr.get("hub") or ""}
+    sent_docs, stays = [], []
+    try:
+        if verdict == "letin":
+            what = documents_of(proj)
+            root = _d().project_documents_dir(proj, persist=False)
+            skipset = {s.replace("\\", "/") for s in skip}
+            with sc._LOCK:
+                prefix = sc._state_for(project_id, ch)["prefix"]
+            for doc in what["docs"]:
+                if doc["path"] in skipset:
+                    continue
+                with open(os.path.join(root, *doc["path"].split("/")), encoding="utf-8") as f:
+                    content = f.read(sc.CANVAS_MAX)
+                sent, prefix = slack_reader.write(slack_reader.Write(
+                    slack_reader.CREATE_CANVAS, sc.mark(content, line), title=doc["path"][:120]), prefix)
+                if not sent.canvas_id:
+                    raise slack_reader.ReadError(f"{doc['path']} could not be sent.", "error")
+                sent_docs.append({"id": sent.canvas_id, "path": doc["path"]})
+            with sc._LOCK:
+                st = sc._state_for(project_id, ch)
+                st["prefix"] = prefix or st["prefix"]
+                members = [{"id": k, "name": v.get("name") or "", "hub": v.get("hub") or ""}
+                           for k, v in st["peers"].items() if k != jr["hubId"] and isinstance(v, dict)]
+                sc._save(project_id, st)
+            stays = [os.path.basename(s) for s in what["stays"]][:20]
+            data.update(project={"name": proj.get("name") or "", "colour": str(proj.get("colour") or ""),
+                                 "code": what["code"]},
+                        docs=sent_docs, stays=stays, members=members)
+        _project_post(project_id, ch, f"{line}\n{control_line(verdict, data)}", jr["ts"])
+    except Exception as e:      # noqa: BLE001 — the card is open again, with why
+        why = sc._clean(str(e))[:300]
+        with sc._LOCK:
+            st = sc._state_for(project_id, ch)
+            q = (st.get("joinReqs") or {}).get(jr["req"])
+            if q is not None and q.get("state") == "answering":
+                q.update(state="open", why=f"Not sent: {why}")
+                sc._save(project_id, st)
+        _log(f"answer to {jr['req']} not sent: {why[:200]}")
+        return
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        q = (st.get("joinReqs") or {}).get(jr["req"])
+        if q is not None:
+            q.update(state="answered", why="", answer={"verdict": verdict, "name": "You", "hub": sc.hub_name(),
+                                                       "at": time.time(), "mine": True})
+        if verdict == "letin":
+            st["peers"][jr["hubId"]] = {"name": jr.get("name") or "", "hub": jr.get("hub") or "", "at": time.time()}
+        sc._save(project_id, st)
+    whom = f"{jr.get('name') or 'someone'} ({jr.get('hub') or 'their hub'})"
+    if verdict == "letin":
+        n = len(sent_docs)
+        text = (f"{n} document{'s' if n != 1 else ''}, the channel, and the project's name and colour"
+                + (", and its code's address" if data.get("project", {}).get("code") else "") + ".")
+        _notice(sc._po_room(proj), f"**You** let {whom} in: {text}", "joinAnswer", ch, author="You",
+                verdict=verdict, toName=jr.get("name") or "", toHub=jr.get("hub") or "", mine=True,
+                docs=[d["path"] for d in sent_docs], text=text)
+    else:
+        _notice(sc._po_room(proj), f"**You** declined {whom}.", "joinAnswer", ch, author="You", verdict=verdict,
+                toName=jr.get("name") or "", toHub=jr.get("hub") or "", mine=True)
+    _log(f"{verdict} sent for {jr['req']}")
+
+
+# ---------------------------------------------------------------------------
+# Leaving
+# ---------------------------------------------------------------------------
+
+def leave(project_id: str, now: float | None = None, background: bool = True) -> dict:
+    """Leave this collaboration: this hub stops sharing through the channel
+    and tells the others; the project, its documents and its chat stay."""
+    now = time.time() if now is None else now
+    sc._experimental()
+    proj, ch = sc._project_channel(project_id)
+    with sc._LOCK:
+        st = sc._state_for(project_id, ch)
+        label = sc._chan_label(ch, st)
+    ok, err = _d()._set_project_metas(project_id, {"slackChannel": None,
+                                                    "slackLeft": {"at": now, "name": label}})
+    if not ok:
+        raise sc.Refused(f"could not leave: {err}")
+    _notice(sc._po_room(proj), f"**You** left the collaboration through {label}.", "left", ch, author="You",
+            mine=True)
+    text = f"{sc.hub_line(proj.get('name') or '')}\n{control_line('left')}"
+
+    def tell():
+        try:
+            with sc._LOCK:
+                prefix = sc._state_for(project_id, ch)["prefix"]
+            _write(ch, text, "", prefix)
+        except Exception as e:      # noqa: BLE001 — left here all the same
+            _log(f"left not posted: {str(e)[:200]}")
+    if background:
+        threading.Thread(target=tell, daemon=True, name="slack-left").start()
+    else:
+        tell()
+    return {"left": True, "at": now, "name": label}
