@@ -793,6 +793,11 @@
     font-size:var(--fs-200); line-height:16px; }
   .rot-line::before, .rot-line::after { content:''; flex:1 1 24px; border-top:1px solid var(--border-strong); }
   .rot-line span { flex:0 1 auto; max-width:80%; text-align:center; }
+  /* #451: a comment on someone else's issue, indented under the issue's card. */
+  .issue-note { margin:calc(-1 * var(--s-100)) 0 0 var(--s-600); padding:var(--s-100) var(--s-200);
+    border-left:2px solid var(--border); color:var(--fg-muted); font-size:var(--fs-200); line-height:18px; }
+  .issue-note > *, .issue-note p { display:inline; margin:0; }
+  .issue-note a { color:var(--link); }
   /* A turn's checkpoint, a restore (#197): a quiet line, what the turn changed,
      and Subtle buttons. Not a balloon, not a separator across the chat. */
   .cp-line { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--s-100); color:var(--fg-muted);
@@ -3882,6 +3887,30 @@ const isSlackRow = m => !!m && m.kind === 'notice' && m.noticeKind === 'slack';
 // #451: the hub's card for someone else's GitHub issue (Plan it / Not now), and a note of a comment on one.
 const isIssueCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.issueCard && Array.isArray(m.asks);
 const isIssueNote = m => !!m && m.kind === 'notice' && m.noticeKind === 'issue' && m.issueNote != null;
+// #451: a note sits right under its issue's card (after the card's earlier
+// notes) when the card is in this chat; otherwise where it came.
+function withIssueNotesUnder(items) {
+  const cards = new Set(items.filter(isIssueCard).map(m => m.id).filter(Boolean));
+  if (!cards.size) return items;
+  const under = m => isIssueNote(m) && cards.has(m.issueOf);
+  const notes = new Map(), out = [];
+  items.forEach(m => { if (under(m)) notes.set(m.issueOf, [...(notes.get(m.issueOf) || []), m]); });
+  items.forEach(m => {
+    if (under(m)) return;
+    out.push(m);
+    if (isIssueCard(m) && notes.has(m.id)) out.push(...notes.get(m.id));
+  });
+  return out;
+}
+// "Hub · 1h later — comment on #78 by Alex: “…” comment": its Markdown drawn.
+function issueNoteHtml(m, items, k) {
+  const card = m.issueOf ? items.find(c => c && c.id === m.issueOf) : null;
+  const s = card ? (Number(m.ts) || 0) - (Number(card.ts) || 0) : 0;
+  const later = s >= 86400 ? Math.round(s / 86400) + ' d later' : s >= 3600 ? Math.round(s / 3600) + 'h later'
+    : s >= 60 ? Math.round(s / 60) + ' min later' : '';
+  return `<div class="issue-note" role="note" data-mid="${esc(m.id || '')}" data-key="${esc(k)}">`
+    + `<span>Hub${later ? ' · ' + later : ''} — </span>${mdToHtml(String(m.text || ''))}</div>`;
+}
 const foldShort = t => { t = String(t || '').trim(); return t.length > 40 ? t.slice(0, 39) + '…' : t; };
 // ---- Who writes to whom ----------------------------------------------------
 // A header names the task, the PO and the person as the reader knows them:
@@ -5882,6 +5911,7 @@ function renderBubbles(items, opt = {}) {
   const given = items;       // as the conversation has them, point lines and all (sendsToShow)
   items = withTaskBubble(items, ROOM_OBJ && ROOM_OBJ.spec, 'from');
   items = withCheckpoints(items, ROOM_OBJ && ROOM_OBJ.checkpoints);
+  items = withIssueNotesUnder(items);
   // The person's words as sent: the hub's "[point P12]" lines are the agent's.
   items = items.map(m => m && m.from === 'user' && (hasPointLines(m.text) || hasImagePlaceholders(m.text))
     ? Object.assign({}, m, { text: stripImagePlaceholders(stripPointLines(m.text)) }) : m);
@@ -6058,6 +6088,7 @@ function renderBubbles(items, opt = {}) {
     if (hiddenIn.has(i)) { if (quiet(m, i)) quietRows++; return; }
     if (plan[i] === 'line') {
       if (isCheckpoint(m)) { rows.push(cpLineHtml(m)); return; }
+      if (isIssueNote(m)) { rows.push(issueNoteHtml(m, items, k)); return; }
       rows.push(`<div class="rot-line" role="separator" data-mid="${esc(m.id || '')}" data-key="${esc(k)}"><span>${esc(isHubRow(m) ? m.text : rotationText(m.rotation || m.divider))}</span></div>`);
       return;
     }

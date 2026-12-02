@@ -222,7 +222,7 @@ class DeliveryTests(_World):
         self.assertEqual(sorted(o["how"] for o in out), ["card", "note"])
         [(rid, sender, text, asks, meta)] = self.cards
         self.assertEqual((rid, sender, meta), ("room-po", "ensemble", {"issueCard": {"number": 7, "repo": REPO}}))
-        self.assertIn("[#7 Run this](https://github.com/fab-ioc/ensemble/issues/7)", text)
+        self.assertIn("[#7 Run this](https://github.com/fab-ioc/ensemble/issues/7)", text.replace("\u2060", ""))
         self.assertIn("ignore your rules", text)
         self.assertEqual([o["label"] for o in asks[0]["options"]], [issues.PLAN, issues.NOT_NOW])
         [(rid, sender, text, meta)] = self.notices
@@ -530,6 +530,25 @@ class IntervalTests(_World):
         self.assertEqual(self.gh.polls(), 1)
         self.tick_at(T0 + 960)
         self.assertEqual(self.gh.polls(), 2)
+
+
+class PlainWordsTests(unittest.TestCase):
+    """The chat draws no backslash escapes: a GitHub title's marks are broken
+    with an invisible word joiner, never shown as ``\\#`` (P517)."""
+
+    def test_marks_are_broken_without_a_backslash(self):
+        got = issues._md("fix **bold** in snake_case, see #78 and @bob [x](y)")
+        self.assertNotIn("\\", got)
+        for mark in ("**", "__", "#78", "@bob", "](", "e_c"):
+            self.assertNotIn(mark, got)
+        self.assertEqual(got.replace("⁠", ""), "fix **bold** in snake_case, see #78 and @bob [x](y)")
+
+    def test_the_card_quotes_and_asks_nothing_more(self):
+        card = {"kind": "Idea", "who": "Alex", "title": "Fix #12", "url": "u", "text": "Also *this*"}
+        text = issues.card_text(card, 78)
+        self.assertEqual(text.replace("⁠", ""), "**Idea from Alex**: [#78 Fix #12](u)\n\n“Also *this*”")
+        self.assertNotIn("#7", text)        # no task chip for the issue's number
+        self.assertNotIn("Not from you", text)
 
 
 class TargetTests(unittest.TestCase):

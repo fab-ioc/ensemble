@@ -349,12 +349,16 @@ def comment_line(comment: dict, number: int, title: str, ceo: bool | None = None
 # ---------------------------------------------------------------------------
 
 PLAN, NOT_NOW = "Plan it", "Not now"
-_MD = re.compile(r"([\\`*_\[\]<>#|~])")
+# The chat draws no backslash escapes (a ``\#`` shows its backslash), so the
+# marks it would act on are broken with an invisible word joiner instead:
+# ``**``/``*``/``__``/``_`` spans, ``](`` links, ``@name`` and ``#12`` (a task chip).
+_WJ = "\u2060"
+_MD = re.compile(r"([*_@]|\](?=\()|#(?=\d))")
 
 
 def _md(text: str) -> str:
     """Plain words in Markdown: its marks are only shown, never made into links."""
-    return _MD.sub(r"\\\1", text)
+    return _MD.sub(lambda m: m.group(1) + _WJ, text)
 
 
 def _card_excerpt(body) -> str:
@@ -386,11 +390,10 @@ def card_question(card: dict, number: int) -> str:
 
 
 def card_text(card: dict, number: int) -> str:
-    head = (f"**{card['kind']} from {_md(card['who'])}**: [#{number} {_md(card['title'])}]({card['url']})"
+    head = (f"**{card['kind']} from {_md(card['who'])}**: [{_md(f'#{number} ' + card['title'])}]({card['url']})"
             + (" (reopened)" if card.get("reopened") else ""))
-    quote = f"\n\n> {_md(card['text'])}" if card.get("text") else ""
-    return (head + quote + "\n\nNot from you, so the PO was not asked to act on it. "
-            "*Plan it* gives it to the PO; *Not now* leaves it open on GitHub.")
+    quote = f"\n\n“{_md(card['text'])}”" if card.get("text") else ""
+    return head + quote
 
 
 def card_asks(card: dict, number: int) -> list[dict]:
@@ -703,8 +706,10 @@ def _post_other(room_id: str, item: dict, st: dict, now: float) -> bool:
         return True
     note = item["note"]
     card = st["cards"].get(str(n))
-    text = f"**Note**: {_md(note['head'])}" + (f": {_md(note['text'])}" if note.get("text") else "")
-    text += f" — [on GitHub]({note['url']})" if note.get("url") else ""
+    # As drawn (P517): "comment on #78 … by Alex: “…” comment", the link last.
+    text = _md(note['head']) + (f": “{_md(note['text'])}”" if note.get("text") else "")
+    label = "comment" if note['head'].startswith("comment") else "on GitHub"
+    text += f" [{label}]({note['url']})" if note.get("url") else ""
     meta = {"noticeKind": "issue", "issueNote": n}
     if isinstance(card, dict) and card.get("room") == room_id and card.get("mid"):
         meta["issueOf"] = card["mid"]       # shown in the card's thread (threads.thread_view)

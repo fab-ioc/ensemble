@@ -5,8 +5,9 @@
 * On anyone else's hub: no box, no name field either, one grey line
   "Sent as <name>" (the hub's name for its user), nothing to type.
 * A colleague's issue: one card from the hub in the PO chat with *Plan it* /
-  *Not now* and no Reply; a comment on it is a note in the card's thread,
-  not in the main chat; the Inbox lists the card under "The hub asks".
+  *Not now* and no Reply; a comment on it is a grey note right under the
+  card, its Markdown drawn; the Inbox lists the card under "The hub asks",
+  with no Reply.
 
 ISSUE_SHOTS=<dir> also saves the screenshots (dialog-ceo, dialog-other,
 card, thread, inbox) in that directory: the built look next to the drawing.
@@ -64,7 +65,11 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
     await ev(`(() => { if (!window.__realFetch) window.__realFetch = fetch;
       window.fetch = (u, ...a) => String(u).includes('/api/feedback/who')
         ? Promise.resolve(new Response(${J(J(who))}, {headers: {'Content-Type': 'application/json'}})) : window.__realFetch(u, ...a);
-      const d = document.getElementById('feedback-dialog'); if (d.open) d.close(); feedbackOpen(); return 0; })()`);
+      const d = document.getElementById('feedback-dialog'); if (d.open) d.close();
+      // No earlier draft: its "Unsent draft from earlier" line is not in the drawing.
+      for (const id of ['feedback-title', 'feedback-description']) document.getElementById(id).value = '';
+      try { Object.keys(localStorage).filter(k => /feedback/i.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+      feedbackOpen(); return 0; })()`);
     await until(`!document.getElementById('feedback-who').hidden && document.getElementById('feedback-who').textContent.includes(${J(who.owner ? 'without a name' : who.name || who.login ? 'Sent as ' + (who.name || who.login) : 'own GitHub account')})`, 'who line');
     await ev(`(() => { const $ = id => document.getElementById(id); $('feedback-kind').value = ${J(fill.kind)};
       $('feedback-title').value = ${J(fill.title)}; return 0; })()`);
@@ -95,9 +100,10 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
     await ev(`(() => { IBX.scope = 'all'; phPane('inbox'); return 0; })()`);
     await holds(`[...document.querySelectorAll('.ibx-row')].some(r => r.textContent.includes('Plan issue #78'))`, 120);
     out.inbox = await ev(`[...document.querySelectorAll('.ibx-row')].filter(r => r.getClientRects().length).map(r => r.textContent.replace(/\\s+/g, ' ').trim())`);
+    out.inboxReply = await ev(`[...document.querySelectorAll('.ibx-row')].filter(r => r.textContent.includes('Plan issue #78')).some(r => !!r.querySelector('[data-ibx-reply]'))`);
     await shot('inbox', `[...document.querySelectorAll('.ibx-row')].find(r => r.getClientRects().length && r.textContent.includes('Plan issue #78'))?.closest('.ibx-cards, [id$="inbox-body"]')`);
 
-    // The PO chat: the card, its answers, no Reply; the note not in the main chat.
+    // The PO chat: the card, its answers, no Reply; the note right under it.
     await send('Page.navigate', {url: A.base + '/session?id=' + encodeURIComponent(A.po)}, s);
     const CARD = `document.querySelector('#msgs .msg[data-mid="${A.card}"]')`;
     await until(`!!${CARD}`, 'the card');
@@ -105,8 +111,12 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
     out.card = await ev(`(() => { const m = ${CARD};
       return {text: m.textContent.replace(/\\s+/g, ' ').trim(),
         buttons: [...m.querySelectorAll('button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim()).filter(Boolean),
-        link: (m.querySelector('a[href*="/issues/78"]') || {}).textContent || '',
-        noteInMain: document.getElementById('msgs').textContent.includes('Also for the merged state')}; })()`);
+        link: ((m.querySelector('a[href*="/issues/78"]') || {}).textContent || '').replace(/\\u2060/g, ''),
+        note: (() => { const n = document.querySelector('#msgs .issue-note');
+          if (!n) return null;
+          const kids = [...document.getElementById('msgs').children], at = kids.indexOf(n);
+          return {text: n.textContent.replace(/\\u2060/g, '').replace(/\\s+/g, ' ').trim(), raw: n.textContent, links: [...n.querySelectorAll('a')].map(a => a.textContent),
+            afterCard: at > 0 && !!kids[at - 1].querySelector('[data-mid="${A.card}"]') || (kids[at - 1] || {}).dataset?.mid === ${J(A.card)}}; })()}; })()`);
     await shot('card', CARD);
     await shot('chat', `document.getElementById('msgs')`);
     out.chat = await ev(`[...document.getElementById('msgs').children].map(e => e.className + ' | ' + e.textContent.replace(/\\s+/g, ' ').trim().slice(0, 140))`);
@@ -194,7 +204,9 @@ class IssueLook(unittest.TestCase):
         # As issues.deliver posts them: the card, then the comment's note under it.
         st = {'repo': REPO, 'cards': {}}
         card = issues.card_data(ISSUE, 'fab-ioc')
-        assert issues._post_other(cls.po, {'key': 'card:78', 'number': 78, 'card': card}, st, time.time() - 3600)
+        t0 = time.time()
+        with mock.patch('time.time', lambda: t0 - 3600):     # the card an hour before the comment
+            assert issues._post_other(cls.po, {'key': 'card:78', 'number': 78, 'card': card}, st, t0 - 3600)
         cls.card = st['cards']['78']['mid']
         assert issues._post_other(cls.po, {'key': 'note:1', 'number': 78, 'note': COMMENT}, st, time.time())
 
@@ -223,12 +235,26 @@ class IssueLook(unittest.TestCase):
         self.assertEqual(c['link'], "#78 Show the reviewer's verdict on the board card")
         self.assertIn('A one-line verdict under the title', c['text'])
         self.assertIn('Plan issue #78 from Alex?', c['text'])
-        self.assertIn('Plan it', c['buttons']); self.assertIn('Not now', c['buttons'])
+        self.assertTrue(any(b.startswith('Plan it') for b in c['buttons']), c['buttons'])
+        self.assertIn('Not now', c['buttons'])
         self.assertFalse([b for b in c['buttons'] if b.startswith('Reply')], c['buttons'])
-        self.assertFalse(c['noteInMain'], 'the comment is a note in the thread, not the main chat')
+        self.assertNotIn('Not from you', c['text'])
+        self.assertNotIn('> ', c['text'])
+
+    def test_the_note_sits_under_its_card_drawn(self):
+        n = self.got['card']['note']
+        self.assertTrue(n, self.got['chat'])
+        self.assertTrue(n['afterCard'], self.got['chat'])
+        self.assertTrue(n['text'].startswith('Hub · 1h later — comment on #78'), n['text'])
+        self.assertIn('by Alex: “Also for the merged state.”', n['text'])
+        self.assertNotIn('**', n['text']); self.assertNotIn('\\#', n['text'])
+        self.assertEqual(n['links'], ['comment'])
 
     def test_the_inbox_lists_the_card(self):
         self.assertTrue(any('Plan issue #78 from Alex?' in r for r in self.got['inbox']), self.got['inbox'])
+        self.assertFalse(self.got['inboxReply'], 'a hub card takes no Reply')
+        row = next(r for r in self.got['inbox'] if 'Plan issue #78' in r)
+        self.assertNotIn('not on the board', row)       # GitHub's #78 is no task
 
     def test_no_page_error(self):
         self.assertEqual(self.got['errors'], [])

@@ -19177,7 +19177,8 @@ function ibxHtml(d, scope, pid, now, phone, opts) {
     }
     let acts = '';
     // #408: an open question's card: Reply opens it with the box aimed at the card.
-    const reply = r.kind === 'answer' && r.mid && /^ask:\d+$/.test(r.part || '')
+    // #451: a card the hub asks itself takes only its options, no reply.
+    const reply = r.kind === 'answer' && r.mid && /^ask:\d+$/.test(r.part || '') && !r.hubCard
       ? `<button type="button" class="ibx-btn ibx-reply" data-ibx-reply data-room="${esc(r.roomId)}" data-mid="${esc(r.mid)}" data-part="${esc(r.part)}" title="Reply: open it with the send box aimed at this question"><span aria-hidden="true">↩</span> Reply</button>` : '';
     if (n) {
       acts = `<button type="button" class="ibx-btn" data-ibx-close="${esc(r.id)}" title="Close this question without an answer">Close</button>`
