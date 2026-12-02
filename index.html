@@ -18759,6 +18759,8 @@ function pdShown(id) {
   }
   if (id === 'board' || id === 'workspace' || id === 'changes') renderRows();
   if (id === 'po-chat') wcFront(id);
+  // #150 under #386: the PO's tab back in front tells its chat it is shown (polls now, opens at its latest), as a chat tab's is.
+  if (id === 'po-chat') pdWakeChat(pdChatFrame());
   // #389: the Roadmap tool reads its file when it comes on screen.
   if (id === 'spec') pdRoadmapSync();
   // #386: the PO's tab in front of the open task's: the task closes (its tab stays).
