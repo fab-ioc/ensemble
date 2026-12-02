@@ -109,10 +109,15 @@ async function main() {
         await until(`document.readyState === 'complete' && (document.querySelector('main .code') || (() => { const f = document.querySelector('iframe.file');
           return f && f.contentDocument && f.contentDocument.readyState === 'complete' && f.contentDocument.querySelector('h1'); })())`);
         await sleep(400);
+        // Preview and Source: in the header, or, in a pane 440px or narrower
+        // (#456 PO 3, as on a phone since #423), rows of the ⋯ menu.
         out[width + ' ' + mode] = await ev(`(() => { const f = document.querySelector('iframe.file'), code = document.querySelector('main .code');
-          const views = [...document.querySelectorAll('button')].filter(b => /^(Preview|Source)$/.test(b.textContent.trim()) && !b.hidden && b.offsetParent)
-            .map(b => [b.textContent.trim(), b.getAttribute('aria-pressed') === 'true' || b.classList.contains('on')]);
-          const r = {views, overflow: document.documentElement.scrollWidth > innerWidth};
+          let views = [...document.querySelectorAll('header button')].filter(b => /^(Preview|Source)$/.test(b.textContent.trim()) && !b.hidden && b.offsetParent)
+            .map(b => [b.textContent.trim(), b.getAttribute('aria-pressed') === 'true' || b.classList.contains('on')]), at = 'header';
+          if (!views.length) { const m = document.getElementById('out-menu'); if (m && !m.hidden && m.offsetParent) { m.click(); at = 'menu';
+            views = [...document.querySelectorAll('.out-pop [role=menuitemradio]')].map(b => [[...b.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim(), b.getAttribute('aria-checked') === 'true']);
+            m.click(); } }
+          const r = {views, at, overflow: document.documentElement.scrollWidth > innerWidth};
           if (code) { r.source = code.textContent.includes('<script>document.title') && code.textContent.includes('<svg'); r.frame = !!f; return r; }
           const d = f.contentDocument;
           return {...r, sandbox: f.getAttribute('sandbox'), srcdoc: !!f.srcdoc, title: d.title, h1: d.querySelector('h1').textContent,
@@ -171,6 +176,9 @@ class APageInTheFileView(Hub):
                 else:
                     self.assertEqual((v['source'], v['frame']), (True, False), 'Source shows the text, not the page')
                 self.assertEqual([n for n, _ in v['views']], ['Preview', 'Source'], 'one click between the two')
+                self.assertEqual([n for n, on in v['views'] if on], ['Source' if key.endswith('source') else 'Preview'], v)
+                # #456 PO 3 (7ec2268): a pane 440px or narrower folds them into ⋯, as a phone does
+                self.assertEqual(v['at'], 'menu' if key.startswith('390') else 'header', v)
 
 
 if __name__ == '__main__':
