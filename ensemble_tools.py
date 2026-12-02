@@ -904,8 +904,24 @@ def _is_project_po(room: dict, identity: str) -> bool:
             and _d.chatroom.po_identity(room) == identity)
 
 
-def tool_schemas(room: dict, identity: str) -> list[dict]:
-    """Task schemas offered to this authenticated participant."""
+def _slack_listed(room: dict) -> bool:
+    """#459 (a #434 leftover): ensemble_slack_post is listed only while
+    Experimental is on and the PO's project has a Collaboration channel."""
+    try:
+        import experimental
+        if not experimental.enabled():
+            return False
+    except Exception:       # noqa: BLE001 — not listed when it cannot be known
+        return False
+    project = _projects().get(_project_of_room(room)) or {}
+    return bool(project.get("slackChannel"))
+
+
+def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
+    """Task schemas offered to this authenticated participant. ``listing``
+    False: every tool the caller may call, also one not listed now (the Slack
+    tool, called from a list read before Experimental was switched off,
+    refuses with its plain reason instead of an unknown-tool error)."""
     tools = list(COMMON_TOOLS)
     if is_admin_caller(room, identity):
         tools += list(ADMIN_TOOLS)
@@ -919,12 +935,13 @@ def tool_schemas(room: dict, identity: str) -> list[dict]:
     if _is_project_po(room or {}, identity):
         tools += list(PO_MESSAGE_TOOLS)
         tools += list(MOVE_TOOLS)
-        tools += list(SLACK_TOOLS)
+        if not listing or _slack_listed(room or {}):
+            tools += list(SLACK_TOOLS)
     return tools
 
 
 def _allowed_names(ctx: dict) -> frozenset[str]:
-    return frozenset(t["name"] for t in tool_schemas(ctx["room"], ctx["identity"]))
+    return frozenset(t["name"] for t in tool_schemas(ctx["room"], ctx["identity"], listing=False))
 
 
 # ---------------------------------------------------------------------------

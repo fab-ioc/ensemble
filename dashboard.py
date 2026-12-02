@@ -21682,8 +21682,10 @@ class Handler(BaseHTTPRequestHandler):
             # #434: the state of each Slack post the PO made (its rows are
             # notices, which do not change; the state lives in slack_channel),
             # and the loop brake's row.
+            # #459: nothing to show while Experimental is off: the projects
+            # are not even looked at on each poll.
             slack_proj = next((pj for pj in load_projects() if (pj.get("poRoomId") or "").strip() == rid
-                               and pj.get("slackChannel")), None)
+                               and pj.get("slackChannel")), None) if experimental.enabled() else None
             if slack_proj:
                 try:
                     out["slackPosts"] = slack_channel.posts_of(slack_proj)

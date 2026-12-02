@@ -1226,6 +1226,9 @@ def _brake_why(chan: str) -> str:
 
 
 OWNER = "owner"     # ``by`` of a post the owner shared from the page (``share``)
+# #459 (a #434 leftover): why a post may have gone, in words without Slack.
+UNSURE_WHY = ("it went out, but the hub could not confirm that it arrived. Ask your collaborator "
+              "whether it did before sharing it again.")
 
 
 def share(project_id: str, message_id: str = "", path: str = "", note: str = "",
@@ -1584,6 +1587,9 @@ def _send(project_id: str, pid: str, at_post: dict, content: str = "") -> None:
         why = _clean(str(e))[:400]
         code = getattr(e, "code", "")
         lead = "Maybe sent" if code == "unsure" else "Not sent"
+        if code == "unsure":
+            _log(f"{pid} maybe sent: {why[:300]}")
+            why = UNSURE_WHY     # #459: the row's words never name Slack nor send anyone to look there
         failed = _update(project_id, ch, pid, state="failed", why=f"{lead}: {why}", doneAt=time.time(),
                          failCode=code or "refused", unsure=code == "unsure")
         with _LOCK:
@@ -1603,8 +1609,7 @@ def _send(project_id: str, pid: str, at_post: dict, content: str = "") -> None:
                           why=f"Sent; the hub could not finish its notes of it ({why}).")
         elif p.get("wrote"):
             out = _update(project_id, ch, pid, state="failed", unsure=True, failCode="unsure", doneAt=time.time(),
-                          why=f"Maybe sent: Slack took the call, then the hub failed ({why}). Look in the "
-                              "channel before posting again.")
+                          why=f"Maybe sent: {UNSURE_WHY}")
         else:
             out = _update(project_id, ch, pid, state="failed", doneAt=time.time(), why=f"Not sent: {why}")
         if out and out["state"] == "failed":
@@ -1630,8 +1635,7 @@ def _send_canvas(project_id: str, ch: dict, p: dict, known: dict, content: str, 
             slack_reader.CREATE_CANVAS, content, title=d["title"]), prefix)
         p["wrote"] = True
         if not sent.canvas_id:
-            raise slack_reader.ReadError("Slack's answer named no canvas: it may have been made. Look in "
-                                         "Slack before posting again.", "unsure")
+            raise slack_reader.ReadError("the answer named no canvas: it may have been made.", "unsure")
         fid, update = sent.canvas_id, False
         link = sent.link if "/docs/" in (sent.link or "") else ""
     if not link and ch.get("workspace") and ch.get("team"):

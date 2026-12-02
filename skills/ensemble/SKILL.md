@@ -894,7 +894,7 @@ nothing.
   it. Do not ask them to.
 - *Not sent* on your row: a `[slack]` line tells you why; post again only if it
   still matters. *Maybe sent* means the call went out but no answer came back:
-  do not post it again; let the owner look in the channel.
+  do not post it again; let the owner ask the collaborator whether it arrived.
 - A *Slack not connected* (or *not signed in*) line means the hub cannot read
   the channel: the CEO connects Slack in claude.ai, Settings, Connectors. The
   hub retries every 30 minutes and says when it reads again; nothing is missed.
