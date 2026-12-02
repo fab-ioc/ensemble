@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
+import subprocess
 import textwrap
 import time
 import unittest
@@ -928,6 +930,111 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(cc("# plain"), "# plain")
 
 
+NODE = shutil.which("node")
+ROOT = Path(__file__).resolve().parent.parent
+SESSION = (ROOT / "session.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+FILEVIEW = (ROOT / "fileview.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+INDEX = (ROOT / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+@unittest.skipUnless(NODE, "node is needed")
+class PageRowTests(unittest.TestCase):
+    """#434 (P508, P510, P511): how the PO chat draws the collaboration's rows.
+    The channel is only the transport: no row says Slack."""
+
+    def draw(self, expr, room=None):
+        a = SESSION.index("const SLACK_LINK_RE")
+        b = SESSION.index("\n}\n", SESSION.index("function sharePopHtml", a)) + 3
+        js = ("const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')"
+              ".replace(/\"/g,'&quot;');\nconst stampHtml = () => '';\nconst THREAD_MODE = false;\n"
+              f"const ROOM_OBJ = {json.dumps(room)}, THR_META = {{}}, A_NEW = '';\n"
+              "const fileHref = p => '/fileview?path=' + p;\n"
+              "const isSlackRow = m => !!m && m.noticeKind === 'slack';\n"
+              + SESSION[a:b] + f"\nprocess.stdout.write({expr});")
+        return subprocess.run([NODE, "-e", js], capture_output=True, text=True, check=True).stdout
+
+    ROOM = {"slackShare": {"projectId": "p1", "collaborator": "Dana"},
+            "slackPosts": {"q1": {"state": "sent"}, "q2": {"state": "failed", "why": "the connector is down"}}}
+
+    def row(self, slack, room=ROOM, mid="m1"):
+        m = {"id": mid, "kind": "notice", "noticeKind": "slack", "text": slack.get("text", ""), "slack": slack}
+        return self.draw(f"slackRowHtml({json.dumps(m)})", room)
+
+    def test_what_the_owner_shared(self):
+        html = self.row({"kind": "outgoing", "text": "Can we move the launch?", "postId": "q1"})
+        self.assertIn('<span class="rl person">You</span><span class="rl-note">shared with Dana</span>', html)
+        self.assertIn('<span class="sl-loz prog">Shared</span>', html)
+        self.assertIn("Can we move the launch?", html)
+        self.assertNotIn("Slack", html)
+        failed = self.row({"kind": "outgoing", "text": "x", "postId": "q2"})
+        self.assertIn('<span class="sl-loz warn">Not sent</span>', failed)
+        self.assertIn("sl-fail", failed)
+        self.assertIn("Not sent: the connector is down", failed)
+        doc = self.row({"kind": "outgoing", "text": "📄 Release notes\nhttps://x.slack.com/docs/T1/F1\nDraft",
+                        "postId": "q1", "doc": {"path": "/h/Documents/Release notes.md", "name": "Release notes.md"}})
+        self.assertIn('class="sl-chip file-link" href="/fileview?path=/h/Documents/Release notes.md"', doc)
+        self.assertIn("Note: Draft", doc)
+        self.assertNotIn("slack", doc.replace("msg slack", "").replace("noticeKind", "").lower())
+
+    def test_what_the_other_hub_shared(self):
+        html = self.row({"kind": "message", "author": "Dana", "text": "Friday works", "hub": {"name": "Mac hub"}})
+        self.assertIn('<span class="rl outside">Dana</span><span class="rl-note">Mac hub · shared with you</span>', html)
+        self.assertIn('class="sl-reply-btn" data-mid="m1"', html)
+        self.assertNotIn("Slack", html)
+        doc = self.row({"kind": "message", "author": "Dana", "text": "", "hub": {"name": "Mac hub"},
+                        "doc": {"path": "/h/Documents/Shared/Mac hub/Plan.md"}})
+        self.assertIn("Mac hub · shared a file", doc)
+        self.assertIn(">Plan.md</a>", doc)
+        self.assertIn("Copied to <code>Documents/Shared/Mac hub/</code>", doc)
+        no_channel = self.row({"kind": "message", "author": "Dana", "text": "t", "hub": {"name": "Mac hub"}}, room=None)
+        self.assertNotIn("sl-reply-btn", no_channel)
+        comment = self.row({"kind": "message", "author": "Dana", "text": "Say Friday", "hub": {"name": "Mac hub"},
+                            "fileComment": {"name": "Release notes.md"}, "line": "Ships Monday"})
+        self.assertIn("Mac hub · comment on Release notes.md", comment)
+        self.assertIn("On the line: “Ships Monday”", comment)
+
+    def test_the_brake_row(self):
+        room = {**self.ROOM, "slackBrake": {"on": True, "mid": "b1", "posts": 30}}
+        on = self.row({"kind": "brake", "posts": 30}, room=room, mid="b1")
+        self.assertIn('<span class="sl-loz">Sharing paused</span>', on)
+        self.assertIn('class="sl-resume"', on)
+        self.assertIn("this hub sent 30 times in an hour through the collaboration", on)
+        off = self.row({"kind": "brake", "posts": 30}, room={**self.ROOM, "slackBrake": {"on": False}}, mid="b1")
+        self.assertIn('<span class="sl-loz neutral">Resumed</span>', off)
+        self.assertNotIn('class="sl-resume"', off)
+        self.assertNotIn("Slack", on + off)
+
+    def test_share_with_the_collaborator(self):
+        m = {"id": "room-po:12", "text": "The launch moves to Friday."}
+        self.assertIn('>Share with Dana…</button>', self.draw(f"shareBtnHtml({json.dumps(m)})", self.ROOM))
+        self.assertEqual(self.draw(f"shareBtnHtml({json.dumps(m)})", None), "")
+        for other in ({**m, "kind": "notice"}, {**m, "text": "  "}, {**m, "id": "task"}):
+            self.assertEqual(self.draw(f"shareBtnHtml({json.dumps(other)})", self.ROOM), "")
+        pop = self.draw(f"(SH = {{mid: 'room-po:12'}}, sharePopHtml({json.dumps(m)}))", self.ROOM)
+        self.assertIn("Share this message with Dana?", pop)
+        self.assertIn("The launch moves to Friday.", pop)
+        self.assertIn('class="sh-go">Share</button>', pop)
+        self.assertNotIn("Slack", pop)
+
+
+class FileViewAndSettingsTests(unittest.TestCase):
+    """#434 (P511): the file view's "Share with <collaborator>…" and the
+    comment's way back; Settings' hub name. The word Slack is not on them."""
+
+    def test_the_file_view(self):
+        self.assertIn('id="out-collab"', FILEVIEW)
+        self.assertIn("'Share with ' + (SHARE.collaborator || 'the collaboration') + '…'", FILEVIEW)
+        self.assertIn("if (c.kind === 'collab') return 'Shared with you';", FILEVIEW)
+        self.assertIn("sendJson('/api/slack/share', { projectId: dest.projectId, path: dest.path, line, text: c.note })",
+                      FILEVIEW)
+        btn = FILEVIEW[FILEVIEW.index('id="out-collab"'):]
+        self.assertNotIn("Slack", btn[:btn.index("</button>")])
+
+    def test_settings_names_the_hub(self):
+        self.assertIn('<input type="text" id="pref-hub-name"', INDEX)
+        self.assertIn("setPref('hubName'", INDEX)
+
+
 class TwoHubTests(_World):
     """#434 (P506): the owner's hub and the collaborator's hub on one channel,
     posting as the same Slack user, each with its own state, PO chat, PO
@@ -1092,6 +1199,42 @@ class TwoHubTests(_World):
         self.assertTrue(c["text"].startswith("**Owner Example** commented on Release notes.md, on the line "
                                              "“Release is \"Friday\".” (Mac hub): Can we move this"), c["text"])
         self.assertEqual(self.sess.typed, [])
+
+    def test_what_the_page_and_the_file_view_get_to_share_and_comment(self):
+        # #434 (P511): "Share with <collaborator>…" and the comment's place.
+        self.use("Linux hub")
+        src = self.home / "Documents" / "Release notes.md"
+        src.write_text("# Release notes\n")
+        self.assertEqual(slack_channel.share_info(self.project), {"projectId": "p1",
+                                                                  "collaborator": "the collaboration"})
+        self.assertEqual(slack_channel.file_share(str(src)),
+                         {"projectId": "p1", "collaborator": "the collaboration", "received": None})
+        outside = self.dir / "elsewhere.md"
+        outside.write_text("x\n")
+        self.assertIsNone(slack_channel.file_share(str(outside)))
+        self.assertIsNone(slack_channel.file_share(str(self.home / "Documents" / "missing.md")))
+        slack_channel.share("p1", path="Documents/Release notes.md", note="Draft", now=self.clock,
+                            background=False)
+        [row] = self.read("Mac hub")
+        self.assertEqual(slack_channel.share_info(self.project)["collaborator"], "Owner Example")
+        self.assertEqual(slack_channel.file_share(row["slack"]["doc"]["path"]),
+                         {"projectId": "p1", "collaborator": "Owner Example",
+                          "received": {"from": "Owner Example", "hub": "Linux hub", "canComment": True}})
+        # /api/file/owner hands the file view the same, as "share".
+        got = row["slack"]["doc"]["path"]
+        with mock.patch.object(dashboard, "resolve_file_ref_how", return_value=(Path(got), "")), \
+                mock.patch.object(dashboard, "workspace_access_ok", return_value=True), \
+                mock.patch.object(dashboard, "file_owner_info", return_value={"owner": "x"}):
+            code, body = dashboard.file_owner_answer(got)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["share"]["received"]["from"], "Owner Example")
+        self.assertEqual(body["owner"], "x")
+        experimental.enabled = lambda: False
+        try:
+            self.assertIsNone(slack_channel.share_info(self.project))
+            self.assertIsNone(slack_channel.file_share(row["slack"]["doc"]["path"]))
+        finally:
+            experimental.enabled = lambda: True
 
     def test_no_slack_item_touches_a_task(self):
         for name in ("start_task", "stop_task", "update_task", "set_task_status", "move_task"):

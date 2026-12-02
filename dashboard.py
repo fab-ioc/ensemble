@@ -11508,7 +11508,17 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 404, {"error": "not_found"}
     if not workspace_access_ok(str(fp)):
         return 403, {"error": "path_not_allowed"}
-    return 200, file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    # #434 (P511): "Share with <collaborator>…", or comments that go back to
+    # the hub that shared this copy.
+    try:
+        share = slack_channel.file_share(str(fp))
+    except Exception as e:      # noqa: BLE001 — the view works without it
+        print(f"[slack] file share of {fp}: {e!r}", flush=True)
+        share = None
+    if share:
+        out = {**out, "share": share}
+    return 200, out
 
 
 def file_download_target(raw: str, room_id: str = "", cwd: str = "") -> tuple[int, Path | None]:
@@ -21600,6 +21610,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     out["slackPosts"] = slack_channel.posts_of(slack_proj)
                     out["slackBrake"] = slack_channel.brake_of(slack_proj)
+                    out["slackShare"] = slack_channel.share_info(slack_proj)
                 except Exception as e:      # noqa: BLE001 — the rows show as sending
                     print(f"[slack] posts of {rid}: {e!r}", flush=True)
             status = {k: v for k, v in out.items() if k != "messages"}

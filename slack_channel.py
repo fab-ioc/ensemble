@@ -1427,6 +1427,61 @@ def brake_of(project: dict, st: dict | None = None) -> dict | None:
             "mid": b.get("mid") or "", "posts": BRAKE_POSTS}
 
 
+def share_info(project: dict) -> dict | None:
+    """What the PO chat needs for its "Share with <collaborator>…" (P511):
+    ``{projectId, collaborator}``; None while Experimental is off or the
+    project has no channel or no PO chat."""
+    ch = sanitize((project or {}).get("slackChannel"))
+    if not ch or not experimental.enabled() or not _po_room(project):
+        return None
+    with _LOCK:
+        st = _state_for(project["id"], ch)
+        return {"projectId": project["id"], "collaborator": collaborator(st)}
+
+
+def _inside(path: str, root: str) -> bool:
+    return bool(root) and (path == root or path.startswith(root.rstrip(os.sep) + os.sep))
+
+
+def file_share(path: str) -> dict | None:
+    """What the file view needs to share a file or comment on a shared copy
+    (P511): ``{projectId, collaborator, received}`` for the first project
+    with a channel whose home, checkout or Documents folder holds ``path``;
+    ``received``: ``{from, hub}`` when it is a copy another hub shared (its
+    comments go back to them), else None. None while Experimental is off or
+    no such project holds it."""
+    if not experimental.enabled() or not str(path or "").strip():
+        return None
+    real = os.path.realpath(os.path.expanduser(str(path)))
+    if not os.path.isfile(real):
+        return None
+    for proj in _projects():
+        roots = []
+        try:
+            roots.append(os.path.realpath(_d.project_home(proj, create=False)))
+            roots.append(os.path.realpath(_d.project_documents_dir(proj, persist=False)))
+        except Exception:      # noqa: BLE001 — a project without a home holds nothing
+            pass
+        if proj.get("path"):
+            roots.append(os.path.realpath(proj["path"]))
+        if not any(_inside(real, r) for r in roots):
+            continue
+        ch = sanitize(proj.get("slackChannel"))
+        with _LOCK:
+            st = _state_for(proj["id"], ch)
+            cp = next((c for c in st["copies"].values()
+                       if os.path.realpath(str(c.get("path") or "")) == real), None)
+            received = None
+            if cp is not None:
+                hub = str(cp.get("hub") or "")
+                peer = next((v for v in (st.get("peers") or {}).values()
+                             if isinstance(v, dict) and str(v.get("hub") or "") == hub and v.get("name")), None)
+                received = {"from": str((peer or {}).get("name") or hub or "the collaboration"), "hub": hub,
+                            "canComment": bool(cp.get("carrier"))}
+            return {"projectId": proj["id"], "collaborator": collaborator(st), "received": received}
+    return None
+
+
 def _prune_posts(st: dict, now: float) -> None:
     st["posts"] = {k: p for k, p in st["posts"].items()
                    if p.get("state") == "sending" or now - float(p.get("doneAt") or p.get("at") or 0) <= KEEP_DONE_S}
