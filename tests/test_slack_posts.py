@@ -105,7 +105,7 @@ WRITE_STAND_IN = textwrap.dedent('''\
         if behave.get("no_ts") or behave.get("no_id"):
             answer = {"ok": True}
         elif allowed.endswith("slack_send_message"):
-            t = f"{1795000500 + n}.000100"
+            t = f"{int(time.time()) + n}.000100"      # Slack's time: now (a thread is watched WATCH_S from it)
             ch = args.get("channel_id")
             answer = {"ok": True, "channel": ch, "ts": t,
                       "permalink": f"https://example.slack.com/archives/{ch}/p{t.replace('.', '')}"}
