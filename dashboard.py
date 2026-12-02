@@ -25979,10 +25979,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "brake": brake})
             return
         if p == "/api/slack/share":
-            # #434 (P506): the owner's Share to Slack: {projectId, messageId}
-            # (one message of the project's PO chat) or {projectId, path, note}
-            # (one file of the project). Only the page shares: nothing posts
-            # the chat by itself, and the PO posts only what the owner asks.
+            # #434 (P506, P508): the owner's Share with <collaborator>:
+            # {projectId, messageId} (one message of the project's PO chat),
+            # {projectId, path, note} (one file of the project), {projectId,
+            # replyTo, text} (a reply to a row the collaboration shared) or
+            # {projectId, path, line, text} (a comment, from the file view, on
+            # a file it shared). Only the page shares: nothing posts the chat
+            # by itself, and the PO posts only what the owner asks.
             why = self._page_refusal()
             if why:
                 self._send_json(403, {"error": "page_only", "message": why})
@@ -25991,8 +25994,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
                 return
             try:
-                out = slack_channel.share(str(data.get("projectId") or ""), str(data.get("messageId") or ""),
-                                          str(data.get("path") or ""), str(data.get("note") or ""))
+                pid = str(data.get("projectId") or "")
+                if data.get("replyTo"):
+                    out = slack_channel.reply(pid, str(data.get("replyTo") or ""), str(data.get("text") or ""))
+                elif "line" in data:
+                    out = slack_channel.comment(pid, str(data.get("path") or ""), str(data.get("line") or ""),
+                                                str(data.get("text") or ""))
+                else:
+                    out = slack_channel.share(pid, str(data.get("messageId") or ""),
+                                              str(data.get("path") or ""), str(data.get("note") or ""))
             except slack_channel.Refused as e:
                 self._send_json(400, {"error": "refused", "message": str(e)})
                 return

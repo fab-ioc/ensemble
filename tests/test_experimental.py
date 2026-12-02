@@ -339,6 +339,21 @@ class HubTests(Hub):
         with mock.patch.object(dashboard.slack_channel, "share", side_effect=slack_channel.Refused("no.")):
             st, out = self.req("POST", "/api/slack/share", {"projectId": self.ed, "path": "a.md", "note": "n"})
         self.assertEqual((st, out["error"], out["message"]), (400, "refused", "no."))
+        # P508: a reply on a shared row, and a comment from the file view.
+        with mock.patch.object(dashboard.slack_channel, "reply", return_value={"id": "sp-2", "kind": "reply"}) as rp:
+            st, out = self.req("POST", "/api/slack/share", {"projectId": self.ed, "replyTo": "m7", "text": "ok"})
+        self.assertEqual((st, out["kind"]), (200, "reply"))
+        rp.assert_called_once_with(self.ed, "m7", "ok")
+        with mock.patch.object(dashboard.slack_channel, "comment", return_value={"id": "sp-3", "kind": "reply"}) as cm:
+            st, out = self.req("POST", "/api/slack/share", {"projectId": self.ed, "path": "/d/a.md", "line": "L",
+                                                            "text": "why?"})
+        self.assertEqual(st, 200)
+        cm.assert_called_once_with(self.ed, "/d/a.md", "L", "why?")
+        self.page = False
+        with mock.patch.object(dashboard.slack_channel, "reply") as rp:
+            st, out = self.req("POST", "/api/slack/share", {"projectId": self.ed, "replyTo": "m7", "text": "ok"})
+        self.assertEqual((st, out["error"]), (403, "page_only"))
+        rp.assert_not_called()
 
     def test_only_a_person_on_the_list_may_set_the_switch(self):
         st, body = self.req("PUT", "/api/settings", {"experimental": True})

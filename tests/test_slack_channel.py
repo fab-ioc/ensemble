@@ -28,6 +28,10 @@ CANVAS = "F000TEST01"
 WS = "example.slack.com"
 ANN, BOB = ("U000TEST02", "Ann Example"), ("U000TEST03", "Bob Example")
 PREFIX = "mcp__claude_ai_Slack__"
+# #434 (P508): the hub shows only another hub's posts. The made-up people here
+# post through their own hub, so what they write goes with its hub line
+# (FakeSlack adds it); ``FakeSlack.hubbed = False`` makes them type in Slack.
+OTHER_HUB = "\U0001F916 Mac hub · Made-up PO · h0000beef"
 SET_AT = 1_795_000_000.0
 
 # #436: Slack is experimental. These tests are of a hub where it is on; what
@@ -105,6 +109,13 @@ class FakeSlack:
         self.fail_text = "channel_not_found"
         self.page = None              # page size, like Slack's limit (newest first for a channel)
         self.raw_canvas = {}          # F… -> the answer as given
+        self.hubbed = True            # people's posts carry their hub's line (P508)
+
+    def _wire(self, m):
+        who, t, text = m
+        if not self.hubbed or who not in (ANN, BOB) or str(text).lstrip().startswith("\U0001F916"):
+            return m
+        return who, t, f"{OTHER_HUB}\n{text}"
 
     @staticmethod
     def _offset(q):
@@ -114,7 +125,8 @@ class FakeSlack:
     def answer(self, q):
         if q.kind == "channel":
             oldest = float(q.args.get("oldest") or 0)
-            msgs = sorted((m for m in self.messages if float(m[1]) >= oldest), key=lambda m: -float(m[1]))
+            msgs = sorted((self._wire(m) for m in self.messages if float(m[1]) >= oldest),
+                          key=lambda m: -float(m[1]))
             if not self.page:
                 return channel_answer(msgs)
             off = self._offset(q)
@@ -127,6 +139,7 @@ class FakeSlack:
                 parent = next((m for m in self.messages if m[1] == q.args["message_ts"]), None)
             if parent is None:
                 return json.dumps({"messages": ""})
+            parent, replies = self._wire(parent), [self._wire(r) for r in replies]
             if not self.page:
                 return thread_answer(parent, replies)
             allm = [parent] + list(replies)
@@ -186,11 +199,12 @@ class _World(unittest.TestCase):
                         "slackChannel": {"id": CHAN, "name": "made-up", "workspace": WS,
                                          "url": f"https://{WS}/archives/{CHAN}", "setAt": SET_AT}}
         self.projects = [self.project]
-        self.settings = {}
+        self.settings = {"hubId": "h1111aaaa"}     # this hub's id: never made (and saved) in a test
         self.restart()
         patches = [
             mock.patch.object(dashboard, "DASHBOARD_DIR", self.dir / "state"),
             mock.patch.object(dashboard, "load_settings", side_effect=lambda: dict(self.settings)),
+            mock.patch.object(dashboard, "save_settings", side_effect=lambda d: self.settings.update(d)),
             mock.patch.object(dashboard, "load_projects", side_effect=lambda: list(self.projects)),
             mock.patch.object(dashboard, "find_project", side_effect=lambda pid: next(
                 (p for p in self.projects if p["id"] == pid), None)),
@@ -277,27 +291,40 @@ class ItemTests(_World):
         self.assertIn(f"?thread_ts={ts(100)}&cid={CHAN}", reply["slack"]["permalink"])
         self.assertEqual(slack_channel.read_project(self.project, SET_AT + 900), [])
 
-    def test_a_canvas_comment_comes_with_its_line(self):
-        link = f"https://{WS}/docs/T000TEST01/{CANVAS}"
-        self.slack.messages.append((ANN, ts(100), f"The plan is in the canvas: {link}"))
-        slack_channel.read_project(self.project, SET_AT + 300)
-        self.assertIn(CANVAS, self.state()["canvases"])
+    def test_a_canvas_comment_is_ignored_and_no_canvas_is_read(self):
+        """#434 (P508): a comment typed on a canvas in Slack is not part of the
+        collaboration: canvases and their comment threads are not read."""
+        self.slack.messages.append((ANN, ts(100), "The plan is in the canvas."))
+        self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 300)), 1)
+        slack_channel.add_canvas("p1", CANVAS, "Plan")
         self.slack.canvases[CANVAS] = ("Plan", [(CHAN, ts(500))])
         self.slack.threads[(CHAN, ts(500))] = ((ANN, ts(500), "Goals for the quarter."),
                                                [(BOB, ts(510), "Too many goals?")])
+        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 600), [])
+        self.assertEqual(self.slack_rows("comment"), [])
+        self.assertFalse([q for run in self.slack.runs for q in run if q.kind == "canvas"])
+        self.assertFalse([q for run in self.slack.runs for q in run if q.label.startswith("comments:")])
+
+    def test_what_a_person_types_in_slack_is_ignored(self):
+        """#434 (P508): Slack is only the transport between hubs. A message or
+        a reply a person typed there (no hub line) shows nowhere, and is not
+        read again; a hub's reply in the same thread shows."""
+        self.slack.hubbed = False
+        self.slack.messages.append((ANN, ts(100), "typed in Slack"))
+        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 300), [])
+        self.assertEqual(self.slack_rows(), [])
+        self.assertIn(f"m:{ts(100)}", self.state()["seen"])
+        self.slack.hubbed = True
+        self.slack.messages.append((BOB, ts(400), "from the hub"))
         out = slack_channel.read_project(self.project, SET_AT + 600)
-        self.assertEqual([i["kind"] for i in out], ["comment"])
-        row = self.slack_rows("comment")[0]
-        self.assertEqual(row["slack"]["line"], "Goals for the quarter.")
-        self.assertEqual(row["slack"]["canvasTitle"], "Plan")
-        self.assertEqual(row["slack"]["permalink"], link)
-        # Two runs: the canvas lists the thread, then the thread is read.
-        self.assertEqual([q.kind for q in self.slack.runs[-1]], ["thread"])
-        # A later comment in the same thread comes too, once.
-        self.slack.threads[(CHAN, ts(500))][1].append((ANN, ts(700), "No, it is fine."))
-        out = slack_channel.read_project(self.project, SET_AT + 900)
-        self.assertEqual([i["text"] for i in out], ["No, it is fine."])
-        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 1200), [])
+        self.assertEqual([(i["kind"], i["text"], i["hubName"]) for i in out], [("message", "from the hub", "Mac hub")])
+        row = self.slack_rows("message")[0]
+        self.assertTrue(row["text"].startswith("**Bob Example** shared with you (Mac hub): from the hub"))
+        self.assertNotIn("Slack", row["text"].split(" — ")[0])
+        self.slack.hubbed = False
+        self.slack.threads[(CHAN, ts(400))] = ((BOB, ts(400), "from the hub"), [(ANN, ts(700), "typed reply")])
+        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 900), [])
+        self.assertEqual(slack_channel.status_of(self.project)["collaborator"], "Bob Example")
 
     def test_bots_and_own_posts_are_not_delivered(self):
         self.slack.messages.append((("B000TEST01", "Some Bot"), ts(100), "build passed"))
@@ -480,16 +507,7 @@ class ReviewOneTests(_World):
         [up] = self.slack_rows("up")
         self.assertIn("read in full again", up["text"])
 
-    def test_a_canvas_in_an_unknown_layout_says_so(self):
-        link = f"https://{WS}/docs/T000TEST01/{CANVAS}"
-        self.slack.messages.append((ANN, ts(100), f"canvas: {link}"))
-        slack_channel.read_project(self.project, SET_AT + 300)
-        self.slack.raw_canvas[CANVAS] = json.dumps({"canvas": "# Plan\n\nGoals.\n\n[thread C000TEST01 "
-                                                              + ts(500) + "]"})
-        slack_channel.read_project(self.project, SET_AT + 600)
-        st = slack_channel.status_of(self.project)
-        self.assertEqual(st["state"], "partial")
-        self.assertIn("canvas", st["detail"])
+    def test_a_canvas_in_an_unknown_layout_is_refused_by_the_parser(self):
         with self.assertRaises(slack_reader.ParseError):
             slack_reader.parse_canvas(json.dumps({"canvas": "# Plan\n\nGoals."}))
         self.assertEqual(slack_reader.parse_canvas(json.dumps({"canvas": "# Plan\n\nNo comments."}))["threads"], [])

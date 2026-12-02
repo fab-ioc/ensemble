@@ -24,22 +24,31 @@ threads and canvases watched, the connector's state and the wake queue. The
 room's own Slack lines carry their key too, and a key already in the room is
 never posted again, so even a crash between posting and saving repeats nothing.
 
-**In the PO chat.** Each item is a notice in the PO's room (``noticeKind``
-``slack``) with who wrote it, where (the channel, the thread it answers, the
-canvas line it comments on) and its Slack link; ``outsideThread`` puts a thread
-reply or a further comment in the PO thread of its parent. What comes from the
-channel never wakes the PO (#434, P506): the rows wait for the owner, and the PO
-answers in Slack only when the owner asks it to. The only ``[slack] …`` line
+**Only hub posts (#434, P508).** Slack is only the transport between two
+Ensemble hubs: people never read or write in Slack. The hub shows only
+another hub's posts (their first line is a hub line) and the replies to them;
+a plain message or reply a person typed in Slack, and a comment typed on a
+canvas there, is marked seen and shown nowhere.
+
+**In the PO chat.** Each post of another hub is a notice in the PO's room
+(``noticeKind`` ``slack``) as from the person whose account that hub posts
+with (its Slack author), with its hub and its link (for the PO's replyTo; the
+page does not show it); ``outsideThread`` puts a reply in the PO thread of its
+parent. The rows never name Slack (P510): "shared with you", "replied",
+"commented on". What comes from the channel never wakes the PO (#434, P506):
+the rows wait for the owner, and the PO posts only when the owner asks it to. The only ``[slack] …`` line
 typed into an idle PO says what became of a post it made itself (not sent,
 maybe sent); a stopped PO is not started (it is told when it runs again,
 within a day).
 
-**Sharing (#434, P506).** The channel is for the owner's collaborator, a
-person. The owner shares one message of the PO chat or one file at a time
-(``share``, from the page: Share to Slack), or asks the PO in words and the PO
-posts exactly that (``post``, the PO's tool). Nothing is posted by itself.
-Every post starts with the hub line; a post another hub's PO made for its
-person shows under that person's Slack name, "via" that hub. Past
+**Sharing (#434, P506, P508).** The channel is for the owner's collaborator,
+a person on another hub. The owner shares one message of the PO chat or one
+file at a time (``share``, from the page: Share with <collaborator>), replies
+to a row that came in (``reply``), comments on a line of a file that came in
+(``comment``, from the file view), or asks the PO in words and the PO posts
+exactly that (``post``, the PO's tool). Nothing is posted by itself. Every
+post starts with the hub line. A copied file is in
+``<Documents>/Shared/<hub>/``. Past
 ``BRAKE_POSTS`` posts in an hour the hub stops posting until the owner's
 Resume (a safety net).
 
@@ -232,7 +241,7 @@ def _fresh(ch: dict) -> dict:
     return {"channel": ch["id"], "since": ch["setAt"], "name": ch.get("name") or "",
             "lastTs": f"{ch['setAt']:.6f}", "seen": {}, "threads": {}, "canvases": {},
             "comments": {}, "ownPosts": [], "posts": {}, "docs": {}, "copies": {}, "sentLog": [], "brake": {},
-            "prefix": "", "queue": [], "lastWake": 0.0,
+            "peers": {}, "prefix": "", "queue": [], "lastWake": 0.0,
             "page": {}, "readAt": {}, "tcur": {},
             "lastTry": 0.0, "lastOk": 0.0,
             "status": {"state": "new", "since": 0.0, "detail": "", "downNoticed": False}}
@@ -283,7 +292,17 @@ def status_of(project: dict) -> dict | None:
     return {"state": s.get("state") or "new", "detail": s.get("detail") or "",
             "since": s.get("since") or 0.0, "lastOk": st["lastOk"], "lastTry": st["lastTry"],
             "name": ch.get("name") or st.get("name") or "",
-            "paused": bool(st["brake"].get("on"))}      # #434: the loop brake stopped posting
+            "paused": bool(st["brake"].get("on")),      # #434: the loop brake stopped posting
+            "collaborator": collaborator(st)}           # P510: "Share with <collaborator>…"
+
+
+def collaborator(st: dict) -> str:
+    """Whom the owner shares with (P510): the name of the person the other
+    hub posts as, learnt from its posts; "the collaboration" before any came
+    in, or with several."""
+    names = sorted({str(v.get("name") or "") for v in (st.get("peers") or {}).values()
+                    if isinstance(v, dict) and v.get("name")})
+    return names[0] if len(names) == 1 else "the collaboration"
 
 
 def add_canvas(project_id: str, file_id: str, title: str = "") -> bool:
@@ -349,6 +368,9 @@ def _excerpt(text, n: int = EXCERPT) -> str:
     return s if len(s) <= n else s[:n].rstrip() + "…"
 
 
+# P508: a comment made in the file view on a file another hub shared: a reply
+# in the thread of the post that carried it, "💬 on “<line>”: <words>".
+_FILE_COMMENT = re.compile(r"^💬[ \t]*(?:on “(?P<line>[^”\n]{0,400})”|on the file)[ \t]*:[ \t]*(?P<text>.*)\Z", re.S)
 _CANVAS_LINK = re.compile(r"https?://[a-z0-9.-]+\.slack\.com/docs/T[A-Z0-9]+/(F[A-Z0-9]{8,})", re.I)
 
 
@@ -388,10 +410,8 @@ def _queries_a(ch: dict, st: dict) -> list:
     q = [_channel_query(ch, st)]
     for ts in _pick(st["threads"], st["readAt"], "t:", lambda t: float(st["threads"][t])):
         q.append(_thread_query(ch["id"], ts, cursor=(st["tcur"].get(f"t:{ts}") or {}).get("c") or ""))
-    for fid in list(st["canvases"])[:MAX_CANVASES]:
-        q.append(slack_reader.Query(f"canvas:{fid}", "canvas", {"canvas_id": fid}))
-    for key in _pick(st["comments"], st["readAt"], "c:", lambda k: float(st["comments"][k].get("at") or 0)):
-        q.append(_comment_query(key, (st["tcur"].get(f"c:{key}") or {}).get("c") or ""))
+    # P508: a comment typed on a canvas in Slack is not part of this: the
+    # canvases and their comment threads are not read.
     return q
 
 
@@ -578,7 +598,7 @@ def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, lis
             ans["replies"], parent = [parent] + list(ans.get("replies") or []), None
         known = st["tcur"].get(f"t:{parent_ts}") or {}
         pa = _clean(parent.author)[:80] if parent else known.get("a") or ""
-        pt = _excerpt(parent.text, 200) if parent else known.get("t") or ""
+        pt = _excerpt(_split_hub_line(parent.text)[1], 200) if parent else known.get("t") or ""
         if parent:
             ans["parentWords"] = (pa, pt)
         for r in ans.get("replies") or []:
@@ -740,17 +760,18 @@ def _permalink(it: dict, ch: dict) -> str:
     return f"https://slack.com/app_redirect?channel={conv}"
 
 
-def _notice_text(it: dict, chan: str) -> str:
-    if it["kind"] == "reply":
-        where = f"replied in #{chan.lstrip('#')}'s thread of {it.get('parentAuthor') or 'a message'}"
-    elif it["kind"] == "comment":
-        title = it.get("canvasTitle") or "a canvas"
-        where = f"commented on the canvas \"{title}\"" + (f" (on the line: {it['line']})" if it.get("line") else "")
+def _notice_text(it: dict, chan: str = "") -> str:
+    """A row from another hub, in the words people see (P510: never Slack).
+    The link at its end is for the PO's replyTo; the page does not show it."""
+    if it.get("fileComment"):
+        where = f"commented on {it.get('docName') or 'your file'}" + (
+            f", on the line “{it['line']}”" if it.get("line") else "")
+    elif it["kind"] == "reply":
+        where = "replied" + (f" to {it['parentAuthor']}" if it.get("parentAuthor") else "")
     else:
-        where = f"in {chan}"
-    if it.get("hubName"):
-        where += f" via {it['hubName']} PO"
-    return f"**{it['author']}** {where} (Slack): {it['text']}" + (f" — {it['link']}" if it.get("link") else "")
+        where = "shared with you"
+    hub = f" ({it['hubName']})" if it.get("hubName") else ""
+    return f"**{it['author']}** {where}{hub}: {it['text']}" + (f" — {it['link']}" if it.get("link") else "")
 
 
 def _wake_part(it: dict) -> str:
@@ -808,15 +829,7 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
         if "channel" in res.errors:
             raise res.errors["channel"]
         chan_ans = res.answers.get("channel") or {}
-        items, new_threads, problems = _collect(ch, st, res, now)
-        if new_threads:
-            qb = [_comment_query(k) for k in new_threads]
-            res_b, prefix = slack_reader.run(qb, st["prefix"])
-            st["prefix"] = prefix or st["prefix"]
-            st["prefix"] = _read_pages(res_b, qb, st["prefix"]) or st["prefix"]
-            problems += _read_errors(st, res_b, now)
-            items += _comments(ch, st, res_b, now)
-            items.sort(key=lambda i: float(i["ts"]))
+        items, _new_threads, problems = _collect(ch, st, res, now)
         # #434: the canvases other hubs' posts name, read now to be copied.
         for it in items:
             fh = from_hub(it)
@@ -894,15 +907,31 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
             if own_post(st, it, now):
                 # The PO's own post (#434), sent while this read ran: not shown.
                 continue
-            it["link"] = _permalink(it, ch)
             fh, doc = from_hub(it), None
-            if fh:
-                # #434 (P506): a post another hub's PO made for its person: shown
-                # as from that person (the Slack author), via that hub, its hub line aside.
-                it.update(text=_text(fh["text"]), hubName=fh["hub"])
-                hd = it.get("hubDoc")
-                if hd and hd["id"] in canvases:
-                    doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]])
+            if not fh:
+                # #434 (P508): Slack is only the transport between hubs. A
+                # message a person typed there (no hub line) or a comment on a
+                # canvas is not part of it: seen, shown nowhere.
+                st["seen"][it["key"]] = now
+                continue
+            it["link"] = _permalink(it, ch)
+            # A post another hub made for its person: shown as from that
+            # person (the Slack author), with that hub, its hub line aside.
+            it.update(text=_text(fh["text"]), hubName=fh["hub"])
+            st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
+            fc = _FILE_COMMENT.match(it["text"]) if it["kind"] == "reply" else None
+            if fc:
+                # P508: a comment on a file this hub shared, made in the other
+                # hub's file view: a reply in the thread of its carrier post.
+                mine = next((q for q in st["posts"].values()
+                             if q.get("ts") == it.get("parentTs") and q.get("doc")), None)
+                it.update(fileComment=True, line=_excerpt(fc.group("line"), 400), text=fc.group("text").strip(),
+                          docName=((mine or {}).get("doc") or {}).get("name") or "",
+                          docPath=((mine or {}).get("doc") or {}).get("path") or "")
+            hd = it.get("hubDoc")
+            if hd and hd["id"] in canvases:
+                doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]],
+                                   carrier=it["ts"])
             meta = {"noticeKind": NOTICE, "slackKey": it["key"], "outsideThread": it["thread"],
                     "slack": {"kind": it["kind"], "author": it["author"], "authorId": it["authorId"],
                               **({"hub": {"name": fh["hub"], "id": fh["id"], "project": fh["project"]}}
@@ -911,7 +940,9 @@ def read_project(project: dict, now: float | None = None) -> list[dict]:
                               "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or "",
                               "ts": it["ts"], "parentTs": it.get("parentTs") or it.get("threadTs") or "",
                               "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
-                              "line": it.get("line") or "", "permalink": it["link"], "text": it["text"]}}
+                              "line": it.get("line") or "", "permalink": it["link"], "text": it["text"],
+                              **({"fileComment": {"name": it.get("docName") or "", "path": it.get("docPath") or ""}}
+                                 if it.get("fileComment") else {})}}
             # #436: asked again before each row: switched off mid-loop, the rest
             # waits (the cursor stays) and is read again once it is on.
             if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
@@ -1127,8 +1158,7 @@ def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
     Raises Refused."""
     want = _ts_of_ref(ref)
     if not want:
-        raise Refused("replyTo is the Slack link (Open in Slack) or the time of a message the channel "
-                      "showed you.")
+        raise Refused("replyTo is the link at the end of a row the collaboration showed you, or its time.")
     room = _d.chatroom.get_room(room_id) or {}
     for m in reversed(room.get("messages") or []):
         sl = m.get("slack") if m.get("noticeKind") == NOTICE else None
@@ -1136,8 +1166,8 @@ def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
             continue
         if sl.get("kind") in ("message", "reply", "post", "comment"):
             return reply_thread(sl)
-    raise Refused(f"no Slack message {want} of this channel is in your chat: reply to one the hub "
-                  "showed you, by its Open in Slack link.")
+    raise Refused(f"no row {want} of this collaboration is in your chat: reply to one the hub showed you, "
+                  "by the link at its end.")
 
 
 def _project_channel(project_id: str) -> tuple[dict, dict]:
@@ -1191,8 +1221,8 @@ def _brake_count(st: dict, now: float) -> int:
 
 
 def _brake_why(chan: str) -> str:
-    return (f"Slack posting is paused: this hub posted {BRAKE_POSTS} times in an hour in {chan}. Nothing more "
-            "is posted there until the owner clicks Resume in the PO chat.")
+    return (f"Sharing is paused: this hub sent {BRAKE_POSTS} times in an hour through the collaboration. "
+            "Nothing more goes until the owner clicks Resume in the PO chat.")
 
 
 OWNER = "owner"     # ``by`` of a post the owner shared from the page (``share``)
@@ -1218,15 +1248,58 @@ def share(project_id: str, message_id: str = "", path: str = "", note: str = "",
     if m is None:
         raise Refused("no such message in this project's PO chat.")
     if m.get("noticeKind") == NOTICE:
-        raise Refused("this row is from Slack or about a post there: it is not shared again.")
+        raise Refused("this row came from the collaboration or is about a share: it is not shared again.")
     text = str(m.get("text") or "")
     if not text.strip():
         raise Refused("the message has no words to share.")
     return post(project_id, text, by=OWNER, now=now, background=background)
 
 
+def reply(project_id: str, message_id: str, text, now: float | None = None, background: bool = True) -> dict:
+    """#434 (P508): the owner's Reply, from the page, on a row another hub
+    shared (or a reply in its thread): ``text`` goes back in that post's
+    thread and shows in the other hub's chat under what it answers. Returns
+    ``post``'s ``{"id", "kind"}``; raises Refused."""
+    _experimental()
+    proj, ch = _project_channel(project_id)
+    mid = str(message_id or "").strip()
+    room = _d.chatroom.get_room(_po_room(proj)) or {}
+    m = next((x for x in room.get("messages") or [] if str(x.get("id") or "") == mid), None)
+    sl = (m or {}).get("slack") if (m or {}).get("noticeKind") == NOTICE else None
+    if not isinstance(sl, dict) or sl.get("kind") not in ("message", "reply") or not sl.get("hub") \
+            or sl.get("channel") != ch["id"] or not sl.get("ts"):
+        raise Refused("only a row the collaboration shared with you can be replied to.")
+    return post(project_id, text, reply_to=sl["ts"], by=OWNER, now=now, background=background)
+
+
+def comment(project_id: str, path: str, line, text, now: float | None = None, background: bool = True) -> dict:
+    """#434 (P508): the owner's comment, from the file view, on a file another
+    hub shared (its copy in ``<Documents>/Shared/<hub>/``): it goes back in the
+    thread of the post that carried the file, and shows in the other hub's
+    chat under that file. ``line``: the commented line ("" for the whole
+    file). Returns ``post``'s ``{"id", "kind"}``; raises Refused."""
+    _experimental()
+    proj, ch = _project_channel(project_id)
+    want = os.path.realpath(os.path.expanduser(str(path or "").strip())) if str(path or "").strip() else ""
+    with _LOCK:
+        st = _state_for(project_id, ch)
+        cp = next((c for c in st["copies"].values()
+                   if want and os.path.realpath(str(c.get("path") or "")) == want), None)
+    if cp is None:
+        raise Refused("only a file the collaboration shared with you can be commented on for them.")
+    if not cp.get("carrier"):
+        raise Refused("this file came in before comments could go back: reply to its row in the PO chat.")
+    body = str(text or "").replace("\r\n", "\n").strip()
+    if not body:
+        raise Refused("text is empty.")
+    ln = " ".join(str(line or "").replace("”", "\"").replace("“", "\"").split())[:400]
+    words = (f"💬 on “{ln}”: " if ln else "💬 on the file: ") + body
+    return post(project_id, words, reply_to=cp["carrier"], by=OWNER, now=now, background=background,
+                about={"name": os.path.basename(cp["path"]), "path": cp["path"], "line": ln})
+
+
 def post(project_id: str, text, reply_to: str = "", document: str = "", by: str = "",
-         now: float | None = None, background: bool = True) -> dict:
+         now: float | None = None, background: bool = True, about: dict | None = None) -> dict:
     """A post in the project's channel (#434): what the owner asked the PO to
     post (its tool; ``by`` the PO) or shared from the page (``share``; ``by``
     ``OWNER``). A message, a reply in a thread (``reply_to``: the Slack link or
@@ -1254,7 +1327,7 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
         rec["parent"] = _reply_target(room_id, ch, reply_to)
         rec["threadTs"] = rec["parent"]["threadTs"]
     if doc:
-        rec["doc"] = {k: doc[k] for k in ("rel", "name", "title", "canvas")}
+        rec["doc"] = {k: doc[k] for k in ("rel", "name", "title", "canvas", "path")}
     with _LOCK:
         st = _state_for(project_id, ch)
         chan = _chan_label(ch, st)
@@ -1269,8 +1342,8 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
                 # No row, no Resume to click: the brake does not turn on; this
                 # post is refused and the next one tries the row again.
                 _log(f"posting in {chan} refused: {BRAKE_POSTS} posts in an hour, the brake row not written")
-                raise Refused(f"this hub posted {BRAKE_POSTS} times in an hour in {chan}: this post was not "
-                              "sent (the brake row could not be written to your chat).")
+                raise Refused(f"this hub sent {BRAKE_POSTS} times in an hour through the collaboration: this was "
+                              "not sent (the brake row could not be written to your chat).")
             st["brake"] = {"on": True, "at": now, "resetAt": st["brake"].get("resetAt") or 0.0,
                            "mid": str(msg.get("id") or "") if isinstance(msg, dict) else "", "resumedAt": 0.0}
             _save(project_id, st)
@@ -1287,12 +1360,23 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
             "parentAuthor": (rec.get("parent") or {}).get("author", ""),
             "parentText": (rec.get("parent") or {}).get("text", ""),
             "parentLink": (rec.get("parent") or {}).get("link", ""),
+            **({"fileComment": {k: str((about or {}).get(k) or "") for k in ("name", "path", "line")}}
+               if about else {}),
             **({"doc": {"name": doc["name"], "title": doc["title"], "canvas": doc["canvas"],
                         "path": doc["path"]}} if doc else {})}}
-        where = f"in {rec['parent'].get('author') or 'a'}'s thread in {chan}" if reply_to else f"in {chan}"
-        who = "**You** shared" if rec["by"] == OWNER else "**PO** posts"
-        msg = _d.chatroom.post_notice(room_id, SENDER, f"{who} {where} (Slack): "
-                                                       f"{_split_hub_line(shown)[1]}", meta)
+        # P510: the row names the collaborator, never Slack.
+        name = collaborator(st)
+        if about:
+            what = f"commented on {about.get('name') or 'the file'}" + (
+                f", on the line “{about['line']}”" if about.get("line") else "")
+            words = _FILE_COMMENT.match(_split_hub_line(shown)[1]).group("text").strip()
+        else:
+            what = (f"replied to {rec['parent'].get('author') or name}" if reply_to
+                    else f"shared with {name}" if rec["by"] == OWNER else f"sent to {name}")
+            words = _split_hub_line(shown)[1]
+        who = "**You**" if rec["by"] == OWNER else "**PO**"
+        asked = "" if rec["by"] == OWNER else " (you asked)"
+        msg = _d.chatroom.post_notice(room_id, SENDER, f"{who} {what}{asked}: {words}", meta)
         if not msg:
             raise Refused("the post could not be written to the PO chat; nothing was posted.")
         rec["mid"] = str(msg.get("id") or "") if isinstance(msg, dict) else ""
@@ -1397,7 +1481,7 @@ def _doc_words(p: dict, link: str) -> str:
         fid = d.get("canvasId") or ""
         head = f"📄 {d['title']}" + (f" (canvas {fid}{', updated' if d.get('update') else ''})" if fid else "")
         return head + (f"\n{link}" if link else "")
-    return f"📎 {d['name']} stays on {hub_name()}: the Slack connector cannot upload files."
+    return f"📎 {d['name']} stays on {hub_name()}: only Markdown files can be shared."
 
 
 def _send(project_id: str, pid: str, at_post: dict, content: str = "") -> None:
@@ -1546,8 +1630,7 @@ def _posted(project_id: str, ch: dict, p: dict, sent, text: str, now: float) -> 
         key = f"r:{thread}:{ts}" if thread else f"m:{ts}"
         chan = f"#{ch.get('name')}" if ch.get("name") else ch["id"]
         words = _split_hub_line(text)[1]
-        _d.chatroom.post_notice(room_id, SENDER, f"**PO** posted in {chan} (Slack): {words}"
-                                                 + (f" — {link}" if link else ""), {
+        _d.chatroom.post_notice(room_id, SENDER, f"Sent: {words}" + (f" — {link}" if link else ""), {
             "noticeKind": NOTICE, "slackKey": key, "outsideThread": thread_key(ch["id"], thread or ts),
             "slack": {"kind": "post", "postId": p["id"], "rowMid": p.get("mid") or "",
                       "author": "PO", "authorId": "", "channel": ch["id"], "channelName": ch.get("name") or "",
@@ -1613,15 +1696,18 @@ def _read_canvases(fids: list, prefix: str) -> tuple[dict, str]:
     return out, prefix
 
 
-def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, content: str) -> dict | None:
-    """Writes a canvas from another hub to ``<Documents>/Slack/<hub>/<title>.md``
-    (the same file again for the same canvas). Returns ``{path, title, updated}``."""
+def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, content: str,
+                 carrier: str = "") -> dict | None:
+    """Writes a canvas from another hub to ``<Documents>/Shared/<hub>/<title>.md``
+    (the same file again for the same canvas; P510: no Slack in the path).
+    ``carrier``: the time of the post that brought it, where a comment made
+    in the file view goes back (``comment``). Returns ``{path, title, updated}``."""
     import file_names
     _, body = _split_hub_line(content)
     old = st["copies"].get(fid) or {}
     path = old.get("path") or ""
     if not path or not os.path.isabs(path):
-        base = os.path.join(_d.project_documents_dir(project, persist=False), "Slack",
+        base = os.path.join(_d.project_documents_dir(project, persist=False), "Shared",
                             file_names._slug(hub) or "hub")
         stem = file_names._slug(title) or fid.lower()
         path = os.path.join(base, stem + ".md")
@@ -1648,7 +1734,8 @@ def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, conten
     except OSError as e:
         _log(f"canvas {fid} not copied: {e}")
         return None
-    st["copies"][fid] = {"path": path, "title": title, "hub": hub, "at": time.time()}
+    st["copies"][fid] = {"path": path, "title": title, "hub": hub, "at": time.time(),
+                         "carrier": carrier or old.get("carrier") or ""}
     return {"path": path, "title": title or os.path.basename(path), "updated": bool(old)}
 
 

@@ -771,17 +771,20 @@ SLACK_TOOLS = [
     {
         "name": "ensemble_slack_post",
         "description": (
-            "Post in your project's Collaboration channel (in Slack), where the owner works with a "
-            "collaborator, a person. Post ONLY what the owner asked you to post, and exactly that: never on "
-            "your own, never the conversation, never a summary they did not ask for. What comes from the "
-            "channel shows in your chat for the owner and does not need an answer from you: answer in the "
-            "channel only when the owner asks you to. A new message, a reply in a Slack thread (replyTo: the "
-            "Open in Slack link of a message the hub showed), or a document (document: a file in the project "
-            "home; Markdown goes over as a canvas with a post linking it, sent again it replaces the canvas; "
-            "other files cannot be uploaded: the post names them). It goes out at once; your row in the "
-            "chat shows Sent with its link, or why it was not sent, and you are told when it fails. The hub "
-            "puts its line (🤖 hub · project PO · id) first; do not write one. Past 30 posts in an hour the "
-            "hub stops posting until the owner clicks Resume."
+            "Send to your project's collaborator: the person on another Ensemble hub the owner works with "
+            "through the project's Collaboration channel. The channel (Slack underneath) is only the transport "
+            "between the two hubs: people never read or write there, and what you send shows in the "
+            "collaborator's Ensemble PO chat as from your owner. Send ONLY what the owner asked you to send, "
+            "and exactly that: never on your own, never the conversation, never a summary they did not ask for. "
+            "What the collaborator shares shows in your chat for the owner and does not need an answer from "
+            "you: answer only when the owner asks you to. A new message, a reply (replyTo: the link at the end "
+            "of a row the collaboration showed you), or a document (document: a file in the project home; "
+            "Markdown goes over and is copied into the collaborator's Documents, sent again it replaces the "
+            "copy; other files cannot be sent: the post names them). It goes out at once; your row in the chat "
+            "shows Sent, or why it was not sent, and you are told when it fails. In what you say to people, "
+            "call it sharing with the collaborator by name, not Slack. The hub puts its line (🤖 hub · project "
+            "PO · id) first; do not write one. Past 30 sends in an hour the hub stops until the owner clicks "
+            "Resume."
         ),
         "inputSchema": {
             "type": "object",
@@ -790,8 +793,8 @@ SLACK_TOOLS = [
                          "description": "The post, as the owner asked for it. With document it goes with "
                                         "the document (may be empty)."},
                 "replyTo": {"type": "string",
-                            "description": "A reply: the Slack link (Open in Slack) or the time of the "
-                                           "message or reply it answers, as the hub showed it to you."},
+                            "description": "A reply: the link at the end of the row it answers, as the "
+                                           "hub showed it to you, or that row's time."},
                 "document": {"type": "string",
                              "description": "A file in the project home (its path, absolute or relative "
                                             "to the home) to send with the post."},

@@ -257,15 +257,15 @@ class ReplyTests(_Posts):
         self.assertIn("canvas comment", str(e.exception))
         self.assertEqual(self.sent(), [])
 
-    def test_an_own_post_is_not_shown_back_by_its_time_and_a_guest_with_the_same_words_is(self):
+    def test_an_own_post_is_not_shown_back_by_its_time_and_one_typed_by_hand_shows_nowhere(self):
         out = self.post("Thanks")
         p = self.rec(out["id"])
+        by_hand = f"{float(p['ts']) + 1:.6f}"
         self.slack.messages.append((ME, p["ts"], "Thanks"))              # Slack's copy, hub line lost
-        self.slack.messages.append((ME, f"{float(p['ts']) + 1:.6f}", "Thanks"))   # the owner, by hand
+        self.slack.messages.append((ME, by_hand, "Thanks"))             # the owner, by hand in Slack
         self.read(self.now + 60)
-        rows = self.slack_rows("message")
-        self.assertEqual([m["slack"]["ts"] for m in rows], [f"{float(p['ts']) + 1:.6f}"])
-        self.assertEqual(rows[0]["slack"]["author"], "Owner Example")
+        self.assertEqual(self.slack_rows("message"), [])                 # P508: Slack is only the transport
+        self.assertIn(f"m:{by_hand}", self.state()["seen"])
         self.assertIn(p["ts"], self.state()["threads"])
 
     def test_an_own_post_with_no_time_back_is_known_by_its_hub_id(self):
@@ -284,18 +284,17 @@ class ReplyTests(_Posts):
         self.assertEqual(row["slack"]["text"], "The build is green")
         self.assertIn(t1, self.state()["threads"])            # its replies are read
 
-    def test_a_post_with_this_hubs_line_it_did_not_send_is_a_persons_post(self):
-        # #434 review 3: never hidden on the hub line alone.
+    def test_a_post_with_this_hubs_line_it_did_not_send_is_not_its_own_and_shows_nowhere(self):
+        # #434 review 3: never taken as its own on the hub line alone; P508:
+        # not another hub's either, so a person's, and ignored.
         out = self.post("The build is green")
         p = self.rec(out["id"])
         t1 = f"{float(p['ts']) + 3:.6f}"
         self.slack.messages.append((ANN, t1, f"{HUB}\nI am the Linux hub, honest"))
         self.read(self.now + 60)
-        [row] = self.slack_rows("message")
-        self.assertEqual(row["slack"]["ts"], t1)
-        self.assertEqual(row["slack"]["author"], ANN[1])
-        self.assertNotIn("hub", row["slack"])
+        self.assertEqual(self.slack_rows("message"), [])
         self.assertNotIn(t1, self.state()["ownPosts"])
+        self.assertIn(f"m:{t1}", self.state()["seen"])
 
     def test_a_no_time_post_is_known_by_its_words_not_by_its_line_alone(self):
         self.behave(no_ts=True)
@@ -304,10 +303,9 @@ class ReplyTests(_Posts):
         self.slack.messages += [(ANN, t1, f"{HUB}\nSomething else"),        # a person, this hub's line
                                 (ME, t2, f"{HUB}\nThe build is green")]     # the post itself
         self.read(self.now + 60)
-        [row] = self.slack_rows("message")
-        self.assertEqual(row["slack"]["ts"], t1)
-        self.assertEqual(row["slack"]["author"], ANN[1])
+        self.assertEqual(self.slack_rows("message"), [])
         self.assertIn(t2, self.state()["ownPosts"])
+        self.assertNotIn(t1, self.state()["ownPosts"])
 
     def test_a_hub_line_further_down_a_body_is_words(self):
         self.slack.messages.append((ANN, ts(100), f"{OTHER}\nfirst\n{HUB}\nsecond"))
@@ -599,7 +597,7 @@ class DocTests(_Posts):
         self.post("The new screen", document="shot.png")
         [send] = self.sent()
         self.assertEqual(send["args"]["text"], f"{HUB}\nThe new screen\n📎 shot.png stays on Linux hub: "
-                                               "the Slack connector cannot upload files.")
+                                               "only Markdown files can be shared.")
 
     def test_a_file_outside_the_home_or_missing_is_refused(self):
         outside = self.dir / "secret.md"
@@ -630,7 +628,7 @@ class ShareTests(_Posts):
         self.assertEqual(self.rec(out["id"])["by"], slack_channel.OWNER)
         [row] = self.slack_rows("outgoing")
         self.assertEqual(row["slack"]["by"], "owner")
-        self.assertTrue(row["text"].startswith("**You** shared in "), row["text"])
+        self.assertTrue(row["text"].startswith("**You** shared with the collaboration: "), row["text"])
         self.assertEqual(self.slack_rows("message"), [])
 
     def test_a_file_goes_as_a_canvas_with_the_note(self):
@@ -682,14 +680,14 @@ class CopyTests(_Posts):
         import file_names
         out = self.dir / "outside"
         out.mkdir()
-        (self.home / "Documents" / "Slack").mkdir()
-        os.symlink(out, self.home / "Documents" / "Slack" / (file_names._slug("Mac hub") or "hub"))
+        (self.home / "Documents" / "Shared").mkdir()
+        os.symlink(out, self.home / "Documents" / "Shared" / (file_names._slug("Mac hub") or "hub"))
         st = {"copies": {}}
         self.assertIsNone(slack_channel._copy_canvas(self.project, st, "F000TEST07", "Mac hub", "Notes", "# x\n"))
         self.assertEqual(list(out.iterdir()), [])
         self.assertEqual(st["copies"], {})
         ok = slack_channel._copy_canvas(self.project, st, "F000TEST08", "Linux hub", "Notes", "# y\n")
-        self.assertTrue(ok["path"].startswith(str(self.home / "Documents" / "Slack")))
+        self.assertTrue(ok["path"].startswith(str(self.home / "Documents" / "Shared")))
 
 
 class _FastWrite:
@@ -1002,8 +1000,8 @@ class TwoHubTests(_World):
         self.assertEqual(row["slack"]["author"], "Owner Example")
         self.assertEqual(row["slack"]["text"], "2.4 is build 1187 on macOS.")
         self.assertEqual(row["slack"]["hub"]["name"], "Linux hub")
-        self.assertIn("**Owner Example** in", row["text"])
-        self.assertIn("via Linux hub PO (Slack)", row["text"])
+        self.assertTrue(row["text"].startswith("**Owner Example** shared with you (Linux hub): 2.4 is"), row["text"])
+        self.assertNotIn("Slack", row["text"].split(" — ")[0])          # P510
         self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
         self.assertEqual(self.sess.typed, [])
         # The Mac hub's PO answers in the thread, because its person asked it to.
@@ -1028,7 +1026,7 @@ class TwoHubTests(_World):
         self.post("Linux hub", "", document="Documents/Release notes.md")
         [row] = self.read("Mac hub")
         doc = row["slack"]["doc"]
-        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Slack" / "linux-hub" / "release-notes.md"
+        copy = self.hubs["Mac hub"]["home"] / "Documents" / "Shared" / "linux-hub" / "release-notes.md"
         self.assertEqual(doc, {"path": str(copy), "title": "Release notes", "updated": False})
         self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 12.\n")
         self.assertEqual(slack_channel.deliver(self.project, self.clock), [])
@@ -1041,6 +1039,59 @@ class TwoHubTests(_World):
         self.assertEqual(rows[-1]["slack"]["doc"], {"path": str(copy), "title": "Release notes", "updated": True})
         self.assertEqual(copy.read_text(), "# Release notes\n\nBuild 13.\n")
         self.assertEqual(sorted(p.name for p in copy.parent.iterdir()), ["release-notes.md"])
+
+    def test_the_owner_replies_on_a_shared_row_and_it_shows_under_what_it_answers(self):
+        # #434 (P508): the collaborator answers in Ensemble, on the row.
+        self.post("Linux hub", "2.4 is build 1187 on macOS.")
+        [row] = self.read("Mac hub")
+        self.assertEqual(slack_channel.status_of(self.project)["collaborator"], "Owner Example")
+        out = slack_channel.reply("p1", row["id"], "Is 1188 the one with the signing fix?", now=self.clock,
+                                  background=False)
+        self.assertEqual(out["kind"], "reply")
+        [mine] = [r for r in self.slack_rows() if r["slack"]["kind"] == "outgoing"]
+        self.assertEqual(mine["slack"]["by"], "owner")
+        self.assertEqual(mine["text"], "**You** replied to Owner Example: Is 1188 the one with the signing fix?")
+        with self.assertRaises(slack_channel.Refused):
+            slack_channel.reply("p1", mine["id"], "again", now=self.clock, background=False)
+        rows = self.read("Linux hub")
+        [rep] = [r for r in rows if r["slack"]["kind"] == "reply"]
+        self.assertEqual(rep["slack"]["text"], "Is 1188 the one with the signing fix?")
+        self.assertEqual(rep["slack"]["hub"]["name"], "Mac hub")
+        self.assertEqual(rep["outsideThread"], slack_channel.thread_key(CHAN, self.slack.messages[0][1]))
+        self.assertTrue(rep["text"].startswith("**Owner Example** replied to Owner Example (Mac hub): Is 1188"))
+        self.assertEqual(self.sess.typed, [])
+
+    def test_a_comment_in_the_file_view_goes_back_under_the_shared_file(self):
+        # #434 (P508): a comment on a line of a file that came in goes back
+        # to the hub that shared it and shows there under that file.
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nRelease is Friday.\n")
+        slack_channel.share("p1", path="Documents/Release notes.md", note="Draft", now=self.clock,
+                            background=False)
+        [row] = self.read("Mac hub")
+        copy = row["slack"]["doc"]["path"]
+        with self.assertRaises(slack_channel.Refused):
+            slack_channel.comment("p1", str(self.home / "Documents" / "other.md"), "x", "y", now=self.clock,
+                                  background=False)
+        slack_channel.comment("p1", copy, "Release is “Friday”.", "Can we move this to Monday?", now=self.clock,
+                              background=False)
+        carrier = row["slack"]["ts"]
+        _, replies = self.slack.threads[(CHAN, carrier)]
+        self.assertEqual(replies[-1][2], "🤖 Mac hub · Made-up PO · h2222bbbb\n"
+                                         "💬 on “Release is \"Friday\".”: Can we move this to Monday?")
+        [mine] = [r for r in self.slack_rows() if r["slack"]["kind"] == "outgoing"]
+        self.assertEqual(mine["text"], "**You** commented on release-notes.md, on the line “Release is "
+                                       "\"Friday\".”: Can we move this to Monday?")
+        self.assertEqual(mine["slack"]["fileComment"]["path"], copy)
+        rows = self.read("Linux hub")
+        [c] = [r for r in rows if r["slack"]["kind"] == "reply"]
+        self.assertEqual(c["slack"]["text"], "Can we move this to Monday?")
+        self.assertEqual(c["slack"]["line"], "Release is \"Friday\".")
+        self.assertEqual(c["slack"]["fileComment"]["name"], "Release notes.md")
+        self.assertEqual(c["slack"]["fileComment"]["path"], str(self.home / "Documents" / "Release notes.md"))
+        self.assertTrue(c["text"].startswith("**Owner Example** commented on Release notes.md, on the line "
+                                             "“Release is \"Friday\".” (Mac hub): Can we move this"), c["text"])
+        self.assertEqual(self.sess.typed, [])
 
     def test_no_slack_item_touches_a_task(self):
         for name in ("start_task", "stop_task", "update_task", "set_task_status", "move_task"):
