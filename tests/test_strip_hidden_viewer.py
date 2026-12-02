@@ -8,10 +8,11 @@ closed Files flyout's viewer was painted over Your asks (P79).
 
 In headless Chrome over CDP, against a hub in a thread, with a project that has
 a PO and a README in its folder: open the README in the strip's Files, then
-Your asks, Changes, Board, Spec, none; reload; pop Files out and dock it back;
+Changes, Board, Spec, none; reload with Changes open; pop Files out and dock it back;
 a narrower window. After each step only the open tool's content is painted:
 no Files viewer is visible outside an open Files, and every point of the open
-tool hits that tool.
+tool hits that tool. (Your asks, the tool of P79, left the strip with #311,
+dfeed89: Changes is the other tool open over Files here.)
 
 Skipped without Node or Chrome.
 """
@@ -109,36 +110,36 @@ async function main() {
     await until(fileOn, 20000); await sleep(300);
     out.files = await evalIn(PAINT);
     // Each other tool in turn, then none.
-    for (const id of ['points', 'changes', 'board', 'spec']) {
+    for (const id of ['changes', 'board', 'spec']) {
       await openTool(id);
       out[id] = await evalIn(PAINT);
-      if (id === 'points') await shot('132-asks-over-files');
+      if (id === 'changes') await shot('132-changes-over-files');
     }
     await click(tool('spec')); await until('PD.dock.flyOpen() === null', 5000); await sleep(300);
     out.none = await evalIn(PAINT);
-    // A reload with Your asks open: the file comes back in Files, still unseen.
-    await openTool('points');
+    // A reload with Changes open: the file comes back in Files, still unseen.
+    await openTool('changes');
     await evalIn('ensUpd.reload(); 0'); await sleep(1500);
     await ready(); await toPo(true); await poReady();
-    await until('PD.dock.flyOpen() === "points"', 20000);
+    await until('PD.dock.flyOpen() === "changes"', 20000);
     await openTool('workspace');
     await until('!!PD.els.workspace.querySelector(".wsp-tree .wse.file[data-path$=\\"README.md\\"]")');
     if (!(await evalIn(fileOn))) await evalIn('PD.els.workspace.querySelector(".wsp-tree .wse.file[data-path$=\\"README.md\\"]").click(); 0');
     await until(fileOn, 20000);
-    await openTool('points');
+    await openTool('changes');
     out.reload = await evalIn(PAINT);
-    // Pop Files out and dock it back, then Your asks.
+    // Pop Files out and dock it back, then Changes.
     out.popped = await evalIn('PD.dock.popOut("workspace")');
     await sleep(1500);
     await evalIn('PD.dock.dockBack("workspace"); 0'); await sleep(800);
     out.backAuto = await evalIn('PD.dock.isAuto("workspace")');
     if (out.backAuto) await openTool('workspace');
-    await openTool('points');
+    await openTool('changes');
     out.dockBack = await evalIn(PAINT);
     // A narrower window, where a tool lies over the middle.
     await size(1024, 768); await sleep(600);
     out.narrow = await evalIn(PAINT);
-    await shot('132-asks-1024');
+    await shot('132-changes-1024');
   } finally {
     try { ch.kill(); } catch (e) {}
   }
@@ -223,8 +224,8 @@ class OnlyTheOpenToolIsPainted(unittest.TestCase):
         self.assertEqual(g["strays"], [])
 
     def test_only_the_open_tool_and_the_file_panels_are_painted(self):
-        for step, fly in (("points", "points"), ("changes", "changes"), ("board", "board"), ("spec", "spec"), ("none", None),
-                          ("reload", "points"), ("dockBack", "points"), ("narrow", "points")):
+        for step, fly in (("changes", "changes"), ("board", "board"), ("spec", "spec"), ("none", None),
+                          ("reload", "changes"), ("dockBack", "changes"), ("narrow", "changes")):
             g = self.got[step]
             with self.subTest(step=step):
                 self.assertEqual(g["fly"], fly)
