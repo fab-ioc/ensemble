@@ -112,7 +112,8 @@ class Reader(unittest.TestCase):
 
     def test_reviewers_and_adopted_rooms_get_it_too(self):
         # P505: every agent reads through the reader. The Ensemble PO room was
-        # adopted from history, so _po_room was false and it got no reader.
+        # adopted from history, so _po_room was false and it got no reader
+        # (since #458 _po_room is true for it).
         adopted = {"id": "room-a"}
         adopted_po = {"id": "room-po", "adopted": True}
         for room, role in ((self.task, "reviewer"), (self.task, "Reviewer 2"),
