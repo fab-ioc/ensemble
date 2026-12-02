@@ -18414,9 +18414,10 @@ function pdSplitItems(id, ctx) {
     { id: 'close-right', label: 'Close Tabs to the Right', disabled: !right.length,
       title: right.length ? 'The conversation and pinned tabs stay' : 'No tab to its right to close', run: shut(right) }];
 }
-// A phone keeps Panels ▾ in the bar, so its ⋯ has no common tail.
+// Every ⋯ ends with the common tail, a phone's too: since #311 a phone shows
+// no Panels ▾ (its PO screen has tabs), so a tab hidden there comes back here.
 const pdWithCommon = hook => (id, ctx) => [...(hook ? hook(id, ctx) || [] : []), ...pdSplitItems(id, ctx), ...pdPinItem(id),
-  ...(PD.dock && PD.dock.narrow() ? [] : pdCommonItems(ctx))];
+  ...pdCommonItems(ctx)];
 // The open task's actions in the conversation panel's ⋯ menu (need 14, the
 // CEO's P109): the same model as a list row's (static/actions.js), asked each
 // time the menu opens, drawn by Dock above its own items (View Mode, Take
