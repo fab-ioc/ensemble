@@ -226,7 +226,14 @@ async function main() {
       await c.send('Page.addScriptToEvaluateOnNewDocument',{source:'window.ensListDocked = true;'},s);   // the task list docked, as before #306 hid it on a computer
       await c.send('Page.navigate',{url:A.base+'/'},s);
       await until(`typeof ALL_ROWS!=='undefined' && ALL_ROWS.some(r=>r.roomId===${JSON.stringify(A.task)})`);
-      const frameSend=async (label,selector,setup,tap=false) => {
+      const frameSend=async (label,chat,setup,tap=false) => {
+        await until(`!!document.querySelector(${JSON.stringify(chat)})?.contentWindow?.eval('ROOM_OBJ')`);
+        // A computer's dashboard has one Send box, the workspace's, for the chat last chosen (f0a5f87): the
+        // chat's frame is its guest and hides its own box. A phone's chat keeps its own.
+        const room=await ev(`document.querySelector(${JSON.stringify(chat)}).contentWindow.eval('ROOM')`);
+        const guest=await ev(`document.querySelector(${JSON.stringify(chat)}).contentDocument.body.classList.contains('workspace-guest')`);
+        const selector=guest ? '#workspace-compose-frame' : chat;
+        if(guest) await until(`!document.getElementById('workspace-compose').hidden && WC.target?.room===${JSON.stringify(room)} && document.getElementById('workspace-compose-frame').contentWindow?.eval('ROOM')===${JSON.stringify(room)}`);
         await until(`!!document.querySelector(${JSON.stringify(selector)})?.contentWindow?.eval('ROOM_OBJ') && !document.querySelector(${JSON.stringify(selector)}).contentDocument.getElementById('send').disabled`);
         // The frame can load before Dock lays out a newly revealed panel.
         await until(`(() => {const r=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return r && r.width>0 && r.height>0;})()`);
@@ -250,7 +257,7 @@ async function main() {
         if(tap) await c.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]},s);
         else await c.send('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1},s);
         await sleep(80);
-        out.push({kind:label,width,inputH:p.inputH,flyBefore,flyAfter:await ev('PD.dock?.flyOpen() || ""'),point:{x:p.x,y:p.y},frame:p.frame,pressed,hit:await ev(`document.elementFromPoint(${p.x},${p.y})?.className||''`),sameHit:await ev(`document.elementFromPoint(${p.x},${p.y})===document.querySelector(${JSON.stringify(selector)})`),innerHit:await ev(`document.querySelector(${JSON.stringify(selector)}).contentDocument.elementFromPoint(${p.x}-document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().x,${p.y}-document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().y)?.id||''`),trace:await ev(`document.querySelector(${JSON.stringify(selector)}).contentWindow.__trace`),sent:await ev(`document.querySelector(${JSON.stringify(selector)}).contentWindow.__sent`)});
+        out.push({kind:label,width,box:guest ? 'workspace' : 'chat',room,inputH:p.inputH,flyBefore,flyAfter:await ev('PD.dock?.flyOpen() || ""'),point:{x:p.x,y:p.y},frame:p.frame,pressed,hit:await ev(`document.elementFromPoint(${p.x},${p.y})?.className||''`),sameHit:await ev(`document.elementFromPoint(${p.x},${p.y})===document.querySelector(${JSON.stringify(selector)})`),innerHit:await ev(`document.querySelector(${JSON.stringify(selector)}).contentDocument.elementFromPoint(${p.x}-document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().x,${p.y}-document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().y)?.id||''`),trace:await ev(`document.querySelector(${JSON.stringify(selector)}).contentWindow.__trace`),sent:await ev(`document.querySelector(${JSON.stringify(selector)}).contentWindow.__sent`)});
       };
       const popSend=async (id,selector,label) => {
         const r=await c.send('Runtime.evaluate',{expression:`PD.dock.popOut(${JSON.stringify(id)})`,returnByValue:true,userGesture:true},s);
@@ -284,6 +291,8 @@ async function main() {
         await ev(`PD.dock.popWindow(${JSON.stringify(id)}).close(); 0`);
         await until(`!PD.dock.isOut(${JSON.stringify(id)})`);
       };
+      // #307: a phone's home is a conversation; the task list is a pane over it.
+      if(touch) { await ev(`if(!SELECTED_SID) phPane('list'); 0`); await sleep(200); }
       await ev(`if(!SELECTED_SID) document.querySelector('#sw-list .sw-row[data-room="${A.task}"]').click(); 0`);
       await frameSend('docked-task','#detail-panel iframe.dp-session');
       if(touch) await frameSend('tap-task','#detail-panel iframe.dp-session',null,true);
@@ -309,8 +318,9 @@ async function main() {
             {hub:true,features:{send:true,focus:true,themes:true,geometry:true},terminalName:'terminal',fileManagerName:'files'}));
           document.body.appendChild(host);
           window.__indexSendCalls=[]; window.__indexPrompted=0;
-          window.__indexOldApi=api; window.__indexOldPrompt=prompt;
-          window.api=async(path,opt)=>{window.__indexSendCalls.push({path,body:JSON.parse(opt.body)});return {result:'ok'};};
+          // The menu's Send goes by sendJson since #251 review 1 (0b8c0a0): it gives up within its deadline.
+          window.__indexOldSend=window.sendJson; window.__indexOldPrompt=prompt;
+          window.sendJson=async(path,body)=>{window.__indexSendCalls.push({path,body});return {ok:true,status:200,data:{result:'ok'}};};
           window.prompt=()=>{window.__indexPrompted++;return 'First click from the dashboard';};
           host.querySelector('.am-more').click();
           const b=document.querySelector('.am-menu:not([hidden]) .send-btn'), r=b.getBoundingClientRect();
@@ -324,7 +334,7 @@ async function main() {
         await c.send('Input.dispatchMouseEvent',{type:'mouseReleased',...indexPoint,button:'left',clickCount:1},s);
         await sleep(80);
         out.push({kind:'index-send',width,prompted:await ev('window.__indexPrompted'),calls:await ev('window.__indexSendCalls'),trace:await ev('window.__indexTrace')});
-        await ev(`(() => {SessionActions.closeMenu(); window.api=window.__indexOldApi; window.prompt=window.__indexOldPrompt; document.getElementById('index-send-probe').remove();})()`);
+        await ev(`(() => {SessionActions.closeMenu(); window.sendJson=window.__indexOldSend; window.prompt=window.__indexOldPrompt; document.getElementById('index-send-probe').remove();})()`);
       }
       await c.send('Target.closeTarget',{targetId});
       await c.send('Target.disposeBrowserContext',{browserContextId});
@@ -359,6 +369,10 @@ class SendFirstClick(unittest.TestCase):
                     self.assertEqual(case['before']['buttonY'], case['blurred']['buttonY'], case)
                     if case['width'] == 1728 and case['kind'] == 'po':
                         self.assertTrue(case['fallback'], case)
+                if 'box' in case:
+                    # In the dashboard: a computer's one workspace Send box (f0a5f87), a phone's chat's own.
+                    self.assertEqual(case['box'], 'chat' if case['width'] == 390 else 'workspace', case)
+                    self.assertEqual([x['roomId'] for x in case['sent']], [case['room']], "it goes to the chat on screen")
                 if case['kind'] == 'strip-tool':
                     self.assertEqual(case['flyBefore'], 'changes', case)
                     self.assertEqual(case['flyAfter'], '', case)
@@ -394,7 +408,9 @@ class SendFirstClick(unittest.TestCase):
         self.assertEqual((settled['draft'], settled['readOnly'], settled['disabled'], settled['inert'], settled['label'], settled['busy']), ('', False, False, False, 'Send', False), settled)
         failed = cases['in-flight-failure']
         self.assertEqual(failed['count'], 1, failed)
-        self.assertIn('not answer', failed['state']['hint'])
+        # #251 (0cf5354): a send whose connection failed may still have reached the hub: not confirmed, kept in the box.
+        self.assertIn('Not confirmed: the hub could not be reached', failed['state']['hint'])
+        self.assertIn('still in the box', failed['state']['hint'])
         self.assertEqual((failed['state']['draft'], failed['state']['readOnly'], failed['state']['disabled'], failed['state']['inert'], failed['state']['label'], failed['state']['busy']), ('Failure draft stays', False, False, False, 'Send', False), failed)
         self.assertEqual(cases['ime']['before'], 8, cases['ime'])
         self.assertEqual(len(cases['ime']['sent']), 9, cases['ime'])
