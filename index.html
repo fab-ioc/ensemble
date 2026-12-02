@@ -17067,9 +17067,24 @@ function wcF6(e) {
   if (e.key !== 'F6' || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || !PD.dock) return;
   const id = wcPanelId(WC.target), tab = id && PD_ROOT.querySelector(`.dk-tab[data-dk-tab="${CSS.escape(id)}"]`);
   if (!tab) return;
+  // The conversation's own tab is hidden while its title bar is drawn in the
+  // top bar (#393: the bar's project group is it), and a hidden tab takes no
+  // focus. Then the key goes on from its stack, focused for that moment.
+  let from = tab, stack = null;
   tab.focus({preventScroll:true});
+  if (document.activeElement !== tab) {
+    stack = tab.closest('.dk-stack');
+    if (!stack) return;
+    from = stack;
+    stack.tabIndex = -1;
+    stack.focus({preventScroll:true});
+  }
   const k = new KeyboardEvent('keydown', {key:'F6', shiftKey:e.shiftKey, bubbles:true, cancelable:true});
-  tab.dispatchEvent(k);
+  from.dispatchEvent(k);
+  if (stack) {
+    stack.removeAttribute('tabindex');
+    if (document.activeElement === stack) e.target.ownerDocument.defaultView.frameElement?.focus();
+  }
   if (k.defaultPrevented) e.preventDefault();
 }
 document.getElementById('workspace-compose-frame').addEventListener('load', e => {

@@ -90,6 +90,14 @@ async function main() {
   };
   const home = async p => { await p.go('/'); await p.until(`typeof PROJECTS !== "undefined" && !!PROJECTS && ALL_ROWS.some(r => r.roomId === ${JSON.stringify(A.task)})`); await sleep(400); };
   const inFrame = (p, js) => p.ev(`${FRAME}.contentWindow.eval(${JSON.stringify(js)})`);
+  // The task list on a phone is a pane (#307): the project switcher's Task list.
+  const toList = async (p, row) => {
+    if (await p.ev(`PH_PANE === 'list' && !!document.querySelector('${row}')`)) return;
+    await p.ev(`document.getElementById('proj-switch').click(); 0`); await sleep(200);
+    await p.ev(`document.querySelector('#proj-menu [data-ph-list]').click(); 0`);
+    await p.until(`PH_PANE === 'list' && !!document.querySelector('${row}')`);
+    await sleep(200);
+  };
   const chatReady = p => p.until(`!!${FRAME}?.contentWindow?.document.getElementById('input') && ${FRAME}.contentWindow.eval('typeof ROOM_OBJ !== "undefined" && !!ROOM_OBJ && !!ROOM_OBJ.participants')`);
   const banner = `(b => ({ shown: !b.hidden, text: b.textContent.trim() }))(document.getElementById('wide-banner') || { hidden: true, textContent: '' })`;
   try {
@@ -105,12 +113,14 @@ async function main() {
       o.tray = await p.ev(WIDTHS('document'));
       o.trayShown = await p.ev(`!document.getElementById('usage-tray').hidden`);
       await home(p);
+      await toList(p, `#sw-list .sw-row[data-po="${A.proj}"]`);
       await p.ev(`document.querySelector('#sw-list .sw-row[data-po="${A.proj}"]').click(); 0`);
       await p.until(`document.body.classList.contains('po-dock') && !!document.querySelector('#po-panel iframe.po-session:not([hidden])')`);
       await chatReady(p); await sleep(600);
       await inFrame(p, WIDE_ROWS); await sleep(300);
       o.po = await p.ev(WIDTHS('document')); o.poChat = await p.ev(WIDTHS(`${FRAME}.contentDocument`));
       await home(p);
+      await toList(p, `#sw-list .sw-row[data-room="${A.task}"]`);
       await p.ev(`document.querySelector('#sw-list .sw-row[data-room="${A.task}"]').click(); 0`);
       await p.until(`document.body.classList.contains('detail-open') && !!document.querySelector('#detail-panel iframe.dp-session')`);
       await chatReady(p); await sleep(600);

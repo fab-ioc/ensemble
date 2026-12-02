@@ -652,6 +652,38 @@ def wired(js: str, tokens: set[str], tag: str) -> bool:
     return False
 
 
+def unwired_clickables(page: str, src: str) -> list[str]:
+    """The elements of a page that a rule styles for the pointer but no click
+    handler finds, one line each."""
+    problems = []
+    css, js = styles_and_scripts(src)
+    unpointer = not_pointer_rules(css)
+    for sel in pointer_selectors(css):
+        tag, toks = compound_tokens(sel)
+        if not toks or tag in NATIVE_TAGS or any(t[1:] in ALLOW for t in toks):
+            continue
+        # Every rendered element the rule matches — all of the compound's
+        # classes — must be wired by one of its own classes, id or data
+        # attributes. Never rendered is a dead style: nothing to click.
+        # A rule for the buttons inside a container (`.mk-row button`) is met
+        # when each of the container's buttons is wired by its own tokens (the
+        # container's do not wire a button that has its own; one with none, as
+        # `#filter-note button`, is found through its container).
+        kids = container_children(src, toks, tag) if tag and not re.search(
+            r"[.#\[]", re.split(r"\s*[>+~]\s*|\s+", re.sub(r"::?[\w-]+(?:\([^)]*\))?", "", sel).strip())[-1]) else None
+        elems = kids or [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
+        for etag, etoks in elems:
+            if etag in NATIVE_TAGS or wired(js, etoks if kids and etoks else etoks | set(toks), etag):
+                continue
+            # `.ps-tile.wait { cursor: default }`: a waiting tile is not clickable.
+            if any(set(toks) < u <= etoks for u in unpointer):
+                continue
+            problems.append(f"{page}: `{sel}` looks clickable, but no click handler finds "
+                            f"the <{etag}> with {sorted(etoks)}")
+            break
+    return problems
+
+
 class ClickableHasHandler(unittest.TestCase):
     def test_a_closest_alias_wires_only_its_own_selectors(self):
         # #312 review 1: the alias counts for the selector it is called with,
@@ -673,32 +705,44 @@ class ClickableHasHandler(unittest.TestCase):
         self.assertFalse(wired(js, {"[data-key"}, "button"), "a keydown listener's alias is not a click")
 
     def test_every_pointer_styled_element_is_wired(self):
-        problems = []
-        for page, src in PAGES.items():
-            css, js = styles_and_scripts(src)
-            unpointer = not_pointer_rules(css)
-            for sel in pointer_selectors(css):
-                tag, toks = compound_tokens(sel)
-                if not toks or tag in NATIVE_TAGS or any(t[1:] in ALLOW for t in toks):
-                    continue
-                # Every rendered element the rule matches — all of the compound's
-                # classes — must be wired by one of its own classes, id or data
-                # attributes. Never rendered is a dead style: nothing to click.
-                # A rule for the buttons inside a container (`.mk-row button`)
-                # is met when each of the container's buttons is wired by its own.
-                kids = container_children(src, toks, tag) if tag and not re.search(
-                    r"[.#\[]", re.split(r"\s*[>+~]\s*|\s+", re.sub(r"::?[\w-]+(?:\([^)]*\))?", "", sel).strip())[-1]) else None
-                elems = kids or [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
-                for etag, etoks in elems:
-                    if etag in NATIVE_TAGS or wired(js, etoks | set(toks), etag) or (kids and wired(js, etoks, etag)):
-                        continue
-                    # `.ps-tile.wait { cursor: default }`: a waiting tile is not clickable.
-                    if any(set(toks) < u <= etoks for u in unpointer):
-                        continue
-                    problems.append(f"{page}: `{sel}` looks clickable, but no click handler finds "
-                                    f"the <{etag}> with {sorted(etoks)}")
-                    break
+        problems = [p for page, src in PAGES.items() for p in unwired_clickables(page, src)]
         self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_the_newer_rules_still_find_an_unwired_element(self):
+        # #456: the rules added for today's wiring each pass only what they name.
+        def page(css, body, js):
+            return f"<style>{css}</style>{body}<script>{js}</script>"
+        # A container's buttons: each is wired by its own id, not by the container.
+        css = ".mk-row button { cursor: pointer; }"
+        body = '<div class="mk-row"><button id="mk-a">A</button><button id="mk-b">B</button></div>'
+        both = "document.getElementById('mk-a').onclick = a; document.getElementById('mk-b').onclick = b;"
+        self.assertEqual(unwired_clickables("p", page(css, body, both)), [])
+        one = unwired_clickables("p", page(css, body, "document.getElementById('mk-a').onclick = a;"))
+        self.assertEqual(len(one), 1, one)
+        self.assertIn("#mk-b", one[0])
+        crowd = "document.querySelector('.mk-row').addEventListener('click', k);"
+        self.assertEqual(len(unwired_clickables("p", page(css, body, crowd))), 1, "a button with its own id is wired by it, not by its container")
+        bare = '<div class="mk-row"><button>A</button></div>'
+        self.assertEqual(unwired_clickables("p", page(css, bare, crowd)), [], "a button with no id or class: through its container")
+        self.assertEqual(len(unwired_clickables("p", page(css, bare, ""))), 1)
+        # A state rule that takes the pointer away covers only that state.
+        css = ".tile { cursor: pointer; } .tile.wait { cursor: default; }"
+        self.assertEqual(unwired_clickables("p", page(css, '<div class="tile wait">x</div>', "")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, '<div class="tile">x</div>', ""))), 1)
+        # A data attribute read inside a click listener wires it; read elsewhere it does not.
+        css = ".go { cursor: pointer; }"
+        body = '<span class="go" data-go-to="x">x</span>'
+        self.assertEqual(unwired_clickables("p", page(css, body,
+            "box.addEventListener('click', e => { const b = e.target; if (b.dataset.goTo) go(b); });")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, body,
+            "function paint(b) { return b.getAttribute('data-go-to'); }"))), 1)
+        # Optional chaining still counts: `x?.addEventListener('click', …)`.
+        css = "#save { cursor: pointer; }"
+        body = '<span id="save">Save</span>'
+        self.assertEqual(unwired_clickables("p", page(css, body,
+            "const sv = document.getElementById('save'); sv?.addEventListener('click', save);")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, body,
+            "const sv = document.getElementById('save'); sv?.addEventListener('keydown', save);"))), 1)
 
 
 class TokenRedirect(unittest.TestCase):
