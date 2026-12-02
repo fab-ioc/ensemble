@@ -555,6 +555,24 @@ def check(ctx):
         asks.append(f"{len(pending_asks)} more unmatched Slack messages are queued for the next check.")
     asks.extend(service_notices)
 
+    # While an old router runs alongside (something was imported): one line a day on
+    # how the two routed the last 24 hours' messages.
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if state.get("compareDay") != day and (Path(ctx.dir) / "import.json").exists():
+        if state.get("compareDay"):
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("slack_router_migrate_daily", Path(__file__).with_name("migrate.py"))
+                migrate = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(migrate)
+                line = migrate.daily_line(ctx.dir, now)
+            except Exception as error:      # the comparison must never fail a check
+                ctx.log(f"The daily comparison could not be made: {error}")
+                line = ""
+            if line:
+                asks.append(line)
+        state["compareDay"] = day
+
     cutoff = now - 14 * 86400
     seen = {k: v for k, v in seen.items() if _recent(v, cutoff)}
     asked = {k: v for k, v in asked.items() if _recent(v, cutoff)}

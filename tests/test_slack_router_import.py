@@ -222,3 +222,109 @@ def test_comparison_without_a_log_says_so_and_compares_against_the_old_map(tmp_p
     assert result["basis"] == "map" and "keeps no routing log" in result["note"]
     assert result["counts"] == {"messages": 2, "same": 1, "differ": 1, "notCompared": 0}
     assert migrate.compare(tmp_path / "never-imported")["basis"] == "none"
+
+
+# ---------- through the hub: POST /api/services/action ----------
+
+import unittest
+from unittest import mock
+
+import dashboard
+import service_hub
+from tests.test_services import Hub
+
+
+class ActionRoutes(Hub):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(service_hub, "SERVICE_DIRS", [ROOT / "services"])
+        p.start()
+        self.addCleanup(p.stop)
+        self.old = old_setup(self.base)
+        projects = [{"id": "p-old", "name": "Old Router", "path": str(self.old)},
+                    {"id": "p1", "name": "Release", "path": ""}]
+        p = mock.patch.object(dashboard, "load_projects", lambda: [dict(x) for x in projects])
+        p.start()
+        self.addCleanup(p.stop)
+        self.dir = self.state / "services" / "slack-router"
+
+    def act(self, action, **args):
+        return self.call("POST", "/api/services/action", {"name": "slack-router", "action": action, "args": args})
+
+    def test_the_page_can_preview_import_export_compare_and_undo(self):
+        before = digest(self.old)
+        code, got = self.act("sources")
+        self.assertEqual(code, 200)
+        self.assertEqual([p["id"] for p in got["result"]["initiatives"]], ["p-old"])
+        self.assertIsNone(got["result"]["last"])
+
+        code, got = self.act("preview", project="p-old")
+        self.assertEqual((code, got["result"]["counts"]["new"], got["result"]["counts"]["read"]), (200, 6, 9))
+        self.assertNotIn("text", got["result"])
+        self.assertFalse((self.dir / "routing.md").exists())          # a dry run writes nothing
+
+        code, got = self.act("import", folder=str(self.old))
+        self.assertEqual(code, 200)
+        self.assertTrue(got["result"]["backup"])
+        self.assertEqual(len(routed(self.dir)), 6)
+        self.assertEqual(self.act("sources")[1]["result"]["last"]["counts"]["new"], 6)
+
+        code, got = self.act("export")
+        self.assertEqual(got["result"]["text"], migrate.export(self.dir))
+        code, got = self.act("compare")
+        self.assertEqual((code, got["result"]["basis"]), (200, "map"))
+
+        code, got = self.act("undo")
+        self.assertEqual(code, 200)
+        self.assertEqual(routed(self.dir), [])
+        self.assertEqual(digest(self.old), before)                     # the old setup was only ever read
+
+    def test_refusals(self):
+        self.assertEqual(self.act("preview")[0], 400)                  # no source chosen
+        self.assertEqual(self.act("preview", folder=str(self.base / "nowhere"))[1]["result"]["counts"]["read"], 0)
+        self.assertEqual(self.act("nothing")[0], 400)
+        self.assertEqual(self.act("undo")[0], 400)                     # no copy to put back
+        self.assertEqual(self.call("POST", "/api/services/action", {"name": "nope", "action": "sources"})[0], 404)
+        self.exp = False
+        self.assertEqual(self.act("sources")[0], 403)
+
+
+def test_one_comparison_line_a_day_while_both_run(tmp_path):
+    from types import SimpleNamespace
+
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    (setup / "watchlist.json").write_text(json.dumps({"channels": [{"id": "C0BUILD001", "name": "#build-room"}],
+                                                      "threads": [], "personIds": ["U0PERSON1"]}))
+    asked = []
+
+    class Ctx:
+        dir, in_hours, now = setup, True, 1_800_000_000
+
+        def __init__(self):
+            self.messages, self.lines = [], []
+
+        def projects(self):
+            return PROJECTS
+
+        def log(self, text):
+            self.lines.append(text)
+
+        def read_slack(self, queries, *, prefix=""):
+            answers = {queries[0].label: {"messages": self.messages}}
+            return SimpleNamespace(answers=answers, errors={}, tokens=1, cost=0.0), prefix
+
+    ctx = Ctx()
+    ctx.messages = [SimpleNamespace(ts="1800000000.000100", author="Morgan Example", text="release notes R-42"),
+                    SimpleNamespace(ts="1800000001.000100", author="Taylor Example", text="orphan topic here")]
+    first = migrate.check.check(ctx)
+    ctx.messages = []
+    ctx.now += 3600
+    same_day = migrate.check.check(ctx) or {}
+    ctx.now += 86400 - 7200
+    next_day = migrate.check.check(ctx)
+    again = migrate.check.check(ctx) or {}
+
+    assert "last 24 hours" not in first.get("ask", "") and "last 24 hours" not in same_day.get("ask", "")
+    assert "Old router and Slack Router, last 24 hours: 2 messages, 2 routed the same, 0 differently." in next_day["ask"]
+    assert "last 24 hours" not in again.get("ask", "")

@@ -26132,6 +26132,27 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "service": next(
                 (v for v in service_hub.view() if v["name"] == name), None)})
             return
+        if p == "/api/services/action":
+            # #438: one of a Service's own actions (Slack Router's import, undo,
+            # export, comparison). Only the page, and only while Experimental is on.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            if not experimental.enabled():
+                self._send_json(403, {"error": "experimental_off", "message": experimental.REFUSAL})
+                return
+            name = str((data or {}).get("name") or "") if isinstance(data, dict) else ""
+            if not service_hub.manifest(name):
+                self._send_json(404, {"error": "no_such_service"})
+                return
+            try:
+                result = service_hub.run_action(name, str(data.get("action") or ""), data.get("args"))
+            except service_hub.ActionError as exc:
+                self._send_json(400, {"error": "cannot", "message": str(exc)})
+                return
+            self._send_json(200, {"ok": True, "result": result})
+            return
         if p == "/api/projects/po-from-session":
             # A past session (or a one-agent task in no project) becomes the
             # PO of a new project, or of one that has none: one request, all

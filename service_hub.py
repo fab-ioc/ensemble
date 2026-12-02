@@ -573,6 +573,38 @@ def _check_fn(m: dict):
     return mod.check
 
 
+class ActionError(Exception):
+    """A Service's action could not be done; the text is for the person."""
+
+
+def run_action(name: str, action: str, args: dict | None = None):
+    """One of a Service's own actions, asked for from its page (#438): the
+    function ``ACTIONS[action]`` of the ``actions.py`` its folder ships, given
+    its setup folder, the hub's initiatives with their folders, and ``args``.
+    Raises ActionError for a Service with no such action, or when the action
+    says it cannot be done."""
+    m = manifest(name)
+    path = (m or {}).get("code", Path("")) / "actions.py"
+    if not m or not path.is_file():
+        raise ActionError("This Service has no such action.")
+    mtime = path.stat().st_mtime
+    hit = _MODULES.get(str(path))
+    if not hit or hit[0] != mtime:
+        spec = importlib.util.spec_from_file_location(f"ensemble_service_{name.replace('-', '_')}_actions", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hit = _MODULES[str(path)] = (mtime, mod)
+    fn = getattr(hit[1], "ACTIONS", {}).get(str(action))
+    if fn is None:
+        raise ActionError("This Service has no such action.")
+    projects = [{"id": p["id"], "name": p.get("name") or "", "folder": p.get("path") or p.get("home") or ""}
+                for p in _d.load_projects() if not is_service(p)]
+    try:
+        return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
+    except (ValueError, OSError) as exc:
+        raise ActionError(str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # A check
 # ---------------------------------------------------------------------------
