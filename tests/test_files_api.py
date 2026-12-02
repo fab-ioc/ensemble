@@ -459,7 +459,7 @@ class FilesApi(unittest.TestCase):
         self.assertTrue(history.snapshot(self.h)["ok"])
         bad = ["", " ", "../Other/x.txt", "a/../../x.txt", "/ok2.txt", "a\\b.txt", "C:/x.txt", "a//b.txt", "./a.txt",
                "a/./b.txt", ".history/HEAD", ".HISTORY/x", "_linked/chat.md", "_Linked", "project.json", "Project.JSON",
-               "sort-papers", "sort-papers/notes.md", "sort-papers/new/x.md", "SORT-PAPERS/x.md", "docs/task.json",
+               "sort-papers", "sort-papers/notes.md", "sort-papers/new/x.md", "docs/task.json",
                "con.txt", "a/NUL", "x:stream", "trailing.", "trailing ", "a?.txt", "x" * 1100,
                # names the history never keeps: they could not be put back
                "draft.tmp", "DRAFT.TMP", ".visible.upload.tmp", "folder.tmp/in.txt", ".git/config", "a/.GIT/x",
@@ -468,6 +468,10 @@ class FilesApi(unittest.TestCase):
                "node_modules/readme.txt", "a/node_modules",
                # a .history folder anywhere: the tree hides one holding a HEAD
                "docs/.history/HEAD", "a/.History"]
+        if (self.home / "SORT-PAPERS").exists():
+            # The task's folder under another case: the same folder where the file
+            # system folds case (Windows, macOS); on Linux it is another folder.
+            bad.append("SORT-PAPERS/x.md")
         for p in bad:
             for status, res in (self.upload(p, b"x"), self.op("mkdir", path=p), self.op("delete", path=p),
                                 self.op("move", **{"from": "ok.txt", "to": p}), self.op("move", **{"from": p, "to": "moved.txt"})):
