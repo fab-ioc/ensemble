@@ -244,8 +244,11 @@ class ThePanels(unittest.TestCase):
         for gone in ("dk-popped", "body.pd-phone"):
             self.assertNotIn(gone, css, gone)
         # Sentence case, no tracking: only resets (#370's project tile resets both).
-        self.assertEqual(re.findall(r"text-transform:\s*(?!none)[\w-]+", css), [])
-        self.assertEqual(re.findall(r"letter-spacing:\s*(?!0[;\s}])[\w.-]+", css), [])
+        # A dialog that follows in the same stylesheet keeps every dialog's own
+        # heading (`dialog h3 { letter-spacing: -0.01em }`): #443's Close project.
+        panels = re.sub(r"(?m)^\s*dialog[^{}]*\{[^{}]*\}", "", css)
+        self.assertEqual(re.findall(r"text-transform:\s*(?!none)[\w-]+", panels), [])
+        self.assertEqual(re.findall(r"letter-spacing:\s*(?!0[;\s}])[\w.-]+", panels), [])
         for tok in ("--dk-font-chrome: var(--font-sans)", "--dk-fs-tab: var(--fs-200)", "--dk-tab-case: none",
                     "--dk-badge-border: 0", "--dk-radius: var(--r-300)", "--dk-float-shadow: var(--e-200)"):
             self.assertIn(tok, css, tok)

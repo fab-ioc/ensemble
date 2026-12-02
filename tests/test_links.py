@@ -446,9 +446,73 @@ ALLOW = {
 
 
 def styles_and_scripts(src: str) -> tuple[str, str]:
+    """The page's CSS and its script: its own inline scripts and the hub's
+    /static/*.js files it loads (static/setup-wizard.js wires Run setup again)."""
     css = "\n".join(re.findall(r"<style>([\s\S]*?)</style>", src))
     js = "\n".join(re.findall(r"<script>([\s\S]*?)</script>", src))
+    for name in re.findall(r"<script src=\"/static/([\w.-]+\.js)\"", src):
+        f = ROOT / "static" / name
+        if f.is_file():
+            js += "\n" + f.read_text(encoding="utf-8")
     return re.sub(r"/\*[\s\S]*?\*/", "", css), js
+
+
+def not_pointer_rules(css: str) -> list[set[str]]:
+    """The class/id tokens of each rule that takes the pointer away again
+    (`.ps-tile.wait { cursor: default }`): an element it matches is not
+    clickable, whatever its plainer rule says."""
+    out = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if re.search(r"cursor\s*:\s*(?:default|auto|not-allowed|wait|progress)", body):
+            for one in sel.split(","):
+                if ":" in one:          # :disabled, :hover…: a state, not the element itself
+                    continue
+                tag, toks = compound_tokens(one.strip())
+                if toks and not tag:
+                    out.append(set(toks))
+    return out
+
+
+def container_children(src: str, toks: list[str], tag: str):
+    """The <tag> elements inside each element that carries all of toks
+    (`.mk-row button`): (tag, their class, id and data tokens), or None when
+    the markup holds no such container with those children."""
+    first = toks[0]
+    if first[0] == ".":
+        opens = re.compile(r"<(\w+)\b[^<>]*\bclass=\"[^\"]*(?<![\w-])" + re.escape(first[1:]) + r"(?![\w-])[^\"]*\"[^<>]*>")
+    elif first[0] == "#":
+        opens = re.compile(r"<(\w+)\b[^<>]*\bid=\"" + re.escape(first[1:]) + r"\"[^<>]*>")
+    else:
+        return None
+    kids = []
+    for m in opens.finditer(src):
+        name, depth, i = m.group(1).lower(), 1, m.end()
+        for t in re.finditer(rf"<(/?){name}\b[^<>]*>", src[i:]):
+            depth += -1 if t.group(1) else 1
+            if not depth:
+                inner = src[i:i + t.start()]
+                break
+        else:
+            continue
+        for k in re.finditer(rf"<{tag}\b([^<>]*)>", inner):
+            a = k.group(1)
+            cls = re.search(r"\bclass=\"([^\"]*)\"", a)
+            kids.append((tag, ({"." + c for c in cls.group(1).split()} if cls else set())
+                         | {"#" + x for x in re.findall(r"\bid=\"([\w-]+)\"", a)}
+                         | {"[" + d for d in re.findall(r"\b(data-[\w-]+)", a)}))
+    return kids or None
+
+
+def click_listener_bodies(js: str) -> list[tuple[int, int]]:
+    """Spans of the bodies of click listeners: `x.addEventListener('click', e => { … })`."""
+    spans = []
+    for m in re.finditer(r"addEventListener\(\s*['\"]click['\"]\s*,\s*(?:async\s+)?(?:function\s*)?\(?[\w\s,]*\)?\s*(?:=>)?\s*\{", js):
+        depth, i = 1, m.end()
+        while depth and i < len(js):
+            depth += {"{": 1, "}": -1}.get(js[i], 0)
+            i += 1
+        spans.append((m.end(), i))
+    return spans
 
 
 def pointer_selectors(css: str):
@@ -501,7 +565,7 @@ def element_attrs(src: str, tok: str) -> list[tuple[str, set[str]]]:
     return out
 
 
-CLICKISH = re.compile(r"closest\(|\.onclick\b|addEventListener\(\s*['\"](?:click|pointerdown|mousedown)['\"]|\.click\(\)")
+CLICKISH = re.compile(r"closest(?:\?\.)?\(|\.onclick\b|addEventListener\(\s*['\"](?:click|pointerdown|mousedown)['\"]|\.click\(\)")
 
 
 def closest_alias_calls(js: str) -> list[tuple[int, int]]:
@@ -543,6 +607,18 @@ def wired(js: str, tokens: set[str], tag: str) -> bool:
         else:
             pats += [rf"['\"`][^'\"`\n]*#{name}(?![\w-])", rf"getElementById\(\s*['\"]{name}['\"]\s*\)"]
     calls = closest_alias_calls(js)
+    # A click listener reads the attribute of the button it found:
+    # `const more = b.getAttribute('data-ldp-more')`, `b.hasAttribute('data-ldp-menu')`, `b.dataset.selAct`.
+    reads = []
+    for t in tokens:
+        if t[0] == "[" and t[1:].startswith("data-"):
+            camel = re.sub(r"-(\w)", lambda c: c.group(1).upper(), t[6:])
+            reads += [rf"(?:get|has)Attribute\(\s*['\"]{re.escape(t[1:])}['\"]\s*\)", rf"\.dataset\.{camel}\b"]
+    if reads:
+        bodies = click_listener_bodies(js)
+        for p in reads:
+            if any(any(a <= m.start() < b for a, b in bodies) for m in re.finditer(p, js)):
+                return True
     for p in pats:
         for m in re.finditer(p, js):
             if CLICKISH.search(js[max(0, m.start() - 80):m.end() + 120]):
@@ -558,11 +634,16 @@ def wired(js: str, tokens: set[str], tag: str) -> bool:
         name = re.escape(t[1:])
         for m in re.finditer(rf"\b(\w+)\s*=\s*(?:document\.getElementById\(\s*['\"]{name}['\"]\s*\)|\$\(\s*['\"]#{name}['\"]\s*\))", js):
             var = re.escape(m.group(1))
-            if re.search(rf"\b{var}\.(?:onclick\s*=|addEventListener\(\s*['\"](?:click|mousedown|pointerdown))",
+            if re.search(rf"\b{var}\??\.(?:onclick\s*=|addEventListener\(\s*['\"](?:click|mousedown|pointerdown))",
                          js[m.end():m.end() + 3000]):
                 return True
             # The Dock library wires its Install app button (install.js).
             if re.search(rf"mountInstallButton\(\s*{var}\b", js[m.end():m.end() + 3000]):
+                return True
+        # A helper that finds a button by its id and sets its onclick:
+        # `const gb = (id, fn) => { const b = dlg.querySelector('#' + id); if (b) b.onclick = fn; };`
+        for h in re.finditer(r"\b(\w+)\s*=\s*\((\w+)\s*,\s*\w+\)\s*=>\s*\{[^\n]*?['\"]#['\"]\s*\+\s*\2\b[^\n]*?\.onclick\s*=", js):
+            if re.search(rf"\b{re.escape(h.group(1))}\(\s*['\"]{name}['\"]", js):
                 return True
     if tag.startswith("js:"):                   # created in script, wired on the spot
         var = re.escape(tag[3:])
@@ -595,6 +676,7 @@ class ClickableHasHandler(unittest.TestCase):
         problems = []
         for page, src in PAGES.items():
             css, js = styles_and_scripts(src)
+            unpointer = not_pointer_rules(css)
             for sel in pointer_selectors(css):
                 tag, toks = compound_tokens(sel)
                 if not toks or tag in NATIVE_TAGS or any(t[1:] in ALLOW for t in toks):
@@ -602,9 +684,16 @@ class ClickableHasHandler(unittest.TestCase):
                 # Every rendered element the rule matches — all of the compound's
                 # classes — must be wired by one of its own classes, id or data
                 # attributes. Never rendered is a dead style: nothing to click.
-                elems = [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
+                # A rule for the buttons inside a container (`.mk-row button`)
+                # is met when each of the container's buttons is wired by its own.
+                kids = container_children(src, toks, tag) if tag and not re.search(
+                    r"[.#\[]", re.split(r"\s*[>+~]\s*|\s+", re.sub(r"::?[\w-]+(?:\([^)]*\))?", "", sel).strip())[-1]) else None
+                elems = kids or [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
                 for etag, etoks in elems:
-                    if etag in NATIVE_TAGS or wired(js, etoks | set(toks), etag):
+                    if etag in NATIVE_TAGS or wired(js, etoks | set(toks), etag) or (kids and wired(js, etoks, etag)):
+                        continue
+                    # `.ps-tile.wait { cursor: default }`: a waiting tile is not clickable.
+                    if any(set(toks) < u <= etoks for u in unpointer):
                         continue
                     problems.append(f"{page}: `{sel}` looks clickable, but no click handler finds "
                                     f"the <{etag}> with {sorted(etoks)}")

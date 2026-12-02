@@ -132,14 +132,15 @@ class _Hub(unittest.TestCase):
             if t.name.startswith("resume-deliver-"):
                 t.join(timeout)
 
-    def room(self, agents=("claude",), title="t", roles=None, spec="Do it."):
+    def room(self, agents=("claude",), title="t", roles=None, spec="Do it.", messages=True):
         roles = roles or ["engineer", "designer"]
         parts = [{"identity": a, "agent": a.split("-")[0], "model": "", "role": roles[i]}
                  for i, a in enumerate(agents)]
         rid = chatroom.create_room(title, parts)["id"]
         full = chatroom.get_room(rid, public=False)
         full.update(mode="solo" if len(agents) == 1 else "collab", launched=True, spec=spec)
-        full["messages"] = [{"id": "m0", "from": "user", "text": "spec", "to": "", "ts": time.time()}]
+        # messages=False: a chat with no line yet (the room's log never drops one).
+        full["messages"] = [{"id": "m0", "from": "user", "text": "spec", "to": "", "ts": time.time()}] if messages else []
         for p in full["participants"]:
             if p.get("kind") == "agent":
                 p["sessionId"] = "sid-" + p["identity"]
