@@ -61,7 +61,7 @@ JS = r"""
 const files = %s;
 const log = {};
 const top = (q, n) => wsFuzzyRank(q, files, n || 3).items.map(x => x.path);
-log.tops = Object.fromEntries(['wsptabs', 'hl', 'dash', 'idx', 'readme', 'fileview', 'test_ws', 'sk/SKILL', 'chatroom']
+log.tops = Object.fromEntries(['wsptabs', 'hl', 'dash', 'idx', 'readme', 'fileview', 'test_ws', 'test_wsf', 'sk/SKILL', 'chatroom']
   .map(q => [q, top(q)]));
 log.spec = wsFuzzy('wsptabs', 'workspace_tabs.py');
 log.none = [wsFuzzy('zq', 'workspace_tabs.py'), wsFuzzy('tabsx', 'tabs'), wsFuzzy('ab', 'b/a')];
@@ -151,8 +151,11 @@ class Matcher(unittest.TestCase):
         self.assertEqual(tops["idx"][0], "index.html")
         self.assertEqual(tops["readme"][0], "README.md")
         self.assertEqual(tops["fileview"][0], "fileview.html")
-        self.assertEqual(tops["test_ws"][0], "tests/test_workspace_find.py" if "tests/test_workspace_find.py" in repo_files()
-                         else "tests/test_workspace_tabs.py")
+        # "test_ws" alone no longer names one file: since 0670893 (P439) the repo has
+        # tests/test_wait_mark_not_silent.py, whose s starts a word ("_silent"), and a word
+        # start outranks a letter inside one. One letter more of the name finds it first.
+        self.assertTrue(tops["test_ws"] and all(f.startswith("tests/test_w") for f in tops["test_ws"]), tops["test_ws"])
+        self.assertEqual(tops["test_wsf"][0], "tests/test_workspace_find.py")
         self.assertIn(tops["sk/SKILL"][0], ("skills/ensemble/SKILL.md", "skills/ensemble-design/SKILL.md"))
         self.assertEqual(tops["chatroom"][0], "chatroom.py")
 
