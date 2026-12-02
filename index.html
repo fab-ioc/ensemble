@@ -3484,6 +3484,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #settings-panel .pref-seg { width: 100%; }
   #settings-panel .pref-seg button { flex: 1; font-size: 12px; padding: 6px 10px; }
   #settings-panel #pref-nickname,
+  #settings-panel .hub-name-row { margin-top:var(--s-400); }
   #settings-panel #pref-hub-name,
   #settings-panel #pref-editor-cmd,
   #settings-panel #pref-stall-seconds,
@@ -5923,7 +5924,7 @@ window.DOC_LISTENERS_PAUSED = false;
       </div>
       <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
       <!-- #434 (P511): the name the other hub shows this hub by (slack_channel.hub_name). -->
-      <div class="pref-row">
+      <div class="pref-row hub-name-row">
         <label class="pref-label" for="pref-hub-name">Hub name</label>
         <input type="text" id="pref-hub-name" autocomplete="off" spellcheck="false" maxlength="40">
       </div>

@@ -1398,12 +1398,12 @@
   .msg.slack .sl-muted code { font-family:var(--font-mono, monospace); font-size:11.5px; color:var(--fg-subtle); }
   .msg.slack .sl-online { margin:0 0 2px; font-size:var(--fs-200); color:var(--fg-muted); overflow-wrap:anywhere; }
   .msg.slack .sl-state { margin:8px 0 0; padding:6px 10px; border-radius:var(--r-200); font-size:var(--fs-200); background:var(--c-warning-bg); color:var(--c-warning-fg); }
-  .msg.slack.sl-fail { border-color:var(--c-warning-bold); }
+  .msg.slack.sl-fail:not(.sl-down) { border-color:var(--c-warning-bold); }
   .msg.slack .sl-thread { display:flex; flex-direction:column; gap:6px; margin:8px 0 0 12px; padding-left:10px; border-left:2px solid var(--border); }
   .msg.slack .sl-card { border:1px solid var(--border); border-radius:var(--r-300); padding:8px 10px; background:var(--surface); }
-  .msg.slack .sl-card .from { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200); margin-bottom:3px; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }
-  .msg.slack.sl-brake { border-color:var(--c-warning-bold); background:var(--c-warning-bg); }
-  .msg.slack.sl-brake .sl-text { color:var(--c-warning-fg); }
+  .msg.slack .sl-card .from { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s-100) var(--s-200); margin-bottom:3px; text-transform:none; letter-spacing:0; }
+  .msg.slack.sl-brake:not(.sl-resumed) { border-color:var(--c-warning-bold); background:var(--c-warning-bg); }
+  .msg.slack.sl-brake:not(.sl-resumed) .sl-text { color:var(--c-warning-fg); }
   .msg.slack.sl-brake.sl-resumed { border-color:var(--border); background:var(--surface-sunken); }
   .msg.slack.sl-brake.sl-resumed .sl-text { color:var(--fg-subtle); }
   .msg.slack .sl-brake-why b { font-weight:600; }
@@ -6124,6 +6124,8 @@ function renderBubbles(items, opt = {}) {
     if (isSlackRow(m)) {
       // #434: a reply of this hub's is drawn under what it answers.
       if (thr && !THREAD_MODE && SL_NESTED.has(m.id)) return;
+      // An answer drawn under the row it answers has no mark of its own.
+      if (m.inThr && thr && !THREAD_MODE && /^slack:/.test(m.inThr) && slThreadRows(m.inThr).some(x => x.id === m.id)) return;
       keys.push(k);
       if (m.inThr && thr && !THREAD_MODE) { rows.push(threadMarkHtml(m)); return; }
       shownNote(m);
@@ -9215,6 +9217,7 @@ const SL_STATE = { sending: ['Sharing', 'neutral'], sent: ['Shared', 'prog'], fa
 function slWords(s) {
   let t = String(s.text || '');
   if (s.doc) t = t.split('\n').filter(l => !/^📄 /.test(l) && !SLACK_LINK_RE.test(l.trim())).join('\n');
+  if (s.fileComment) t = t.replace(/^💬 on “[\s\S]*?”:\s*/, '');      // its line is shown above it
   return t.trim();
 }
 const slChipHtml = (p, name) => p

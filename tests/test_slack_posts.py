@@ -331,6 +331,18 @@ class ReplyTests(_Posts):
         self.assertEqual(self.slack_rows("message"), [])
         self.assertIn(ts(100), self.state()["threads"])
 
+    def test_a_files_thread_is_named_by_its_words_not_its_carrier(self):
+        # P510: no link nor the file's own line in a thread's name.
+        def row(i, kind, text, author):
+            return {"id": f"x{i}", "kind": "notice", "noticeKind": "slack", "ts": 100 + i,
+                    "outsideThread": "slack-C000TEST01-1795000100000100", "slack": {"kind": kind, "author": author, "text": text}}
+        room = {"messages": [row(1, "post", "Draft for Friday\n📄 Release notes (canvas F1)\n"
+                                           "https://example.slack.com/docs/T1/F1", "PO"),
+                             row(2, "reply", "Monday? see https://example.slack.com/x", "Ann")]}
+        res = {"threads": {}}
+        threads._slack_threads(res, room, {})
+        self.assertEqual(res["threads"]["slack:slack-C000TEST01-1795000100000100"]["autoTitle"], "PO: Draft for Friday")
+
     def test_the_carrier_is_hidden_and_its_replies_thread_on_the_po_row(self):
         out = self.post("The build is green")
         p = self.rec(out["id"])
@@ -341,6 +353,7 @@ class ReplyTests(_Posts):
         threads._slack_threads(res, self.room, {})
         tid = "slack:" + slack_channel.thread_key(CHAN, p["ts"])
         self.assertIn(tid, res["threads"])
+        self.assertEqual(res["threads"][tid]["autoTitle"], "PO: The build is green")
         row, carrier = self.slack_rows("outgoing")[0], self.slack_rows("post")[0]
         self.assertEqual(res["slackRows"][row["id"]], {"thr": [tid]})
         self.assertEqual(res["slackRows"][carrier["id"]], {"hidden": True})
@@ -632,6 +645,17 @@ class ShareTests(_Posts):
         self.assertEqual(row["slack"]["by"], "owner")
         self.assertTrue(row["text"].startswith("**You** shared with the collaboration: "), row["text"])
         self.assertEqual(self.slack_rows("message"), [])
+
+    def test_a_po_balloon_goes_as_the_page_shows_it(self):
+        # P511: a PO chat's balloons are transcript turns, <session>:<n>.
+        turns = {"sid-1:3": {"role": "assistant", "text": "Release is Friday."}}
+        with mock.patch.object(dashboard, "_solo_owner", return_value={"identity": "claude"}), \
+                mock.patch.object(dashboard, "solo_turns", return_value=turns):
+            self.share("sid-1:3")
+            with self.assertRaises(slack_channel.Refused):
+                self.share("sid-1:4")
+        [call] = self.sent()
+        self.assertEqual(call["args"]["text"], f"{HUB}\nRelease is Friday.")
 
     def test_a_file_goes_as_a_canvas_with_the_note(self):
         out = self.share(path="Documents/Release notes.md", note="Draft for Friday")
@@ -991,6 +1015,11 @@ class PageRowTests(unittest.TestCase):
         comment = self.row({"kind": "message", "author": "Dana", "text": "Say Friday", "hub": {"name": "Mac hub"},
                             "fileComment": {"name": "Release notes.md"}, "line": "Ships Monday"})
         self.assertIn("Mac hub · comment on Release notes.md", comment)
+        mine = self.row({"kind": "outgoing", "by": "owner", "postId": "q1", "parentAuthor": "Sam",
+                         "text": "💬 on “Ships Monday”: Say Friday",
+                         "fileComment": {"name": "Release notes.md", "line": "Ships Monday"}})
+        self.assertIn("comment on Release notes.md · sent to Sam", mine)
+        self.assertIn('<div class="sl-body">Say Friday</div>', mine)
         self.assertIn("On the line: “Ships Monday”", comment)
 
     def test_the_brake_row(self):

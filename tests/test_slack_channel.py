@@ -208,7 +208,7 @@ class _World(unittest.TestCase):
             mock.patch.object(dashboard, "load_projects", side_effect=lambda: list(self.projects)),
             mock.patch.object(dashboard, "find_project", side_effect=lambda pid: next(
                 (p for p in self.projects if p["id"] == pid), None)),
-            mock.patch.object(dashboard.chatroom, "get_room", side_effect=lambda rid, public=True: (
+            mock.patch.object(dashboard.chatroom, "get_room", side_effect=lambda rid, public=True, **kw: (
                 self.room if rid == "room-po" else None)),
             mock.patch.object(dashboard.chatroom, "po_identity", return_value="claude"),
             mock.patch.object(dashboard.chatroom, "post_notice", side_effect=self.post_notice),

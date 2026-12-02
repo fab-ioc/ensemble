@@ -1243,13 +1243,17 @@ def share(project_id: str, message_id: str = "", path: str = "", note: str = "",
         raise Refused("share one message or one file.")
     if path:
         return post(project_id, note, document=path, by=OWNER, now=now, background=background)
-    room = _d.chatroom.get_room(_po_room(proj)) or {}
+    rid = _po_room(proj)
+    room = _d.chatroom.get_room(rid) or {}
     m = next((x for x in room.get("messages") or [] if str(x.get("id") or "") == mid), None)
-    if m is None:
-        raise Refused("no such message in this project's PO chat.")
-    if m.get("noticeKind") == NOTICE:
+    if m is not None and m.get("noticeKind") == NOTICE:
         raise Refused("this row came from the collaboration or is about a share: it is not shared again.")
-    text = str(m.get("text") or "")
+    # A PO chat's balloon is a transcript turn (<session>:<n>), a person's
+    # message may be a room message: both as the page shows them.
+    ref = _d.resolve_message_ref(rid, mid)
+    if ref is None:
+        raise Refused("no such message in this project's PO chat.")
+    text = str(ref.get("text") or "")
     if not text.strip():
         raise Refused("the message has no words to share.")
     return post(project_id, text, by=OWNER, now=now, background=background)

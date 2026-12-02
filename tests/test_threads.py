@@ -1628,6 +1628,7 @@ class Endpoints(tp._World):
         self.assertNotIn(alone, ch["slackRows"])
         self.assertEqual(ch["threads"][tid]["replies"], 1)
         self.assertEqual(ch["threads"][tid]["title"], "Ann Example: Who reviews the plan?")
+        self.assertEqual(ch["threads"][tid]["slack"], [root, reply], "#434: the chat draws the answers under the row")
         status, th = http_get(f"/api/room/thread?id={self.rid}&t={tid}")
         self.assertEqual(status, 200)
         self.assertEqual([m["id"] for m in th["hubRows"]], [root, reply])
