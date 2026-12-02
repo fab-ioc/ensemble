@@ -37,7 +37,8 @@ for (const text of JSON.parse(fs.readFileSync(0, 'utf8'))) {
     for (const line of s.split('\n')) { const keep = []; parts.push(unlinkify(linkify(esc(line), keep), keep)); }
     return parts.join('\n');
   });
-  for (const m of html.matchAll(/<a href="\/fileview\?path=([^"&]*)/g)) out.push(decodeURIComponent(m[1]));
+  for (const m of html.matchAll(/<a href="\/fileview\?path=([^"&]*)[^>]*>/g))
+    out.push([decodeURIComponent(m[1]), m[0].includes('file-soft')]);
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -49,6 +50,13 @@ NOT_A_NAME = {
     "a leading dash": re.compile(r"^-"),
     "a glob or placeholder": re.compile(r"[*?<>|\"]"),
 }
+# A soft link (#433: file-soft, a form linked only since then) reads as plain
+# text until the hub says its place is there (static/filelinks.js, the pages'
+# a.file-link.file-soft:not(.file-found)): a code span of digits over digits
+# ("`874/874`" tests passed, "`0/0`" quotes) may as well be a folder
+# ("`2024/11`"), and the hub, not the parser, tells them apart. So a ratio is
+# a thing no file is named only where the link is drawn as one at once.
+HARD_ONLY = {"a ratio"}
 
 
 def agent_messages() -> list[str]:
@@ -77,7 +85,8 @@ class LinkAudit(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             paths = json.loads(r.stdout)
             self.assertTrue(paths, f"{page}: no file links in {len(msgs)} messages")
-            bad = {k: sorted({p for p in paths if rx.search(p)})[:5] for k, rx in NOT_A_NAME.items()}
+            bad = {k: sorted({p for p, soft in paths if rx.search(p) and not (soft and k in HARD_ONLY)})[:5]
+                   for k, rx in NOT_A_NAME.items()}
             self.assertEqual({k: v for k, v in bad.items() if v}, {}, f"{page}: {len(paths)} links")
 
 
