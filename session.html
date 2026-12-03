@@ -9355,6 +9355,21 @@ function slackRowHtml(m, lines = [], nested = []) {
     return `<div class="msg slack sl-down" data-mid="${id}" data-key="sl:${id}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
       + (s.kind === 'down' && s.label ? `<span class="sl-loz">${esc(s.label)}</span>` : '') + `${at}</div><div class="sl-text">${body}</div></div>`;
   }
+  if (s.kind === 'routed') {
+    // P523a: a Service's routings, each with the chip of its row in that
+    // initiative's PO chat (the balloon's Copy link), at this page's address.
+    const plain = x => String(x || '').replace(/[*_`\[\]]/g, '');
+    const one = r => {
+      const what = [r.where, r.messageKind, r.followUp ? 'follow-up' : ''].filter(Boolean).join(' · ');
+      return 'to ' + (plain(r.to) || 'its initiative') + ': **' + (plain(r.who) || 'Someone') + '**' + (what ? ' (' + plain(what) + ')' : '')
+        + (r.again ? ' (already in its chat)' : '') + ' ' + location.origin + refHref(r.room, r.mid);
+    };
+    const rs = (Array.isArray(s.routes) ? s.routes : []).filter(r => r && r.room && r.mid);
+    const src = !rs.length ? String(m.text || '') : rs.length === 1 ? 'Routed a Slack message ' + one(rs[0])
+      : 'Routed ' + rs.length + ' Slack messages:\n' + rs.map(r => '- ' + one(r)).join('\n');
+    return `<div class="msg slack sl-down sl-routed" data-mid="${id}" data-key="sl:${id}" data-from="ensemble"><div class="from"><span class="rl hub">Hub</span>`
+      + `${at}</div><div class="sl-text">${mdToHtml(src).replace(/\n/g, '')}</div></div>`;   // the row keeps line breaks (pre-wrap): the markdown's own are not drawn
+  }
   if (s.kind === 'brake') {
     // #434: while it holds (the brake's own row), Resume; after, how it ended.
     const b = (ROOM_OBJ && ROOM_OBJ.slackBrake) || null, on = !!(b && b.on && b.mid === m.id);
