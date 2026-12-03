@@ -585,6 +585,10 @@ def element_attrs(src: str, tok: str) -> list[tuple[str, set[str]]]:
             # Its data attributes set on the spot, as markup's are read above:
             # `m.className = 'ldp-tmenu'; m.setAttribute('data-ldp-tmenu', id)` (#461).
             near, v = src[m.end():m.end() + 400], re.escape(m.group(1))
+            # Only while the name still holds that element: up to its next
+            # assignment (`x = …`, `let x = …`), not `x == …` or `x.y = …`.
+            again = re.search(rf"(?<![\w.$]){v}\s*=(?!=)", near)
+            near = near[:again.start()] if again else near
             data = re.findall(rf"\b{v}\.setAttribute\(\s*['\"](data-[\w-]+)['\"]", near)
             data += ["data-" + re.sub(r"[A-Z]", lambda c: "-" + c.group(0).lower(), d)
                      for d in re.findall(rf"\b{v}\.dataset\.(\w+)\s*=(?!=)", near)]
@@ -786,6 +790,14 @@ class ClickableHasHandler(unittest.TestCase):
         self.assertEqual(len(unwired_clickables("p", page(css, "", built))), 1, "the attribute alone wires nothing")
         self.assertEqual(len(unwired_clickables("p", page(css, "", built.replace("m.setAttribute", "n.setAttribute") + click))), 1,
                          "another element's attribute is not this one's")
+        moved = ("let m = document.createElement('button'); m.className = 'mk-menu';"
+                 " m = document.createElement('button'); m.setAttribute('data-mk-menu', id);")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", moved + click))), 1,
+                         "after the name is given another element, its attribute is that element's (review 2)")
+        moved2 = moved.replace("m.setAttribute('data-mk-menu', id)", "m.dataset.mkMenu = id")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", moved2 + click))), 1)
+        kept = built.replace("m.setAttribute", "if (m == null) return; m.setAttribute")
+        self.assertEqual(unwired_clickables("p", page(css, "", kept + click)), [], "a comparison is no assignment")
 
 
 class TokenRedirect(unittest.TestCase):
