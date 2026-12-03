@@ -244,8 +244,13 @@ class ThePanels(unittest.TestCase):
         for gone in ("dk-popped", "body.pd-phone"):
             self.assertNotIn(gone, css, gone)
         # Sentence case, no tracking: only resets (#370's project tile resets both).
-        self.assertEqual(re.findall(r"text-transform:\s*(?!none)[\w-]+", css), [])
-        self.assertEqual(re.findall(r"letter-spacing:\s*(?!0[;\s}])[\w.-]+", css), [])
+        # A dialog that follows in the same stylesheet keeps every dialog's own
+        # heading (`dialog h3 { letter-spacing: -0.01em }`): #443's Close project.
+        # #459's Inbox join card heads its sections in small capitals, as drawn
+        # (`.ibx-jh`): card content, not the panels' chrome.
+        panels = re.sub(r"(?m)^\s*(?:dialog|\.ibx-jh)[^{}]*\{[^{}]*\}", "", css)
+        self.assertEqual(re.findall(r"text-transform:\s*(?!none)[\w-]+", panels), [])
+        self.assertEqual(re.findall(r"letter-spacing:\s*(?!0[;\s}])[\w.-]+", panels), [])
         for tok in ("--dk-font-chrome: var(--font-sans)", "--dk-fs-tab: var(--fs-200)", "--dk-tab-case: none",
                     "--dk-badge-border: 0", "--dk-radius: var(--r-300)", "--dk-float-shadow: var(--e-200)"):
             self.assertIn(tok, css, tok)
@@ -686,7 +691,7 @@ async function main() {
     await p.until('PD.dock.narrow()', 10000); await sleep(400);
     out.toPhone = await p.evalIn(`({ same: window.__dock === PD.dock, narrow: PD_ROOT.classList.contains('dk-narrow'),
       tabs: [...document.querySelectorAll('#po-dock .dk-tab')].map(t => t.dataset.dkTab), front: PD_IDS.filter(id => PD.dock.frontOf(id) === id),
-      ctl: [...document.querySelectorAll('#po-dock [data-dk-act]')].filter(x => x.offsetWidth).length, strip: document.querySelectorAll('.dk-strip-btn').length,
+      ctl: [...document.querySelectorAll('#po-dock [data-dk-act]')].filter(x => x.offsetWidth).map(x => x.dataset.dkAct), strip: document.querySelectorAll('.dk-strip-btn').length,
       chatIn: PO_PANEL.parentNode === PD.els['po-chat'], kept: !!pdChatFrame().contentWindow.__kept, scrollX: document.documentElement.scrollWidth - innerWidth })`);
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, p.sessionId);
     await p.until('!PD.dock.narrow()', 10000); await sleep(400);
@@ -766,7 +771,7 @@ async function main() {
           const bg = getComputedStyle(PD.els.inbox).backgroundColor, fg = getComputedStyle(PD.els.inbox).color;
           return { phone: PD.dock.narrow(), scrollX: document.documentElement.scrollWidth - innerWidth, scrollY: document.documentElement.scrollHeight - innerHeight, over,
             tabs: [...document.querySelectorAll('.dk-tab')].map(t => t.dataset.dkTab), shown: PD_IDS.filter(id => PD.dock.frontOf(id) === id),
-            ctl: [...document.querySelectorAll('#po-dock [data-dk-act]')].filter(x => x.offsetWidth).length, host: R(PD_HOST), po: R(PO_PANEL), chat: R(PD.els['po-chat']),
+            ctl: [...document.querySelectorAll('#po-dock [data-dk-act]')].filter(x => x.offsetWidth).map(x => x.dataset.dkAct), host: R(PD_HOST), po: R(PO_PANEL), chat: R(PD.els['po-chat']),
             poOff: PO_PANEL.classList.contains('pd-off'), bg, fg, accent: getComputedStyle(document.querySelector('.dk-tab.on') || document.body).borderBottomColor, want: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() };
         })()`);
         await q.shot(`po-dock-${w}x${h}-${theme}`);
@@ -1048,7 +1053,9 @@ class InChrome(unittest.TestCase):
         self.assertTrue(n["same"] and n["narrow"], "setNarrow, not a second dock")
         self.assertEqual(n["tabs"], ["po-chat", "inbox", "changes", "workspace", "board", "spec"])
         self.assertEqual(n["front"], ["po-chat"])
-        self.assertEqual((n["ctl"], n["strip"], n["scrollX"]), (0, 0, 0), "nothing that moves a panel, no strip")
+        # #456 (PO 6): the ⋯ shows (its menu ends with Show … and Reset layout); nothing else of Dock's.
+        self.assertEqual(n["ctl"], ["menu"], "nothing that moves a panel, only the ⋯")
+        self.assertEqual((n["strip"], n["scrollX"]), (0, 0), "no strip")
         self.assertTrue(n["chatIn"] and n["kept"], "the chat moved with its panel, keeping its page")
         w = self.got["toWide"]
         self.assertTrue(w["same"] and w["chatIn"] and w["kept"])
@@ -1197,7 +1204,7 @@ class InChrome(unittest.TestCase):
             p = s[f"390/{t}"]
             self.assertTrue(p["phone"])
             self.assertEqual(p["tabs"], ["po-chat", "inbox", "changes", "workspace", "board", "spec"], "one column of tabs")
-            self.assertEqual(p["ctl"], 0, "no float, strip or pop-out controls on a phone")
+            self.assertEqual([a for a in p["ctl"] if a != "menu"], [], "no float, strip or pop-out controls on a phone")
             self.assertEqual(p["host"][2], 390)
         self.assertEqual(self.got["phoneTab"], {"front": "inbox", "chatHidden": True, "width": 390})
 

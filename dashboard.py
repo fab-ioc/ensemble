@@ -1026,7 +1026,7 @@ PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilie
               "static/hl.js", "static/comments.js", "static/attach.js", "static/actions.js",
               "static/selbar.js", "static/noun.js", "static/taskcard.js", "static/pointrefs.js",
               "static/pagekey.js", "static/filelinks.js", "static/progress.js", "static/progress.css",
-              "static/panelzoom.js",
+              "static/panelzoom.js", "static/frame-guard.js", "static/po-colour.js", "static/workspace.js",
               # The Dock library (static/dock, a vendored copy) that a project's
               # PO screen is built on: its modules and its stylesheet (its pop-out
               # page is a module too, popout-page.js, opened from a blob: URL).
@@ -12074,7 +12074,7 @@ def _home_is_own(project: dict) -> bool:
     """Whether a project's recorded home may widen what the file APIs read
     (#450): it holds the project.json _make_home writes, with this project's
     id, and it is not a whole drive, the person's home folder or a folder
-    above it. A home recorded as /home/fab would otherwise open ~/.ssh."""
+    above it. A home recorded as /home/someone would otherwise open ~/.ssh."""
     home = project.get("home") or ""
     if not home or not os.path.isabs(home):
         return False

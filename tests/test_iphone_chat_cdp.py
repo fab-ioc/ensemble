@@ -102,7 +102,7 @@ const GEO = `(() => {
   const strips = ['#open-questions', '#ask-line', '#points-line', '#chatbar', '#thread-catchup'].map(s => d.querySelector(s)).filter(e => e && vis(e)).map(e => [e.id, Math.round(e.getBoundingClientRect().height)]);
   return { vw: innerWidth, vh: innerHeight, frameTop: Math.round(fb.top), msgs: Math.round(c.top - m.top), share: (c.top - m.top) / innerHeight,
     boxBottom: Math.round(fb.top + c.bottom), below: Math.round(innerHeight - (fb.top + c.bottom)), strips, threadLines: said,
-    tabs: [...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].filter(vis).map(e => e.textContent.trim()),
+    tabs: [...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].filter(vis).map(e => e.textContent.trim() + ' [' + e.dataset.dkTab + ']'),
     over: over(document).concat(over(d)), barOut, scrollW: Math.max(document.documentElement.scrollWidth, d.documentElement.scrollWidth),
     vvh: getComputedStyle(document.documentElement).getPropertyValue('--vv-h') };
 })()`;
@@ -207,7 +207,7 @@ async function main() {
     return { ev, until, shot, close: () => c.send('Target.closeTarget', { targetId }) };
   };
   // The panels follow the project list, which a poll (5s) brings: a while for it, then the check.
-  const settled = p => p.until(`![...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].some(e => e.getBoundingClientRect().width > 0 && /PLAIN-NOTES/.test(e.textContent))`, 8000).catch(() => {});
+  const settled = p => p.until(`![...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].some(e => e.getBoundingClientRect().width > 0 && /PLAIN-NOTES/i.test(e.dataset.dkTab))`, 8000).catch(() => {});
   const inFrame = (p, js) => p.ev(`${FRAME}.contentWindow.eval(${JSON.stringify(js)})`);
   const chatReady = p => p.until(`!!${FRAME}?.contentWindow?.document.getElementById('input') && ${FRAME}.contentWindow.eval('typeof ROOM_OBJ !== "undefined" && !!ROOM_OBJ && !!ROOM_OBJ.participants')`);
   // The task list on a phone is a pane (#307): the project switcher's Task list.
@@ -252,7 +252,7 @@ async function main() {
       await p.ev(`document.querySelector('.wse.file[data-path$="PLAIN-NOTES.md"]').click(); 0`);
       await p.until(`[...PD.rt.values()].some(e => e.kind === 'file')`);
       await sleep(300);
-      o.plainTabs = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim())`);
+      o.plainTabs = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim() + ' [' + e.dataset.dkTab + ']')`);
       await openPo(p);
       await inFrame(p, PO_STATE);
       await sleep(400);
@@ -269,7 +269,7 @@ async function main() {
       await p.shot(`task-${k}`);
       o.taskKbd = await keyboard(p, h, false);
       await openTask(p, A.plainTask);
-      o.plainBack = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim())`);
+      o.plainBack = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim() + ' [' + e.dataset.dkTab + ']')`);
       if (w === 440) {
         await openPo(p);
         await inFrame(p, PO_STATE);
@@ -290,9 +290,9 @@ async function main() {
         await p.until(`PD_HOLD === null && HUB_PHASE === 'ready'`);
         await sleep(600);
         await settled(p);
-        o.held.tabs = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.textContent.trim())`);
+        o.held.tabs = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].filter(e => e.getBoundingClientRect().width > 0).map(e => e.textContent.trim() + ' [' + e.dataset.dkTab + ']')`);
         await openTask(p, A.plainTask);
-        o.held.back = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim())`);
+        o.held.back = await p.ev(`[...document.querySelectorAll('#po-dock .dk-stack .dk-tab')].map(e => e.textContent.trim() + ' [' + e.dataset.dkTab + ']')`);
       }
       await p.close();
     }
@@ -398,10 +398,10 @@ class IphoneChat(unittest.TestCase):
         for k in self.PHONES:
             g = self.got[k]
             with self.subTest(size=k):
-                self.assertTrue(any('PLAIN-NOTES.md' in t for t in g['plainTabs']), g['plainTabs'])
-                self.assertFalse(any('PLAIN-NOTES.md' in t for t in g['po']['tabs']), g['po']['tabs'])
-                self.assertFalse(any('PLAIN-NOTES.md' in t for t in g['task']['tabs']), g['task']['tabs'])
-                self.assertTrue(any('PLAIN-NOTES.md' in t for t in g['plainBack']), g['plainBack'])
+                self.assertTrue(any('plain-notes.md' in t.lower() for t in g['plainTabs']), g['plainTabs'])
+                self.assertFalse(any('plain-notes.md' in t.lower() for t in g['po']['tabs']), g['po']['tabs'])
+                self.assertFalse(any('plain-notes.md' in t.lower() for t in g['task']['tabs']), g['task']['tabs'])
+                self.assertTrue(any('plain-notes.md' in t.lower() for t in g['plainBack']), g['plainBack'])
 
     def test_the_installed_app_height(self):
         if self.before:
@@ -418,8 +418,8 @@ class IphoneChat(unittest.TestCase):
         self.assertEqual(g['project'], self.proj, g)
         self.assertFalse(g['detail'], g)
         self.assertTrue(g['away'], "the Plain file is kept in Plain's workspace while the Motors chat shows")
-        self.assertFalse(any('PLAIN-NOTES.md' in t for t in g['tabs']), g)
-        self.assertTrue(any('PLAIN-NOTES.md' in t for t in g['back']), g)
+        self.assertFalse(any('plain-notes.md' in t.lower() for t in g['tabs']), g)
+        self.assertTrue(any('plain-notes.md' in t.lower() for t in g['back']), g)
 
     def test_the_boxes_grow_with_the_text(self):
         if self.before:

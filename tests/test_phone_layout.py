@@ -169,7 +169,9 @@ async function main() {
       out.panelsTask = await p.evalIn(`[...document.querySelectorAll('.pd-menu [data-pd-toggle]')].map(e => [e.dataset.pdToggle, e.disabled])`);
       await p.evalIn(`pdMenuClose(false); 0`);
       await click(p, '#proj-switch');
-      out.menu = await p.evalIn(`[...document.querySelectorAll('#proj-menu .pm-item')].map(e => [e.dataset.proj || '', Math.round(e.getBoundingClientRect().height)])`);
+      // Each row, its height, and whether it is one of the settings Project settings… stands for on a phone (#329).
+      out.menu = await p.evalIn(`[...document.querySelectorAll('#proj-menu .pm-item')].map(e => [e.dataset.proj || '', Math.round(e.getBoundingClientRect().height),
+        e.classList.contains('pm-set') && !e.matches('.proj-settings-btn, .proj-close-btn')])`);
       await click(p, '#proj-menu .pm-item[data-proj=""]');
       await sleep(400);
       out.menuAll = await p.evalIn(LOOK);
@@ -412,7 +414,12 @@ class ThePhone(unittest.TestCase):
         g = self.got["plainTask"]
         self.assertEqual(g["project"], "Plain")
         self.assertEqual(g["tabs"][0], "Chat", "a project without a PO: the task's tabs all the same")
-        self.assertTrue(all(h >= 44 for _, h in self.got["menu"]), self.got["menu"])
+        # Since #329 (8cecbc9) a phone's menu offers a project's settings in one row, Project settings…: the
+        # rows it stands for (Rename, Task agents' tools, Kind, Key …) are not drawn. Every row drawn is finger-sized.
+        shown = [h for _, h, folded in self.got["menu"] if not folded]
+        self.assertTrue(len(shown) > 0 and all(h >= 44 for h in shown), self.got["menu"])
+        self.assertEqual([h for _, h, folded in self.got["menu"] if folded and h], [], "folded into Project settings…")
+        self.assertTrue(any(folded for _, _, folded in self.got["menu"]), self.got["menu"])
         panels = dict(self.got["panelsTask"])
         self.assertTrue(panels["po-chat"], "Chat stays while the task is in it")
         self.assertFalse(panels["changes"], "a tool can still be hidden")

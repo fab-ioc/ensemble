@@ -57,6 +57,9 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r =>
 const MOD_ENTER = 'Ctrl+Enter';
 const askUndoLeft = () => 0;
 const chatStamp = () => '';
+const replyKey = () => '';            // #408: no card is aimed at by the Send box here,
+const replyBtnHtml = () => '';        // and its Reply button is not this test's
+const isIssueCard = () => false;      // #451: no card here is an issue's (those take Plan it / Not now only)
 %s
 // This hub is served at https://hub.example-tailnet.ts.net (tailscale serve) and is
 // hubbox.example-tailnet.ts.net on its tailnet, as tailscale says (/api/config's origins, P358).

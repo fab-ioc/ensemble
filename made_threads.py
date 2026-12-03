@@ -28,7 +28,7 @@ TITLE_WORDS = 8                 # a suggested title: this many words at most
 _MSG_LINK = re.compile(r"[?&]msg=([0-9a-zA-Z:_.-]{4,80})")
 _WORD = re.compile(r"[a-z][a-z0-9'-]{3,}")
 # What a row of the picker leaves out of a message's words: a report's head
-# ("[report] completed from task 'T' (#453, fab): "), a hub line's "[kind] ",
+# ("[report] completed from task 'T' (#453, sam): "), a hub line's "[kind] ",
 # and a card answer's 'Re "question": ' (the row shows the answer).
 _REPORT_HEAD = re.compile(r"\[report\] .+? from task '.*?' \([^\s,()]+, [^()]*?\): ")
 _HUB_HEAD = re.compile(r"\[[a-z][a-z ]*\] ")

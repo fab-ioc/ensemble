@@ -44,23 +44,23 @@ OLD_NAME_RENDERS = {
           "D:\\work\\Ensemble Dashboard\\Documents\\#24 A Slack channel.md", True)],
     "Wrote \\\\server\\share\\#9 Plan.md today":
         [("\\\\server\\share\\#9 Plan.md", "\\\\server\\share\\#9 Plan.md", True)],
-    "Wrote /home/fab/Ensemble Dashboard/Documents/#24 A Slack channel.md today":
-        [("/home/fab/Ensemble Dashboard/Documents/#24 A Slack channel.md",
-          "/home/fab/Ensemble Dashboard/Documents/#24 A Slack channel.md", True)],
+    "Wrote /home/sam/Ensemble Dashboard/Documents/#24 A Slack channel.md today":
+        [("/home/sam/Ensemble Dashboard/Documents/#24 A Slack channel.md",
+          "/home/sam/Ensemble Dashboard/Documents/#24 A Slack channel.md", True)],
     "Wrote ~/Documents/#9 Plan.md today":
         [("~/Documents/#9 Plan.md", "~/Documents/#9 Plan.md", True)],
     "Wrote Documents/#24 A Slack channel.md today":
         [("Documents/#24 A Slack channel.md", "Documents/#24 A Slack channel.md", True)],
     "Read #433 Clickable links.md now":
         [("links.md", "links.md", False)],
-    "see file:///home/fab/Documents/%2324%20A%20Slack%20channel.md now":
-        [("/home/fab/Documents/#24 A Slack channel.md", "file:///home/fab/Documents/%2324%20A%20Slack%20channel.md", False)],
-    "Open http://127.0.0.1:8765/fileview?path=%2Fhome%2Ffab%2FDocuments%2F%2324%20A%20Slack%20channel.md now":
-        [("/home/fab/Documents/#24 A Slack channel.md", "#24 A Slack channel.md", False)],
+    "see file:///home/sam/Documents/%2324%20A%20Slack%20channel.md now":
+        [("/home/sam/Documents/#24 A Slack channel.md", "file:///home/sam/Documents/%2324%20A%20Slack%20channel.md", False)],
+    "Open http://127.0.0.1:8765/fileview?path=%2Fhome%2Fsam%2FDocuments%2F%2324%20A%20Slack%20channel.md now":
+        [("/home/sam/Documents/#24 A Slack channel.md", "#24 A Slack channel.md", False)],
     "[the plan](Documents/%2324%20A%20Slack%20channel.md)":
         [("Documents/#24 A Slack channel.md", "the plan", True)],
-    "[the plan](</home/fab/Documents/#24 A Slack channel.md>)":
-        [("/home/fab/Documents/#24 A Slack channel.md", "the plan", False)],
+    "[the plan](</home/sam/Documents/#24 A Slack channel.md>)":
+        [("/home/sam/Documents/#24 A Slack channel.md", "the plan", False)],
     "`Documents/#24 A Slack channel.md`":
         [("Documents/#24 A Slack channel.md", '<code class="ic">Documents/#24 A Slack channel.md</code>', False)],
 }

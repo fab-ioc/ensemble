@@ -77,7 +77,9 @@ async function main() {
   const { ch, ws } = await launch();
   const c = new Cdp(ws); await c.open();
   const out = {};
-  const fail = (path, n) => fetch(A.base + '/__fail?path=' + encodeURIComponent(path) + '&n=' + n).then(r => r.json());
+  // (from: only the requests made by that importing module count; others
+  // fail too while any are left.)
+  const fail = (path, n, from = '') => fetch(A.base + '/__fail?path=' + encodeURIComponent(path) + '&n=' + n + '&from=' + encodeURIComponent(from)).then(r => r.json());
   const page = async () => {
     const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await c.send('Target.attachToTarget', { targetId, flatten: true });
@@ -113,8 +115,15 @@ async function main() {
       await p.close();
     }
     // ---- an inner module failing once
+    // The failure counted is the import graph's own request (index.js
+    // importing dock.js), not the page's <link rel="modulepreload"> of
+    // dock.js (there since #92): today's Chrome does not keep a failed
+    // modulepreload but fetches the module again when index.js imports it,
+    // so a 503 eaten by the preload left pdLoad's first try loading; and a
+    // preload that loads is what the import uses, with no request of its
+    // own. So the preload fails too, uncounted.
     {
-      await fail('/static/dock/src/dock.js', 1);
+      await fail('/static/dock/src/dock.js', 1, '/static/dock/src/index.js');
       const p = await page();
       await p.open();
       await p.until('!!PD.lib || !!PD.failed', 20000);
@@ -150,28 +159,34 @@ main().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 """
 
 FAIL: dict[str, int] = {}
+FROM: dict[str, str] = {}   # path -> the only importing module whose requests count
 FAIL_LOCK = threading.Lock()
 LOG: list[str] = []
 
 
 class FlakyHandler(dashboard.Handler):
-    """The hub, with static files that answer 503 a set number of times."""
+    """The hub, with static files that answer 503 a set number of times
+    (counting only the requests made by a given importing module, when one is
+    set: a module's Referer is the module importing it, a preload's the page;
+    the others fail uncounted meanwhile)."""
 
     def do_GET(self):
         u = urlparse(self.path)
         # The library under a new folder (/static/dock@N/) is the same files.
         path = re.sub(r"^/static/dock@\d+/", "/static/dock/", u.path)
+        ref = re.sub(r"^/static/dock@\d+/", "/static/dock/", urlparse(self.headers.get("Referer") or "").path)
         if u.path == "/__fail":
             q = parse_qs(u.query)
             with FAIL_LOCK:
                 path = q["path"][0]
                 left = FAIL.get(path, 0)
                 FAIL[path] = int(q["n"][0])
+                FROM[path] = q.get("from", [""])[0]
             self._send_json(200, {"left": left})
             return
         with FAIL_LOCK:
             n = FAIL.get(path, 0)
-            if n > 0:
+            if n > 0 and FROM.get(path, "") in ("", ref):
                 FAIL[path] = n - 1
         if n > 0:
             self.send_response(503)

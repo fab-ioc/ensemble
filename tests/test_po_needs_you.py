@@ -106,6 +106,10 @@ const document = { getElementById: id => (id === 'po-panel' ? panel : null), cre
     : sel === '#po-panel .po-menu:not([hidden])' && head && head.menu && !head.menu.hidden ? [head.menu] : []),
   body: { classList: { on: new Set(), toggle(c, v) { v ? this.on.add(c) : this.on.delete(c); }, contains(c) { return this.on.has(c); } } } };
 const focusKeyIn = () => null, restoreFocus = () => {}, swRender = () => {};
+// No list dock here: renderPo repaints the Inbox on it only when there is one (#322, c236406).
+const window = {};
+// The PO label's colour from the project's swatch (64aa608) is tests/test_po_colour_cdp.py's.
+const ProjectColour = { paint() {} };
 const pdQueryAll = sel => [...document.querySelectorAll(sel)];
 let HEAD_TAIL = '';
 const poHeadHtml = (pj, row) => pj.id + ':' + row.roomId + HEAD_TAIL;
@@ -211,10 +215,15 @@ class PoNeedsYou(unittest.TestCase):
         self.assertEqual(INDEX.count("PO_NEEDS_STATES"), 2, "one place decides which PO items pass")
         self.assertIn("openPoOf(pj);", fn(INDEX, "function openMsgLink("), "one way to open a project's PO")
         self.assertNotIn("PO_PEEK = true", fn(INDEX, "function openMsgLink("))
-        self.assertIn("IBX.data.rows", fn(INDEX, "function projInboxN("), "a project's count in the switcher is its Inbox rows (#303)")
+        # #394 review 4 (28cf892): counted through ibxRows (IBX.data.rows in the project's scope), live rows only.
+        self.assertIn("ibxRows(IBX.data, 'project', pid)", fn(INDEX, "function projInboxN("), "a project's count in the switcher is its Inbox rows (#303)")
+        self.assertIn("d && d.rows", fn(INDEX, "function ibxRows("))
         self.assertIn("if (pj) openPoConv(pj);", INDEX[INDEX.index("$('#sw-list').addEventListener('click'"):])
-        self.assertIn("openProjectPage(pj.id);\n  pdReveal('po-chat');", fn(INDEX, "function openPoConv("),
-                      "a PO's row in Needs you opens its project's screen, the PO chat revealed")
+        # #386 (67ec8fd): the PO chat's stack is revealed with what is in front of it (a task's tab
+        # brought in front of the PO's stays there); the PO chat when nothing else is.
+        conv = fn(INDEX, "function openPoConv(")
+        self.assertRegex(conv, r"openProjectPage\(pj\.id\);[\s\S]*let f = 'po-chat';[\s\S]*pdReveal\(f\);",
+                         "a PO's row in Needs you opens its project's screen, the PO chat revealed")
         self.assertIn("if (PD.failed) { openPoOf(pj); return; }", fn(INDEX, "function openPoConv("),
                       "where the dock failed, its drawer")
         self.assertIn("if (isPoRoom(r.roomId, currentPoRooms())) return false;", fn(INDEX, "function inScope("),

@@ -327,8 +327,12 @@ class InChrome(unittest.TestCase):
         g = self.got["chat"]
         self.assertCommentAndCopy(g["double"])
         self.assertCommentAndCopy(g["widened"])
-        self.assertEqual(g["widened"]["sel"], "Charlie reply ")
-        self.assertEqual(g["widenedQuote"], "“Charlie reply ”", "Comment takes the words selected now")
+        # A double click selects the word, and on Windows its trailing space too (Chrome's platform
+        # behaviour); Shift+Right six times then adds six characters to whichever it was.
+        self.assertIn(g["double"]["sel"], ("Charlie", "Charlie "))
+        want = "Charlie reply from the reviewer"[:len(g["double"]["sel"]) + 6]
+        self.assertEqual(g["widened"]["sel"], want)
+        self.assertEqual(g["widenedQuote"], f"“{want}”", "Comment takes the words selected now")
         self.assertCommentAndCopy(g["keyboard"])
         self.assertEqual(g["keyboard"]["placement"], "below")
 

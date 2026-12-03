@@ -211,6 +211,10 @@ class HubLinksInBalloons(unittest.TestCase):
             return chatroom.post_message(cls.room, "claude", text, to="user", structured_asks=ask,
                                          ask_audience="user" if ask else "")["message"]["id"]
         cls.card_mid = post("Two icons to choose from.", asks_)
+        # #430: the agent's next line to the person after its card joins the
+        # card's balloon. The links below are later lines of their own, so a
+        # teammate's line comes between.
+        chatroom.post_message(cls.room, "codex", "Both icons read well at 16px.", to="user")
         # The links as an agent writes them: bare, with the hub's loopback addresses.
         cls.card_url = f"http://127.0.0.1:{port}/session?room={cls.room}&msg={cls.card_mid}&part=ask:0"
         cls.file_url = f"http://127.0.0.1:{port}/fileview?path={quote(str(cls.picture), safe='')}"

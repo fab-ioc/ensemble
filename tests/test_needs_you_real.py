@@ -329,6 +329,8 @@ class TheReadPoint(_Needs):
         code += ("\nconst clearTimeout = () => {}, READ_KEY = () => 'k';"
                  "\nlet READ_TIMER = 0, READ_MEM = null, DRAWN_ROOM_TS = 0, DRAW_HELD = false, TOLD = [], TICKS = 0;"
                  "\nconst THREAD_MODE = false;"                     # the chat, not a thread's own window
+                 # A PO chat's team rows (Team activity) shown; the end kept by toEnd (#387) is not under test.
+                 "\nconst poTeamHidden = () => false; let TEAM_SHOWN_FOR = ''; function toEnd() {}"
                  "\nconst setTimeout = () => 1;"                    # the hold's 3.1s cap (210939b): the test ends the hold itself
                  "\nconst loadRead = () => READ_MEM; function seenTell(ts) { TOLD.push(ts); }"
                  # Checkpoint rows (#197) have their own tests; none are drawn here.

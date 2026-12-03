@@ -20,6 +20,7 @@ Skipped without Node.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -188,9 +189,14 @@ class Editor(unittest.TestCase):
         code = "\n".join([ATTACH, MODEL, ITEMS, js_const("REF_BLOCK_RE"), js_function("stripRefBlocks"), js_function("mdToHtml"),
                           js_function("itemsHtml"), js_function("foldLine"), js_function("pointBarHtml"), js_function("ptOwn"),
                           js_function("pointItemsHtml"), js_const("PT_WORD"), js_const("ptNeeds"), js_const("ptItem"), js_const("isPlan"),
-                          js_function("ptLatest"), js_const("lastAnswer"), js_const("curAnswer"), js_const("lastPlan"), js_const("ptAnswerOf"), js_const("ptSaid"),
+                          js_function("ptLatest"), js_const("lastAnswer"), js_const("curAnswer"), js_const("lastPlan"), js_const("ptAnswerOf"),
                           js_const("commentBtn"), js_function("ptThreadHtml"),
-                          js_function("ptTaskWords"), js_function("pointMaps"), js_const("headWords")])
+                          js_function("ptTaskWords"), js_function("pointMaps"), js_const("headWords"),
+                          # #402 (546fb67): a bar asks whether the PO chat hides team activity; shown here.
+                          "let PO_TEAM = 'shown', TEAM_SHOWN_FOR = '';", js_function("poTeamOn"), js_function("poTeamHidden"),
+                          # #361 (f202f7f): each point's state under the person's balloon.
+                          block("// ---- A request's state, under the person's balloon (#361) ----", "// The bar under a balloon:"),
+                          js_const("isPoMsg"), js_const("ptWords"), "const openAsks = () => [];"])
         run = subprocess.run([NODE, "-e", JS], input=json.dumps({"code": code}), capture_output=True, text=True,
                              encoding="utf-8", timeout=60)
         if run.returncode != 0:
@@ -294,25 +300,42 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.r["fold"], ["2 asks · After tests.", "1 ask · the first point", "3 asks · q"])
 
     def test_each_item_gets_its_own_point_chip(self):
+        # Since #361 (9a544da, option B) each item keeps its point's id as a hidden
+        # anchor (a link to "pt:P1" lands on the item) and the states go under the
+        # balloon, one bar per point in the items' order; f202f7f's states replaced
+        # "P1 · answered" / "waiting for an answer" with received / done / ...
         self.assertEqual(self.r["own"], ["P1", "P2"], "the message's own points, in order; a follow-up is not among them")
-        h = self.r["perItem"]
-        self.assertEqual(h.count('<div class="pt-bar">'), 3, "one bar per item, and one for the follow-up")
-        first = h[h.index('<li class="pt-item">'):h.index('<li class="pt-item">', h.index('<li class="pt-item">') + 1)]
-        self.assertIn("P1 · answered", first, "a hub from before the stages says answered")
-        self.assertNotIn("P2", first)
-        self.assertIn('data-pt="P2" data-pt-act="drop"', h)
-        self.assertTrue(h.endswith('<div class="pt-bar"><span class="pt-chip open" data-pt-id="P3">P3 · waiting for an answer</span><button data-pt="P3" data-pt-act="drop">Drop</button></div>'), h)
+        h, under = self.r["perItem"]["html"], self.r["perItem"]["under"]
+        items = h.split('<li class="pt-item">')[1:]
+        self.assertEqual(len(items), 2)
+        self.assertIn('<span class="pt-at" data-pt-at="P1" hidden></span>', items[0])
+        self.assertNotIn("P2", items[0])
+        self.assertIn('<span class="pt-at" data-pt-at="P2" hidden></span>', items[1])
+        self.assertNotIn("pt-bar", h, "the states are under the balloon, not in the items")
+        bars = under.split('<div class="pt-bar">')[1:]
+        self.assertEqual(len(bars), 3, "one bar per item, and one for the follow-up")
+        self.assertEqual([re.search(r'data-pt-id="(P\d)"', b)[1] for b in bars], ["P1", "P2", "P3"], "in the items' order")
+        self.assertIn('data-pt-state="delivered"', bars[0], "a hub from before the stages: answered is delivered")
+        self.assertIn('<span class="pt-st done">done — <a class="pt-link" data-mid="m2">see the answer ↓</a></span>', bars[0])
+        self.assertNotIn("P2", bars[0])
+        self.assertIn('data-pt="P2" data-pt-act="drop"', bars[1])
+        self.assertTrue(under.endswith('<div class="pt-bar"><span class="pt-chip pt-id" data-pt-id="P3" data-pt-state="open">P3</span>'
+                                       '<span class="pt-st received">received</span><span class="pt-chip">not started yet</span>'
+                                       '<button data-pt="P3" data-pt-act="drop">Drop</button></div>'), under)
         self.assertIsNone(self.r["mismatch"], "the hub read it as fewer points: the one bar under the text")
 
     def test_words_above_the_list_get_the_first_chip(self):
-        h = self.r["headChip"]
-        self.assertIsNotNone(h)
-        self.assertEqual(h.count('<div class="pt-bar">'), 3, "one bar for the head, one per item")
+        h, under = self.r["headChip"]["html"], self.r["headChip"]["under"]
+        bars = under.split('<div class="pt-bar">')[1:]
+        self.assertEqual(len(bars), 3, "one bar for the head, one per item")
+        self.assertIn('data-pt-id="P1"', bars[0], "the head's state comes first")
+        self.assertIn('<span class="pt-st received">received</span>', bars[0])
         head_end = h.index('<ol class="pt-items">')
-        self.assertIn("P1 · waiting for an answer", h[:head_end], "the head's chip stands above the list")
+        self.assertIn("Head q", h[:head_end])
         self.assertNotIn("P2", h[:head_end])
         first = h[h.index('<li class="pt-item">'):]
-        self.assertIn("P2 · waiting", first[:first.index("</li>")])
+        self.assertIn('data-pt-at="P2"', first[:first.index("</li>")])
+        self.assertNotIn('data-pt-at="P1"', h, "the head is the balloon's own words: no item anchor of its own")
         self.assertIsNone(self.r["headImgNoChip"], "an image alone above the list is no point: the counts do not fit")
 
 

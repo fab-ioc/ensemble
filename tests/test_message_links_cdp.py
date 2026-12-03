@@ -80,12 +80,15 @@ async function main() {
   // place over the chat in the project's tab (#393).
   const SIDE = `PD.thrIn?.el.querySelector('iframe')`;
   const ROOT = A.sid + ':29';     // the thread the links' balloon is in
+  // A link by its words, or by its address: a hub URL written bare shows the
+  // thing's name, not the address (#296, 7aa88d9).
+  const IS = text => `(a => a.textContent.includes(${JSON.stringify(text)}) || (a.getAttribute('href') || '').includes(${JSON.stringify(text)}))`;
   // A link inside a frame (inside a frame): its place on the page, on its
   // first line (a link wrapped over two lines has a box wider than either).
-  const where = (frame, text) => `(() => { const f = ${frame}; const a = [...f.contentDocument.querySelectorAll('#msgs .msg a')].find(a => a.textContent.includes(${JSON.stringify(text)}));
+  const where = (frame, text) => `(() => { const f = ${frame}; const a = [...f.contentDocument.querySelectorAll('#msgs .msg a')].find(${IS(text)});
     if (!a) return null; a.scrollIntoView({block:'center'}); const b = a.getClientRects()[0]; let x = b.left + Math.min(8, b.width / 2), y = b.top + b.height / 2, w = a.ownerDocument.defaultView;
     while (w.frameElement) { const r = w.frameElement.getBoundingClientRect(); x += r.left; y += r.top; w = w.parent; }
-    return { x, y, cls: a.className, href: a.getAttribute('href'), target: a.target }; })()`;
+    return { x, y, cls: a.className, href: a.getAttribute('href'), target: a.target, text: a.textContent }; })()`;
   // What the page shows at a point, through its frames.
   const at = (x, y) => `(() => { let d = document, x = ${x}, y = ${y}, e = d.elementFromPoint(x, y);
     while (e && e.tagName === 'IFRAME') { const r = e.getBoundingClientRect(); x -= r.left; y -= r.top; d = e.contentDocument; e = d.elementFromPoint(x, y); }
@@ -96,7 +99,7 @@ async function main() {
     let last = null;
     for (let i = 0; i < 40; i++) {
       const a = await ev(where(frame, text));
-      const hit = a && await ev(`(e => !!(e && e.closest('a') && e.closest('a').textContent.includes(${JSON.stringify(text)})))(${at(a.x, a.y)})`);
+      const hit = a && await ev(`(e => !!(e && e.closest('a') && ${IS(text)}(e.closest('a'))))(${at(a.x, a.y)})`);
       if (a && hit && last && last.x === a.x && last.y === a.y) return a;
       last = a; await sleep(250);
     }
@@ -273,14 +276,21 @@ class MessageLinksInPlace(unittest.TestCase):
             self.assertEqual(link['target'], '', key)
             self.assertTrue(link['href'].startswith('/session?room='), (key, link['href']))
         self.assertIn('card-jump', self.out['card']['link']['cls'])
+        # #296 (7aa88d9): a hub URL written bare shows what it opens, not the address.
+        self.assertEqual(self.out['unknown']['link']['text'], 'the message')
+        self.assertIn('26e81eed', self.out['unknown']['link']['href'])
 
-    def test_card_lands_in_its_thread(self):
+    def test_card_lands_in_the_conversation_that_holds_it(self):
         o = self.out['card']
         self.assert_in_place(o)
         self.assertTrue(o['top'].startswith(f'http://localhost:{self.port}/'), o)
-        self.assertTrue(any(k.endswith(f' {self.sid}:1') for k in o['landed']), o)
-        # In the thread shown in place in the project's tab (#393), not in the chat's own side.
-        self.assertTrue(o['panel'], o)
+        # The card is in the PO's main conversation (the thread holds Filler 29 and
+        # the links' balloon, #367): it lands in the PO chat's own frame, not a thread's.
+        self.assertTrue(any(k.endswith(f' {self.sid}:1') and f'id={self.po}&' in k and 'thread=' not in k
+                            for k in o['landed']), o)
+        # P417 (#396, 4577955): the thread shown in place over Main goes, so the
+        # landing is seen; nor does it open in the chat's own side.
+        self.assertFalse(o['panel'], o)
         self.assertFalse(o['inChat'], o)
 
     def test_task_message_lands_in_the_task_chat(self):

@@ -90,6 +90,9 @@ def fixture(home: Path) -> None:
             subject = SUBJECTS[n % len(SUBJECTS)]
             q, ids = points.take(chatroom.get_room(PO_ROOM, public=False),
                                  f"How is the {subject} going, part {n}?", key=f"P{n}", now=at, sid=PO_SID)
+            # Sent as a new thread: since #367 only the person starts one, so
+            # its answer and the PO's work after it are in it, not the channel.
+            threads.note_send(PO_ROOM, "", f"P{n}", ids, False, q, now=at, new=True)
             lines.append(_turn(PO_SID, "user", q, at))
         elif i % every == 1 and i > every:
             n = i // every

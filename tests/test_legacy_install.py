@@ -277,7 +277,10 @@ class EveryEntryPoint(unittest.TestCase):
         for f in sorted((ROOT / "tests").glob("test_*.py")):
             src = f.read_text(encoding="utf-8")
             if "dashboard.main()" in src:
-                self.assertIn("_no_listener(self, dashboard)", src, f.name)
+                # Or main() in a child hub of its own on a free spare port
+                # (test_preflight_read_only): never the live hub's.
+                child = "subprocess.Popen(" in src and "port = free_port()" in src and '"--port", str(port)' in src
+                self.assertTrue("_no_listener(self, dashboard)" in src or child, f.name)
 
     def test_main_survives_a_migration_error(self):
         import dashboard

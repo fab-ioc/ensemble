@@ -296,7 +296,14 @@ let answer = null;
 const ctx = {
   ROOM: 'room-1', ROOM_N: 50, SENDS_GEN: 0, ROOM_OBJ: null, structuredClone,
   ptTicket: () => 1, setText: () => {}, THR_DRAWN: false, thrPrefetch: () => {}, $: () => ({}), FileLinks: { recheck() {} },
-  refreshShow: room => shown.push(room.id), setTimeout, clearTimeout, Object, AbortController,
+  // What the block calls since: a given-up poll is noted for the catch-up (chatCatchup, f7d6370); a
+  // balloon's file chips ask for their sizes after each poll (attFillSizes, #318 0feab78).
+  chatCatchup: () => {}, THR_LATEST_MID: '', attFillSizes: () => {}, document: {},
+  // Since f7d6370 pollFetch gives a request up by its own timer (at most 8 s), not AbortSignal.timeout: the
+  // block's timers are cut to 50 ms here. Its missing-message tick (setInterval, also f7d6370) is not what
+  // this checks, and a real one would keep Node running.
+  refreshShow: room => shown.push(room.id), setTimeout: (f, ms) => setTimeout(f, Math.min(ms || 0, 50)), clearTimeout,
+  setInterval: () => 0, Object, AbortController,
   AbortSignal: { timeout: ms => AbortSignal.timeout(Math.min(ms, 50)) },
   fetch: (url, init) => {
     calls.push({ url, signal: !!(init && init.signal) });

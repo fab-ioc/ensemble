@@ -29,11 +29,15 @@ Links (each at both sizes):
 Transitions, each checked on the hub's /api/inbox as the page polls it and
 on the bar's Inbox count:
 
-* reading P1's answer (a real click on its Inbox row) takes the check row
-  off; answering the PO's card with its button takes the answer row off;
-* a typed reply in A1's chat, a thumbs-up on A2's card, Done with this on
-  A3 take their rows off;
-* A4 reports it finished (a check row), and opening it takes it off; A5's
+* reading P1's answer (a real click on its Inbox row) leaves its check row
+  (#394, P395: a row leaves only when dealt with), its Done takes it off;
+  answering the PO's card with its button takes the answer row off;
+* a typed reply in A1's chat leaves its row (#394, P396: writing past a
+  card answers nothing), a reply sent with the card's own Reply (#408) takes
+  it off; a thumbs-up on A2's card leaves its row (#394), its option takes
+  it off; Done with this on A3 takes its row off;
+* A4 reports it finished (a check row), opening it leaves it (#394) and its
+  Done takes it off; A5's
   finished report leaves when A5 is stopped; A8 asks a question in a report
   (an answer row), and its finished report after takes it off;
 * M1's question goes to Motors' PO: the person's Inbox never lists it;
@@ -348,10 +352,21 @@ async function main() {
     await main.until(`!!${box}.querySelector('a.ibx-link[data-mid="${I.answer}"]')`).catch(async e => { S.inboxLinks = await main.ev(`[...${box}.querySelectorAll('a')].map(a => a.className + ' ' + JSON.stringify(a.dataset))`); throw e; });
     await main.click(`${box}.querySelector('a.ibx-link[data-mid="${I.answer}"]')`);
     S.readLanded = await main.until(`(() => { const f = ${FRAMES(I.po)}.find(x => x.landed); return f ? f.landed : ''; })()`, 30000).catch(e => ({ fail: e.message }));
-    S.read = await inboxUntil(main, ids => !has(ids, I.po, 'check'));
+    // #394 (P395): opening an answer only opens it; the row leaves on its Done (after its Undo runs out).
+    S.readKept = await inboxUntil(main, ids => has(ids, I.po, 'check'), 5000);
+    if (MOB && await main.ev(`PH_PANE !== 'inbox' && !(${IN_TAB} && PD.dock.isShown('inbox'))`)) await phoneInbox();
+    const checkDone = `${box}.querySelector('[data-ibx-done="check:${I.po}:points"]')`;
+    await main.until(`!!${checkDone}`, 15000);
+    await main.click(checkDone);
+    S.read = await inboxUntil(main, ids => !has(ids, I.po, 'check'), 30000);
     // The PO's card: its button.
     await main.ev(`openMsgLink(${JSON.stringify(I.po)}, ${JSON.stringify(I.poAsk)}, 'ask:0'); 0`);
-    const card = `(() => { const f = [...document.querySelectorAll('iframe')].find(f => { const v = (${FV})(f); return v.room === ${JSON.stringify(I.po)} && !v.threadMode; }); return f && f.contentDocument.querySelector('.qa-opt[data-ask="${I.poAsk}:0"][data-opt="Ship"]'); })()`;
+    // The card follows P1's input and answer, so it is in the P1 thread (#379: a card is where the
+    // input before it is): the frame holding it may be the thread's (beside the chat, or in it on a phone).
+    const card = `(() => { const q = '.qa-opt[data-ask="${I.poAsk}:0"][data-opt="Ship"]', top = [...document.querySelectorAll('iframe')];
+      const all = [...top, ...top.flatMap(f => { try { return [...f.contentDocument.querySelectorAll('iframe')]; } catch (e) { return []; } })];
+      for (const f of all) { const v = (${FV})(f); if (v.room !== ${JSON.stringify(I.po)}) continue; const b = f.contentDocument.querySelector(q);
+        if (b && b.getBoundingClientRect().width > 0) return b; } return null; })()`;
     await main.until(`!!${card} && !${card}.disabled`, 30000);
     await main.ev(`${card}.click(); 0`);
     S.card = await inboxUntil(main, ids => !has(ids, I.po, 'answer'));
@@ -363,6 +378,18 @@ async function main() {
     await t.until(`!document.getElementById('send').disabled`);
     await t.click(`document.getElementById('send')`);
     S.typedSent = await t.until(`(LAST_ITEMS || []).some(m => m && m.from === 'user' && /Replace them, thanks/.test(m.text || ''))`, 20000).catch(e => ({ fail: e.message }));
+    // #394 (P396): words written past a card answer nothing, its row stays; #408: the card's
+    // own ↩ Reply aims the box at it, and that send answers it.
+    S.typedKept = await inboxUntil(main, ids => has(ids, I.A1), 5000);
+    const a1Card = `document.querySelector('#msgs .qa[data-ask="${I.A1ask}:0"]')`;
+    await t.until(`!!${a1Card} && !!${a1Card}.querySelector('.qa-reply')`, 20000);
+    await t.click(`${a1Card}.querySelector('.qa-reply')`);
+    await t.until(`!document.getElementById('compose-reply').hidden`, 10000);
+    await t.ev(`(() => { const i = document.querySelector('#input'); i.focus(); i.value = 'Replace them.'; i.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
+    await t.until(`!document.getElementById('send').disabled`);
+    await t.click(`document.getElementById('send')`);
+    S.replySent = await t.until(`(LAST_ITEMS || []).some(m => m && m.from === 'user' && /Re “Which way[^”]*”: Replace them\\./.test(m.text || ''))`, 20000)
+      .catch(async e => ({ fail: e.message, said: await t.ev(`(LAST_ITEMS || []).filter(m => m && m.from === 'user').map(m => m.text)`).catch(() => null) }));
     await t.close();
     S.typed = await inboxUntil(main, ids => !has(ids, I.A1));
     // A2: a thumbs-up on its card.
@@ -370,6 +397,12 @@ async function main() {
     await t.until(`!!LAST_ITEMS && LAST_ITEMS.some(m => m && m.id === ${JSON.stringify(I.A2ask)})`, 30000);
     await t.ev(`selReact(SelBar.REACTIONS[0], { mid: ${JSON.stringify(I.A2ask)}, from: 'claude', start: 5, end: 14, quote: 'Which way' }); 0`);
     S.thumbSent = await t.until(`(LAST_ITEMS || []).some(m => m && m.from === 'user' && /👍/.test(m.text || ''))`, 20000).catch(e => ({ fail: e.message }));
+    // #394 (P396): a reaction on the card's words answers nothing either; one of its options does.
+    S.thumbKept = await inboxUntil(main, ids => has(ids, I.A2), 5000);
+    const a2Opt = `document.querySelector('#msgs .qa-opt[data-ask="${I.A2ask}:0"][data-opt="Replace them"]')`;
+    await t.until(`!!${a2Opt} && !${a2Opt}.disabled`, 20000);
+    await t.click(a2Opt);
+    await t.until(`!!document.querySelector('#msgs .qa.done[data-ask="${I.A2ask}:0"]')`, 20000).catch(() => null);
     await t.close();
     S.thumb = await inboxUntil(main, ids => !has(ids, I.A2));
     // A3: Done with this.
@@ -388,7 +421,13 @@ async function main() {
     await main.until(`!!${box}.querySelector('a.ibx-link[data-room="${I.A4}"]')`, 15000).catch(async e => { throw new Error(e.message + ' :: ' + await main.ev(`JSON.stringify({ scope: IBX.scope, pane: PH_PANE, tab: ${IN_TAB}, vis: !!PD.dock && PD.dock.isShown('inbox'), proj: SELECTED_PROJECT, links: [...${box}.querySelectorAll('a.ibx-link')].map(a => a.dataset.room), html: ${box}.innerHTML.slice(0, 600) })`)); });
     await main.click(`${box}.querySelector('a.ibx-link[data-room="${I.A4}"]')`);
     S.reportOpened = await main.until(`${FRAMES(I.A4)}.some(x => x.drawn)`, 30000).catch(e => ({ fail: e.message }));
-    S.reportRead = await inboxUntil(main, ids => !has(ids, I.A4));
+    // #394 (P395): opening a finished report only opens it; its row's Done takes it off.
+    S.reportKept = await inboxUntil(main, ids => has(ids, I.A4, 'check'), 5000);
+    if (MOB && await main.ev(`PH_PANE !== 'inbox' && !(${IN_TAB} && PD.dock.isShown('inbox'))`)) await phoneInbox();
+    const a4Done = `(${box}.querySelector('a.ibx-link[data-room="${I.A4}"]') || { closest: () => null }).closest('li')?.querySelector('[data-ibx-done]')`;
+    await main.until(`!!${a4Done}`, 15000);
+    await main.click(a4Done);
+    S.reportRead = await inboxUntil(main, ids => !has(ids, I.A4), 30000);
     // A5's finished report leaves when A5 is stopped.
     await py(`out = report(ids["A5"], "completed", "The bell is quieter.", ids["Alpha"])`);
     S.reported5 = await inboxUntil(main, ids => has(ids, I.A5, 'check'));
@@ -601,11 +640,15 @@ class LinksAndStatesInChrome(unittest.TestCase):
                 self.assertNotIn("timeout", S["start"], S["start"])
                 self.assertEqual(S["scope"], "all")
                 self.assertEqual(S["readLanded"], I["answer"])
+                self.assertNotIn("timeout", S["readKept"], S["readKept"])
                 self.assertNotIn("timeout", S["read"], S["read"])
                 self.assertNotIn("timeout", S["card"], S["card"])
                 self.assertIs(S["typedSent"], True)
+                self.assertNotIn("timeout", S["typedKept"], S["typedKept"])
+                self.assertIs(S["replySent"], True)
                 self.assertNotIn("timeout", S["typed"], S["typed"])
                 self.assertIs(S["thumbSent"], True)
+                self.assertNotIn("timeout", S["thumbKept"], S["thumbKept"])
                 self.assertNotIn("timeout", S["thumb"], S["thumb"])
                 self.assertNotIn("timeout", S["done"], S["done"])
                 # The count is the rows'.
@@ -617,7 +660,7 @@ class LinksAndStatesInChrome(unittest.TestCase):
         for w, mob, g in self.each():
             S, I = g["steps"], g["ids"]
             with self.subTest(w=w):
-                for k in ("reported", "reportRead", "reported5", "stopped", "question", "questionOver"):
+                for k in ("reported", "reportKept", "reportRead", "reported5", "stopped", "question", "questionOver"):
                     self.assertNotIn("timeout", S[k], (k, S[k]))
                 self.assertIs(S["reportOpened"], True)
                 self.assertFalse(any(I["M1"] in i for i in S["toPo"]["ids"]), "a question for the PO is not the person's")

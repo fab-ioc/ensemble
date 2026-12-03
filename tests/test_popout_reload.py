@@ -15,8 +15,9 @@ a PO (Motors), a document and a task:
   same port, then the page reloads);
 * a reload just after a window opened, before its page first looked at the
   main page: it is still taken back, not left open and unowned;
-* every kind of panel does the same: the conversation, a tool (Your asks), a
-  task's chat and the task list;
+* every kind of panel does the same: the conversation, a tool (Roadmap; #311,
+  dfeed89, took Your asks out of the Dock), a task's chat and the list dock's
+  Inbox (#322 left no task list there on a computer);
 * the main tab closed: its windows close with it;
 * a panel out whose window was closed before the reload: no notice over the
   conversation at 1728x1117 and 390x844; its Panels menu row says so and
@@ -198,36 +199,38 @@ async function main() {
         Object.assign(out.file[how], await fileTop());
       }
       // ---- a reload right after the window opened, before its page's first look at this one (review 1)
-      await p.evalIn(`(async () => { PD.dock.popOut('points'); const t = Date.now();
-        for (;;) { const w = PD.dock.popWindow('points'); let ready = false; try { ready = !!w && w.location.pathname === '/static/dock/src/popout.html' && !!w.document.getElementById('dk-pop-root'); } catch (e) {}
+      // A tool: Roadmap ('spec'), since #311 (dfeed89) took the Needs you panel ('points') out of the Dock.
+      await p.evalIn(`(async () => { PD.dock.popOut('spec'); const t = Date.now();
+        for (;;) { const w = PD.dock.popWindow('spec'); let ready = false; try { ready = !!w && w.location.pathname === '/static/dock/src/popout.html' && !!w.document.getElementById('dk-pop-root'); } catch (e) {}
           if (ready || Date.now() - t > 10000) break; await new Promise(r => setTimeout(r, 5)); }
         window.__before = 1; location.reload(); return 0; })()`);
       await p.until('!window.__before', 20000); await p.load();
-      out.early = { took: await p.until(`PD.dock.isOpenOut('points')`, 20000).then(() => true, () => false) };
+      out.early = { took: await p.until(`PD.dock.isOpenOut('spec')`, 20000).then(() => true, () => false) };
       await sleep(600);
       out.early.windows = (await pops()).length;
       out.early.notice = await p.evalIn(noteShown);
       await sleep(3000);
-      out.early.lost = await p.evalIn(`PD.dock.isOutLost('points')`);
-      out.early.ring = await p.evalIn(`!!document.querySelector('.dk-strip-btn.dk-out-lost[data-dk-auto="points"]')`);
+      out.early.lost = await p.evalIn(`PD.dock.isOutLost('spec')`);
+      out.early.ring = await p.evalIn(`!!document.querySelector('.dk-strip-btn.dk-out-lost[data-dk-auto="spec"]')`);
       // How long a window is still opening (its page loaded, the panel not yet drawn there): popOut to drawn.
       out.opening = [];
       for (let i = 0; i < 5; i++) {
-        await p.evalIn(`PD.dock.popIn('points'); 0`);
-        await p.until('PD.dock && !PD.dock.isOut("points")', 10000);
-        out.opening.push(await p.evalIn(`(async () => { const t = Date.now(); PD.dock.popOut('points'); let ready = 0;
-          for (;;) { const w = PD.dock.popWindow('points'); let r = false, m = false;
+        await p.evalIn(`PD.dock.popIn('spec'); 0`);
+        await p.until('PD.dock && !PD.dock.isOut("spec")', 10000);
+        out.opening.push(await p.evalIn(`(async () => { const t = Date.now(); PD.dock.popOut('spec'); let ready = 0;
+          for (;;) { const w = PD.dock.popWindow('spec'); let r = false, m = false;
             try { r = !!w && w.location.pathname === '/static/dock/src/popout.html' && !!w.document.getElementById('dk-pop-root'); m = r && !!w.document.querySelector('#dk-pop-root .dk-panel'); } catch (e) {}
             if (r && !ready) ready = Date.now() - t; if (m || Date.now() - t > 10000) return { ready, drawn: Date.now() - t };
             await new Promise(r => setTimeout(r, 2)); } })()`));
       }
-      await p.evalIn(`PD.dock.popIn('points'); 0`);
-      await p.until('PD.dock && !PD.dock.isOut("points")', 10000);
+      await p.evalIn(`PD.dock.popIn('spec'); 0`);
+      await p.until('PD.dock && !PD.dock.isOut("spec")', 10000);
       // ---- every other kind of panel, each in its window, through one reload
       const chatId = 'chat:' + A.task;
       await p.evalIn(`pdChatOpen(${JSON.stringify(A.task)}) && 0`);
       await p.until(`PD.rt.has(${JSON.stringify(chatId)})`);
-      const others = [['pd', 'points'], ['pd', 'board'], ['pd', 'po-chat'], ['pd', chatId], ['ld', 'list']];
+      // The list dock's panel on a computer is its Inbox: #322 (c236406) left no Tasks there.
+      const others = [['pd', 'spec'], ['pd', 'board'], ['pd', 'po-chat'], ['pd', chatId], ['ld', 'inbox']];
       for (const [k, id] of others) {
         const D = k === 'ld' ? 'LD.dock' : 'PD.dock';
         await p.evalIn(`${D}.popOut(${JSON.stringify(id)}) && 0`);
@@ -266,18 +269,19 @@ async function main() {
       await p.shot('closed-1440');
       // #386: no Panels ▾ on a computer; the ⋯ tail lists it, its submenu opens its window again.
       await p.evalIn(DK_MENU_OPEN()); await sleep(200);
-      await p.evalIn(DK_MENU_PICK('#1 Notes.md: window closed')); await sleep(200);
+      // #447 (210970a): a file panel is titled by its readable name, the document's heading.
+      await p.evalIn(DK_MENU_PICK('Notes: window closed')); await sleep(200);
       out.closedMenu = (await p.evalIn(DK_MENU_ROWS)).map(r => r.text).filter(t => /window|Bring back/.test(t));
       await p.evalIn(DK_MENU_PICK('Open its window again'), true);   // a person's click: a window may open
       await p.until(`PD.dock.isOpenOut(${JSON.stringify(fid)}) && !!PD.dock.popWindow(${JSON.stringify(fid)}).document.querySelector('#dk-pop-root .dk-panel')`, 10000).catch(() => null);
       out.reopened = await p.evalIn(`({ open: PD.dock.isOpenOut(${JSON.stringify(fid)}), mark: !!document.querySelector('.pd-panels.pd-out-closed') })`);
       // A tool closed the same way: the ring on its strip button, whose click opens it.
-      await closeWhileAway('points');
+      await closeWhileAway('spec');
       await sleep(3800);
-      out.toolClosed = await p.evalIn(`({ out: PD.dock.isOut('points'), open: PD.dock.isOpenOut('points'), ring: !!document.querySelector('.dk-strip-btn.dk-out-lost[data-dk-auto="points"]'), notice: ${noteShown} })`);
-      await p.evalIn('document.querySelector(\'.dk-strip-btn[data-dk-auto="points"]\').click(); 0');
-      await p.until(`PD.dock.isOpenOut('points') && !!PD.dock.popWindow('points').document.querySelector('#dk-pop-root .dk-panel')`, 10000).catch(() => null);
-      out.toolReopened = await p.evalIn(`({ open: PD.dock.isOpenOut('points'), ring: !!document.querySelector('.dk-strip-btn.dk-out-lost') })`);
+      out.toolClosed = await p.evalIn(`({ out: PD.dock.isOut('spec'), open: PD.dock.isOpenOut('spec'), ring: !!document.querySelector('.dk-strip-btn.dk-out-lost[data-dk-auto="spec"]'), notice: ${noteShown} })`);
+      await p.evalIn('document.querySelector(\'.dk-strip-btn[data-dk-auto="spec"]\').click(); 0');
+      await p.until(`PD.dock.isOpenOut('spec') && !!PD.dock.popWindow('spec').document.querySelector('#dk-pop-root .dk-panel')`, 10000).catch(() => null);
+      out.toolReopened = await p.evalIn(`({ open: PD.dock.isOpenOut('spec'), ring: !!document.querySelector('.dk-strip-btn.dk-out-lost') })`);
       // ---- no notice over the conversation at 1728x1117 and 390x844, a window closed before the reload
       out.sizes = {};
       for (const [w, h, mobile] of [[1728, 1117, false], [390, 844, true]]) {
@@ -288,7 +292,9 @@ async function main() {
         await q.until('!window.__before', 20000); await q.load();
         await sleep(3800);
         out.sizes[w + 'x' + h] = await q.evalIn(`(() => { const chat = PD.els['po-chat'].getBoundingClientRect();
-          const over = [...document.querySelectorAll('.dk-outnote, .dk-note, [role="status"]')].filter(n => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== 'hidden'
+          // Seen: Dock's status for a screen reader only (.dk-live, 1px and clipped) sits at the
+          // dock's corner, the chat's own since #322 (c236406) took the Inbox column off its left.
+          const over = [...document.querySelectorAll('.dk-outnote, .dk-note, [role="status"]')].filter(n => { const r = n.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(n).visibility !== 'hidden'
             && r.left < chat.right && r.right > chat.left && r.top < chat.bottom && r.bottom > chat.top && !PD.els['po-chat'].contains(n); }).map(n => n.className || n.id);
           return { notice: ${noteShown}, over, narrow: PD.dock.narrow() }; })()`);
         await q.shot('no-notice-' + w + 'x' + h);
@@ -465,7 +471,7 @@ class PopOutReload(unittest.TestCase):
     def test_every_kind_of_panel_is_kept(self):
         o = self.got["others"]
         self.assertEqual(o["windowsBefore"], o["windowsAfter"])
-        self.assertEqual(set(o["panels"]), {"points", "board", "po-chat", f"chat:{self.task}", "list"})
+        self.assertEqual(set(o["panels"]), {"spec", "board", "po-chat", f"chat:{self.task}", "inbox"})
         for pid, r in o["panels"].items():
             with self.subTest(panel=pid):
                 self.assertTrue(r["open"] and r["inWindow"], r)
@@ -480,7 +486,8 @@ class PopOutReload(unittest.TestCase):
         self.assertFalse(c["notice"])
         self.assertEqual(c["noticeEls"], [], "no notice at all (popLostNotice 'quiet')")
         self.assertFalse(c["panelsMark"], "no Panels ▾ on a computer (#386)")
-        self.assertEqual(self.got["closedMenu"], ["#1 Notes.md: window closed", "Open its window again", "Bring back here"])
+        # #447 (210970a): "#1 Notes.md" reads by its heading, Notes.
+        self.assertEqual(self.got["closedMenu"], ["Notes: window closed", "Open its window again", "Bring back here"])
         self.assertEqual(self.got["reopened"], {"open": True, "mark": False}, "one click opens it again")
         t = self.got["toolClosed"]
         self.assertTrue(t["out"] and not t["open"] and t["ring"] and not t["notice"], t)

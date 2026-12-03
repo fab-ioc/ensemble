@@ -67,7 +67,7 @@ class Version(unittest.TestCase):
     def test_the_version_follows_the_modification_time_and_size(self):
         code, a = dashboard.file_version_answer(str(self.f))
         self.assertEqual(code, 200)
-        self.assertEqual(set(a), {"version", "mtime", "size", "path"})
+        self.assertEqual(set(a), {"version", "mtime", "size", "path", "title"}, "title: its readable name (#447)")
         self.assertEqual(a["path"], str(self.f), "where the file is (#428)")
         self.assertEqual(a["size"], 4)
         self.assertEqual(dashboard.file_version_answer(str(self.f))[1]["version"], a["version"], "the same file, the same version")

@@ -3,6 +3,7 @@ release, the checksum, the swap and its rollback), how the hub's scripts run
 when built, and the first-run agent check."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -83,8 +84,10 @@ class ScriptArgvTest(unittest.TestCase):
                          '"C:/Program Files/Ensemble/Ensemble.exe" --run "agent_hook"')
 
     def test_command_line_quotes_and_uses_forward_slashes(self):
-        self.assertEqual(app_version.command_line([r"C:\a b\py.exe", r"C:\r\x.py"]),
-                         '"C:/a b/py.exe" "C:/r/x.py"')
+        self.assertEqual(app_version.command_line(["/a b/py", "--run", "/r/x.py"]), '"/a b/py" --run "/r/x.py"')
+        if os.name == "nt":     # a backslash is a separator only on Windows (elsewhere a name's letter)
+            self.assertEqual(app_version.command_line([r"C:\a b\py.exe", r"C:\r\x.py"]),
+                             '"C:/a b/py.exe" "C:/r/x.py"')
 
     def test_hub_script_command_unchanged_from_source(self):
         import dashboard

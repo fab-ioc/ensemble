@@ -67,9 +67,22 @@ async function main() {
   const W = `document.getElementById('workspace-compose-frame')`;
   const out={};
   // A real press and release at an element inside a frame of the page.
+  // The press goes where the element is once it holds still: a chat that has
+  // just come forward opens at its latest message (#456 PO 5: the PO's tab
+  // back in front tells its chat it is shown), which can scroll the line away
+  // after it was measured.
   const clickAt = async (frameExpr, selector, modifiers = 0) => {
-    const p = await ev(`(()=>{const f=${frameExpr},r=f.getBoundingClientRect(),e=f.contentDocument.querySelector(${JSON.stringify(selector)});
-      e.scrollIntoView({block:'center'});const q=e.getBoundingClientRect();return {x:r.x+q.x+q.width/2,y:r.y+q.y+q.height/2}})()`);
+    const at = `(()=>{const f=${frameExpr},r=f.getBoundingClientRect(),d=f.contentDocument,e=d.querySelector(${JSON.stringify(selector)});
+      e.scrollIntoView({block:'center'});const q=e.getBoundingClientRect();
+      const x=q.x+q.width/2,y=q.y+q.height/2,h=d.elementFromPoint(x,y);return {x:r.x+x,y:r.y+y,hit:!!h&&(h===e||e.contains(h))}})()`;
+    let p, last = '';
+    for (let i = 0; i < 40; i++) {
+      p = await ev(at);
+      const k = JSON.stringify(p);
+      if (p.hit && k === last) break;
+      last = k;
+      await sleep(150);
+    }
     for (const type of ['mouseMoved','mousePressed','mouseReleased'])
       await send('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1,modifiers},s);
   };

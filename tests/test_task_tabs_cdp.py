@@ -429,7 +429,10 @@ class TaskTabs(unittest.TestCase):
         self.assertEqual(m["subs"], [], f"nothing of Dock's that moves a panel on a phone: {m}")
         for label in ("Rename…", "Agents and models…", "Delete task…"):
             self.assertIn(label, m["rows"])
-        self.assertNotIn("Reset layout", m["rows"], "no common tail on a phone")
+        # #456 (PO 6): a phone's ⋯ ends with the common tail too (no Panels ▾
+        # there since #311), after the task's actions.
+        self.assertEqual(m["rows"][-1], "Reset layout", f"the common tail comes last: {m['rows']}")
+        self.assertLess(m["rows"].index("Delete task…"), m["rows"].index("Reset layout"), m["rows"])
         self.assertLessEqual(m["scrollW"], m["vw"])
         k = g["phonePick"]
         self.assertTrue(k["found"] and not k["menuOpen"] and k["prompted"] and k["prompted"][0].startswith("Label for this session"), k)

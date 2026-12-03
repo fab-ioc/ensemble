@@ -730,27 +730,30 @@ class ThePage(unittest.TestCase):
         self.assertIn("resuming: ROOM_RESUMING", SESSION)
 
     def test_send_goes_the_resume_way_when_stopped(self):
-        self.assertIn("async function sendResuming(text, to, key, attachments, now)", SESSION)
+        # #367 (0028f56): the box's own sends say so (box), for its thread icon and a card's Reply.
+        self.assertIn("async function sendResuming(text, to, key, attachments, now, box = false)", SESSION)
         self.assertIn("const body = { roomId: ROOM, text, to: to || '', key: key || '' };", SESSION)
         self.assertIn("return postOk('/api/room/resume', body);", SESSION)
         send = SESSION[SESSION.index("async function sendNow(urgent = false) {"):]
         send = send[:send.index("\n}\n$('#send').onclick")]
         # A one-agent chat's too: the hub keeps the person's points (points.py)
         # and types it in, or resumes the session for it.
-        self.assertIn("try { d = await sendResuming(t, '', key, atts, urgent); }", send)
+        self.assertIn("try { d = await sendResuming(t, '', key, atts, urgent, true); }", send)
         self.assertNotIn("/api/pty/input", send)
         # A team's every send goes through the hub's resume-or-deliver: the
         # hub, not the last poll, knows whether the team is still running.
-        self.assertIn("await sendResuming(t, to, msgKey(), atts, urgent)", send)
+        self.assertIn("try { d = await sendResuming(t, to, key, atts, urgent, true); }", send)
         self.assertNotIn("/api/room/say", send)
-        submit = SESSION[SESSION.index("async function submitComments() {"):]
+        # #258 (15437b8): the tray sends its comments one message at a time (cmtSend), a reaction alone.
+        submit = SESSION[SESSION.index("async function cmtSend(batch) {"):]
         submit = submit[:submit.index("\n}\n")]
         self.assertIn("await sendResuming(body, SOLO_MODE ? '' : to, key, images);", submit)
         self.assertNotIn("/api/room/say", submit)
         # Refused but held by the hub: the box is cleared (the message shows
         # in the chat as not delivered, with Retry); the tray lets the batch go.
         self.assertIn("kept: !!(d && d.kept)", SESSION)
-        self.assertEqual(send.count("if (keptByHub(e)) return;"), 2)
+        # #265 review 1 (80b3833): the box held by the hub is settled, not left sending.
+        self.assertEqual(send.count("if (keptByHub(e)) { settleSending(key); return; }"), 2)
         self.assertIn("if (e && e.kept) sent = true;", submit)
 
     def test_a_send_is_keyed_once_per_message(self):
@@ -813,29 +816,32 @@ console.log(JSON.stringify({ posts, same: ctx.key1 === ctx.key2 && !!ctx.key1 })
         dr = dr[:dr.index("\n}\n")]
         self.assertIn("is not running: submitting will resume it and deliver them.", dr)
         self.assertNotIn("can: false, label: 'Submit', note: `${t.name} is not running", dr)
-        submit = INDEX[INDEX.index("async function drSubmit(rv) {"):]
+        # #258 review 1 (466c364): drSubmit sends one message at a time through drSend.
+        submit = INDEX[INDEX.index("async function drSend(rv, pick) {"):]
         submit = submit[:submit.index("\n}\n")]
         self.assertIn("sendJson('/api/room/resume'", submit)
         self.assertNotIn("/api/room/say'", submit)
         self.assertIn("key: drKey(batch)", submit)
         self.assertIn("if (!(j && j.kept)) throw", submit)
-        fv = FILEVIEW[FILEVIEW.index("async function submitCmts() {"):]
+        # The file view sends a batch by sendCmts (#258, 15437b8: a reaction alone; #414 review 2, fcbee6c:
+        # an unanswered send keeps its own key and place).
+        fv = FILEVIEW[FILEVIEW.index("async function sendCmts(list, pend) {"):]
         fv = fv[:fv.index("\n}\n")]
         self.assertIn("sendJson('/api/room/resume'", fv)
         self.assertNotIn("/api/room/say'", fv)
         # The comments' ids are random and kept with them (#233): the same
         # batch sent again after a reload has the same key and counts once.
-        self.assertIn("const sent = CMTS.map(c => c.cid);", fv)
-        self.assertIn("const key = 'fv:' + sent.join(',');", fv)
+        self.assertIn("const sent = list.map(c => c.cid);", fv)
+        self.assertIn("const key = pend ? pend.key : 'fv:' + sent.join(',');", fv)
         self.assertIn("'Couldn’t send to the chat. Copy your comments:', body)", fv)
 
     def test_retry_and_discard_are_a_fingers_size_on_a_phone(self):
         # The compact rule is more specific than the phone's `button` rule, so
         # the phone block names them itself (SKILL.md §8), on the 4px grid.
         self.assertIn(".msg .pend-state button { min-height:24px; padding:0 var(--s-200); font-size:var(--fs-200); }", SESSION)
-        coarse = SESSION[SESSION.index("@media (pointer: coarse) {"):]
-        coarse = coarse[:coarse.index("\n  }\n")]
-        self.assertIn(".msg .pend-state button { min-height: var(--touch-min); }", coarse)
+        # The phone's block: not the first coarse rule any more (#308, 107ccf5, put a one-line one above it).
+        coarse = [b[:b.index("\n  }\n")] for b in SESSION.split("@media (pointer: coarse) {")[1:] if "\n  }\n" in b]
+        self.assertTrue(any(".msg .pend-state button { min-height: var(--touch-min); }" in b for b in coarse))
         self.assertIn(".msg .pend-state { margin-top:var(--s-100);", SESSION)
         self.assertIn("gap:var(--s-200); }", SESSION[SESSION.index(".msg .pend-state {"):][:300])
 

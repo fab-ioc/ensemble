@@ -1,10 +1,10 @@
 """A thread made afterwards from recent messages of the PO chat (#452,
 issue 80), in a real Chrome.
 
-The PO chat's main chat holds a conversation about the export (fab's
-question, the PO's answer, the PO's words and a card about it, fab's answer to
-the card, a report of the task it names, fab's thanks) mixed with one about
-the release notes (fab's question and the PO's answer).
+The PO chat's main chat holds a conversation about the export (sam's
+question, the PO's answer, the PO's words and a card about it, sam's answer to
+the card, a report of the task it names, sam's thanks) mixed with one about
+the release notes (sam's question and the PO's answer).
 
 * On a main-chat balloon, on hover: "Make thread…" beside Copy link and Reply
   in thread; clicked, the picker opens beside the chat with the hub's ticks
@@ -230,9 +230,9 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
 
     // Review 3: a busy window lists part of it; "Show an hour earlier" moves
     // the list, and a row ticked before stays ticked, said, and made.
-    const row = (id, ts, text, ticked, why) => ({id, kind:'human', who:'fab', ts, where:'main', text, ticked, why});
+    const row = (id, ts, text, ticked, why) => ({id, kind:'human', who:'sam', ts, where:'main', text, ticked, why});
     const T = Math.floor(Date.now() / 1000) - 600;
-    const first = {items:[row('w:1', T + 10, 'First listed', true, 'P1'), row('w:2', T + 20, 'Picked here', true, 'picked'), row('w:3', T + 30, 'Ticked by fab', false, '')],
+    const first = {items:[row('w:1', T + 10, 'First listed', true, 'P1'), row('w:2', T + 20, 'Picked here', true, 'picked'), row('w:3', T + 30, 'Ticked by sam', false, '')],
                    title:'Busy', from:T, earlier:T - 3600, cutBefore:3, cutAfter:0};
     const wider = {items:[row('w:0', T - 100, 'An hour earlier', false, ''), row('w:1', T + 10, 'First listed', true, 'P1'), row('w:2', T + 20, 'Picked here', true, 'picked')],
                    title:'Busy', from:T - 3600, earlier:T - 7200, cutBefore:0, cutAfter:1};
@@ -243,8 +243,8 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
         if (u.includes('/thread/make')) { window.__made = JSON.parse(o.body); return Promise.resolve(json({message: 'stopped by the test'}, 500)); }
         return f0(u, o); }; return 0; })()`);
     await ev(`(mkOpen('w:2'), 0)`);
-    await holds(`!!(${ROW('Ticked by fab')})`, 40);
-    out.wideTickHit = await click(ROW('Ticked by fab'), 'tick a row');
+    await holds(`!!(${ROW('Ticked by sam')})`, 40);
+    out.wideTickHit = await click(ROW('Ticked by sam'), 'tick a row');
     out.wideBefore = await ev(MK);
     out.wideHit = await click(`document.querySelector('#mk-body .mk-wider')`, 'Show an hour earlier');
     await holds(`!!(${ROW('An hour earlier')})`, 40);
@@ -297,7 +297,7 @@ class MadeThreads(unittest.TestCase):
         state = base / 'state'; state.mkdir()
         cls.root = base / 'EnsembleProjects'; cls.root.mkdir()
         (base / 'transcripts').mkdir(); (base / 'cs').mkdir()
-        (state / 'settings.json').write_text(json.dumps({'operatorNickname': 'fab'}), encoding='utf-8')
+        (state / 'settings.json').write_text(json.dumps({'operatorNickname': 'sam'}), encoding='utf-8')
         cls.patches = [
             mock.patch.object(dashboard, 'PROJECTS_ROOT', cls.root),
             mock.patch.object(dashboard, 'DASHBOARD_DIR', state),
@@ -355,14 +355,14 @@ class MadeThreads(unittest.TestCase):
                                                     {'label': 'Both on Monday', 'detail': '', 'recommended': False}]}],
                               'askAudience': 'user', 'points': [p1]})
         chatroom.update_room(r)
-        # fab answers the card (as /api/room/ask/answer does).
+        # sam answers the card (as /api/room/ask/answer does).
         ask = r['messages'][-1]['asks'][0]
         points.answer_ask(cls.po, CARD_ID, 0, {'option': 'CSV now, JSON Monday', 'comment': '', 'question': ASK},
                           now=at + 660)
         a_text, _ = points.take(room(), asks.answer_text(ask, 'CSV now, JSON Monday', ''), '',
                                 f'ask:{CARD_ID}:0', now=at + 660)
         cls.write([cls.turn('user', a_text, at + 660),
-                   cls.turn('user', "[report] completed from task 'JSON dates in one format' (#453, Fab): "
+                   cls.turn('user', "[report] completed from task 'JSON dates in one format' (#453, Sam): "
                                     "#453 completed: JSON dates in one format.", at + 1740)])
         thanks, _ = points.take(room(), 'Thanks, ship the CSV export.', '', 'send:thanks', now=at + 2400)
         cls.write([cls.turn('user', thanks, at + 2400)])
@@ -417,7 +417,7 @@ class MadeThreads(unittest.TestCase):
         self.assertEqual(list(whys.values()), ['P1', 'here', 'card', 'answer', '#453', 'same words'], whys)
         card = next(r for r in rows if r['text'].startswith('The JSON fix'))
         self.assertIn('Ask: ' + ASK, card['text'])
-        self.assertEqual([r['who'] for r in rows], ['fab', 'PO', 'fab', 'PO', 'PO', 'fab', 'Report', 'fab'])
+        self.assertEqual([r['who'] for r in rows], ['sam', 'PO', 'sam', 'PO', 'PO', 'sam', 'Report', 'sam'])
         self.assertEqual(p['note'], 'The hub ticked 6 of 8: the messages about P1, its answers, its card and #453. '
                                     'Tick or untick any.')
         self.assertTrue(p['earlier'].startswith('Show an hour earlier · from '), p['earlier'])

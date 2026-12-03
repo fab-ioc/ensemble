@@ -242,7 +242,7 @@ class CardWordsInChrome(unittest.TestCase):
             return ensemble_tools._ask(ctx, {"context": context, "questions": [
                 {"question": question, "options": options}]}, handler)
 
-        # The PO chat, as drawn: fab's question, the card; the reply comes later.
+        # The PO chat, as drawn: sam's question, the card; the reply comes later.
         cls.po = solo("Cards PO", "po-sid", "Product owner")
         ok, why = dashboard.set_project_po(project["id"], cls.po)
         assert ok, why

@@ -195,6 +195,10 @@ async function main() {
     // ---- a phone
     const q = await page(430, 932, true);
     await q.until('!!document.querySelector("header")');
+    // A phone's home is a conversation (#307): it opens on the last project's PO
+    // within a moment of the list's first read. Before that, "All projects" with
+    // its ← row shows for under 250 ms, and a busy run measured it (89 px).
+    await q.until('!!SELECTED_PROJECT && document.body.classList.contains("po-dock")');
     out.phoneHome = await q.evalIn(BAR);
     await wm(q, '430-home');
     await go(q, A.proj); await poReady(q); await sleep(400);

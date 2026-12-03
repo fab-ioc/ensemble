@@ -136,7 +136,15 @@ def _unwrap_pasted(text: str) -> str:
 def _norm_dir(value: Any) -> str:
     """A task folder as it is looked for inside a command: forward slashes,
     lower case, no trailing slash."""
-    return base._normal_path(value).replace("\\", "/").rstrip("/") if value else ""
+    if not value:
+        return ""
+    # A Windows drive path is already absolute on any OS (a log read elsewhere);
+    # and lower case everywhere: normcase folds case only on Windows, and the
+    # text it is looked for in is lowered (#456).
+    v = str(value).strip()
+    if re.match(r"[A-Za-z]:[\\/]", v):
+        return v.replace("\\", "/").rstrip("/").lower()
+    return base._normal_path(value).replace("\\", "/").rstrip("/").lower()
 
 
 _SEPARATOR = re.compile(r"&&|\|\||;|\r?\n")

@@ -320,17 +320,17 @@ LINEAR_SHAPES = ["[", "[a", " [", "[a](b ", "(/", "(~/", "_a/", "_/", "*(/", "a_
 # for each file link, soft when it reads as text until the hub has the place.
 SOFT_CASES = {
     "see Documents/#433 Clickable links.md now": [("Documents/#433 Clickable links.md", True)],
-    "/home/fab/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md":
-        [("/home/fab/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md", True)],
-    "the folder /home/fab/dev.": [("/home/fab/dev", True)],
+    "/home/sam/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md":
+        [("/home/sam/Projects/Ensemble Dashboard/Documents/#433 Clickable links.md", True)],
+    "the folder /home/sam/dev.": [("/home/sam/dev", True)],
     "open docs/ next": [("docs/", True)],
     "Documents/Plans is there": [("Documents/Plans is there", True, ["Documents/Plans is", "Documents/Plans"])],
     "and/or 1/2 w/o e.g. 0.45/0.53": [],
-    "C:\\Users\\fab\\Projects here": [("C:\\Users\\fab\\Projects here", True, ["C:\\Users\\fab\\Projects"])],
+    "C:\\Users\\sam\\Projects here": [("C:\\Users\\sam\\Projects here", True, ["C:\\Users\\sam\\Projects"])],
     "~/notes is mine": [("~/notes", True)],
     "/code-review ultra, /api": [],
     "report.docx and data.xlsx": [("report.docx", True), ("data.xlsx", True)],
-    "`/home/fab/Projects/Ensemble Dashboard`": [("/home/fab/Projects/Ensemble Dashboard", True)],
+    "`/home/sam/Projects/Ensemble Dashboard`": [("/home/sam/Projects/Ensemble Dashboard", True)],
     "`#433 Clickable links.md`": [("#433 Clickable links.md", True)],
     "`git add Documents/x.md`": [],
     "`--out.txt`": [],
@@ -338,7 +338,7 @@ SOFT_CASES = {
     "[the plan](#433 Clickable links.md)": [("#433 Clickable links.md", True)],
     "[the plan](Documents/#433 Clickable links.md)": [("Documents/#433 Clickable links.md", True)],
     "[the plan](<Documents/#433 Clickable links.md>)": [("Documents/#433 Clickable links.md", True)],
-    "[folder](/home/fab/Projects/Ensemble Dashboard/Documents)": [("/home/fab/Projects/Ensemble Dashboard/Documents", True)],
+    "[folder](/home/sam/Projects/Ensemble Dashboard/Documents)": [("/home/sam/Projects/Ensemble Dashboard/Documents", True)],
     "[folder](Documents/Plans)": [("Documents/Plans", True)],
     # A link with a capitalised word before it also asks for the longer reading (static/filelinks.js
     # grows the link to the longest one the hub has; none found, it stays as drawn).
@@ -353,14 +353,14 @@ SOFT_CASES = {
     "Notes/Q3 Plan Final Draft v2.md": [("Notes/Q3 Plan Final Draft", True, ["Notes/Q3 Plan Final", "Notes/Q3 Plan", "Notes/Q3"]),
                                        ("v2.md", False)],
     # A folder with spaces in its names, in all three path styles, with and without a separator after it.
-    "/home/fab/Ensemble Dashboard/Documents/": [("/home/fab/Ensemble Dashboard/Documents/", True)],
-    "in /home/fab/Ensemble Dashboard/Documents now": [("/home/fab/Ensemble Dashboard/Documents now", True,
-                                                       ["/home/fab/Ensemble Dashboard/Documents"])],
+    "/home/sam/Ensemble Dashboard/Documents/": [("/home/sam/Ensemble Dashboard/Documents/", True)],
+    "in /home/sam/Ensemble Dashboard/Documents now": [("/home/sam/Ensemble Dashboard/Documents now", True,
+                                                       ["/home/sam/Ensemble Dashboard/Documents"])],
     "Documents/#430 Plans/ is it": [("Documents/#430 Plans/", True)],
     "Documents/#430 Plans are ready.": [("Documents/#430 Plans are ready", True,
                                          ["Documents/#430 Plans are", "Documents/#430 Plans", "Documents/#430"])],
-    "C:\\Users\\fab\\My Folder\\ x": [("C:\\Users\\fab\\My Folder\\", True)],
-    "C:\\Users\\fab\\My Folder": [("C:\\Users\\fab\\My Folder", True, ["C:\\Users\\fab\\My"])],
+    "C:\\Users\\sam\\My Folder\\ x": [("C:\\Users\\sam\\My Folder\\", True)],
+    "C:\\Users\\sam\\My Folder": [("C:\\Users\\sam\\My Folder", True, ["C:\\Users\\sam\\My"])],
     "py tests/test_links.py": [("tests/test_links.py", False)],
 }
 FILE_A_RE = re.compile(r'<a href="([^"]*)"[^>]*class="file-link( file-soft)?"')
@@ -383,8 +383,35 @@ class SoftLinks(unittest.TestCase):
                    for (h, soft), al in zip(FILE_A_RE.findall(r[text]), alts)]
             self.assertEqual(got, [(w + ([],))[:3] for w in want], f"{text!r} -> {r[text]}")
         # A folder's full stop stays the sentence's; an anchor stays an anchor.
-        self.assertTrue(r["the folder /home/fab/dev."].endswith("</a>."))
-        self.assertTrue(r["the folder /home/fab/dev."].count('tabindex="-1"') == 1)
+        self.assertTrue(r["the folder /home/sam/dev."].endswith("</a>."))
+        self.assertTrue(r["the folder /home/sam/dev."].count('tabindex="-1"') == 1)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class FlagsAreNoPaths(unittest.TestCase):
+    """#456 (PO 2): text that starts with a dash is a flag, never a file name,
+    in a code span or bare in running text, in all three pages; a path that
+    starts with ./ (or has a dash inside a name) still links."""
+    PLAIN = ["`-Dsandbox.archive/-Dsandbox.day`", "`-foo/bar.txt`", "-foo/bar.txt", "see -foo/bar.txt here"]
+    LINKED = {"`./foo/bar.txt`": "./foo/bar.txt", "see ./foo/bar.txt here": "./foo/bar.txt",
+              "`foo/-bar.txt`": "foo/-bar.txt"}
+
+    def test_a_leading_dash_is_plain_text_in_all_three_pages(self):
+        cases = self.PLAIN + list(self.LINKED)
+        for name, src in PAGES.items():
+            with self.subTest(page=name):
+                out = subprocess.run([NODE, "-e", JS % shared_block(src), "http://hub-host:8765/"],
+                                     input=json.dumps(cases), capture_output=True, text=True,
+                                     encoding="utf-8", timeout=60)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                r = json.loads(out.stdout)
+                for c in self.PLAIN:
+                    self.assertEqual(hrefs(r[c]), [], f"{name}: {c!r} -> {r[c]}")
+                    self.assertNotIn("file-link", r[c], f"{name}: {c!r}")
+                self.assertEqual(r["`-Dsandbox.archive/-Dsandbox.day`"],
+                                 '<code class="ic">-Dsandbox.archive/-Dsandbox.day</code>', name)
+                for c, want in self.LINKED.items():
+                    self.assertEqual([viewer_path(h)[0] for h in hrefs(r[c])], [want], f"{name}: {c!r} -> {r[c]}")
 
 
 class SoftLinkStyle(unittest.TestCase):
@@ -446,9 +473,73 @@ ALLOW = {
 
 
 def styles_and_scripts(src: str) -> tuple[str, str]:
+    """The page's CSS and its script: its own inline scripts and the hub's
+    /static/*.js files it loads (static/setup-wizard.js wires Run setup again)."""
     css = "\n".join(re.findall(r"<style>([\s\S]*?)</style>", src))
     js = "\n".join(re.findall(r"<script>([\s\S]*?)</script>", src))
+    for name in re.findall(r"<script src=\"/static/([\w.-]+\.js)\"", src):
+        f = ROOT / "static" / name
+        if f.is_file():
+            js += "\n" + f.read_text(encoding="utf-8")
     return re.sub(r"/\*[\s\S]*?\*/", "", css), js
+
+
+def not_pointer_rules(css: str) -> list[set[str]]:
+    """The class/id tokens of each rule that takes the pointer away again
+    (`.ps-tile.wait { cursor: default }`): an element it matches is not
+    clickable, whatever its plainer rule says."""
+    out = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if re.search(r"cursor\s*:\s*(?:default|auto|not-allowed|wait|progress)", body):
+            for one in sel.split(","):
+                if ":" in one:          # :disabled, :hover…: a state, not the element itself
+                    continue
+                tag, toks = compound_tokens(one.strip())
+                if toks and not tag:
+                    out.append(set(toks))
+    return out
+
+
+def container_children(src: str, toks: list[str], tag: str):
+    """The <tag> elements inside each element that carries all of toks
+    (`.mk-row button`): (tag, their class, id and data tokens), or None when
+    the markup holds no such container with those children."""
+    first = toks[0]
+    if first[0] == ".":
+        opens = re.compile(r"<(\w+)\b[^<>]*\bclass=\"[^\"]*(?<![\w-])" + re.escape(first[1:]) + r"(?![\w-])[^\"]*\"[^<>]*>")
+    elif first[0] == "#":
+        opens = re.compile(r"<(\w+)\b[^<>]*\bid=\"" + re.escape(first[1:]) + r"\"[^<>]*>")
+    else:
+        return None
+    kids = []
+    for m in opens.finditer(src):
+        name, depth, i = m.group(1).lower(), 1, m.end()
+        for t in re.finditer(rf"<(/?){name}\b[^<>]*>", src[i:]):
+            depth += -1 if t.group(1) else 1
+            if not depth:
+                inner = src[i:i + t.start()]
+                break
+        else:
+            continue
+        for k in re.finditer(rf"<{tag}\b([^<>]*)>", inner):
+            a = k.group(1)
+            cls = re.search(r"\bclass=\"([^\"]*)\"", a)
+            kids.append((tag, ({"." + c for c in cls.group(1).split()} if cls else set())
+                         | {"#" + x for x in re.findall(r"\bid=\"([\w-]+)\"", a)}
+                         | {"[" + d for d in re.findall(r"\b(data-[\w-]+)", a)}))
+    return kids or None
+
+
+def click_listener_bodies(js: str) -> list[tuple[int, int]]:
+    """Spans of the bodies of click listeners: `x.addEventListener('click', e => { … })`."""
+    spans = []
+    for m in re.finditer(r"addEventListener\(\s*['\"]click['\"]\s*,\s*(?:async\s+)?(?:function\s*)?\(?[\w\s,]*\)?\s*(?:=>)?\s*\{", js):
+        depth, i = 1, m.end()
+        while depth and i < len(js):
+            depth += {"{": 1, "}": -1}.get(js[i], 0)
+            i += 1
+        spans.append((m.end(), i))
+    return spans
 
 
 def pointer_selectors(css: str):
@@ -491,7 +582,17 @@ def element_attrs(src: str, tok: str) -> list[tuple[str, set[str]]]:
                 out.append((m.group(1).lower(), {"." + c for c in re.findall(r"[\w-]+", m.group(3))}
                             | {"#" + i for i in ids} | {"[" + d for d in data}))
         for m in re.finditer(rf"(\w+)\.className\s*=\s*['\"`][^'\"`]*(?<![\w-]){re.escape(name)}(?![\w-])", src):
-            out.append(("js:" + m.group(1), {tok}))
+            # Its data attributes set on the spot, as markup's are read above:
+            # `m.className = 'ldp-tmenu'; m.setAttribute('data-ldp-tmenu', id)` (#461).
+            near, v = src[m.end():m.end() + 400], re.escape(m.group(1))
+            # Only while the name still holds that element: up to its next
+            # assignment (`x = …`, `let x = …`), not `x == …` or `x.y = …`.
+            again = re.search(rf"(?<![\w.$]){v}\s*=(?!=)", near)
+            near = near[:again.start()] if again else near
+            data = re.findall(rf"\b{v}\.setAttribute\(\s*['\"](data-[\w-]+)['\"]", near)
+            data += ["data-" + re.sub(r"[A-Z]", lambda c: "-" + c.group(0).lower(), d)
+                     for d in re.findall(rf"\b{v}\.dataset\.(\w+)\s*=(?!=)", near)]
+            out.append(("js:" + m.group(1), {tok} | {"[" + d for d in data}))
     else:
         for m in re.finditer(rf"<(\w+)\b[^<>]*\bid=\"{re.escape(name)}\"[^<>]*>", src):
             cls = re.search(r"\bclass=\"([^\"]*)\"", m.group(0))
@@ -501,7 +602,7 @@ def element_attrs(src: str, tok: str) -> list[tuple[str, set[str]]]:
     return out
 
 
-CLICKISH = re.compile(r"closest\(|\.onclick\b|addEventListener\(\s*['\"](?:click|pointerdown|mousedown)['\"]|\.click\(\)")
+CLICKISH = re.compile(r"closest(?:\?\.)?\(|\.onclick\b|addEventListener\(\s*['\"](?:click|pointerdown|mousedown)['\"]|\.click\(\)")
 
 
 def closest_alias_calls(js: str) -> list[tuple[int, int]]:
@@ -543,6 +644,18 @@ def wired(js: str, tokens: set[str], tag: str) -> bool:
         else:
             pats += [rf"['\"`][^'\"`\n]*#{name}(?![\w-])", rf"getElementById\(\s*['\"]{name}['\"]\s*\)"]
     calls = closest_alias_calls(js)
+    # A click listener reads the attribute of the button it found:
+    # `const more = b.getAttribute('data-ldp-more')`, `b.hasAttribute('data-ldp-menu')`, `b.dataset.selAct`.
+    reads = []
+    for t in tokens:
+        if t[0] == "[" and t[1:].startswith("data-"):
+            camel = re.sub(r"-(\w)", lambda c: c.group(1).upper(), t[6:])
+            reads += [rf"(?:get|has)Attribute\(\s*['\"]{re.escape(t[1:])}['\"]\s*\)", rf"\.dataset\.{camel}\b"]
+    if reads:
+        bodies = click_listener_bodies(js)
+        for p in reads:
+            if any(any(a <= m.start() < b for a, b in bodies) for m in re.finditer(p, js)):
+                return True
     for p in pats:
         for m in re.finditer(p, js):
             if CLICKISH.search(js[max(0, m.start() - 80):m.end() + 120]):
@@ -558,17 +671,54 @@ def wired(js: str, tokens: set[str], tag: str) -> bool:
         name = re.escape(t[1:])
         for m in re.finditer(rf"\b(\w+)\s*=\s*(?:document\.getElementById\(\s*['\"]{name}['\"]\s*\)|\$\(\s*['\"]#{name}['\"]\s*\))", js):
             var = re.escape(m.group(1))
-            if re.search(rf"\b{var}\.(?:onclick\s*=|addEventListener\(\s*['\"](?:click|mousedown|pointerdown))",
+            if re.search(rf"\b{var}\??\.(?:onclick\s*=|addEventListener\(\s*['\"](?:click|mousedown|pointerdown))",
                          js[m.end():m.end() + 3000]):
                 return True
             # The Dock library wires its Install app button (install.js).
             if re.search(rf"mountInstallButton\(\s*{var}\b", js[m.end():m.end() + 3000]):
+                return True
+        # A helper that finds a button by its id and sets its onclick:
+        # `const gb = (id, fn) => { const b = dlg.querySelector('#' + id); if (b) b.onclick = fn; };`
+        for h in re.finditer(r"\b(\w+)\s*=\s*\((\w+)\s*,\s*\w+\)\s*=>\s*\{[^\n]*?['\"]#['\"]\s*\+\s*\2\b[^\n]*?\.onclick\s*=", js):
+            if re.search(rf"\b{re.escape(h.group(1))}\(\s*['\"]{name}['\"]", js):
                 return True
     if tag.startswith("js:"):                   # created in script, wired on the spot
         var = re.escape(tag[3:])
         if re.search(rf"\b{var}\.(?:onclick\s*=|addEventListener\(\s*['\"](?:click|mousedown|pointerdown))", js):
             return True
     return False
+
+
+def unwired_clickables(page: str, src: str) -> list[str]:
+    """The elements of a page that a rule styles for the pointer but no click
+    handler finds, one line each."""
+    problems = []
+    css, js = styles_and_scripts(src)
+    unpointer = not_pointer_rules(css)
+    for sel in pointer_selectors(css):
+        tag, toks = compound_tokens(sel)
+        if not toks or tag in NATIVE_TAGS or any(t[1:] in ALLOW for t in toks):
+            continue
+        # Every rendered element the rule matches — all of the compound's
+        # classes — must be wired by one of its own classes, id or data
+        # attributes. Never rendered is a dead style: nothing to click.
+        # A rule for the buttons inside a container (`.mk-row button`) is met
+        # when each of the container's buttons is wired by its own tokens (the
+        # container's do not wire a button that has its own; one with none, as
+        # `#filter-note button`, is found through its container).
+        kids = container_children(src, toks, tag) if tag and not re.search(
+            r"[.#\[]", re.split(r"\s*[>+~]\s*|\s+", re.sub(r"::?[\w-]+(?:\([^)]*\))?", "", sel).strip())[-1]) else None
+        elems = kids or [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
+        for etag, etoks in elems:
+            if etag in NATIVE_TAGS or wired(js, etoks if kids and etoks else etoks | set(toks), etag):
+                continue
+            # `.ps-tile.wait { cursor: default }`: a waiting tile is not clickable.
+            if any(set(toks) < u <= etoks for u in unpointer):
+                continue
+            problems.append(f"{page}: `{sel}` looks clickable, but no click handler finds "
+                            f"the <{etag}> with {sorted(etoks)}")
+            break
+    return problems
 
 
 class ClickableHasHandler(unittest.TestCase):
@@ -592,24 +742,62 @@ class ClickableHasHandler(unittest.TestCase):
         self.assertFalse(wired(js, {"[data-key"}, "button"), "a keydown listener's alias is not a click")
 
     def test_every_pointer_styled_element_is_wired(self):
-        problems = []
-        for page, src in PAGES.items():
-            css, js = styles_and_scripts(src)
-            for sel in pointer_selectors(css):
-                tag, toks = compound_tokens(sel)
-                if not toks or tag in NATIVE_TAGS or any(t[1:] in ALLOW for t in toks):
-                    continue
-                # Every rendered element the rule matches — all of the compound's
-                # classes — must be wired by one of its own classes, id or data
-                # attributes. Never rendered is a dead style: nothing to click.
-                elems = [(t, s) for t, s in element_attrs(src, toks[0]) if set(toks) <= s | {toks[0]}]
-                for etag, etoks in elems:
-                    if etag in NATIVE_TAGS or wired(js, etoks | set(toks), etag):
-                        continue
-                    problems.append(f"{page}: `{sel}` looks clickable, but no click handler finds "
-                                    f"the <{etag}> with {sorted(etoks)}")
-                    break
+        problems = [p for page, src in PAGES.items() for p in unwired_clickables(page, src)]
         self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_the_newer_rules_still_find_an_unwired_element(self):
+        # #456: the rules added for today's wiring each pass only what they name.
+        def page(css, body, js):
+            return f"<style>{css}</style>{body}<script>{js}</script>"
+        # A container's buttons: each is wired by its own id, not by the container.
+        css = ".mk-row button { cursor: pointer; }"
+        body = '<div class="mk-row"><button id="mk-a">A</button><button id="mk-b">B</button></div>'
+        both = "document.getElementById('mk-a').onclick = a; document.getElementById('mk-b').onclick = b;"
+        self.assertEqual(unwired_clickables("p", page(css, body, both)), [])
+        one = unwired_clickables("p", page(css, body, "document.getElementById('mk-a').onclick = a;"))
+        self.assertEqual(len(one), 1, one)
+        self.assertIn("#mk-b", one[0])
+        crowd = "document.querySelector('.mk-row').addEventListener('click', k);"
+        self.assertEqual(len(unwired_clickables("p", page(css, body, crowd))), 1, "a button with its own id is wired by it, not by its container")
+        bare = '<div class="mk-row"><button>A</button></div>'
+        self.assertEqual(unwired_clickables("p", page(css, bare, crowd)), [], "a button with no id or class: through its container")
+        self.assertEqual(len(unwired_clickables("p", page(css, bare, ""))), 1)
+        # A state rule that takes the pointer away covers only that state.
+        css = ".tile { cursor: pointer; } .tile.wait { cursor: default; }"
+        self.assertEqual(unwired_clickables("p", page(css, '<div class="tile wait">x</div>', "")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, '<div class="tile">x</div>', ""))), 1)
+        # A data attribute read inside a click listener wires it; read elsewhere it does not.
+        css = ".go { cursor: pointer; }"
+        body = '<span class="go" data-go-to="x">x</span>'
+        self.assertEqual(unwired_clickables("p", page(css, body,
+            "box.addEventListener('click', e => { const b = e.target; if (b.dataset.goTo) go(b); });")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, body,
+            "function paint(b) { return b.getAttribute('data-go-to'); }"))), 1)
+        # Optional chaining still counts: `x?.addEventListener('click', …)`.
+        css = "#save { cursor: pointer; }"
+        body = '<span id="save">Save</span>'
+        self.assertEqual(unwired_clickables("p", page(css, body,
+            "const sv = document.getElementById('save'); sv?.addEventListener('click', save);")), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, body,
+            "const sv = document.getElementById('save'); sv?.addEventListener('keydown', save);"))), 1)
+        # A button built in script carries the data attribute it is given there (#461's row ⋯).
+        css = ".mk-menu { cursor: pointer; }"
+        built = "const m = document.createElement('button'); m.className = 'mk-menu'; m.setAttribute('data-mk-menu', id);"
+        built2 = "const m = document.createElement('button'); m.className = 'mk-menu'; m.dataset.mkMenu = id;"
+        click = " box.addEventListener('click', e => { const t = e.target.closest('[data-mk-menu]'); if (t) open(t); });"
+        self.assertEqual(unwired_clickables("p", page(css, "", built + click)), [])
+        self.assertEqual(unwired_clickables("p", page(css, "", built2 + click)), [])
+        self.assertEqual(len(unwired_clickables("p", page(css, "", built))), 1, "the attribute alone wires nothing")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", built.replace("m.setAttribute", "n.setAttribute") + click))), 1,
+                         "another element's attribute is not this one's")
+        moved = ("let m = document.createElement('button'); m.className = 'mk-menu';"
+                 " m = document.createElement('button'); m.setAttribute('data-mk-menu', id);")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", moved + click))), 1,
+                         "after the name is given another element, its attribute is that element's (review 2)")
+        moved2 = moved.replace("m.setAttribute('data-mk-menu', id)", "m.dataset.mkMenu = id")
+        self.assertEqual(len(unwired_clickables("p", page(css, "", moved2 + click))), 1)
+        kept = built.replace("m.setAttribute", "if (m == null) return; m.setAttribute")
+        self.assertEqual(unwired_clickables("p", page(css, "", kept + click)), [], "a comparison is no assignment")
 
 
 class TokenRedirect(unittest.TestCase):

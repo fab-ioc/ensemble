@@ -63,6 +63,10 @@ class IPhoneLinks(Hub):
         question, ids = points.take(chatroom.get_room(room, public=False), "Please keep this in a thread.",
                                     key="iphone-thread", now=t0, sid=sid)
         self.assertEqual(ids, ["P1"])
+        # The person sends it as a new thread: since #367 only they start one (a
+        # point typed in the main box stays in the main chat, and so would "Re P1"),
+        # so the chat has a thread row (.thr-open) to tap.
+        threads.note_send(room, "", "iphone-thread", ids, False, question, now=t0, new=True)
         source_id = f"{sid}:1"
         card = chatroom.post_message(room, "claude", "A question card for the reference.", to="user")["message"]
         full = chatroom.get_room(room, public=False)

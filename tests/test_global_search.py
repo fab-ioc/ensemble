@@ -9,6 +9,7 @@ puts a transcript under the task that held it, by any of its conversations
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,12 @@ import dashboard
 import global_search as gs
 
 ROOT = Path(__file__).resolve().parent.parent
+# A task's folder and the same folder as a Codex transcript wrote it. #161 puts
+# the transcript under the task through _find_norm (os.path.normcase/normpath):
+# on Windows that folds case and takes "\\" and a trailing separator; elsewhere
+# folder names keep their case and "\\" is no separator, so this OS's own form.
+TASK_B, TASK_B_SEEN = (("C:\\tasks\\b", "c:\\TASKS\\b\\") if os.name == "nt"
+                       else ("/tasks/b", "/tasks/b/"))
 
 
 def claude_line(kind: str, text: str, cwd: str = "C:\\work\\x", sid: str = "s") -> str:
@@ -297,12 +304,12 @@ class GlobalFind(unittest.TestCase):
                    "cwd": "C:\\tasks\\a\\repo", "rotations": [{"fromSessionId": "old-1", "at": 1}]}
         rooms = [room("room-a", 5, "Rotated task", parts=[rotated]),
                  room("room-b", 6, "Cwd task", parts=[{"kind": "agent", "identity": "codex", "agent": "codex",
-                                                     "sessionId": "", "cwd": "C:\\tasks\\b"}]),
+                                                     "sessionId": "", "cwd": TASK_B}]),
                  room("room-po", 0, "", msgs=["tranche sizes for the PO"])]
         for d in rooms:
             (self.dir / f"{d['id']}.json").write_text(json.dumps(d), encoding="utf-8")
         found = [{"sessionId": "old-1", "agent": "claude", "cwd": "C:\\elsewhere", "hits": 3, "snippet": "a"},
-                 {"sessionId": "cx-1", "agent": "codex", "cwd": "c:\\TASKS\\b\\", "hits": 2, "snippet": "b"},
+                 {"sessionId": "cx-1", "agent": "codex", "cwd": TASK_B_SEEN, "hits": 2, "snippet": "b"},
                  {"sessionId": "mine-1", "agent": "claude", "cwd": "C:\\work", "hits": 4, "snippet": "c"},
                  {"sessionId": "listed-1", "agent": "claude", "cwd": "C:\\work", "hits": 1, "snippet": "d"}]
         rows = [{"sessionId": "listed-1", "label": "My tranche notes", "cwd": "C:\\work", "agent": "claude"},
@@ -362,7 +369,7 @@ class GlobalFind(unittest.TestCase):
 
     def test_a_folder_two_tasks_share_names_neither(self):
         twin = room("room-c", 7, "Twin task", parts=[{"kind": "agent", "identity": "claude", "agent": "claude",
-                                                     "sessionId": "", "cwd": "C:\\tasks\\b"}])
+                                                     "sessionId": "", "cwd": TASK_B}])
         (self.dir / "room-c.json").write_text(json.dumps(twin), encoding="utf-8")
         _, r = dashboard.global_find("tranche", deep=True, tag="t", seq=1)
         self.assertEqual({t["roomId"] for t in r["tasks"]["items"]}, {"room-a", "room-po"})

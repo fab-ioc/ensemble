@@ -50,10 +50,11 @@ async function main() {
     const type = async (text) => { for (const ch of text) await c.send('Input.insertText', { text: ch }, sessionId); };
     await evalIn('document.getElementById("su-name").focus(); 0');
     await type('My Day');
-    await until(`document.getElementById("su-path").placeholder.endsWith("My-Day\\\\code will be created")`);
+    // The folder is the hub's, written with its OS's separator (A.sep).
+    await until(`document.getElementById("su-path").placeholder.endsWith(${JSON.stringify('My-Day' + A.sep + 'code will be created')})`);
     out.mid = await evalIn('document.getElementById("su-path").placeholder');
     await type(' Job');
-    await until(`document.getElementById("su-path").placeholder.endsWith("My-Day-Job\\\\code will be created")`);
+    await until(`document.getElementById("su-path").placeholder.endsWith(${JSON.stringify('My-Day-Job' + A.sep + 'code will be created')})`);
     out.hint = await evalIn('document.getElementById("su-path").placeholder');
     out.note = await evalIn('document.getElementById("su-folder-note").textContent');
     out.value = await evalIn('document.getElementById("su-path").value');
@@ -113,7 +114,7 @@ class NewProjectWithJustAName(unittest.TestCase):
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
         args = {**chrome_profile.node_args(), "tmp": cls.tmp.name,
-                "base": f"http://127.0.0.1:{cls.server.server_address[1]}", "shots": shots}
+                "base": f"http://127.0.0.1:{cls.server.server_address[1]}", "shots": shots, "sep": os.sep}
         script = base / "new_project_cdp.js"
         script.write_text(CDP_JS, encoding="utf-8")
         out = subprocess.run([NODE, str(script), json.dumps(args)], capture_output=True, encoding="utf-8", timeout=300)

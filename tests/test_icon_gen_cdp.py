@@ -499,7 +499,8 @@ class GenerateInChrome(unittest.TestCase):
     def test_save_keeps_the_picked_svg(self):
         s = self.g("saved")
         self.assertEqual((s["icon"]["file"], s["icon"]["name"]), ("project-icon.svg", "generated-icon.svg"))
-        self.assertEqual((s["w"], s["h"], s["img"], s["loaded"]), (12, 12, True, True))
+        # A project's own picture in the list is a tile's square: 22px since #370.
+        self.assertEqual((s["w"], s["h"], s["img"], s["loaded"]), (22, 22, True, True))
         kept = (self.home / "project-icon.svg").read_text(encoding="utf-8")
         self.assertEqual(kept, icon_gen.sanitize(SVGS[1]))
 

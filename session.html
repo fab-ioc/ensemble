@@ -2175,14 +2175,15 @@
   .theme-dd-item.current .name { color: var(--selected-fg); font-weight: 600; }
   .theme-dd-item .star:focus-visible, .theme-dd-item .name:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
   @media (pointer: coarse) {
-    /* Nothing wider than the screen on a touch screen: iOS would zoom out for it (#295). */
-    html, body { overflow-x: hidden; max-width: 100vw; }
     .am-btn, .am-item, .theme-dd-item .star, .theme-dd-item .name { min-height: var(--touch-min); }
     .am-btn { height: auto; min-width: var(--touch-min); }
     .theme-dd-item .star { min-width: var(--touch-min); }
     .theme-dd-search { font-size: var(--fs-400); min-height: var(--touch-min); }
   }
   /* ---- Session actions: end shared block */
+  /* Nothing wider than the screen on a touch screen: iOS would zoom out for it (#295).
+     Outside the shared block: index.html has its own (test_session_actions' parity). */
+  @media (pointer: coarse) { html, body { overflow-x: hidden; max-width: 100vw; } }
   /* The line that says the page on disk is newer (see "Page update" in the
      script): one quiet strip over the top of the page, --surface on a border,
      the action a link. The same rule in index.html, session.html and fileview.html. */
@@ -2607,7 +2608,8 @@ const SPACED_NAME_RE = new RegExp("^[\\w#][\\w#&(),'. -]*\\.(?:" + BARE_EXT + ')
 const REL_PATH_SPACED_RE = /^(?:\.\.?[\\\/]|…[\\\/])?[\w.#&(),'-]+[\\\/](?:[\w.#&(),'-]+(?: [\w.#&(),'-]+)*[\\\/])*[\w.#&(),'-]+(?: [\w.#&(),'-]+)*\.\w{1,8}$/;
 const looksFilePath = (s, spaced) => {
   const t = splitLine((s || '').trim()).path;
-  if (!fileExtOk(t) || notOneName(t)) return false;
+  // A flag is no name ("-Dsandbox.archive/-Dsandbox.day", the #199 audit).
+  if (!fileExtOk(t) || notOneName(t) || /^-/.test(t)) return false;
   if (ABS_PATH_RE.test(t)) return /\S+\.\w{1,8}$/.test(t);
   if (spaced) return REL_PATH_SPACED_RE.test(t) || BARE_RE.test(t);
   return /^(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}$/.test(t) || BARE_RE.test(t);
@@ -2963,6 +2965,7 @@ function linkify(t, keep) {
       return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
+    if (rel != null && /^-/.test(rel)) return m;   // a flag, never a path
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
     if (/\.\w{1,8}$/.test(s.path)) {
       if (!fileExtOk(s.path) || (win != null && !winPathSure(win))) return m;
@@ -5898,6 +5901,7 @@ let USER_SCROLL_T = -Infinity, SCROLL_T = -Infinity;
 const scrollMoving = () => Date.now() - SCROLL_T < 150;
 ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach(t => window.addEventListener(t, e => {
   if (t === 'keydown' && e.target && e.target.closest && e.target.closest('textarea, input, [contenteditable]')) return;
+  if (t === 'pointerdown' && e.target && e.target.closest && e.target.closest('#compose-size')) return;
   USER_SCROLL_T = Date.now();
 }, { capture: true, passive: true }));
 // To the end, written only when the view is not already there and the
@@ -13680,7 +13684,9 @@ function openTaskFrom(a) {
 // Safari can show a valid link preview on a long press while never delivering
 // the short tap's compatibility click. Activate only navigation controls from
 // a short, stationary touch; the capture listener eats a late native click.
-// Buttons that send or answer are deliberately outside this list.
+// Buttons that send or answer are deliberately outside this list. The chat's
+// filter pills are in it: since #304 the Unread pill is the Threads view that
+// the hidden #threads-view toggle and its + menu mirror used to open.
 // #434 (P511): the Reply box sends on Enter and closes on Escape; what is
 // typed is kept while the chat is drawn again. Escape closes Share's confirm.
 $('#msgs').addEventListener('input', e => { if (RP && e.target.classList && e.target.classList.contains('sl-rb-in')) RP.text = e.target.value; });
@@ -13693,7 +13699,7 @@ $('#msgs').addEventListener('keydown', e => {
     const b = document.querySelector(`.sh-share[data-mid="${CSS.escape(mid)}"]`); if (b) b.focus();
   }
 });
-const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, button.sh-share, button.sl-reply-btn, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"]';
+const TAP_NAV = 'a.task-chip, a.task-title-ref, .task-card a, a.ref-chip, a.msg-link, a.sup-link, a.cu-link, a.ask-link, a.pt-link, a.pm-link, a.card-jump, a[data-point], button.thr-open, button.thr-reply, button.mk-thread, button.mk-undo, button.sh-share, button.sl-reply-btn, #threads-view, #ts-back, #ts-close, .phone-compose-tools > summary, [data-phone-action="threads-view"], #chat-filters [data-filter]';
 let TAP_PRESS = null, TAP_DONE = null;
 document.addEventListener('touchstart', e => {
   TAP_PRESS = null;

@@ -235,7 +235,9 @@ class StopOldHubTest(unittest.TestCase):
         for v in ("0.9.2", "0.10.0"):
             s = ensemble_server(v, pid=999999)
             self.addCleanup(s.close)
-            with tempfile.TemporaryDirectory() as home:
+            # The holder unknown (taken at its word, #186): here it is this test's
+            # own process, whose command line is not Ensemble's.
+            with tempfile.TemporaryDirectory() as home, mock.patch.object(app_launch, "_holder", lambda p: None):
                 res = app_launch.stop_old_hub(s.port, "0.9.2", Path(home))
             self.assertFalse(res["ok"], v)
             self.assertIn("not older", res["error"])

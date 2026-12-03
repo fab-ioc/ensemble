@@ -378,8 +378,10 @@ class UsageTests(unittest.TestCase):
                                                                   window(86, 300, usage.CODEX_RESERVE_POOL)]}]}
 
     def test_fresh_head_names_windows_and_pools(self):
-        self.assertEqual(po_usage.head(self.snapshot(), 1000),
-                         "usage: Claude 5h 12% · 7d 88% | Codex main 5h 12% · reserve 5h 86%")
+        # The pace part reads this machine's own ledger (the top project): not the windows' business.
+        with mock.patch.object(po_usage.pacing, "line", return_value=""):
+            self.assertEqual(po_usage.head(self.snapshot(), 1000),
+                             "usage: Claude 5h 12% · 7d 88% | Codex main 5h 12% · reserve 5h 86%")
 
     def test_stale_cache_and_stale_source_are_unknown(self):
         self.assertEqual(po_usage.head(self.snapshot(), 1901), "usage unknown")

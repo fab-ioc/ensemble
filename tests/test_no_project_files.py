@@ -543,7 +543,7 @@ class TheWindowOverTheTailnet(unittest.TestCase):
             try:
                 code, h, body = hub.get(path, {**remote, "Cookie": f"ensemble_token={token}"})
                 self.assertEqual(code, 200)
-                self.assertIn(b'<main id="main">', body, "the file view's page")
+                self.assertIn(b'<main id="main"', body, "the file view's page")   # it takes focus since #423 (tabindex)
                 code, h, body = hub.get(path, remote)
                 self.assertEqual(code, 401, "another browser is asked for the token")
                 self.assertIn(b'name="token"', body)
@@ -576,7 +576,9 @@ const FILES = `(() => {
   return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight,
     pane: box(pane), paneShown: vis(pane), mounted: !!wsp, empty: (pane.querySelector('.dp-empty') || {}).textContent || '',
     roots: [...pane.querySelectorAll('.wse.wsroot')].map(e => [e.querySelector('.nm').textContent, e.querySelector('.wsroot-kind').textContent, e.title]),
-    files: [...pane.querySelectorAll('.wsp-tree .wse.file .nm')].map(e => e.textContent),
+    // #447: a row reads by its readable name, the file's own name under it when they differ (.nm-r).
+    files: [...pane.querySelectorAll('.wsp-tree .wse.file .nm')].map(e => (e.querySelector('.nm-r') || e).textContent),
+    titles: [...pane.querySelectorAll('.wsp-tree .wse.file .nm')].map(e => (e.querySelector('.nm-t') || e).textContent),
     dirs: [...pane.querySelectorAll('.wsp-tree .wse.dir:not(.wsroot) .nm')].map(e => e.textContent),
     notes: [...pane.querySelectorAll('.wsp-tree .wse.none')].map(e => e.textContent),
     noteBoxes: [...pane.querySelectorAll('.wsp-tree .wse.none')].map(e => [Math.round(e.getBoundingClientRect().width), e.scrollWidth, Math.round(e.parentElement.getBoundingClientRect().width)]),
@@ -584,7 +586,9 @@ const FILES = `(() => {
     own: fp ? vis(fp.querySelector('.wsp-own')) : false,
     crumbs: [...(fp || pane).querySelectorAll('.wsc-list li')].map(e => e.textContent.trim()),
     placeholder: wsp ? wsp.querySelector('.wsf-q').placeholder : '',
-    results: [...pane.querySelectorAll('.wsf-res .wsr')].map(e => e.textContent.replace(/\\s+/g, ' ').trim()),
+    // #447: a Go to file row is its name, then its path on a line of its own.
+    results: [...pane.querySelectorAll('.wsf-res .wsr')].map(e => (e.querySelector('.wsr-nm') || e).textContent.replace(/\\s+/g, ' ').trim()),
+    resultPaths: [...pane.querySelectorAll('.wsf-res .wsr .wsr-path')].map(e => e.textContent),
     state: wsp ? wsp.querySelector('.wsf-state').textContent : '',
     treePane: wsp ? wsp.classList.contains('ws-tree') : null,
     tree: wsp ? box(wsp.querySelector('.wsp-side')) : null, view: fp ? box(fp.querySelector('.wsp-frames')) : wsp ? box(wsp.querySelector('.wsp-view')) : null,
@@ -613,6 +617,8 @@ const VIEWER = `(() => {
     images: page ? (() => { try { return page.contentDocument.images.length; } catch (e) { return -1; } })() : 0,
     err: (main.querySelector('.err') || {}).textContent || '', scrollW: d.documentElement.scrollWidth, vw: f.contentWindow.innerWidth };
 })()`;
+// cd-pd-ctx: each context's put-away panels since #386 (85fdf65), read as the page's script loads.
+const PANEL_KEYS = ['cd-tool-strip', 'cd-tool-open', 'cd-phone-tabs', 'cd-ws-panels', 'cd-chat-panels', 'cd-pd-ctx', 'cd-thread-tabs'];
 async function main() {
   const { ch, ws } = await launch();
   const c = new Cdp(ws); await c.open();
@@ -640,10 +646,13 @@ async function main() {
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.ensBootOpen = false;' }, sessionId);
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.setItem('cd-switcher-view', 'status'); } catch (e) {}" }, sessionId);   // the grouped list: its rows include a project's tasks (#189)
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.ensListDocked = true;' }, sessionId);   // the task list docked, as before #306 hid it on a computer
+    // Each page starts with no remembered layout or file panels: cleared before the page's script reads them
+    // (#386's cd-pd-ctx is read as it loads, so a clean-up after boot left the page before's files as tabs),
+    // in the page's own document only (its files' frames are documents of this target too).
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (window.top === window) try { Object.keys(localStorage).filter(k => k.startsWith('cd-ws:') || " + JSON.stringify(PANEL_KEYS) + ".includes(k)).forEach(k => localStorage.removeItem(k)); } catch (e) {}" }, sessionId);
     await c.send('Page.navigate', { url: A.base + '/' }, sessionId);
     await until('typeof PROJECTS !== "undefined" && !!PROJECTS && PROJECTS.projects.length > 1 && ALL_ROWS.some(r => r.roomId === ' + JSON.stringify(A.loose) + ')', 30000);
     await until('window.ensBooted === true', 30000);
-    try { await evalIn(`Object.keys(localStorage).filter(k => k.startsWith('cd-ws:') || ['cd-tool-strip', 'cd-tool-open', 'cd-phone-tabs', 'cd-ws-panels', 'cd-chat-panels'].includes(k)).forEach(k => localStorage.removeItem(k)); 0`); } catch (e) {}
     // What the page asks window.open for, and the windows it gets.
     await evalIn(`window.__wo = []; (() => { const o = window.open.bind(window); window.open = (u, n, f) => { const w = o(u, n, f); window.__wo.push([u, n, f, !!w]); return w; }; })(); 0`);
     const rclick = async (sel) => {
@@ -898,6 +907,8 @@ async function main() {
     for (const [w, h] of [[360, 740], [390, 844], [430, 932]]) {
       const p = await page(w, h, true);
       const o = out['phone' + w] = {};
+      // #307: a phone's home is a conversation; the task list is a pane over it.
+      await p.evalIn(`phPane('list'); 0`); await sleep(200);
       await p.evalIn(`(() => { const d = document.querySelector('#sw-list details[data-group="unassigned"]'); if (d) d.open = true; return 0; })()`);
       await sleep(200);
       await p.evalIn(`document.querySelector('#sw-list [data-group="unassigned"] .sw-row[data-room="${A.loose}"]').click(); 0`);
@@ -1072,7 +1083,8 @@ class ThePage(unittest.TestCase):
     # ---- a desktop
 
     def test_the_task_has_the_tool_strip_with_files(self):
-        self.assertEqual(self.got["before"], {"strip": ["Needs you", "Changes", "Files", "Board", "Spec"], "docked": True})
+        # #322 (c236406): a computer's Inbox is the list dock's, on its left strip; this strip has the task's tools.
+        self.assertEqual(self.got["before"], {"strip": ["Changes", "Files", "Board", "Spec"], "docked": True})
 
     def test_files_shows_the_folder_it_runs_in(self):
         g = self.got["tree"]
@@ -1117,7 +1129,7 @@ class ThePage(unittest.TestCase):
 
     def test_go_to_file_finds_and_opens(self):
         g = self.got["goto"]
-        self.assertEqual((g["results"], g["state"]), (["tool.py"], "1 file."))
+        self.assertEqual((g["results"], g["resultPaths"], g["state"]), (["tool.py"], ["tool.py"], "1 file."))
         self.assertIn(["tool.py", True], self.got["gotoOpened"]["tabs"])
 
     def test_text_search_finds_the_lines(self):
@@ -1171,11 +1183,13 @@ class ThePage(unittest.TestCase):
         g = self.got["others"]["adopted"]
         self.assertEqual(g["roots"], [["This task", "task", str(self.work)]])
         self.assertEqual(g["files"], ["plan.md"])
+        self.assertEqual(g["titles"], ["Plan"], "#447: read by its readable name")
 
     def test_a_past_conversation_shows_its_folder_read_only(self):
         for g in (self.got["others"]["past"], self.got["phone390"]["others"]["past"]):
             self.assertEqual(g["roots"], [["This conversation", "task", str(self.old)]])
             self.assertEqual(g["files"], ["notes.md"])
+            self.assertEqual(g["titles"], ["Old numbers"], "#447: read by its readable name")
             self.assertEqual(g["placeholder"], "Go to file in this conversation")
         v = self.got["pastFile"]["viewer"]
         self.assertEqual(v["h1"], "Old numbers")
@@ -1192,7 +1206,8 @@ class ThePage(unittest.TestCase):
         for w in self.PHONES:
             with self.subTest(w=w):
                 o = self.got[f"phone{w}"]
-                self.assertEqual(o["tabs"], ["Chat", "Needs you", "Changes", "Files", "Board", "Spec"])
+                # #302 (12cd4f1) named the phone's tab Inbox; #322 kept it on a phone's dock only.
+                self.assertEqual(o["tabs"], ["Chat", "Inbox", "Changes", "Files", "Board", "Spec"])
                 g = o["tree"]
                 self.assertEqual(g["roots"], [["This task", "task", str(self.cwd)]])
                 for name in ("README.md", "tool.py", "page.html"):
@@ -1223,7 +1238,7 @@ class ThePage(unittest.TestCase):
 
     def test_a_phone_finds_files_and_text(self):
         o = self.got["phone390"]
-        self.assertEqual(o["goto"]["results"], ["tool.py"])
+        self.assertEqual((o["goto"]["results"], o["goto"]["resultPaths"]), (["tool.py"], ["tool.py"]))
         self.assertEqual(o["goto"]["small"], [])
         self.assertTrue(any("brakes **squeal**" in r for r in o["text"]["results"]))
         self.assertEqual(o["text"]["small"], [])
@@ -1236,7 +1251,11 @@ class ThePage(unittest.TestCase):
 
     def test_the_file_panel_s_menu_opens_it_in_a_sized_window(self):
         w = self.got["windows"]
-        self.assertEqual(w["menu0"]["app"], ["Show in the tree", "Open in new window"], "the panel's own items")
+        # The panel's own items first; since #395 Part 2 (9f031dd) the tab's rows (Split …, Unsplit, Close …) and
+        # the common tail follow them.
+        self.assertEqual(w["menu0"]["app"][:2], ["Show in the tree", "Open in new window"], "the panel's own items")
+        self.assertEqual(w["menu0"]["app"].count("Open in new window"), 1)
+        self.assertIn("Split Right", w["menu0"]["app"][2:])
         url, name, feat, got = w["asked"][0]
         self.assertIn("popout.html", url, "Dock's pop-out page, the file's panel in it")
         self.assertTrue(name.startswith("ensemble-panel-file:"), name)

@@ -59,8 +59,11 @@ async function main() {
       // The person asks about a task: a thread of its own, which claims the task.
       const task = '#' + (20 + A.viewports.findIndex(v => v[0] === width));
       const words = `How is ${task} going at ${width}?`;
+      // Sent as a new thread, by the thread icon: only the person starts one (#367).
       await evalIn(`(() => { const i = document.getElementById('input'); i.value = ${JSON.stringify(words)};
-        i.dispatchEvent(new Event('input')); document.getElementById('send').click(); return true; })()`);
+        i.dispatchEvent(new Event('input'));
+        if (!NEW_THREAD) document.getElementById('new-thread').click();
+        document.getElementById('send').click(); return true; })()`);
       await until(`document.getElementById('msgs').textContent.includes(${JSON.stringify(words)})`, 8000);
       await until(`!!THR_VIEW?.items?.find(t => (t.text || '').includes(${JSON.stringify(words)}))?.thr`, 15000);
       await sleep(2500);    // the PO's answer lands and is drawn

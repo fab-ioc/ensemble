@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -292,12 +293,12 @@ class TheMigration(Tmp):
     def test_the_tool_is_a_dry_run_unless_told(self):
         write(self.home / "project.json", json.dumps({"id": "p-x", "name": "X"}))
         tool = str(ROOT / "tools" / "migrate_reports.py")
-        dry = subprocess.run(["py" if shutil.which("py") else "python", tool, "X", "--root", str(self.tmp)],
+        dry = subprocess.run([sys.executable, tool, "X", "--root", str(self.tmp)],
                              capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(dry.returncode, 0, dry.stderr)
         self.assertFalse(self.docs.exists())
         self.assertNotIn("documentsDir", json.loads((self.home / "project.json").read_text(encoding="utf-8")))
-        real = subprocess.run(["py" if shutil.which("py") else "python", tool, "X", "--root", str(self.tmp), "--apply"],
+        real = subprocess.run([sys.executable, tool, "X", "--root", str(self.tmp), "--apply"],
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(real.returncode, 0, real.stderr)
         self.assertTrue((self.docs / "#7 Fix it now" / "REPORT.md").is_file())

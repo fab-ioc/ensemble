@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -41,6 +42,24 @@ class PoolTest(unittest.TestCase):
             server.server_close()
 
 
+def _reap_when_it_exits(pid: int) -> None:
+    """The host these tests start is their own child, which the hub's is not
+    when ``stop`` runs (the restart helper or ``--stop``, a new process, after
+    the old hub exited). On POSIX a child that exits stays a zombie until its
+    parent waits for it, and ``os.kill(pid, 0)`` finds a zombie alive: wait
+    for it as the parent, as init does for a host whose hub is gone. Windows
+    has no zombies."""
+    if os.name == "nt":
+        return
+
+    def wait():
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+    threading.Thread(target=wait, daemon=True).start()
+
+
 class HostTest(unittest.TestCase):
     def test_dead_predecessor_spool_is_removed_on_new_host_start(self):
         with tempfile.TemporaryDirectory(prefix="ensemble-pty-stale-") as td:
@@ -52,6 +71,7 @@ class HostTest(unittest.TestCase):
                 "port": 1, "token": "old", "pid": 99_999_999,
                 "protocol": ptyhost.PROTOCOL, "version": ptyhost.version()}), encoding="utf-8")
             host = ptyhost.connect(state, get_backend())
+            _reap_when_it_exits(ptyhost.descriptor(state)["pid"])
             try:
                 self.assertFalse(spool.exists())
             finally:
@@ -62,6 +82,7 @@ class HostTest(unittest.TestCase):
             state = Path(td)
             host = ptyhost.connect(state, get_backend())
             pin = ptyhost.descriptor(state)
+            _reap_when_it_exits(pin["pid"])
             try:
                 self.assertEqual(host.call("ping"), {"pid": pin["pid"],
                     "protocol": ptyhost.PROTOCOL, "version": ptyhost.version()})

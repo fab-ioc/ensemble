@@ -9,9 +9,10 @@ throwaway hub in a thread (its own state in a temp dir, fake terminals):
 * the same death nobody dealt with is red, so the check above is not empty;
 * Done with this, in a waiting row's Details, takes the row out and the hub
   keeps it (``dealtAt``), through the page's own key;
-* a question two days old on a task and on a PO leaves Waiting for you once
-  its chat is opened and read, even after the hub drew a new page key while
-  the page stayed open (the Music PO, point P157);
+* a question two days old on a task and on a PO: its chat opened and read
+  sends the read point, and the hub keeps it even after it drew a new page
+  key while the page stayed open (the Music PO, point P157); the row stays in
+  Waiting for you, since #394 (P395) a row leaves only when dealt with;
 * a phone's project cards: green only for a project with an agent working.
 
 Skipped without Node or Chrome.
@@ -66,6 +67,11 @@ async function main() {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const evalIn = async expr => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 600)); return r.result.value; };
+    // The rows read below are the task list's (#sw-list): #306 hid it on a
+    // computer and #322 took it out of a computer's dock; a test page's
+    // window.ensListDocked keeps it docked, as before.
+    await send('Page.enable', {}, sessionId);
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.ensListDocked = true;' }, sessionId);
     await send('Page.navigate', { url: A.base + '/' }, sessionId);
     const rooms = JSON.stringify(A.rooms);
     // The grouped view holds a project's tasks; Done today unfolded.
@@ -97,8 +103,8 @@ async function main() {
     // open (the Python side swaps it when asked). The chats, opened before in
     // hidden frames of the page (nothing in view, so nothing read), are then
     // shown and read the way a person does: the first read is refused with the
-    // old key, the page fetches the new one and sends it again, and both rows
-    // leave Waiting for you.
+    // old key, the page fetches the new one and sends it again. Both rows stay
+    // in Waiting for you: since #394 (P395) reading is not being done with it.
     got.oldOpen = await evalIn(`(async () => { const R = ${rooms}, out = {};
       const row = rid => !!document.querySelector('#sw-list .sw-row.needs[data-room="' + rid + '"]');
       window.__frames = {};
@@ -129,7 +135,8 @@ async function main() {
         const b = f.contentDocument.querySelector('#msgs .cu-read');
         out[k] = { markRead: !!b };
         if (b) b.click();
-        for (let i = 0; i < 150 && row(R[k]); i++) await new Promise(r => setTimeout(r, 100));
+        for (let i = 0; i < 150 && !log.includes(200); i++) await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 1000));   // a redraw after the read would take it out
         out[k].after = row(R[k]);
         out[k].seen = log.slice();
         f.remove();
@@ -355,11 +362,12 @@ class TheDotsInChrome(unittest.TestCase):
         self.assertEqual(self.got["phone"], {"busy": self.got["busy"], "live": self.got["live"]}, self.got)
         self.assertEqual(self.got["phonePaint"], self.got["paint"])
 
-    def test_an_old_question_read_after_a_new_key_leaves(self):
+    def test_an_old_questions_read_point_survives_a_new_key(self):
         self.assertEqual(self.got["oldOpen"], {k: {"before": True, "drawn": True} for k in ("oldtask", "oldpo")},
                          "both wait for you, and their chats are drawn, unread")
+        # #394 (P395): a row leaves only when dealt with; a read is not.
         for k, r in self.got["oldRead"].items():
-            self.assertFalse(r["after"], f"{k} left Waiting for you: {r}")
+            self.assertTrue(r["after"], f"{k} stays in Waiting for you once read: {r}")
         # The read of the PO's chat can come from the page's own PO panel (an
         # embedded chat of the same room), so which frame sent it varies; the
         # hub's log below holds them all.

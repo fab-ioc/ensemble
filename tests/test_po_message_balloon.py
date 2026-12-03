@@ -31,6 +31,13 @@ def fold_block(src: str) -> str:
     return src[src.index("// ---- Folding a long conversation -"):src.index("// ---- Folding a long conversation: end")]
 
 
+def ask_join_block(src: str) -> str:
+    # #430 (345fc96, 7410b3a): withHubRows puts the rows in with hubRowsIn and
+    # joins a card's words to it (joinAskWords and what it reads).
+    i = src.index("// #430 (GitHub issue 73): a question card")
+    return src[i:src.index("\n}\n", src.index("\nfunction joinAskWords(", i)) + 3]
+
+
 JS = r"""
 const vm = require('vm');
 const { code } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -110,7 +117,8 @@ class APoMessageBalloon(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         code = (NOUN + fold_block(SRC) + js_function(SRC, "soloItems")
-                + js_function(SRC, "withHubRows") + js_function(SRC, "withTaskBubble"))
+                + js_function(SRC, "withHubRows") + js_function(SRC, "hubRowsIn") + ask_join_block(SRC)
+                + js_function(SRC, "withTaskBubble"))
         res = subprocess.run([NODE, "-e", JS], input=json.dumps({"code": code}), capture_output=True,
                              text=True, encoding="utf-8", timeout=60)
         if res.returncode != 0:

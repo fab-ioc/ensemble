@@ -1,7 +1,9 @@
 """#199 in Chrome, on an isolated hub, at 1728x1117 and 390x844: a balloon's
 link to a file not written yet carries the "not written yet" chip (P162), the
 chip goes once the file is there, a missing file opens a panel that lists the
-files of that name, and a link to a file that moved opens it with a note."""
+files of that name, and a link to a file that moved opens it: since #450 the
+page's link opens it at its fixed path (``data-fixed-from`` keeps the path as
+written), and the path as written still opens it with a note."""
 import json
 import os
 import subprocess
@@ -38,9 +40,11 @@ async function main() {
       const shot = async name => {if(A.shots) { const r=await send('Page.captureScreenshot',{format:'png'}); fs.writeFileSync(path.join(A.shots,`filelinks-${width}-${name}.png`),Buffer.from(r.data,'base64')); }};
       const links = `[...document.querySelectorAll('#msgs a.file-link')].map(a => {const r=a.getBoundingClientRect(); return {
         text:a.textContent, href:a.getAttribute('href'), missing:a.classList.contains('file-missing'), title:a.title,
-        chip:getComputedStyle(a,'::after').content, right:r.right};})`;
+        chip:getComputedStyle(a,'::after').content, right:r.right, fixed:a.dataset.fixedFrom || ''};})`;
       await send('Page.navigate', {url:A.base+'/session?room='+A.room});
-      await until(`document.querySelectorAll('#msgs a.file-link').length >= 4 && document.querySelectorAll('#msgs a.file-link.file-missing').length >= ${mob ? 2 : 3}`);
+      // #450: the moved file's link is no longer missing, it opens the file at its fixed path.
+      await until(`document.querySelectorAll('#msgs a.file-link').length >= 4 && document.querySelectorAll('#msgs a.file-link.file-missing').length >= ${mob ? 1 : 2}
+        && !!document.querySelector('#msgs a.file-link[data-fixed-from]')`);
       await sleep(300);
       row.balloon = await ev(links);
       row.overflow = await ev('document.documentElement.scrollWidth > innerWidth');
@@ -66,12 +70,18 @@ async function main() {
         rows:[...m.querySelectorAll('.dir-row')].map(a => a.title), again:!!m.querySelector('#miss-again'), right:r.right,
         overflow:document.documentElement.scrollWidth > innerWidth};})()`);
       await shot('panel');
-      // A file that moved: the one file of that name opens, with a note.
-      await send('Page.navigate', {url:A.base+hrefOf('moved.md')});
-      await until(`!!document.getElementById('moved-note') && location.search.includes('moved=')`);
-      row.moved = await ev(`({note:document.getElementById('moved-note').textContent, path:new URLSearchParams(location.search).get('path'),
-        text:document.body.innerText.includes('moved here')})`);
+      // A file that moved: its link (fixed by the hub, #450) opens the one file of that name.
+      const movedHref = hrefOf('moved.md');
+      await send('Page.navigate', {url:A.base+movedHref});
+      await until(`document.body.innerText.includes('moved here')`);
+      row.moved = await ev(`({path:new URLSearchParams(location.search).get('path'), text:document.body.innerText.includes('moved here')})`);
       await shot('moved');
+      // The path as written (a link not fixed): it opens the same file, with a note.
+      const asWritten = new URL(movedHref, A.base); asWritten.searchParams.set('path', row.balloon.find(l => l.text.includes('moved.md')).fixed);
+      await send('Page.navigate', {url:asWritten.href});
+      await until(`!!document.getElementById('moved-note') && location.search.includes('moved=')`);
+      row.movedWritten = await ev(`({note:document.getElementById('moved-note').textContent, path:new URLSearchParams(location.search).get('path'),
+        text:document.body.innerText.includes('moved here')})`);
       await c.send('Target.closeTarget',{targetId});
     }
   } finally { try {await c.send('Browser.close');} catch(e) {} ch.kill(); }
@@ -119,9 +129,11 @@ class FileLinksInChrome(Hub):
             row = got[width]
             with self.subTest(width=width):
                 missing = {l['text']: l['missing'] for l in row['balloon']}
-                # the desktop run writes the report: the phone sees it there
+                # the desktop run writes the report: the phone sees it there; the
+                # moved file's link is fixed by the hub, so not missing (#450)
                 self.assertEqual(missing, {'notes/here.md': False, 'Documents\\#5 Later cover notes.md': width == '1728',
-                                           'docs/report.md': True, 'x/moved.md': True})
+                                           'docs/report.md': True, 'x/moved.md': False})
+                self.assertEqual({l['text']: l['fixed'] for l in row['balloon'] if l['fixed']}, {'x/moved.md': 'x/moved.md'})
                 for l in row['balloon']:
                     self.assertEqual(l['chip'], '"not written yet"' if l['missing'] else 'none', l)
                     self.assertEqual(l['title'] == 'This file does not exist yet', l['missing'], l)
@@ -134,8 +146,10 @@ class FileLinksInChrome(Hub):
                 self.assertFalse(row['panel']['overflow'])
                 self.assertLessEqual(row['panel']['right'], int(width))
                 self.assertEqual(Path(row['moved']['path']), work / 'archive' / 'moved.md')
-                self.assertIn('x/moved.md', row['moved']['note'])
                 self.assertTrue(row['moved']['text'])
+                self.assertEqual(Path(row['movedWritten']['path']), work / 'archive' / 'moved.md')
+                self.assertIn('x/moved.md', row['movedWritten']['note'])
+                self.assertTrue(row['movedWritten']['text'])
         written = {l['text']: l['missing'] for l in got['1728']['written']}
         self.assertFalse(written['Documents\\#5 Later cover notes.md'])
         self.assertIn('written by the task', got['1728']['opened'])
@@ -144,8 +158,9 @@ class FileLinksInChrome(Hub):
 class OnlyWhatTheHubMayRead(Hub):
     """The cwd a page sends is the client's word: no folder outside the ones
     the hub may read is walked for a name. What is written is answered the
-    way /api/file answers it (it opens such a file), so a file there is
-    never drawn as not written yet."""
+    way the file view opens it (link_verdict, #450): a file outside the
+    folders the hub shows does not open, so it is not there; a file under
+    another path is there with its "fix"."""
 
     def test_outside_is_not_walked(self):
         file_refs.forget_indexes(); self.addCleanup(file_refs.forget_indexes)
@@ -157,7 +172,9 @@ class OnlyWhatTheHubMayRead(Hub):
         q = {'ctx': [['', str(outside)], ['', str(inside)]],
              'items': [['secret.md', 0], [str(outside / 'secret.md'), 0], ['x/secret.md', 0],
                        ['secret.md', 1], ['docs/secret.md', 1], ['nope.md', 1]]}
-        self.assertEqual(dashboard.files_check(q), {'there': [True, True, False, True, True, False]})
+        # #450: "there" is whether the file view opens the link; a full path
+        # outside the folders the hub shows does not open.
+        self.assertEqual(dashboard.files_check(q), {'there': [True, False, False, True, True, False], 'fix': [''] * 6})
         self.assertEqual(dashboard.file_ref_suggestions('a/secret.md', cwd=str(outside))['same'], [])
         self.assertEqual(dashboard.file_ref_suggestions('a/secret.md', cwd=str(inside))['same'], [str(inside / 'secret.md')])
         self.assertIsNone(dashboard.resolve_file_ref('x/secret.md', cwd=str(outside)))
@@ -171,9 +188,9 @@ class OnlyWhatTheHubMayRead(Hub):
         items = [['later.md', 0], ['a/later.md', 0], [str(inside / 'a' / 'later.md'), 0]]
         q = {'ctx': [['', str(inside)]], 'items': items}
         w = file_refs.WALKS
-        self.assertEqual(dashboard.files_check(dict(q, tail=False)), {'there': [False, True, True]})
+        self.assertEqual(dashboard.files_check(dict(q, tail=False)), {'there': [False, True, True], 'fix': ['', '', '']})
         self.assertEqual(file_refs.WALKS, w, 'no folder walked')
-        self.assertEqual(dashboard.files_check(q), {'there': [True, True, True]})
+        self.assertEqual(dashboard.files_check(q), {'there': [True, True, True], 'fix': ['', '', '']})
 
 
 if __name__ == '__main__': unittest.main()

@@ -280,7 +280,7 @@ def _expected() -> list[list[str]]:
 class InChrome(ChromePage):
     """At 1728 and 390 px on a throwaway hub every form
     draws the buttons the hub reads, and none is wider than the screen; one
-    click sends one tracked answer with the comment kept."""
+    click sends one tracked answer."""
     TEXT = EVERY
     NEED = len(_expected())
     PORT = 0
@@ -301,10 +301,9 @@ class InChrome(ChromePage):
         first, third = asks.parse(WORDS)[0], asks.parse(WORDS)[2]
         self.assertEqual(third["kind"], "yesno")
         self.assertEqual([k for _, k in self.sent], ["ask:po-sid:1:0", "ask:po-sid:1:2"])
-        self.assertIn(f"Re “{first['question']}”: {first['options'][1]['label']}\n\nfrom the 1728 page",
-                      self.sent[0][0])
-        self.assertIn(f"Re “{third['question']}”: Yes\n\nfrom the 390 page", self.sent[1][0])
-        self.assertEqual(self.got["1728"]["kept"], "from the 1728 page")
+        # A card has no comment field since #408 (its Reply aims the Send box): the answer alone.
+        self.assertTrue(self.sent[0][0].startswith(f"Re “{first['question']}”: {first['options'][1]['label']}\n"), self.sent[0][0])
+        self.assertTrue(self.sent[1][0].startswith(f"Re “{third['question']}”: Yes\n"), self.sent[1][0])
         done = self.got["390"]["after"]["done"]
         self.assertEqual([k for k, d in enumerate(done) if d], [0, 2])
         self.assertEqual(self.got["390"]["card"]["pressed"], ["Yes"])

@@ -46,7 +46,12 @@ def render_code() -> str:
     # knows #18 (answered after the first draw: a number is text until then).
     refs = """const TASK = { roomId: 'room-b', no: 18, label: '#18', ref: 'ED-18', title: 'Beta <b>', status: 'running', workflowName: 'In progress',
   agents: [{ identity: 'claude' }, { identity: 'codex', role: 'reviewer' }], project: 'Ensemble Dashboard', inProject: true };
-const fetch = url => Promise.resolve(/ref=%2318/.test(url) ? { status: 200, ok: true, json: () => Promise.resolve(TASK) } : { status: 404, ok: false, json: () => Promise.resolve({}) });
+// #265: the references go in one batch (/api/task/refs?refs=[[ref, project], ...]), answered in order.
+const fetch = url => {
+  const u = new URL(url, 'http://127.0.0.1:8765'), refs = u.pathname === '/api/task/refs' ? JSON.parse(u.searchParams.get('refs')) : null;
+  return Promise.resolve(refs ? { status: 200, ok: true, json: () => Promise.resolve({ tasks: refs.map(([ref]) => /^(#|ED-)18$/.test(ref) ? TASK : null) }) }
+                              : { status: 404, ok: false, json: () => Promise.resolve({}) });
+};
 const TASK_REFS = TaskCard.refs({ room: ROOM, changed: () => {} });
 """
     # The page's chip helpers, beside its resolver (#202).

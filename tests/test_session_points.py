@@ -30,7 +30,16 @@ NODE = shutil.which("node")
 
 
 def fold_block(src: str) -> str:
-    return src[src.index("// ---- Folding a long conversation -"):src.index("// ---- Folding a long conversation: end")]
+    return src[src.index("// ---- Folding a long conversation -"):src.index("// ---- Folding a long conversation: end")] + po_team(src)
+
+
+def po_team(src: str) -> str:
+    """#402 (546fb67): a point's bar asks whether a PO chat hides team activity
+    (Settings › Appearance); defined after the folding block. Shown here."""
+    def fn(name):
+        i = src.index(f"\nfunction {name}(") + 1
+        return src[i:src.index("\n}\n", i) + 3]
+    return "let PO_TEAM = 'shown', TEAM_SHOWN_FOR = '';\n" + fn("poTeamOn") + fn("poTeamHidden")
 
 
 JS = r"""
@@ -347,6 +356,7 @@ class PollAndLinks(unittest.TestCase):
     def test_the_room_poll_is_one_at_a_time_and_a_slow_answer_draws_nothing(self):
         code = ("let POINTS_OPEN = false;\n"
                 + "const FileLinks = { recheck() {} };   // static/filelinks.js, which the page loads\n"
+                + "const attFillSizes = () => {}, document = {};   // static/attach.js (#318, 0feab78), which the page loads\n"
                 + SRC[SRC.index("let PT_GEN = 0"):SRC.index("function ptTicket")]
                 + fn_src("ptTicket") + fn_src("pointsChanged")
                 + SRC[SRC.index("let REFRESH_BUSY"):SRC.index("async function refreshRoom")])
@@ -528,7 +538,11 @@ class BalloonStates(unittest.TestCase):
     def setUpClass(cls):
         esc = next(ln for ln in SRC.split("\n") if ln.startswith("const esc = "))
         ref_href = SRC[SRC.index("const refHref = "):SRC.index("const REFS = ")]
-        code = (esc + "\n" + fold_block(SRC) + fn_src("refOfUrl") + ref_href + "const REFS = new Map();\n"
+        # A link is a chip only on this hub's own origins (P358, 22ec6a4): the page is
+        # served at http://h, the hub's port is 8080 (http://127.0.0.1:8080 links).
+        hub = ("const location = { host: 'h', hostname: 'h', port: '', protocol: 'http:' };\n"
+               + SRC[SRC.index("const LOOPBACK_HOST_RE = "):SRC.index("const onHubMachine = ")] + "HUB_PORT = '8080';\n")
+        code = (esc + "\n" + fold_block(SRC) + hub + fn_src("refOfUrl") + ref_href + "const REFS = new Map();\n"
                 + fn_src("refInfo") + fn_src("refWho") + fn_src("refPreview") + fn_src("itemsHtml") + fn_src("renderActivity"))
         run = subprocess.run([NODE, "-e", STATES_JS], input=json.dumps({"code": code}), capture_output=True,
                              text=True, encoding="utf-8", timeout=60, env={**__import__("os").environ, "TZ": "UTC"})

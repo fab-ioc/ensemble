@@ -110,13 +110,15 @@ async function drive(c, p, more, W, H) {
   await ev('document.body.dispatchEvent(new MouseEvent("click", { bubbles: true })); 0');
   out.outside = await state();
 
-  // The bottom edge: its button moved to the foot of the window opens it above.
+  // The bottom edge: its button moved to the foot of the window opens it above. Moved, it is lifted over what
+  // is there: a chat's Send box, positioned since #253 (a325faa), painted over the moved bar and took the click.
   await ev(`(() => { const b = document.querySelector(${Q}).closest('.am-bar'); const r = b.getBoundingClientRect();
-    b.style.transform = 'translateY(' + (innerHeight - 12 - r.bottom) + 'px)'; })(); 0`);
+    b.style.transform = 'translateY(' + (innerHeight - 12 - r.bottom) + 'px)'; b.style.position = 'relative'; b.style.zIndex = '50'; })(); 0`);
+  out.bottomHit = await ev(`(() => { const m = document.querySelector(${Q}), r = m.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e === m || m.contains(e); })()`);
   const [bx, by] = await centre(`document.querySelector(${Q})`);
   await click(bx, by); out.bottom = await state();
   await key('Escape');
-  await ev(`document.querySelector(${Q}).closest('.am-bar').style.transform = ''; 0`);
+  await ev(`(() => { const s = document.querySelector(${Q}).closest('.am-bar').style; s.transform = ''; s.position = ''; s.zIndex = ''; })(); 0`);
 
   // Terminal colours: beside its item, inside the window.
   const [cx, cy] = await centre(`document.querySelector(${Q})`);
@@ -312,6 +314,7 @@ class InChrome(unittest.TestCase):
     def test_at_the_bottom_edge_it_opens_above(self):
         for v in self.VIEWS:
             with self.subTest(v):
+                self.assertTrue(self.got[v]["bottomHit"], "the click lands on More")
                 b = self.got[v]["bottom"]
                 self.assertTrue(b["open"])
                 self.assertEqual(b["placement"], "above", b)

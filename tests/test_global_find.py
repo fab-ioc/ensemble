@@ -223,7 +223,13 @@ async function main() {
   const c = new Cdp(ws); await c.open();
   const out = {};
   const page = async (w, h, mobile) => {
-    const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
+    // A phone is another device: a browser context of its own, so it does not
+    // load the computer page's localStorage. Since #386 the computer's Enter on
+    // a task of a project with a PO keeps that task as a tab in the saved
+    // workspace (cd-pd-ctx); a phone page sharing that storage brought the tab
+    // back on open and closed the task Enter had just opened in the middle.
+    const ctx = mobile ? (await c.send('Target.createBrowserContext')).browserContextId : undefined;
+    const { targetId } = await c.send('Target.createTarget', { url: 'about:blank', ...(ctx ? { browserContextId: ctx } : {}) });
     const { sessionId } = await c.send('Target.attachToTarget', { targetId, flatten: true });
     await c.send('Page.enable', {}, sessionId);
     await c.send('Runtime.enable', {}, sessionId);
@@ -334,6 +340,9 @@ async function main() {
     await q.until('!!SELECTED_SID', 10000).catch(() => null); await sleep(300);
     out.phoneOpen = await q.evalIn(`({ ...${POP}, searchOpen: document.body.classList.contains('search-open') })`);
     await q.evalIn('closeDetail(); SELECTED_PROJECT = ""; renderRows(); 0'); await sleep(400);
+    // Since #307 a phone's task list is a pane of its own: the switcher's Task list opens it.
+    await q.click('#proj-switch'); await sleep(300);
+    await q.click('#proj-menu [data-ph-list]'); await sleep(400);
     out.phoneFilter = await q.evalIn(`(() => { const b = document.getElementById('sw-filter').getBoundingClientRect(); return { h: Math.round(b.height), w: Math.round(b.width), font: getComputedStyle(document.getElementById('sw-filter')).fontSize }; })()`);
     out.phoneErrors = c.events.map(e => (e.exception && e.exception.description || e.text || '').slice(0, 300));
     await q.close();

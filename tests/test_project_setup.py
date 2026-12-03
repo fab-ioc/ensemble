@@ -210,8 +210,17 @@ class WhatTheHubReadsNow(unittest.TestCase):
         self.assertGreater(now["written"], 0)
 
     def test_a_codex_launched_by_the_hub_in_its_folder_is_live(self):
-        now = self.codex([self.rollout("C:\\work\\engine")], [{"agent": "codex", "cwd": "c:\\work\\engine\\"}])
+        # The same folder as this system writes it: a trailing separator, and
+        # on Windows another case, still match (os.path.normcase folds case
+        # only there; a POSIX folder of another case is another folder).
+        if os.name == "nt":
+            cwd, launched = "C:\\work\\engine", "c:\\work\\engine\\"
+        else:
+            cwd, launched = "/work/engine", "/work/engine/"
+        now = self.codex([self.rollout(cwd)], [{"agent": "codex", "cwd": launched}])
         self.assertTrue(now["live"])
+        other = self.codex([self.rollout(cwd)], [{"agent": "codex", "cwd": launched + "-2"}])
+        self.assertFalse(other["live"])
 
     def test_a_failed_read_is_unseen(self):
         def boom(k):

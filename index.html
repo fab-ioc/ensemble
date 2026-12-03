@@ -5881,7 +5881,7 @@ window.DOC_LISTENERS_PAUSED = false;
         <button type="button" data-val="off">Off</button>
       </div>
     </div>
-    <p class="cfg-hint">The hub draws each plan as a page in the project's Documents folder, <code>PO Plan.html</code>: its tasks, their gates and where each stands, computed from the board without a model. It is redrawn when a PO plans tasks or changes a gate, and when a task on it changes state. Off: nothing is drawn.</p>
+    <p class="cfg-hint">The hub draws each plan as a page in <span data-noun="the {project}'s">the project's</span> Documents folder, <code>PO Plan.html</code>: its tasks, their gates and where each stands, computed from the board without a model. It is redrawn when a PO plans tasks or changes a gate, and when a task on it changes state. Off: nothing is drawn.</p>
     <h5 class="sp-sub">Words</h5>
     <!-- The word for a board (static/noun.js), one per hub: projectNoun. -->
     <div class="pref-row" style="margin-top: 14px;">
@@ -5962,7 +5962,7 @@ window.DOC_LISTENERS_PAUSED = false;
   <div class="settings-section" id="settings-experimental" style="display: none;">
     <h4>Experimental</h4>
     <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
-    <p class="cfg-hint">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
+    <p class="cfg-hint" data-noun="Features still being tried, shown only to the people on this hub's list: {a project}'s collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel {a project} has set is kept and comes back when this is on.">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
     <div id="pref-experimental-on" hidden>
       <h5 class="sp-sub">Collaboration channel</h5>
       <!-- #431: how often the hub reads each project's collaboration channel into its PO chat. -->
@@ -6213,7 +6213,8 @@ const SPACED_NAME_RE = new RegExp("^[\\w#][\\w#&(),'. -]*\\.(?:" + BARE_EXT + ')
 const REL_PATH_SPACED_RE = /^(?:\.\.?[\\\/]|…[\\\/])?[\w.#&(),'-]+[\\\/](?:[\w.#&(),'-]+(?: [\w.#&(),'-]+)*[\\\/])*[\w.#&(),'-]+(?: [\w.#&(),'-]+)*\.\w{1,8}$/;
 const looksFilePath = (s, spaced) => {
   const t = splitLine((s || '').trim()).path;
-  if (!fileExtOk(t) || notOneName(t)) return false;
+  // A flag is no name ("-Dsandbox.archive/-Dsandbox.day", the #199 audit).
+  if (!fileExtOk(t) || notOneName(t) || /^-/.test(t)) return false;
   if (ABS_PATH_RE.test(t)) return /\S+\.\w{1,8}$/.test(t);
   if (spaced) return REL_PATH_SPACED_RE.test(t) || BARE_RE.test(t);
   return /^(?:\.\.?[\\\/]|…[\\\/])?(?:[\w.-]+[\\\/])+[\w.-]+\.\w{1,8}$/.test(t) || BARE_RE.test(t);
@@ -6569,6 +6570,7 @@ function linkify(t, keep) {
       return p1 + put(bareLink(urlLinkHtml(u, nm != null ? esc(nm) : u, 'text', nm != null))) + tail;
     }
     if (room != null) return put(taskLinkHtml(room, room));
+    if (rel != null && /^-/.test(rel)) return m;   // a flag, never a path
     let pth = win ?? nix ?? rel, s = splitLine(unescPath(pth)), tail = '', soft = false, alts = [];
     if (/\.\w{1,8}$/.test(s.path)) {
       if (!fileExtOk(s.path) || (win != null && !winPathSure(win))) return m;
@@ -16714,10 +16716,15 @@ function pdFileLinkOf(t) {
   if (a.closest('.wsp, .wsp-bar') || a.classList.contains('wsp-own')) return null;
   return a;
 }
-['pointerover', 'focusin', 'pointerdown'].forEach(type => document.addEventListener(type, ev => {
-  const a = pdFileLinkOf(ev.target);
-  if (a && a.ownerDocument === document) pdFileLinkAsk(a.href);
-}, true));
+// Only this document's links: not one of the page's listeners a popped-out
+// panel's window is given (DOC_LISTENERS), where it would do nothing.
+window.DOC_LISTENERS_PAUSED = true;
+try {
+  ['pointerover', 'focusin', 'pointerdown'].forEach(type => document.addEventListener(type, ev => {
+    const a = pdFileLinkOf(ev.target);
+    if (a && a.ownerDocument === document) pdFileLinkAsk(a.href);
+  }, true));
+} finally { window.DOC_LISTENERS_PAUSED = false; }
 // This page's own file links (an Inbox card, a board task's details): the
 // same; a path's picture is its link. A popped-out panel's window keeps its
 // links new tabs, and so do the Files tool's own (a file's "open in a tab").
@@ -17120,9 +17127,24 @@ function wcF6(e) {
   if (e.key !== 'F6' || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || !PD.dock) return;
   const id = wcPanelId(WC.target), tab = id && PD_ROOT.querySelector(`.dk-tab[data-dk-tab="${CSS.escape(id)}"]`);
   if (!tab) return;
+  // The conversation's own tab is hidden while its title bar is drawn in the
+  // top bar (#393: the bar's project group is it), and a hidden tab takes no
+  // focus. Then the key goes on from its stack, focused for that moment.
+  let from = tab, stack = null;
   tab.focus({preventScroll:true});
+  if (document.activeElement !== tab) {
+    stack = tab.closest('.dk-stack');
+    if (!stack) return;
+    from = stack;
+    stack.tabIndex = -1;
+    stack.focus({preventScroll:true});
+  }
   const k = new KeyboardEvent('keydown', {key:'F6', shiftKey:e.shiftKey, bubbles:true, cancelable:true});
-  tab.dispatchEvent(k);
+  from.dispatchEvent(k);
+  if (stack) {
+    stack.removeAttribute('tabindex');
+    if (document.activeElement === stack) e.target.ownerDocument.defaultView.frameElement?.focus();
+  }
   if (k.defaultPrevented) e.preventDefault();
 }
 document.getElementById('workspace-compose-frame').addEventListener('load', e => {
@@ -17380,7 +17402,7 @@ function wcFrameFit(height, sized, tray) {
   // A height set by hand (#274) may take about 70% of the window, To: line included.
   const cap = sized ? Math.floor(innerHeight * .7) - (f.parentElement.querySelector('.wc-to')?.offsetHeight || 0) : Math.floor(innerHeight * .4);
   // Unsized, the frame is as tall as the box it holds (#333: no blank under the input).
-  WC.boxH = Math.min(Math.max(sized ? 80 : 40, +height || 110), cap) + Math.max(0, Math.ceil(+tray || 0));
+  WC.boxH = Math.min(Math.max(40, +height || 110), cap) + Math.max(0, Math.ceil(+tray || 0));
   wcFrameApply(f);
 }
 // A menu opening upward from the box (+, Send's, Stop's, the / list) needs
@@ -18450,9 +18472,10 @@ function pdSplitItems(id, ctx) {
     { id: 'close-right', label: 'Close Tabs to the Right', disabled: !right.length,
       title: right.length ? 'The conversation and pinned tabs stay' : 'No tab to its right to close', run: shut(right) }];
 }
-// A phone keeps Panels ▾ in the bar, so its ⋯ has no common tail.
+// Every ⋯ ends with the common tail, a phone's too: since #311 a phone shows
+// no Panels ▾ (its PO screen has tabs), so a tab hidden there comes back here.
 const pdWithCommon = hook => (id, ctx) => [...(hook ? hook(id, ctx) || [] : []), ...pdSplitItems(id, ctx), ...pdPinItem(id),
-  ...(PD.dock && PD.dock.narrow() ? [] : pdCommonItems(ctx))];
+  ...pdCommonItems(ctx)];
 // The open task's actions in the conversation panel's ⋯ menu (need 14, the
 // CEO's P109): the same model as a list row's (static/actions.js), asked each
 // time the menu opens, drawn by Dock above its own items (View Mode, Take
@@ -18795,6 +18818,8 @@ function pdShown(id) {
   }
   if (id === 'board' || id === 'workspace' || id === 'changes') renderRows();
   if (id === 'po-chat') wcFront(id);
+  // #150 under #386: the PO's tab back in front tells its chat it is shown (polls now, opens at its latest), as a chat tab's is.
+  if (id === 'po-chat') pdWakeChat(pdChatFrame());
   // #389: the Roadmap tool reads its file when it comes on screen.
   if (id === 'spec') pdRoadmapSync();
   // #386: the PO's tab in front of the open task's: the task closes (its tab stays).

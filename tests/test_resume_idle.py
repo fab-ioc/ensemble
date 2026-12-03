@@ -494,10 +494,9 @@ class ASpecAmendmentReachesARunningOwner(_Stops):
         self.assertEqual(dashboard.workflow_of(chatroom.get_room(rid, public=False)), "inprogress")
 
     def test_a_seeded_resume_has_seen_the_spec_it_was_given(self):
-        rid = self.room(spec="Sell the X5.")
-        full = chatroom.get_room(rid, public=False)
-        full["messages"] = []
-        chatroom.update_room(full)
+        # A chat with no line yet is resumed with its spec as the seed.
+        rid = self.room(spec="Sell the X5.", messages=False)
+        self.assertEqual(chatroom.get_room(rid, public=False)["messages"], [])
         chatroom.patch_participant(rid, "claude", dashboard.spec_seen(self.part(rid), "Sell the X4."))
         h = self.handler()
         plain = h._resume_room_agent_pty

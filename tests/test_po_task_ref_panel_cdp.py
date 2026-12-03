@@ -90,9 +90,26 @@ async function main() {
     await c.send('Page.navigate', { url: A.base + '/' }, sessionId);
     await until('typeof PROJECTS !== "undefined" && !!PROJECTS && PROJECTS.projects.length > 0 && ALL_ROWS.some(r => r.roomId === ' + JSON.stringify(A.taskA) + ')', 30000);
     // A real click (or double click) at an element inside a frame: its box
-    // in the frame plus the frame's in the page.
-    const at = async (frameExpr, sel) => evalIn(`(() => { const f = ${frameExpr}; const e = f.contentDocument.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('no ' + ${JSON.stringify(sel)});
-      e.scrollIntoView({ block: 'nearest' }); const fr = f.getBoundingClientRect(), r = e.getBoundingClientRect(); return [fr.left + r.left + Math.min(r.width / 2, 12), fr.top + r.top + r.height / 2]; })()`);
+    // in the frame plus the frame's in the page, once it holds still: the same
+    // place for 8 frames and 300 ms, its point hit in the frame (scrolled into
+    // view when it is not). A chat moves for a while after it is shown or
+    // scrolled: the scroll event comes with the frame's next rendering (under load
+    // after the press, and TaskCard closes an open card on a scroll in its chat);
+    // the PO's tab shown again opens at its end (session.html msgsResized), its
+    // state line hides behind the PO header (placeState) and the composer box
+    // resizes the frame (workspace-compose-size). A press measured before that
+    // lands where the element was (24 px off: on #msgs, no click on the link).
+    const at = async (frameExpr, sel) => evalIn(`(async () => { const f = ${frameExpr}, d = f.contentDocument, sel = ${JSON.stringify(sel)};
+      let last = '', since = 0, n = 0;
+      for (const t0 = performance.now(); performance.now() - t0 < 15000; await new Promise(res => requestAnimationFrame(res))) {
+        const e = d.querySelector(sel); if (!e) throw new Error('no ' + sel);
+        const r = e.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 12), y = r.top + r.height / 2, hit = d.elementFromPoint(x, y);
+        if (!hit || !(hit === e || e.contains(hit))) { e.scrollIntoView({ block: 'nearest' }); last = ''; continue; }
+        const fr = f.getBoundingClientRect(), sig = [fr.left, fr.top, fr.width, fr.height, r.left, r.top, r.width, r.height].join();
+        if (sig !== last) { last = sig; since = performance.now(); n = 0; continue; }
+        if (++n >= 8 && performance.now() - since >= 300) return [fr.left + x, fr.top + y];
+      }
+      throw new Error('never still: ' + sel + ' ' + last); })()`);
     const press = async ([x, y], n = 1) => {
       for (let i = 1; i <= n; i++) for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: i }, sessionId);
     };

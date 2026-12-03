@@ -166,10 +166,12 @@ async function main() {
   const WS_READY = `typeof ALL_ROWS !== 'undefined' && ALL_ROWS.some(r => r.roomId === ${JSON.stringify(A.po)})`;
   // A docked chat's tray is the Send box's while the box is aimed at that
   // chat's room (P360: shown once, under To: …), else the chat's own.
-  const chatSteps = (name, frame, room, shot, words) => [
-    [name, P => selComment(P, { doc: `${frame}.contentDocument`, select: choose(`${frame}.contentDocument`, '#msgs .msg .text.md', words),
+  // `front`: what brings that chat to the front first (the PO's chat and a
+  // task's are tabs of one stack since #386, the one behind covered).
+  const chatSteps = (name, frame, room, shot, words, front = '0') => [
+    [name, async P => { await P.ev(`${front}; 0`); await sleep(300); return selComment(P, { doc: `${frame}.contentDocument`, select: choose(`${frame}.contentDocument`, '#msgs .msg .text.md', words),
       box: '.cmt-composer', add: '.cmt-composer .cmt-add', tray: `(WC.target && WC.target.room === ${JSON.stringify(room)} ? ${WCF} : ${frame}).contentDocument.getElementById('cmt-tray')`,
-      words: 'Comment on ' + shot, shot })],
+      words: 'Comment on ' + shot, shot }); }],
   ];
   try {
     // The workspace at 1440: the PO chat and a task chat docked, one Send box under them.
@@ -181,12 +183,15 @@ async function main() {
         await P.until(`!document.getElementById('workspace-compose').hidden && !!${WCF}.contentWindow?.eval('typeof ED === "undefined" ? null : ED')`, 'workspace box');
         await sleep(800);
         return P.ev(`({ guests: [${PO}, ${TASK}].map(f => f.contentDocument.body.classList.contains('workspace-guest')) })`); }],
-      ...chatSteps('selPo', PO, A.po, 'ws1440-po', A.words.po),
+      // The task's chat first, in front as pdChatOpen left it (its tab brought
+      // forward again would make the task the one shown, and Changes the
+      // task's); then the PO's, brought to the front.
       ...chatSteps('selTask', TASK, A.task, 'ws1440-task', A.words.task),
       // The PO's answer is in its thread: its Comment is checked in ws1440-thread (#311).
       ['taskPoint', P => pointComment(P, { btn: ptBtn(`${TASK}.contentDocument`), box: `${WCF}.contentWindow`,
         own: `${TASK}.contentWindow`, mid: A.taskAnswer, shot: 'ws1440-task-point' })],
       ['wcAfterTask', P => P.ev(`({ room: WC.target && WC.target.room, kind: WC.target && WC.target.kind })`)],
+      ...chatSteps('selPo', PO, A.po, 'ws1440-po', A.words.po, `PD.dock.activate('po-chat')`),
       ['changes', async P => { await P.ev(`PD.dock.reveal('changes'); 0`);
         await P.until(`!!PD.els.changes.querySelector('.chf[data-file="motor.py"]')`, 'changes list');
         await P.ev(`PD.els.changes.querySelector('.chf[data-file="motor.py"]').click(); 0`);

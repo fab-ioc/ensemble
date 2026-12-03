@@ -56,14 +56,18 @@ async function main() {
   const measure = `(() => {
     const b=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,r:r.right};};
     const f=${PO}, d=f?.contentDocument, body=PD.els['po-chat'].closest('.dk-body');
-    const pb=b(body), fb=b(f), lb=b(d?.querySelector('#msgs')), cb=b(d?.querySelector('#compose')), hb=b(PD.els['po-chat'].querySelector('.po-head'));
+    // The message box (f0a5f87): in the workspace the chat is a guest, its own box hidden and the
+    // workspace's one box (#workspace-compose, under the dock) is the one typed in.
+    const guest=!!d?.body.classList.contains('workspace-guest'), wc=document.getElementById('workspace-compose');
+    const pb=b(body), fb=b(f), lb=b(d?.querySelector('#msgs')), cb=b(guest?(wc&&!wc.hidden?wc:null):d?.querySelector('#compose')), hb=b(PD.els['po-chat'].querySelector('.po-head'));
+    const ownBox=d?.querySelector('#compose')?getComputedStyle(d.querySelector('#compose')).display:null;
     const tf=${THR}, shown=!!PD.thrIn&&pdThreadInShown()&&!PD.thrIn.el.hidden, tb=shown?b(PD.thrIn.el):null, kb=b(PD.els['po-chat']);
     const bal=[...(d?.querySelectorAll('#msgs .msg[data-mid]')||[])].map(b).filter(x=>x&&x.w);
     const balL=bal.length?Math.min(...bal.map(x=>x.x)):null, balR=bal.length?Math.max(...bal.map(x=>x.r)):null;
     const loc=(()=>{try{return JSON.parse(f.contentWindow.localStorage.getItem('cd-thread-open:'+f.dataset.room)||'null');}catch(e){return 'err';}})();
     // What is on top in the middle of the PO chat's panel.
     const top=kb?document.elementFromPoint(kb.x+kb.w/2,kb.y+kb.h/2):null;
-    return {panel:pb, frame:fb, list:lb, box:cb, head:hb, thread:tb,
+    return {panel:pb, frame:fb, list:lb, box:cb, head:hb, thread:tb, guest, ownBox,
       chatShare:pb&&fb?fb.w/pb.w:null, listShare:pb&&lb?lb.w/pb.w:null, boxShare:pb&&cb?cb.w/pb.w:null, headShare:pb&&hb?hb.w/pb.w:null,
       emptyLeft:pb&&balL!=null?balL+(fb?.x||0)-pb.x:null, emptyRight:pb&&balR!=null?pb.r-(fb?.x||0)-balR:null,
       cover:tb&&kb?{dx:Math.abs(tb.x-kb.x),dy:Math.abs(tb.y-kb.y),dw:Math.abs(tb.w-kb.w),dh:Math.abs(tb.h-kb.h)}:null,
@@ -117,7 +121,9 @@ async function main() {
     await sleep(500);
     out.task=await ev(`(() => { const p=document.querySelector('#detail-panel'), f=p.querySelector('iframe.dp-session'), d=f.contentDocument;
       const w=e=>e?e.getBoundingClientRect().width:null;
-      return {panel:w(p), frame:w(f), list:w(d.querySelector('#msgs')), box:w(d.querySelector('#compose')), top:w(p.querySelector('.dp-top')), tabs:w(p.querySelector(':scope > .dp-tabs'))}; })()`);
+      const guest=d.body.classList.contains('workspace-guest'), wc=document.getElementById('workspace-compose');
+      return {panel:w(p), frame:w(f), list:w(d.querySelector('#msgs')), box:w(guest?(wc&&!wc.hidden?wc:null):d.querySelector('#compose')), top:w(p.querySelector('.dp-top')), tabs:w(p.querySelector(':scope > .dp-tabs')),
+        guest, ownBox:getComputedStyle(d.querySelector('#compose')).display}; })()`);
     await ev('closeDetail(); 0'); await sleep(400);
     const PANELS = `PD.dock.panels().map(p=>p.id).filter(id=>/^thread:/.test(id))`;
     const IN = `({threadPanels:${PANELS}, inPlace:!!PD.thrIn&&pdThreadInShown(), tid:PD.thrIn?.tid||''})`;
@@ -275,6 +281,8 @@ class ThreadPanel(unittest.TestCase):
             g = self.got[name]
             with self.subTest(name=name):
                 self.assertFalse(g['thread'], g)
+                # One box for the workspace (f0a5f87, the default Send box, #407): the chat's own is hidden.
+                self.assertEqual((g['guest'], g['ownBox']), (True, 'none'), g)
                 for k in ('chatShare', 'listShare', 'boxShare', 'headShare'):
                     self.assertGreaterEqual(g[k], .9, (k, g))
 
@@ -317,6 +325,7 @@ class ThreadPanel(unittest.TestCase):
 
     def test_task_chat_fills_the_middle(self):
         g = self.got['task']
+        self.assertEqual((g['guest'], g['ownBox']), (True, 'none'), "the workspace's one box (f0a5f87)")
         for k in ('frame', 'list', 'box', 'top') + (('tabs',) if g['tabs'] else ()):
             self.assertGreaterEqual(g[k] / g['panel'], .9, (k, g))
 
