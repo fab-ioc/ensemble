@@ -33,6 +33,17 @@ When Slack refuses a read as `ratelimited`, that read waits 3 minutes, then 6, 1
 
 Search arguments: the connector's search tool is asked with one `query` holding Slack's modifiers (`from:`, `is:dm`, `after:`). If it refuses those arguments as invalid, the next check asks in the other form seen on a real workspace (`keywords`, `filters`, `after`); `state.json` keeps the form that works. Per-check token and cost usage is in the hub check log; daily totals are in `_hub/usage.json`. The check log compares each Slack read with the `$0.0015` target. To export the routing map, copy `routing.md`; it is the portable Markdown format.
 
+## Moving an old router
+
+When the person asks for an import, a project PO can use the PO-only `ensemble_slack_router_import` tool in an Ensemble PO chat. It is available only while Experimental is on; task owners cannot call it. The old setup is read in place and is never changed.
+
+1. Use `operation: "sources"` to list candidate initiatives and saved backups.
+2. Run `operation: "dry_run"` with the old initiative id or its folder. The tool returns the rows and counts, including routed-thread projects, unreadable rows, and clashes; it writes nothing. Share those counts and issues with the person.
+3. Apply only after the person approves the dry-run result. Pass its `previewToken` with `operation: "apply"`. The token expires after 15 minutes and is rejected if the source or plan changed; run a new dry run in either case.
+4. Use `operation: "undo"` with the backup name to restore Slack Router's state, or `operation: "export"` to return `routing.md` as portable Markdown.
+
+The old router is already off on this hub, so there is no live run-alongside step. The shipped daily comparison for an imported setup remains: it compares new routes with the old router's saved log or map and does not require the old process to be running. The [migration and recovery steps](</home/fab/EnsembleProjects/Ensemble Dashboard/Documents/ED-438-slack-router/migration-steps.html>) describe the cutover and undo sequence.
+
 Example `watchlist.json`:
 
 ```json

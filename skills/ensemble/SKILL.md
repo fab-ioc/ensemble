@@ -49,6 +49,7 @@ go). Then:
 | Delete a task permanently | `ensemble_delete_task` |
 | Read a project's roadmap | `ensemble_get_roadmap` |
 | Replace your project's roadmap | `ensemble_update_roadmap` |
+| Import an old Slack Router setup (project PO only; Experimental on) | `ensemble_slack_router_import` |
 
 Task statuses: `draft` (created, never launched), `running`, `waiting_user`
 (its agents asked the product owner and are paused), `paused` (turn limit
@@ -1573,6 +1574,17 @@ its title (`gh`, or the Jira connector), an image-only message by what the
 image shows. Down and works-again notices also reach the person as an Inbox
 card unless `notify.json` says `{"person": false}`. Slack Router never posts
 to Slack.
+
+When the person asks for an old-router import, the project PO uses
+`ensemble_slack_router_import` in the PO chat; Experimental must be on and task
+owners are refused. Call `sources`, then `dry_run`; show the counts, including
+routed-thread projects, and any unreadable rows or clashes. Apply only after
+the person approves, using the returned `previewToken`. A changed or expired
+plan requires a new dry run. `undo` restores the dated pre-import files, and
+`export` returns the portable routing table. The old setup is read-only. The
+shipped daily comparison line remains for imported setups, using the old
+router's saved log or map without requiring its process to be running. The
+person-facing procedure is in the [migration and recovery steps](</home/fab/EnsembleProjects/Ensemble Dashboard/Documents/ED-438-slack-router/migration-steps.html>).
 
 ## The hub is not yours to restart
 

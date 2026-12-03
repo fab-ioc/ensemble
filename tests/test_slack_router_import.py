@@ -579,7 +579,7 @@ class ActionRoutes(Hub):
             with self.subTest(project=project):
                 self.assertEqual(service_hub._project_folders(project), [str(expected)])
 
-    def test_the_page_can_preview_import_export_compare_and_undo(self):
+    def test_action_can_preview_import_export_and_undo(self):
         before = digest(self.old)
         code, got = self.act("sources")
         self.assertEqual(code, 200)
@@ -588,10 +588,11 @@ class ActionRoutes(Hub):
 
         code, got = self.act("preview", project="p-old")
         self.assertEqual((code, got["result"]["counts"]["new"], got["result"]["counts"]["read"]), (200, 6, 9))
+        self.assertTrue(got["result"]["previewToken"])
         self.assertNotIn("text", got["result"])
         self.assertFalse((self.dir / "routing.md").exists())          # a dry run writes nothing
 
-        code, got = self.act("import", folder=str(self.old))
+        code, got = self.act("import", project="p-old", previewToken=got["result"]["previewToken"])
         self.assertEqual(code, 200)
         self.assertTrue(got["result"]["backup"])
         self.assertEqual(len(routed(self.dir)), 6)
@@ -599,8 +600,6 @@ class ActionRoutes(Hub):
 
         code, got = self.act("export")
         self.assertEqual(got["result"]["text"], migrate.export(self.dir))
-        code, got = self.act("compare")
-        self.assertEqual((code, got["result"]["basis"]), (200, "map"))
 
         code, got = self.act("undo")
         self.assertEqual(code, 200)
@@ -610,11 +609,23 @@ class ActionRoutes(Hub):
     def test_refusals(self):
         self.assertEqual(self.act("preview")[0], 400)                  # no source chosen
         self.assertEqual(self.act("preview", folder=str(self.base / "nowhere"))[1]["result"]["counts"]["read"], 0)
+        self.assertEqual(self.act("import", folder=str(self.old))[0], 400)  # dry run token required
         self.assertEqual(self.act("nothing")[0], 400)
         self.assertEqual(self.act("undo")[0], 400)                     # no copy to put back
         self.assertEqual(self.call("POST", "/api/services/action", {"name": "nope", "action": "sources"})[0], 404)
         self.exp = False
         self.assertEqual(self.act("sources")[0], 403)
+
+    def test_apply_refuses_a_plan_that_changed_after_the_dry_run(self):
+        preview = self.act("preview", project="p-old")[1]["result"]
+        source_map = self.old / "routing-map.md"
+        source_map.write_text(source_map.read_text() + "\n| newly added | Release |\n")
+
+        code, got = self.act("import", project="p-old", previewToken=preview["previewToken"])
+
+        self.assertEqual(code, 400)
+        self.assertIn("changed after the dry run", got["message"])
+        self.assertFalse((self.dir / "routing.md").exists())
 
 
 def test_one_comparison_line_a_day_while_both_run(tmp_path):
