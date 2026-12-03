@@ -15269,6 +15269,13 @@ def _hub_card_in(room: dict | None, mid: str) -> bool:
     return any(m.get("id") == mid and chatroom.is_hub_card(m) for m in (room or {}).get("messages") or [])
 
 
+def _health_card_in(room: dict | None, mid: str) -> bool:
+    """#465: ``mid`` is the hub's down or works-again card (health.py): *Seen*
+    is its only answer, and it goes to nobody."""
+    return any(m.get("id") == mid and chatroom.is_hub_card(m) and isinstance(m.get("healthCard"), dict)
+               for m in (room or {}).get("messages") or [])
+
+
 def _hub_row(m: dict) -> bool:
     """A room message a one-agent chat shows among its transcript's turns
     (session.html withHubRows): a restart notice, a PO's message, a card,
@@ -26994,7 +27001,11 @@ class Handler(BaseHTTPRequestHandler):
                                       "message": "Pick one of its options, or write a comment."})
                 return
             hub_card = _hub_card_in(room_full, mid)
-            if hub_card and option not in (issues.PLAN, issues.NOT_NOW):
+            health_card = hub_card and _health_card_in(room_full, mid)
+            if health_card and option != "Seen":
+                self._send_json(400, {"error": "bad_answer", "message": "Pick Seen."})
+                return
+            if hub_card and not health_card and option not in (issues.PLAN, issues.NOT_NOW):
                 self._send_json(400, {"error": "bad_answer",
                                       "message": f"Pick {issues.PLAN} or {issues.NOT_NOW}."})
                 return
@@ -27014,6 +27025,11 @@ class Handler(BaseHTTPRequestHandler):
                                       "points": _points_view(rid)})
                 return
             asks.forget()
+            if health_card:
+                # #465: a down or works-again card: Seen is kept on the card, told to nobody.
+                inbox.forget()
+                self._send_json(200, {"ok": True, "points": _points_view(rid)})
+                return
             if hub_card:
                 # #451: the hub's card for someone else's issue. Nobody asked
                 # it, so nobody is typed the answer: Plan it queues the
@@ -27068,6 +27084,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if got.get("undone"):
                 self._send_json(200, {"ok": True, "duplicate": True, "points": _points_view(rid)})
+                return
+            if _health_card_in(room_full, mid):
+                # #465: Seen on a down card went to nobody: taken back at once.
+                points.unanswer_ask(rid, mid, n)
+                asks.forget()
+                inbox.forget()
+                self._send_json(200, {"ok": True, "withdrawn": True, "points": _points_view(rid)})
                 return
             if _hub_card_in(room_full, mid):
                 # #451: an issue card's answer was never sent to anyone. Not

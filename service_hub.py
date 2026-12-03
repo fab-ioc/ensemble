@@ -90,6 +90,7 @@ MIN_EVERY_S = 10            # the shortest interval a manifest may ask for
 DEFAULT_EVERY_S = 300
 MAX_AGE_S = 24 * 3600       # a wake for a stopped PO is kept this long
 MODEL_TIMEOUT_S = 90
+EXTRA_RUNS = ("filter", "lookup")   # #465: a check's extra cheap runs, one of each at most
 KEEP_DAYS = 60
 LOG_MAX_BYTES = 1_000_000
 TEXT_MAX = 4000
@@ -515,6 +516,7 @@ class Ctx:
         self.tokens = 0
         self.cost = 0.0
         self.runs = 0
+        self.extra: set[str] = set()      # #465: the named extra runs made (see model)
         self.lines: list[str] = []
 
     def log(self, text) -> None:
@@ -543,14 +545,27 @@ class Ctx:
         return result, prefix
 
     def model(self, prompt: str, *, system: str = "", timeout: int = MODEL_TIMEOUT_S,
-              extra_args=()) -> str:
-        if self.runs >= 1:
+              extra_args=(), purpose: str = "") -> str:
+        """One cheap model run. Without ``purpose`` it is the check's one run
+        (none if it read Slack). #465: a ``purpose`` in EXTRA_RUNS is one more
+        run of its own, once a check: "filter" (the routing rows' written
+        rules) and "lookup" (ticket titles and images, through the person's
+        connectors)."""
+        if purpose:
+            if purpose not in EXTRA_RUNS:
+                raise ModelError(f"no extra run for {purpose!r}")
+            if purpose in self.extra:
+                raise ModelError(f"a check makes one {purpose} run at most")
+        elif self.runs >= 1:
             raise ModelError("a check makes one model run at most")
         if not experimental.enabled():
             raise ModelError(experimental.REFUSAL)
         if not agent_switch.is_on("claude"):
             raise ModelError(CLAUDE_OFF)        # #445: switched off in Settings
-        self.runs += 1
+        if purpose:
+            self.extra.add(purpose)
+        else:
+            self.runs += 1
         res = _run_claude(str(prompt), system=str(system or ""), timeout=int(timeout),
                           extra_args=tuple(str(a) for a in extra_args))
         self.tokens += int(res.get("tokens") or 0)
@@ -730,7 +745,51 @@ def _record(m: dict, ok: bool, error: str, now: float, wait: dict | None = None)
                         f"it works again.",
                         {"noticeKind": NOTICE, "slack": {"kind": "down", "label": "Service down",
                                                          "service": m["title"], "serviceName": name}})
+        _tell_person(m, st, ok, error, now, room if on and _room_ok(room) else "")
         _save_state(name, st)
+
+
+def tells_person(name: str) -> bool:
+    """#465: the down and works-again notices go to the person too, unless the
+    setup's ``notify.json`` says ``{"person": false}``. On by default."""
+    try:
+        got = json.loads((setup_dir(name) / "notify.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(got, dict) and got.get("person") is False)
+
+
+def _tell_person(m: dict, st: dict, ok: bool, error: str, now: float, room: str) -> None:
+    """#465 (gap 8): after 10 minutes down in its hours, counting awake time
+    only, the person gets a card of the hub's own in the Service's PO chat
+    (the Inbox shows it); again at most every 30 minutes while it stays down,
+    and once when it works again. See health.py."""
+    import health                                   # noqa: PLC0415
+    sched = schedule_of(m)
+    rec = st.get("health") if isinstance(st.get("health"), dict) else {}
+    every = max(interval(sched, now), int(sched.get("everyS") or DEFAULT_EVERY_S))
+    minutes = health.down_minutes(rec)
+    said = health.step(rec, ok, now, in_hours=in_hours(sched, now), max_gap=2 * every + 300)
+    if said and room and tells_person(m["name"]):
+        title = m["title"]
+        if said == "up":
+            text = (f"**{title} works again**: the check at {_hhmm(now)} was ok, after {minutes} "
+                    f"minute{'s' if minutes != 1 else ''} down in its hours.")
+            question = f"{title} works again."
+        else:
+            down = health.down_minutes(rec)
+            since = float(rec.get("since") or now)
+            text = (f"**{title} is down** since {_hhmm(since)}: {down} minute{'s' if down != 1 else ''} in its "
+                    f"hours. The last check at {_hhmm(now)} failed: {_short(error, 300)} The hub keeps "
+                    f"checking and tells you here when it works again.")
+            question = f"{title} is down."
+        try:
+            health.tell(_d, rec, room, SENDER, f"service:{m['name']}", said, text, question, now)
+        except Exception as e:  # noqa: BLE001 — telling the person must never fail the check's record
+            _log(f"{m['name']}: the person's {said} card was not posted: {e!r}")
+    elif said == "up":
+        health.close(_d, rec, now)
+    st["health"] = rec
 
 
 def _room_keys(room_id: str) -> set:

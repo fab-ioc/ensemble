@@ -39,11 +39,12 @@ class Row(tuple):
     import compares and reads it as it did, with what the row adds as attributes.
     ``patterns``: what its Match, Topic, Ticket, Pull request, Thread and Channel
     cells name (lower case); ``thread``: those from a Thread cell; ``authors``:
-    its Author cell's names or ids; ``kind``: its Kind cell (question | info | "")."""
+    its Author cell's names or ids; ``kind``: its Kind cell (question | info | "");
+    ``only``: its Only cell's alternatives (#465, filters.py), () for none."""
 
-    def __new__(cls, patterns, initiative, thread=(), authors=(), kind=""):
+    def __new__(cls, patterns, initiative, thread=(), authors=(), kind="", only=()):
         row = super().__new__(cls, (patterns, initiative))
-        row.thread, row.authors, row.kind = tuple(thread), tuple(authors), kind
+        row.thread, row.authors, row.kind, row.only = tuple(thread), tuple(authors), kind, tuple(only)
         return row
 
     patterns = property(lambda self: self[0])
@@ -54,13 +55,31 @@ PATTERN_COLUMNS = ("match", "topic", "ticket", "pull_request", "thread", "channe
 KINDS = ("question", "info")
 
 
-def _table(path: Path, ctx=None):
-    """Read supported routing tables in order; report malformed rows visibly."""
+def _sibling(name):
+    """A module next to this file (filters.py, lookup.py), loaded once per change."""
+    import importlib.util
+    path = Path(__file__).with_name(f"{name}.py")
+    key = (str(path), path.stat().st_mtime_ns)
+    if _SIBLINGS.get(name, (None,))[0] != key:
+        spec = importlib.util.spec_from_file_location(f"slack_router_{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SIBLINGS[name] = (key, module)
+    return _SIBLINGS[name][1]
+
+
+_SIBLINGS = {}
+
+
+def _table(path: Path, ctx=None, filters=None):
+    """Read supported routing tables in order; report malformed rows visibly.
+    ``filters``: a dict that takes the project filters (#465: a row with an
+    Initiative and an Only cell and nothing to match), by initiative (lower case)."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
-    return _table_lines(lines, ctx)
+    return _table_lines(lines, ctx, filters)
 
 
 def _authors(cell):
@@ -73,7 +92,7 @@ def _authors(cell):
     return tuple(out)
 
 
-def _table_lines(lines, ctx=None):
+def _table_lines(lines, ctx=None, filters=None):
     rows = []
     headers = None
     for number, line in enumerate(lines, 1):
@@ -85,7 +104,7 @@ def _table_lines(lines, ctx=None):
         following = _split_row(lines[number]) if number < len(lines) and lines[number].lstrip().startswith("|") else []
         is_separator = lambda row: bool(row) and all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in row)
         if is_separator(following):
-            supported = "initiative" in normalized and any(h in normalized for h in PATTERN_COLUMNS + ("author",))
+            supported = "initiative" in normalized and any(h in normalized for h in PATTERN_COLUMNS + ("author", "only"))
             headers = normalized if supported else None
             continue
         if headers is None:
@@ -109,6 +128,12 @@ def _table_lines(lines, ctx=None):
         thread = tuple(_cell_patterns(row.get("thread", "")))
         authors = _authors(row.get("author", ""))
         initiative = row.get("initiative", "").strip()
+        only = _sibling("filters").parse_only(row.get("only", ""), ctx.log if ctx else None) if row.get("only") else ()
+        if only and initiative and not (patterns or authors):
+            # #465: a project's own filter: every message routed to it must pass it.
+            if filters is not None:
+                filters.setdefault(initiative.casefold(), []).extend(only)
+            continue
         if not (patterns or authors) or not initiative:
             if ctx:
                 ctx.log(f"routing.md row {number} skipped: needs a match value and initiative")
@@ -118,7 +143,7 @@ def _table_lines(lines, ctx=None):
             if ctx:
                 ctx.log(f"routing.md row {number}: Kind {kind!r} is not question or info; the message decides")
             kind = ""
-        rows.append(Row(patterns, initiative, thread, authors, kind))
+        rows.append(Row(patterns, initiative, thread, authors, kind, only))
     return rows
 
 
@@ -181,6 +206,11 @@ _FILLER = {"you", "u", "ya", "so", "much", "very", "really", "all", "everyone", 
 _SMALL = _GREET | _THANKS | _CONGRATS | _ACK | _FILLER
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\U0001F3FB-\U0001F3FF]+")
 _NUMBER = re.compile(r"[-+(]?[$€£]?\d[\d,.']*%?[)]?")
+
+
+def _image_only(item):
+    """#465: a message with a file and no words of its own (a screenshot in a DM)."""
+    return bool(item.get("files")) and not re.sub(r"<[@!#][^>]*>", "", str(item.get("text") or "")).strip()
 
 
 def _small_talk(text):
@@ -481,7 +511,8 @@ def check(ctx):
         entry = slow.get(label)
         return isinstance(entry, dict) and _timestamp(entry.get("until")) > now
 
-    rows = _table(routing_path, ctx)
+    project_filters = {}
+    rows = _table(routing_path, ctx, project_filters)
     projects = ctx.projects()
     by_name = {str(p.get("name", "")).casefold(): p for p in projects}
     by_id = {str(p.get("id", "")): p for p in projects}
@@ -702,7 +733,19 @@ def check(ctx):
             state["onCall"].get(g[0], {}).get("member", g[3]) if g[0] else g[3] for g in mention_groups)
         follow_up = ""
         earlier = thread_route(channel_id, root) if root and root != ts else None
-        if earlier:
+        titles, image, image_only = item.get("titles") or [], str(item.get("image") or ""), bool(item.get("imageOnly"))
+        if image:
+            text = f"{text}\n{image}".strip()      # #465: what the image shows is what routes it
+        title_row = None
+        if titles:
+            # #465: a bare PR or ticket link: its title decides the route.
+            title_row, _ = _match("\n".join(titles), "", rows, item["author"], author_id, only=("text",))
+        if title_row:
+            row, how = title_row, "title"
+        elif image_only and not image:
+            # An image nobody could open: routed by its thread or conversation only, never blind.
+            row, how = _match("", where, rows, item["author"], author_id, only=("thread", "location"))
+        elif earlier:
             # A thread keeps the project its first routed message went to, unless a
             # row names this reply itself (a Thread row or its own words).
             # An Author-only row is about who, not this reply, so it does not move
@@ -722,7 +765,7 @@ def check(ctx):
             seen[key] = now
             log_route(item, "ignore", ignored=True, why="an ignore row in routing.md")
             return
-        why = _small_talk(text)
+        why = "" if image_only else _small_talk(text)
         if why:
             seen[key] = now
             log_route(item, "ignore", ignored=True, why=f"small talk: {why}")
@@ -732,33 +775,186 @@ def check(ctx):
             initiative = next((g[2] for g in mention_groups if g[2]), None)
         kind = kind or ("question" if person_in else "info")
         target = by_id.get(initiative) or by_name.get(str(initiative).casefold())
-        log_route(item, str((target or {}).get("name") or initiative or ""), kind=kind, personIn=person_in)
+        tname = str((target or {}).get("name") or initiative or "")
         url = _message_url(channel_entries.get(channel_id, {"workspace": item.get("workspace", "")}), channel_id, ts, root)
-        if target:
-            handoffs.append({
-                "to": target.get("id"), "who": item["author"], "where": where,
-                "url": url, "key": key, "text": text[:4000], "kind": kind, "personIn": person_in,
-                **({"followUp": follow_up} if follow_up else {}), "thread": f"{channel_id}:{root or ts}",
-            })
-            seen[key] = now
-            remember_route(channel_id, root or ts, str(target.get("name") or initiative), ts)
-        elif initiative:
-            # Keep a configured route pending until its project exists.
-            ctx.log(f"Route pending for project not on this hub: {initiative}")
-            pending[key] = {
-                "key": key, "initiative": initiative, "who": item["author"],
-                "where": where, "text": text[:4000], "channelId": channel_id,
-                "url": url, "attempts": 1, "at": now, "kind": kind, "personIn": person_in,
-            }
-            remember_route(channel_id, root or ts, initiative, ts)
-        elif item["bot"]:
-            seen[key] = now
+        names_of_files = ", ".join(str(f.get("name") or f.get("id") or "") for f in item.get("files") or [] if f)
+        if image_only:
+            shown = (f"(image, no text) It shows: {image}" if image else "image, no text") + (
+                f" [{names_of_files}]" if names_of_files else "")
         else:
-            if key not in asked and key not in pending_asks:
-                pending_asks[key] = {
-                    "key": key, "who": item["author"], "where": where,
-                    "text": text[:280], "url": url, "kind": kind,
+            shown = text
+        more = ({"title": " / ".join(titles)[:300]} if titles else {}) | (
+            {"image": image[:300] or "not opened"} if image_only else {})
+
+        def go():
+            log_route(item, tname, kind=kind, personIn=person_in, **more)
+            if target:
+                handoffs.append({
+                    "to": target.get("id"), "who": item["author"], "where": where,
+                    "url": url, "key": key, "text": shown[:4000], "kind": kind, "personIn": person_in,
+                    **({"followUp": follow_up} if follow_up else {}), "thread": f"{channel_id}:{root or ts}",
+                })
+                seen[key] = now
+                remember_route(channel_id, root or ts, tname, ts)
+            elif initiative:
+                # Keep a configured route pending until its project exists.
+                ctx.log(f"Route pending for project not on this hub: {initiative}")
+                pending[key] = {
+                    "key": key, "initiative": initiative, "who": item["author"],
+                    "where": where, "text": shown[:4000], "channelId": channel_id,
+                    "url": url, "attempts": 1, "at": now, "kind": kind, "personIn": person_in,
                 }
+                remember_route(channel_id, root or ts, initiative, ts)
+            elif item["bot"]:
+                seen[key] = now
+            else:
+                if key not in asked and key not in pending_asks:
+                    pending_asks[key] = {
+                        "key": key, "who": item["author"], "where": where,
+                        "text": shown[:280], "url": url, "kind": kind,
+                    }
+
+        def drop(why):
+            # #465: the project or thread asked for less: dropped silently, logged with why.
+            seen[key] = now
+            log_route(item, tname, filtered=True, why=why, kind=kind, personIn=person_in, **more)
+            remember_route(channel_id, root or ts, tname, ts)
+
+        if not initiative:
+            go()
+            return
+        fl = _sibling("filters")
+        judged = f"{text}\n{' / '.join(titles)}".strip()
+        need, dropped = [], ""
+        for alts in (row.only if row else (), tuple(project_filters.get(tname.casefold(), ())) or tuple(
+                project_filters.get(str(initiative).casefold(), ()))):
+            if not alts:
+                continue
+            verdict, rules = fl.judge(alts, judged, item["author"], author_id)
+            if verdict == "drop":
+                dropped = dropped or "Only: " + fl.describe(alts)
+            elif verdict == "rule":
+                need.append(rules)
+        if dropped:
+            drop(dropped)
+        elif need:
+            rule_checks.append({"item": item, "text": judged, "groups": need, "go": go, "drop": drop})
+        else:
+            go()
+
+    collected = []
+
+    def fresh(item):
+        key = f"slack:{item['channel_id']}:{item['ts']}"
+        return key not in seen and key not in pending and not (item["author_id"] and item["author_id"] in person_ids)
+
+    def prepare(batch):
+        """#465: before routing, the titles of bare PR and ticket links and what an
+        image with no text shows (lookup.py). At most one lookup run a check."""
+        lk = _sibling("lookup")
+        conf = watch.get("titles") if isinstance(watch.get("titles"), dict) else {}
+        titles_on = conf.get("on", True) is not False
+        repos = [str(r) for r in conf.get("repos") or [] if isinstance(r, str) and "/" in r][:5]
+        gh_left = lk.GH_PER_CHECK
+        jira_wanted, files_wanted = {}, {}
+        for item in [i for i in batch if fresh(i)]:
+            if _image_only(item):
+                item["imageOnly"] = True
+                ids = [str(f.get("id")) for f in item["files"] if f.get("id")]
+                if ids and not lk.off(state, "files", now) and len(files_wanted) < lk.FILES_PER_CHECK:
+                    files_wanted.setdefault(ids[0], item)
+                continue
+            if not titles_on or item["bot"]:
+                continue
+            for ref in lk.bare_refs(item["text"], repos):
+                known, title = lk.cached(state, ref["ref"], now)
+                if known:
+                    if title:
+                        item.setdefault("titles", []).append(title)
+                    continue
+                if ref["kind"] == "github":
+                    if conf.get("github", True) is False or lk.off(state, "gh", now) or gh_left <= 0:
+                        continue
+                    gh_left -= 1
+                    title, missing = lk.gh_title(ref["repo"], ref["number"])
+                    if missing:
+                        lk.set_off(state, "gh", now)
+                        ctx.log("Known limit: no gh, or gh is not signed in: pull request titles are not looked up; "
+                                "tried again in a day")
+                        continue
+                    lk.keep(state, ref["ref"], title, now)
+                    if title:
+                        item.setdefault("titles", []).append(title)
+                elif conf.get("jira", True) is not False and not lk.off(state, "jira", now) \
+                        and (ref["key"] in jira_wanted or len(jira_wanted) < lk.JIRA_PER_CHECK):
+                    jira_wanted.setdefault(ref["key"], []).append((item, ref["ref"]))
+        if not (jira_wanted or files_wanted):
+            return
+        got = None
+        try:
+            answer = ctx.model(lk.prompt(list(jira_wanted), list(files_wanted)), system=lk.SYSTEM, timeout=150,
+                               extra_args=lk.run_args(prefix or slack_reader.DEFAULT_PREFIX,
+                                                      str(conf.get("jiraPrefix") or lk.JIRA_PREFIX),
+                                                      bool(jira_wanted), bool(files_wanted)),
+                               purpose="lookup")
+            got = lk.answer(answer)
+            if got is None:
+                ctx.log("The lookup run's answer could not be read; those messages route on their text")
+        except Exception as error:      # a lookup never fails a check: the message routes as before
+            ctx.log(f"The lookup run did not run ({error}); those messages route on their text")
+        if got and jira_wanted and "jira" in got["missing"]:
+            lk.set_off(state, "jira", now)
+            ctx.log("Known limit: no Jira connector: ticket titles are not looked up; tried again in a day")
+        if got and files_wanted and "files" in got["missing"]:
+            lk.set_off(state, "files", now)
+            ctx.log("Known limit: the Slack connector cannot open files: an image with no text routes by its "
+                    "thread, else goes to the ask queue; tried again in a day")
+        for key, wanting in jira_wanted.items():
+            title = (got or {}).get("jira", {}).get(key, "")
+            if not (got and "jira" in got["missing"]):
+                lk.keep(state, wanting[0][1], title, now)       # a failed run: tried again in an hour
+            for item, _ in wanting:
+                if title:
+                    item.setdefault("titles", []).append(title)
+        for fid, item in files_wanted.items():
+            shown = (got or {}).get("files", {}).get(fid, "")
+            if shown:
+                item["image"] = shown
+        if got is not None:
+            ctx.log(f"Lookup run: {len(jira_wanted)} ticket(s), {len(files_wanted)} file(s)")
+
+    rule_checks = []
+
+    def settle_rules():
+        """#465: the routing rows' written rules, for every message of this check
+        that needs one, in one cheap model run. A rule the run did not answer
+        lets its message through (it is logged), as does a run that failed."""
+        if not rule_checks:
+            return
+        fl = _sibling("filters")
+        pairs = [(ci, gi, rule) for ci, c in enumerate(rule_checks) for gi, rules in enumerate(c["groups"])
+                 for rule in rules]
+        asked_pairs = pairs[:fl.MAX_CHECKS]
+        got = None
+        try:
+            answer = ctx.model(fl.prompt([(rule_checks[ci]["text"], rule_checks[ci]["item"]["author"], rule)
+                                          for ci, _, rule in asked_pairs]),
+                               system=fl.SYSTEM, purpose="filter")
+            got = fl.verdicts(answer, len(asked_pairs))
+            if got is None:
+                ctx.log("The routing rules' answer could not be read; the messages it was for go through")
+        except Exception as error:
+            ctx.log(f"The routing rules were not checked ({error}); the messages they were for go through")
+        passed = set()
+        for n, (ci, gi, _) in enumerate(pairs, 1):
+            verdict = got.get(n) if got is not None and n <= len(asked_pairs) else None
+            if verdict is None or verdict:
+                passed.add((ci, gi))
+        for ci, c in enumerate(rule_checks):
+            if all((ci, gi) in passed for gi in range(len(c["groups"]))):
+                c["go"]()
+            else:
+                c["drop"]("Only: " + " / ".join(r for rules in c["groups"] for r in rules))
 
     found_items = []
     for query in discovery:
@@ -863,6 +1059,7 @@ def check(ctx):
                 "author": str(hit.get("author") or "someone")[:80], "author_id": author_id,
                 "bot": bool(hit.get("bot")), "text": text, "where": where, "personIn": bool(person_in),
                 "workspace": str(hit.get("workspace") or ""),
+                "files": [f for f in (hit.get("files") or ()) if isinstance(f, dict)],
             })
         if answer.get("next") and answer.get("more") is not False:
             # One page a check, however many there are: the mark moves only when all are read.
@@ -912,11 +1109,12 @@ def check(ctx):
                     state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = until
                     watch_changed = True
             root = thread_root or str(get("thread_ts") or "")
-            consider({
+            collected.append({
                 "channel_id": channel_id, "ts": ts, "root": root,
                 "author": str(get("author") or "someone")[:80], "author_id": author_id,
                 "bot": bool(get("bot", False)), "text": str(get("text") or ""), "where": where,
                 "personIn": thread_person_in or channel_id.startswith("D"),
+                "files": [f for f in (get("files") or ()) if isinstance(f, dict)],
             })
 
         page_answer = answer if isinstance(answer, dict) else {}
@@ -952,8 +1150,11 @@ def check(ctx):
                     state["threadLast"][query.label] = newest_ts
                 delay = 60 if ctx.in_hours else 900
                 state.setdefault("threadPoll", {})[query.label] = now + delay
-    for item in sorted(found_items, key=lambda i: _timestamp(i["ts"])):
+    batch = collected + sorted(found_items, key=lambda i: _timestamp(i["ts"]))
+    prepare(batch)
+    for item in batch:
         consider(item)
+    settle_rules()
 
     remaining = []
     for item in pending.values():

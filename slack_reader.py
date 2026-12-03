@@ -132,6 +132,7 @@ class Message:
     ts: str
     text: str
     bot: bool = False
+    files: tuple = ()      # #465: [{"id", "name"}] from a "Files:" line Slack adds after the text
 
 
 @dataclass
@@ -799,6 +800,24 @@ _CHANNEL_MSG = re.compile(
 _CHANNEL_HEAD = re.compile(r"^Channel: (?P<name>.*?) \((?:ID: )?(?P<id>[A-Z0-9]+)\)[ \t]*$", re.M)
 # Lines Slack adds after a message's text: reactions, files, a thread's summary.
 _TRAILER = re.compile(r"(?:\n(?:Thread|Reactions|Files?|Replies|Reply count):[^\n]*)+\s*$")
+_FILE_ID = re.compile(r"\b(F[A-Z0-9]{8,})\b")
+_FILE_NAME = re.compile(r"[^\s,;()\[\]:]+\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|pdf|mov|mp4)\b", re.I)
+
+
+def files_in(body: str) -> tuple:
+    """#465: the files a message's "Files:" line names, [{"id", "name"}]. **Its
+    layout has not been seen yet** (no Slack connector on the hub machine): a
+    file is any Slack file id (F...) on that line, else a file name with a
+    known ending (then without an id, so it cannot be opened)."""
+    m = _TRAILER.search("\n" + str(body or ""))
+    out = []
+    for line in (m.group(0) if m else "").splitlines():
+        if not re.match(r"\s*Files?:", line):
+            continue
+        ids, names = _FILE_ID.findall(line), _FILE_NAME.findall(line)
+        for i in range(max(len(ids), len(names))):
+            out.append({"id": ids[i] if i < len(ids) else "", "name": names[i] if i < len(names) else ""})
+    return tuple(out)
 
 
 def parse_channel(raw: str) -> dict:
@@ -812,10 +831,11 @@ def parse_channel(raw: str) -> dict:
     out = []
     for i, m in enumerate(ms):
         end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
-        body = _TRAILER.sub("", text[m.end():end].strip("\n")).strip("\n")
+        raw_body = text[m.end():end].strip("\n")
+        body = _TRAILER.sub("", "\n" + raw_body).strip("\n")
         uid = m.group("uid")
         out.append(Message(uid, m.group("name").strip(), m.group("ts"), body,
-                           bot=uid == "USLACK" or uid.startswith("B")))
+                           bot=uid == "USLACK" or uid.startswith("B"), files=files_in(raw_body)))
     out.sort(key=lambda x: float(x.ts))
     return {"name": head.group("name").strip().lstrip("#") if head else "", "messages": out, **page_of(data)}
 
@@ -846,10 +866,12 @@ def parse_thread(raw: str) -> dict:
             raise ParseError(f"thread message without sender or time: {block[:200]!r}")
         when = _THREAD_TIME.search(block)
         start = max(fm.end(), tm.end(), when.end() if when else 0)
-        body = _TRAILER.sub("", block[start:].strip("\n")).strip("\n")
+        raw_body = block[start:].strip("\n")
+        body = _TRAILER.sub("", "\n" + raw_body).strip("\n")
         uid = fm.group("uid")
         msgs.append(Message(uid, fm.group("name").strip(), tm.group("ts"), body,
-                            bot=bool(fm.group("bot")) or uid == "USLACK" or uid.startswith("B")))
+                            bot=bool(fm.group("bot")) or uid == "USLACK" or uid.startswith("B"),
+                            files=files_in(raw_body)))
     msgs.sort(key=lambda x: float(x.ts))
     return {"parent": msgs[0], "replies": msgs[1:], **page_of(data)}
 
@@ -964,8 +986,10 @@ def _hit_block(block: str) -> dict | None:
         hit.update(author_id=who[-1] if who else "", author="", bot=False)
     hit["channel"] = chan.group("name").strip() if chan else ""
     tm = _HIT_TEXT.search(block)
-    hit["text"] = _TRAILER.sub("", _HIT_END.sub("", block[tm.end():]).strip("\n")).strip() if tm else ""
+    raw_text = _HIT_END.sub("", block[tm.end():]).strip("\n") if tm else ""
+    hit["text"] = _TRAILER.sub("", "\n" + raw_text).strip() if tm else ""
     hit["has_text"] = bool(tm)
+    hit["files"] = list(files_in(raw_text))
     return hit
 
 
