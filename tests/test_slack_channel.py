@@ -333,7 +333,6 @@ class ItemTests(_World):
         collaboration: canvases and their comment threads are not read."""
         self.slack.messages.append((ANN, ts(100), "The plan is in the canvas."))
         self.assertEqual(len(router_read(self.project, SET_AT + 300, self.slack)), 1)
-        slack_channel.add_canvas("p1", CANVAS, "Plan")
         self.slack.canvases[CANVAS] = ("Plan", [(CHAN, ts(500))])
         self.slack.threads[(CHAN, ts(500))] = ((ANN, ts(500), "Goals for the quarter."),
                                                [(BOB, ts(510), "Too many goals?")])

@@ -857,8 +857,9 @@ comes to this project's hub, through the owner's own Claude Slack connector.
 The hub shows each post of the other hub (one that starts with a hub line) in
 your chat as its own row, as from the collaborator; a reply sits in the thread
 of what it answers. A message a person typed in Slack itself (no hub line) is
-dropped: it shows nowhere. Comments typed on a canvas are not read (a later
-step adds them). Each item comes once; a restart does not repeat it. With
+dropped: it shows nowhere. Comments typed on a canvas in Slack are not read,
+by design: between hubs, a comment on a shared file is a reply in the thread
+of the post that carried it. Each item comes once; a restart does not repeat it. With
 Slack Router off, the channel is not read.
 
 - **What comes back is for the owner, and does not wake you.** The rows are
@@ -866,7 +867,8 @@ Slack Router off, the channel is not read.
   but no line is typed to you for them: do not answer them on your own.
   Answer only when the owner asks you to.
 - **A post of the collaborator's hub** shows under the collaborator's name
-  (*shared with you*, *replied*, *commented on <file>, on the line …*), with
+  (*shared with you*, *replied*, *commented on <file>, on the line …*,
+  *answered your comment on <file>, on the line …*), with
   their hub's name. A Markdown document it sent is copied into the project's
   Documents folder, under `Shared/<hub>/`; a later change to the same document
   overwrites the copy.
@@ -886,7 +888,10 @@ nothing.
 
 - **What:** `text` alone is a new message to the collaborator. `text` +
   `replyTo` (the link at the end of a row the hub showed you, or its time) is
-  a reply under that row, when the owner asks you to answer it. `document` (a file in the project
+  a reply under that row, when the owner asks you to answer it. A reply to a
+  *commented on <file>, on the line …* row is the answer to that comment: the
+  hub names the line for you (`↩ on "line"`), and the collaborator sees it
+  under their comment; do not quote the line yourself. `document` (a file in the project
   home, absolute or relative to it) sends a file with the post: Markdown goes
   over as a canvas and the post names it (`📄 title (canvas F…)`); sent again,
   the same file replaces its canvas. Other files (pictures, PDFs) cannot be

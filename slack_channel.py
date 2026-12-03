@@ -11,9 +11,9 @@ itself. The channel setting is a routing row of Slack Router (the Service,
 threads begun there through the person's own Claude Slack connector, and
 hands every message to this project's hub (``routed``), which shows it by the
 rules below. Removing or changing the setting removes or changes that row.
-Slack Router off, or Experimental off: the channel is not read. The
-channel's canvases' comments are not read (#441 adds them: ``add_canvas`` and
-``st["canvases"]`` name the canvases).
+Slack Router off, or Experimental off: the channel is not read. Comments
+typed on a canvas in Slack are not read (P508, #441): a comment between hubs
+is a reply in the thread of the post that carried the file (below).
 
 **Once only.** ``DASHBOARD_DIR/slack/<project id>.json`` keeps the channel,
 the last message time, the keys of every item delivered (``m:<ts>``,
@@ -43,7 +43,8 @@ within a day).
 a person on another hub. The owner shares one message of the PO chat or one
 file at a time (``share``, from the page: Share with <collaborator>), replies
 to a row that came in (``reply``), comments on a line of a file that came in
-(``comment``, from the file view), or asks the PO in words and the PO posts
+(``comment``, from the file view; a Reply on such a comment row answers it,
+naming its line, #441), or asks the PO in words and the PO posts
 exactly that (``post``, the PO's tool). Nothing is posted by itself. Every
 post starts with the hub line. A copied file is in
 ``<Documents>/Shared/<hub>/``. Past
@@ -57,8 +58,7 @@ plain words, so a wake line can never be a slash command.
 **Down.** Slack Router's own state says whether the channel is read (it
 tells the person when it is down, #465).
 
-Seams for the later steps: ``add_canvas`` (step 3: a document the PO made a
-canvas), ``note_own_post`` (step 2: the PO's own posts are not delivered back
+Seams for the later steps: ``note_own_post`` (step 2: the PO's own posts are not delivered back
 to it), and ``slack_reader.run`` taking any planned calls (a write run, behind
 a click, later). ``own_post(st, item, now)`` (is a Slack item a post of the
 PO's own: not shown twice) and ``reply_thread(item)`` (the thread a reply to it
@@ -325,19 +325,6 @@ def collaborator(st: dict) -> str:
     return names[0] if len(names) == 1 else "the collaboration"
 
 
-def add_canvas(project_id: str, file_id: str, title: str = "") -> bool:
-    """Step 3's seam: watch a canvas's comments (one the PO made from a document)."""
-    proj = _d.find_project(project_id)
-    ch = sanitize((proj or {}).get("slackChannel"))
-    if not ch or not re.fullmatch(r"F[A-Z0-9]{8,}", file_id or ""):
-        return False
-    with _LOCK:
-        st = _state_for(project_id, ch)
-        st["canvases"].setdefault(file_id, {"title": _clean(title)[:200], "at": time.time()})
-        _save(project_id, st)
-    return True
-
-
 def note_own_post(project_id: str, ts: str, text: str = "") -> None:
     """A message this hub posted is not delivered back to its PO: known by its time."""
     proj = _d.find_project(project_id)
@@ -398,6 +385,15 @@ def _excerpt(text, n: int = EXCERPT) -> str:
 # P508: a comment made in the file view on a file another hub shared: a reply
 # in the thread of the post that carried it, "💬 on “<line>”: <words>".
 _FILE_COMMENT = re.compile(r"^💬[ \t]*(?:on “(?P<line>[^”\n]{0,400})”|on the file)[ \t]*:[ \t]*(?P<text>.*)\Z", re.S)
+# #441: the answer to such a comment, in the same thread, naming the line it
+# answers: "↩ on “<line>”: <words>".
+_FILE_ANSWER = re.compile(r"^↩[ \t]*(?:on “(?P<line>[^”\n]{0,400})”|on the file)[ \t]*:[ \t]*(?P<text>.*)\Z", re.S)
+
+
+def _on_line(mark: str, line: str) -> str:
+    """The head of a comment (💬) or of its answer (↩): the line it is about."""
+    ln = " ".join(str(line or "").replace("”", "\"").replace("“", "\"").split())[:400]
+    return f"{mark} on “{ln}”: " if ln else f"{mark} on the file: "
 _CANVAS_LINK = re.compile(r"https?://[a-z0-9.-]+\.slack\.com/docs/T[A-Z0-9]+/(F[A-Z0-9]{8,})", re.I)
 
 
@@ -457,6 +453,9 @@ def _notice_text(it: dict, chan: str = "") -> str:
     The link at its end is for the PO's replyTo; the page does not show it."""
     if it.get("fileComment"):
         where = f"commented on {it.get('docName') or 'your file'}" + (
+            f", on the line “{it['line']}”" if it.get("line") else "")
+    elif it.get("fileAnswer"):
+        where = f"answered your comment on {it.get('docName') or 'the file'}" + (
             f", on the line “{it['line']}”" if it.get("line") else "")
     elif it["kind"] == "reply":
         where = "replied" + (f" to {it['parentAuthor']}" if it.get("parentAuthor") else "")
@@ -541,6 +540,16 @@ def _show(project: dict, ch: dict, st: dict, room_id: str, items: list[dict], ca
             it.update(fileComment=True, line=_excerpt(fc.group("line"), 400), text=fc.group("text").strip(),
                       docName=((mine or {}).get("doc") or {}).get("name") or "",
                       docPath=((mine or {}).get("doc") or {}).get("path") or "")
+        fa = _FILE_ANSWER.match(it["text"]) if it["kind"] == "reply" and not fc else None
+        if fa:
+            # #441: the other hub's answer to a comment this hub made on a
+            # file it shared: in the thread of that file's carrier post.
+            cp = next((c for c in st["copies"].values()
+                       if c.get("carrier") and c.get("carrier") == (it.get("parentTs") or it.get("threadTs"))),
+                      None)
+            it.update(fileAnswer=True, line=_excerpt(fa.group("line"), 400), text=fa.group("text").strip(),
+                      docName=os.path.basename(str((cp or {}).get("path") or "")),
+                      docPath=str((cp or {}).get("path") or ""))
         hd = it.get("hubDoc")
         if hd and hd["id"] in canvases:
             doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]],
@@ -555,7 +564,9 @@ def _show(project: dict, ch: dict, st: dict, room_id: str, items: list[dict], ca
                           "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
                           "line": it.get("line") or "", "permalink": it["link"], "text": it["text"],
                           **({"fileComment": {"name": it.get("docName") or "", "path": it.get("docPath") or ""}}
-                             if it.get("fileComment") else {})}}
+                             if it.get("fileComment") else {}),
+                          **({"fileAnswer": {"name": it.get("docName") or "", "path": it.get("docPath") or ""}}
+                             if it.get("fileAnswer") else {})}}
         # #436: asked again before each row: switched off mid-loop, the rest is not shown.
         if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
                                                                      _notice_text(it, chan), meta):
@@ -781,7 +792,8 @@ def drain_all(now: float | None = None) -> None:
 
 
 def _note_canvases(st: dict, raw: str, now: float) -> None:
-    """The canvases named in the channel (#441 reads their comments)."""
+    """The canvases named in the channel (a record only: their comments
+    typed in Slack are not read, P508)."""
     for cm in _CANVAS_LINK.finditer(raw):
         fid = cm.group(1)
         if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
@@ -1044,16 +1056,28 @@ def reply_thread(item: dict) -> dict:
     its thread; a reply to a reply goes to that reply's thread, never to the
     channel. ``item``: ``kind``, ``ts``, ``parentTs`` (a reply's), ``author``,
     ``text``, ``permalink`` or ``link``, whoever read it: this hub's channel
-    read or, from #439, Slack Man. Raises Refused for a canvas comment (a
-    later step) or an item that is not a message."""
+    read or, from #439, Slack Router. Raises Refused for a comment typed on
+    a canvas in Slack (P508: never shown, so never answered) or an item that
+    is not a message.
+
+    #441: a reply to a comment on a file (the row's ``fileComment``, this hub
+    shared the file) is its answer: ``onLine`` says so, with the line, and the
+    post starts "↩ on “<line>”". A reply to such an answer (``fileAnswer``,
+    the other hub's file) goes on commenting that line: "💬 on “<line>”"."""
     kind = item.get("kind")
     if kind == "comment":
-        raise Refused("a reply to a canvas comment is not possible yet (a later step): post in the "
-                      "channel instead.")
+        raise Refused("a canvas comment typed in Slack is not part of the collaboration: it cannot be "
+                      "answered. Post in the channel instead.")
     if kind not in ("message", "reply", "post") or not item.get("ts"):
         raise Refused("only a message or a reply in the channel can be replied to.")
-    return {"threadTs": item.get("parentTs") or item["ts"], "author": _clean(item.get("author") or "")[:80],
-            "text": _excerpt(item.get("text") or "", 200), "link": item.get("permalink") or item.get("link") or ""}
+    out = {"threadTs": item.get("parentTs") or item["ts"], "author": _clean(item.get("author") or "")[:80],
+           "text": _excerpt(item.get("text") or "", 200), "link": item.get("permalink") or item.get("link") or ""}
+    for field, mark in (("fileComment", "↩"), ("fileAnswer", "💬")):
+        f = item.get(field)
+        if kind == "reply" and isinstance(f, dict):
+            out["onLine"] = {"mark": mark, "line": str(item.get("line") or ""),
+                             "name": str(f.get("name") or ""), "path": str(f.get("path") or "")}
+    return out
 
 
 def _reply_target(room_id: str, ch: dict, ref: str) -> dict:
@@ -1204,7 +1228,7 @@ def comment(project_id: str, path: str, line, text, now: float | None = None, ba
     if not body:
         raise Refused("text is empty.")
     ln = " ".join(str(line or "").replace("”", "\"").replace("“", "\"").split())[:400]
-    words = (f"💬 on “{ln}”: " if ln else "💬 on the file: ") + body
+    words = _on_line("💬", ln) + body
     return post(project_id, words, reply_to=cp["carrier"], by=OWNER, now=now, background=background,
                 about={"name": os.path.basename(cp["path"]), "path": cp["path"], "line": ln})
 
@@ -1226,16 +1250,25 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
     body = str(text or "").replace("\r\n", "\n").strip()
     if not body and not document:
         raise Refused("text is empty.")
+    room_id = _po_room(proj)
+    parent = _reply_target(room_id, ch, reply_to) if reply_to else None
+    answer = (parent or {}).get("onLine") if not about and not document else None
+    if answer:
+        # #441: a reply to a comment on a file names the line it answers (↩),
+        # a reply to that answer goes on commenting it (💬), both in the
+        # file's thread, so each hub shows it with that file and line.
+        body = _on_line(answer["mark"], answer["line"]) + body
+        if answer["mark"] == "💬":
+            about = {"name": answer["name"], "path": answer["path"], "line": answer["line"]}
     if len(body) > POST_MAX - 400:
         raise Refused(f"text is longer than {POST_MAX - 400} characters.")
     doc = _document(proj, document) if document else None
-    room_id = _po_room(proj)
     line = hub_line(proj.get("name") or "")
     rec = {"id": "sp-" + uuid.uuid4().hex[:10], "at": now, "by": str(by or "")[:40], "state": "sending",
            "why": "", "link": "", "ts": "", "kind": "doc" if doc else ("reply" if reply_to else "post"),
            "words": mark(body, line) if body else ""}
-    if reply_to:
-        rec["parent"] = _reply_target(room_id, ch, reply_to)
+    if parent:
+        rec["parent"] = parent
         rec["threadTs"] = rec["parent"]["threadTs"]
     if doc:
         rec["doc"] = {k: doc[k] for k in ("rel", "name", "title", "canvas", "path")}
@@ -1273,6 +1306,8 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
             "parentLink": (rec.get("parent") or {}).get("link", ""),
             **({"fileComment": {k: str((about or {}).get(k) or "") for k in ("name", "path", "line")}}
                if about else {}),
+            **({"fileAnswer": {k: answer[k] for k in ("name", "path", "line")}}
+               if answer and not about else {}),
             **({"doc": {"name": doc["name"], "title": doc["title"], "canvas": doc["canvas"],
                         "path": doc["path"]}} if doc else {})}}
         # P510: the row names the collaborator, never Slack.
@@ -1281,6 +1316,10 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
             what = f"commented on {about.get('name') or 'the file'}" + (
                 f", on the line “{about['line']}”" if about.get("line") else "")
             words = _FILE_COMMENT.match(_split_hub_line(shown)[1]).group("text").strip()
+        elif answer:
+            what = f"answered the comment on {answer['name'] or 'your file'}" + (
+                f", on the line “{answer['line']}”" if answer["line"] else "")
+            words = _FILE_ANSWER.match(_split_hub_line(shown)[1]).group("text").strip()
         else:
             what = (f"replied to {rec['parent'].get('author') or name}" if reply_to
                     else f"shared with {name}" if rec["by"] == OWNER else f"sent to {name}")
