@@ -440,6 +440,32 @@ class HandOff(Hub):
         service_hub.run_check("sample", MON_10 + 60)
         self.assertEqual(len(self.notices(orid)), 1)
 
+    def test_a_channel_message_goes_to_the_channel_code_not_a_router_row(self):
+        """#439: a hand-off from a routing row a channel setting made (source
+        settings) is shown by slack_channel's rules, this hub's own posts of the
+        check noted first; it is never a Router guest row nor a [service] line."""
+        import slack_channel
+        self.switch(True)
+        other, orid = self.other_po()
+        hs = [{"to": "Option Trading", "text": "from the other hub", "source": "settings", "kind": "info",
+               "slack": {"channel": "C0123456789", "ts": "1795000100.000000", "text": "hi"}},
+              {"to": "Option Trading", "text": "a reply", "source": "settings", "kind": "info",
+               "slack": {"channel": "C0123456789", "ts": "1795000200.000000", "root": "1795000100.000000",
+                         "text": "ok"}}]
+        self.plan(handoffs=hs)
+        calls = []
+        with mock.patch.object(slack_channel, "note_own_posts",
+                               side_effect=lambda p, got, now: calls.append(("own", p["name"], len(got)))), \
+             mock.patch.object(slack_channel, "routed",
+                               side_effect=lambda p, h, now: calls.append(("routed", h["slack"]["ts"])) or
+                               ({"key": "m"} if h["slack"]["ts"].startswith("17950001") else None)):
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(calls, [("own", "Option Trading", 2), ("routed", "1795000100.000000"),
+                                 ("routed", "1795000200.000000")])
+        self.assertEqual(entry["handoffs"], 1, "only what was shown counts")
+        self.assertEqual(self.notices(orid), [])
+        self.assertEqual([ln for rid, ln in self.typed if rid == orid], [])
+
     def test_a_question_and_a_follow_up_say_so_on_the_row_and_in_the_po_line(self):
         """#464: the kind shows in the row's existing label; a question asks for read-only analysis."""
         self.switch(True)

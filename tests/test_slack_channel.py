@@ -195,11 +195,13 @@ def router_read(project: dict, now: float, slack: FakeSlack, channel: str = CHAN
         return {"to": project["id"], "source": "settings", "slack": sl, "text": text}
 
     out = [hand(m) for m in sorted(slack.messages, key=lambda m: float(m[1]))]
+    comments = {tuple(ref) for _, refs in slack.canvases.values() for ref in refs}
     for (conv, root), (parent, replies) in sorted(slack.threads.items(), key=lambda kv: float(kv[0][1])):
-        if conv != channel:
-            continue
+        if conv != channel or (conv, root) in comments:
+            continue        # a canvas comment's thread is not in the channel's history
         parent = parent or next((m for m in slack.messages if m[1] == root), None)
         out += [hand(r, root, parent) for r in sorted(replies, key=lambda m: float(m[1])) if r[1] != root]
+    slack_channel.note_own_posts(project, out, now)     # as service_hub._hand_off does first
     return [it for it in (slack_channel.routed(project, h, now) for h in out) if it]
 
 
@@ -282,13 +284,10 @@ class ItemTests(_World):
         self.assertEqual(row["outsideThread"], f"slack-{CHAN}-{ts(100).replace('.', '')}")
         self.assertEqual(row["slackKey"], f"m:{ts(100)}")
         self.assertTrue(dashboard._hub_row(row))
-        # The first read starts where the channel was set.
-        self.assertEqual(self.slack.runs[0][0].args["oldest"], f"{SET_AT:.6f}")
         self.assertEqual(router_read(self.project, SET_AT + 600, self.slack), [])
         self.restart()
         self.assertEqual(router_read(self.project, SET_AT + 900, self.slack), [])
         self.assertEqual(len(self.slack_rows()), 1)
-        self.assertEqual(self.slack.runs[-1][0].args["oldest"], ts(100))
 
     def test_a_key_already_in_the_room_is_not_posted_again(self):
         # A crash after posting and before saving: the room has the line.
@@ -353,199 +352,6 @@ class ItemTests(_World):
         slack_channel.note_own_post("p1", ts(200))
         self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
 
-    def test_a_deleted_thread_is_dropped_not_fatal(self):
-        self.slack.messages.append((ANN, ts(100), "hello"))
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.slack.fail_labels = {f"thread:{ts(100)}"}
-        self.slack.messages.append((BOB, ts(400), "second"))
-        out = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual([i["text"] for i in out], ["second"])
-        self.assertNotIn(ts(100), self.state()["threads"])
-        self.assertEqual(self.state()["status"]["state"], "ok")
-
-
-class ReviewOneTests(_World):
-    """Review 1 of #431: nothing read is lost or hidden."""
-
-    def test_a_message_not_posted_is_read_again(self):
-        self.slack.messages += [(ANN, ts(100), "first"), (BOB, ts(200), "second")]
-        ok = [False]
-
-        def post(rid, sender, text, meta):
-            return self.post_notice(rid, sender, text, meta) if ok[0] else None
-        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=post):
-            self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
-        self.assertEqual(self.state()["lastTs"], f"{SET_AT:.6f}")
-        ok[0] = True
-        out = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual([i["text"] for i in out], ["first", "second"])
-        self.assertEqual(self.state()["lastTs"], ts(200))
-
-    def test_a_failure_after_the_first_post_keeps_the_cursor_and_posts_the_rest_once(self):
-        self.slack.messages += [(ANN, ts(100), "first"), (BOB, ts(200), "second")]
-        n = [0]
-
-        def post(rid, sender, text, meta):
-            n[0] += 1
-            return self.post_notice(rid, sender, text, meta) if n[0] == 1 else None
-        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=post):
-            self.assertEqual([i["text"] for i in router_read(self.project, SET_AT + 300, self.slack)], ["first"])
-        out = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual([i["text"] for i in out], ["second"])
-        self.assertEqual([r["slack"]["text"] for r in self.slack_rows("message")], ["first", "second"])
-
-    def test_more_new_threads_than_one_read_takes_are_all_read_in_turn(self):
-        n = slack_channel.HOT_READS + slack_channel.TURN_READS + 5
-        parents = [(ANN, ts(10 + i), f"q{i}") for i in range(n)]
-        self.slack.messages += parents
-        router_read(self.project, SET_AT + 300, self.slack)
-        for p in parents:
-            self.slack.threads[(CHAN, p[1])] = (p, [(BOB, f"{float(p[1]) + 400:.6f}", "re " + p[2])])
-        got = []
-        for k in range(4):
-            got += [i["text"] for i in router_read(self.project, SET_AT + 600 + 300 * k, self.slack)]
-        self.assertEqual(sorted(got), sorted("re " + p[2] for p in parents))
-        self.assertTrue(all(len([q for q in r if q.kind == "thread"])
-                            <= slack_channel.HOT_READS + slack_channel.TURN_READS for r in self.slack.runs))
-
-    def test_a_backlog_longer_than_a_page_is_read_page_by_page(self):
-        self.slack.page = 3
-        self.slack.messages += [(ANN, ts(100 + i), f"m{i}") for i in range(8)]
-        out = router_read(self.project, SET_AT + 300, self.slack)
-        self.assertEqual([i["text"] for i in out], [f"m{i}" for i in range(8)])
-        self.assertEqual(self.state()["lastTs"], ts(107))
-        self.assertEqual(self.state()["page"], {})
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
-
-    def test_a_backlog_longer_than_one_read_goes_on_at_the_next_read(self):
-        self.slack.page = 2
-        k = 2 * slack_channel.MAX_PAGES + 3
-        self.slack.messages += [(ANN, ts(100 + i), f"m{i}") for i in range(k)]
-        first = router_read(self.project, SET_AT + 300, self.slack)
-        self.assertEqual(len(first), 2 * slack_channel.MAX_PAGES)
-        self.assertEqual(self.state()["lastTs"], f"{SET_AT:.6f}")
-        self.assertTrue(self.state()["page"]["cursor"])
-        second = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual(sorted(i["text"] for i in first + second), sorted(f"m{i}" for i in range(k)))
-        self.assertEqual(self.state()["page"], {})
-        self.assertEqual(self.state()["lastTs"], ts(100 + k - 1))
-        self.assertEqual(router_read(self.project, SET_AT + 900, self.slack), [])
-
-    def test_a_long_thread_is_read_page_by_page(self):
-        self.slack.page = 2
-        parent = (ANN, ts(100), "parent")
-        self.slack.messages.append(parent)
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.slack.threads[(CHAN, ts(100))] = (parent, [(BOB, ts(200 + i), f"r{i}") for i in range(5)])
-        out = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual([i["text"] for i in out], [f"r{i}" for i in range(5)])
-        self.assertTrue(all(r["slack"]["parentTs"] == ts(100) for r in self.slack_rows("reply")))
-
-    def test_a_thread_longer_than_one_read_goes_on_and_its_new_replies_are_read(self):
-        """Review 2 (#431): a thread past MAX_PAGES pages is read on from where
-        the last read stopped, and after its end from its last page."""
-        self.slack.page = 2
-        parent = (ANN, ts(100), "parent")
-        self.slack.messages.append(parent)
-        router_read(self.project, SET_AT + 300, self.slack)
-        n = 2 * slack_channel.MAX_PAGES + 3
-        replies = [(BOB, ts(200 + i), f"r{i}") for i in range(n)]
-        self.slack.threads[(CHAN, ts(100))] = (parent, replies)
-        first = router_read(self.project, SET_AT + 600, self.slack)
-        self.assertEqual(len(first), 2 * slack_channel.MAX_PAGES - 1)
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
-        self.assertTrue(self.state()["tcur"][f"t:{ts(100)}"]["c"])
-        second = router_read(self.project, SET_AT + 900, self.slack)
-        self.assertEqual([i["text"] for i in first + second], [f"r{i}" for i in range(n)])
-        self.assertTrue(all(i["parentText"] == "parent" for i in second))
-        self.assertEqual(router_read(self.project, SET_AT + 1200, self.slack), [])
-        replies.append((ANN, ts(900), "late"))
-        third = router_read(self.project, SET_AT + 1500, self.slack)
-        self.assertEqual([i["text"] for i in third], ["late"])
-        self.assertEqual(third[0]["parentText"], "parent")
-        reads = [q for q in self.slack.runs[-1] if q.kind == "thread"]
-        self.assertTrue(reads and all(q.args.get("cursor") for q in reads))
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
-
-    def test_a_saved_thread_cursor_that_fails_starts_the_thread_over(self):
-        self.slack.page = 2
-        parent = (ANN, ts(100), "parent")
-        self.slack.messages.append(parent)
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.slack.threads[(CHAN, ts(100))] = (parent, [(BOB, ts(200 + i), f"r{i}") for i in range(5)])
-        router_read(self.project, SET_AT + 600, self.slack)
-        self.assertIn(f"t:{ts(100)}", self.state()["tcur"])
-        self.slack.fail_labels = {f"thread:{ts(100)}"}
-        self.slack.fail_text = "invalid_cursor"
-        router_read(self.project, SET_AT + 900, self.slack)
-        self.assertNotIn(f"t:{ts(100)}", self.state()["tcur"])
-
-    def test_a_prefix_seen_by_a_failed_read_is_kept_for_the_next(self):
-        def fail(queries, prefix):
-            raise slack_reader.ReadError("no read tools", "not_connected", prefix="mcp__Slack_Work__")
-        with mock.patch.object(slack_reader, "run", side_effect=fail):
-            router_read(self.project, SET_AT + 300, self.slack)
-        self.assertEqual(self.state()["prefix"], "mcp__Slack_Work__")
-
-    def test_a_channel_removed_during_a_read_posts_nothing_of_it(self):
-        self.slack.messages.append((ANN, ts(100), "hello"))
-        real = self.slack.run
-        def run_and_remove(queries, prefix):
-            self.project["slackChannel"] = None
-            return real(queries, prefix)
-        with mock.patch.object(slack_reader, "run", side_effect=run_and_remove):
-            self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
-        self.assertEqual(self.slack_rows(), [])
-
-    def test_a_full_answer_with_no_cursor_does_not_move_on_and_says_so(self):
-        msgs = [(ANN, ts(100 + i), f"m{i}") for i in range(slack_channel.CHANNEL_LIMIT)]
-        self.slack.messages += msgs
-        with mock.patch.object(FakeSlack, "answer", lambda me, q: json.dumps(
-                {"messages": json.loads(channel_answer(msgs))["messages"]})):
-            router_read(self.project, SET_AT + 300, self.slack)
-        self.assertEqual(self.state()["lastTs"], f"{SET_AT:.6f}")
-        st = slack_channel.status_of(self.project)
-        self.assertEqual(st["state"], "partial")
-        self.assertIn("more new messages", st["detail"])
-        self.assertEqual(len(self.slack_rows("down")), 1)
-
-    def test_a_thread_that_fails_for_another_reason_is_kept_and_said(self):
-        self.slack.messages.append((ANN, ts(100), "hello"))
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.slack.fail_labels, self.slack.fail_text = {f"thread:{ts(100)}"}, "ratelimited"
-        router_read(self.project, SET_AT + 600, self.slack)
-        self.assertIn(ts(100), self.state()["threads"])
-        st = slack_channel.status_of(self.project)
-        self.assertEqual(st["state"], "partial")
-        self.assertIn("cannot be read", st["detail"])
-        [row] = self.slack_rows("down")
-        self.assertEqual(row["slack"]["state"], "partial")
-        router_read(self.project, SET_AT + 900, self.slack)
-        self.assertEqual(len(self.slack_rows("down")), 1)          # said once
-        self.slack.fail_labels = set()
-        router_read(self.project, SET_AT + 1200, self.slack)
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
-        [up] = self.slack_rows("up")
-        self.assertIn("read in full again", up["text"])
-
-    def test_a_canvas_in_an_unknown_layout_is_refused_by_the_parser(self):
-        with self.assertRaises(slack_reader.ParseError):
-            slack_reader.parse_canvas(json.dumps({"canvas": "# Plan\n\nGoals."}))
-        self.assertEqual(slack_reader.parse_canvas(json.dumps({"canvas": "# Plan\n\nNo comments."}))["threads"], [])
-
-    def test_every_item_has_a_link_whatever_the_channel_was_set_from(self):
-        self.project["slackChannel"] = {"id": CHAN, "name": "", "workspace": "", "team": "T000TEST01",
-                                        "url": f"https://app.slack.com/client/T000TEST01/{CHAN}", "setAt": SET_AT}
-        self.slack.messages.append((ANN, ts(100), "hello"))
-        router_read(self.project, SET_AT + 300, self.slack)
-        d = ts(100)
-        self.assertEqual(self.slack_rows("message")[0]["slack"]["permalink"],
-                         f"https://app.slack.com/client/T000TEST01/{CHAN}/thread/{CHAN}-{d}")
-        self.assertEqual(slack_channel._permalink({"kind": "message", "ts": d}, {"id": CHAN}),
-                         f"https://slack.com/app_redirect?channel={CHAN}")
-        self.assertEqual(slack_channel.parse_ref(f"https://app.slack.com/client/T000TEST01/{CHAN}")["team"],
-                         "T000TEST01")
-
 
 class NoChannelTests(_World):
     def test_a_project_without_a_channel_is_never_read(self):
@@ -562,50 +368,44 @@ class NoChannelTests(_World):
         self.assertEqual(self.slack.runs, [])
 
 
-class DownTests(_World):
-    def test_not_connected_shows_once_retries_slowly_and_says_when_back(self):
-        self.slack.init = {"type": "system", "subtype": "init", "tools": [],
-                           "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}]}
-        self.slack.messages.append((ANN, ts(100), "while down"))
-        self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
-        [down] = self.slack_rows("down")
-        self.assertEqual(down["slack"]["state"], "not_connected")
-        self.assertIn("#made-up cannot be read", down["text"])
-        self.assertIn("every 30 minutes", down["text"])
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "not_connected")
-        # Not due again for 30 minutes, then a second failure says nothing new.
-        self.assertFalse(slack_channel._due(self.project, SET_AT + 300 + 29 * 60))
-        self.assertTrue(slack_channel._due(self.project, SET_AT + 300 + 30 * 60))
-        router_read(self.project, SET_AT + 2100, self.slack)
-        self.assertEqual(len(self.slack_rows("down")), 1)
-        # Back: one line, and what arrived meanwhile is read.
-        self.slack.init = None
-        out = router_read(self.project, SET_AT + 3900, self.slack)
-        self.assertEqual([i["text"] for i in out], ["while down"])
-        self.assertEqual(len(self.slack_rows("up")), 1)
-        self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
+class RouterTests(_World):
+    """#439: Slack Router reads the channel; the hub reads none of its own."""
 
-    def test_not_signed_in(self):
-        self.slack.init = {"type": "system", "subtype": "init", "tools": [],
-                           "mcp_servers": [{"name": "claude.ai Slack", "status": "needs-auth"}]}
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.assertEqual(self.slack_rows("down")[0]["slack"]["state"], "not_signed_in")
-        self.assertIn("not signed in", self.slack_rows("down")[0]["text"])
-
-    def test_a_write_tool_or_an_unplanned_call_fails_the_read(self):
+    def test_the_hub_reads_no_channel(self):
         self.slack.messages.append((ANN, ts(100), "hello"))
-        self.slack.extra_calls = [(PREFIX + "slack_send_message", {"channel_id": CHAN, "message": "hi"})]
-        self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
-        self.assertIn("not asked for", self.state()["status"]["detail"])
-        self.assertEqual(self.slack_rows("message"), [])
-        self.slack.extra_calls = []
-        self.slack.init = {"type": "system", "subtype": "init",
-                           "tools": [PREFIX + "slack_read_channel", PREFIX + "slack_send_message"],
-                           "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}]}
-        with self.assertRaises(slack_reader.ReadError) as e:
-            slack_reader.read_stream(self.slack.stream([slack_reader.Query("channel", "channel", {})]),
-                                     [slack_reader.Query("channel", "channel", {})], PREFIX)
-        self.assertEqual(e.exception.code, "write_tool")
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual(self.slack.runs, [])
+        self.assertEqual(self.room["messages"], [])
+
+    def test_the_routing_row_starts_where_the_channel_was_set_or_where_the_hub_got_to(self):
+        [row] = slack_channel.router_channels(self.projects)
+        self.assertEqual((row["id"], row["initiative"], row["since"], row["threads"]),
+                         (CHAN, "p1", f"{SET_AT:.6f}", {}))
+        ch = slack_channel.sanitize(self.project["slackChannel"])
+        with slack_channel._LOCK:
+            st = slack_channel._state_for("p1", ch)
+            st.update(lastTs=ts(100), threads={ts(50): float(ts(90))})
+            slack_channel._save("p1", st)
+        [row] = slack_channel.router_channels(self.projects)
+        self.assertEqual((row["since"], row["threads"]), (ts(100), {ts(50): ts(90)}))
+        with slack_channel._LOCK:
+            st["page"] = {"oldest": ts(80)}         # a backlog read only part way: from where it stopped
+            slack_channel._save("p1", st)
+        self.assertEqual(slack_channel.router_channels(self.projects)[0]["since"], ts(80))
+        self.project["poRoomId"] = ""
+        self.assertEqual(slack_channel.router_channels(self.projects), [])
+
+    def test_the_status_is_slack_routers(self):
+        import service_hub
+        cases = [({}, "router_off"), ({"on": True}, "new"), ({"on": True, "lastOkAt": SET_AT}, "ok"),
+                 ({"on": True, "down": True, "lastCheck": {"error": "the Slack connector is not connected"}},
+                  "not_connected")]
+        for r, want in cases:
+            with self.subTest(want), mock.patch.object(service_hub, "load_state", return_value=r):
+                self.assertEqual(slack_channel.status_of(self.project)["state"], want)
+
+
+class DownTests(_World):
 
     def test_the_command_allows_only_the_read_tools(self):
         cmd = slack_reader.build_command("claude", PREFIX, [
@@ -679,15 +479,6 @@ class WakeTests(_World):
         self.assertNotIn("\n", line)
         self.assertNotIn("\x1b", line)
 
-    def test_a_po_waking_reads_the_channel_soon(self):
-        slack_channel._PO_BUSY["room-po"] = False
-        router_read(self.project, SET_AT + 300, self.slack)
-        self.idle = False
-        slack_channel._note_wakes(self.projects)
-        self.assertIn("p1", slack_channel._WOKE)
-        self.assertFalse(slack_channel._due(self.project, SET_AT + 330))
-        self.assertTrue(slack_channel._due(self.project, SET_AT + 361))
-
 
 class NoTaskChangeTests(_World):
     def test_nothing_from_slack_touches_a_task(self):
@@ -724,12 +515,6 @@ class ChannelRefTests(unittest.TestCase):
     def test_sanitize(self):
         self.assertIsNone(slack_channel.sanitize({"id": "nope"}))
         self.assertEqual(slack_channel.sanitize({"id": CHAN, "name": 3, "setAt": 5})["setAt"], 5.0)
-
-    def test_poll_setting_is_clamped_to_its_choices(self):
-        self.assertEqual(slack_channel.clamp_poll("5"), 5)
-        self.assertEqual(slack_channel.clamp_poll(4), 5)
-        self.assertEqual(slack_channel.clamp_poll(999), 30)
-        self.assertIsNone(slack_channel.clamp_poll("x"))
 
 
 class SetChannelTests(_World):

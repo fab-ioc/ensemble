@@ -703,15 +703,20 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
         if jr is not None and jr.get("state") == "open" and jr.get("hubId") == fh["id"]:
             jr.update(state="withdrawn", answer={"at": float(it["ts"])})
     elif verb == "hello" and it["kind"] == "message":
-        known = fh["id"] in peers
-        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
-        if not known:
-            after.append(("hello-back", it["ts"]))
+        if float(it["ts"]) > float(st["leftAt"].get(fh["id"]) or 0):
+            known = fh["id"] in peers
+            peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+            if not known:
+                after.append(("hello-back", it["ts"]))
     elif verb == "hello-back" and it["kind"] == "reply":
-        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+        # #439: Slack Router may hand a reply after a later message of the
+        # same hub: a hello-back older than that hub's leave adds it no more.
+        if float(it["ts"]) > float(st["leftAt"].get(fh["id"]) or 0):
+            peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
     elif verb == "left" and it["kind"] == "message":
         by = sc.peer_label(st, fh["id"], author, fh["hub"])
         peers.pop(fh["id"], None)
+        st["leftAt"][fh["id"]] = float(it["ts"])
         _notice(room_id, f"**{by}** left the collaboration", "left", ch, author=author, who=by,
                 hub={"name": fh["hub"], "id": fh["id"]})
     _prune_reqs(st, now)

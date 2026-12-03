@@ -111,10 +111,6 @@ NOTICE = "slack"
 
 _LOCK = threading.Lock()        # one change of a state file at a time
 _LAST = 0.0
-# What a read keeps from the state as it is when it saves: sends, clicks and
-# deliver change these while a read runs.
-SHARED = ("queue", "lastWake", "posts", "ownPosts", "docs", "copies", "sentLog", "brake",
-          "joinReqs", "peers")   # #459: a Let in, a Leave change these meanwhile
 
 
 def _join():
@@ -213,10 +209,8 @@ def _fresh(ch: dict) -> dict:
     return {"channel": ch["id"], "since": ch["setAt"], "name": ch.get("name") or "",
             "lastTs": f"{ch['setAt']:.6f}", "seen": {}, "threads": {}, "canvases": {},
             "comments": {}, "ownPosts": [], "posts": {}, "docs": {}, "copies": {}, "sentLog": [], "brake": {},
-            "peers": {}, "joinReqs": {}, "prefix": "", "queue": [], "lastWake": 0.0,
-            "page": {}, "readAt": {}, "tcur": {},
-            "lastTry": 0.0, "lastOk": 0.0,
-            "status": {"state": "new", "since": 0.0, "detail": "", "downNoticed": False}}
+            "peers": {}, "leftAt": {}, "joinReqs": {}, "prefix": "", "queue": [], "lastWake": 0.0,
+            "page": {}, "lastTry": 0.0, "lastOk": 0.0}
 
 
 def _load(project_id: str) -> dict:
@@ -514,7 +508,9 @@ def _show(project: dict, ch: dict, st: dict, room_id: str, items: list[dict], ca
         # A post another hub made for its person: shown as from that
         # person (the Slack author), its hub line aside; with that hub's
         # machine only when the person has two hubs here (P515).
-        st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
+        if float(it["ts"]) > float(st["leftAt"].get(fh["id"]) or 0):
+            # #439: not a post from before that hub left, handed late by Slack Router
+            st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
         it.update(text=_text(fh["text"]), who=peer_label(st, fh["id"], it["author"], fh["hub"]))
         fc = _FILE_COMMENT.match(it["text"]) if it["kind"] == "reply" else None
         if fc:
@@ -619,11 +615,7 @@ def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
             return None       # removed or changed meanwhile, or Experimental switched off
         st = _state_for(pid, ch)
         st["prefix"] = prefix or st["prefix"]
-        for cm in _CANVAS_LINK.finditer(it["raw"]):
-            # The canvases named in the channel (#441 reads their comments).
-            fid = cm.group(1)
-            if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
-                st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
+        _note_canvases(st, it["raw"], now)
         if own_post(st, {"kind": it["kind"], "ts": it["ts"], "text": it["raw"], "key": it["key"]}, now):
             note_self(st, it["author"])     # P515: this hub's person
             st["seen"][it["key"]] = now
@@ -642,6 +634,48 @@ def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
     if posted:
         _log(f"1 new in {_chan_label(ch, st)} posted to the PO chat (through Slack Router)")
     return posted[0] if posted else None
+
+
+def _note_canvases(st: dict, raw: str, now: float) -> None:
+    """The canvases named in the channel (#441 reads their comments)."""
+    for cm in _CANVAS_LINK.finditer(raw):
+        fid = cm.group(1)
+        if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
+            st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
+
+
+def note_own_posts(project: dict, hs: list[dict], now: float | None = None) -> None:
+    """P515 (#439): this hub's own posts among what Slack Router hands over in
+    one check, noted before any of them is shown (``routed``), as the hub's own
+    read did: its person is then known (``selfName``), and another hub of the
+    same person in the same check is told apart by its machine. An own post
+    noted here is marked seen: ``routed`` passes over it."""
+    if not experimental.enabled():
+        return
+    now = time.time() if now is None else now
+    ch = sanitize(project.get("slackChannel"))
+    if not ch:
+        return
+    items = []
+    for h in hs or []:
+        sl = h.get("slack") if isinstance(h, dict) and isinstance(h.get("slack"), dict) else {}
+        it = _routed_item(ch, sl) if str(sl.get("channel") or "") == ch["id"] else None
+        if it:
+            items.append(it)
+    if not items:
+        return
+    with _LOCK:
+        st = _state_for(project["id"], ch)
+        mine = False
+        for it in items:
+            if float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]:
+                continue
+            if own_post(st, {"kind": it["kind"], "ts": it["ts"], "text": it["raw"], "key": it["key"]}, now):
+                note_self(st, it["author"])
+                _note_canvases(st, it["raw"], now)
+                mine = True
+        if mine:
+            _save(project["id"], st)
 
 
 def router_channels(projects: list[dict]) -> list[dict]:

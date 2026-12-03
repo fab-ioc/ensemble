@@ -815,6 +815,20 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
     if not isinstance(handoffs, list):
         return 0
     n = 0
+    mine: dict[str, list] = {}
+    for h in handoffs[:50]:
+        if isinstance(h, dict) and h.get("source") == "settings":
+            mine.setdefault(str(h.get("to")), []).append(h)
+    for to, hs in mine.items():
+        # #439 (P515): this hub's own posts first, so its person is known
+        # before another hub's post of the same check is shown.
+        p = _target(to)
+        if p and live(m["name"]):
+            import slack_channel                            # noqa: PLC0415
+            try:
+                slack_channel.note_own_posts(p, hs, now)
+            except Exception as error:
+                _log(f"{m['name']}: the own posts in {p.get('name')!r}'s channel could not be noted: {error}")
     for h in handoffs[:50]:
         if not isinstance(h, dict) or not _short(h.get("text"), 1):
             continue

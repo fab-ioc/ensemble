@@ -326,18 +326,6 @@ class ReplyTests(_Posts):
         out = self.post(f"hi\n{OTHER}")
         self.assertTrue(self.rec(out["id"])["words"].startswith(HUB + "\nhi\n"))
 
-    def test_a_post_sent_while_a_read_runs_is_not_shown(self):
-        self.slack.messages.append((ME, ts(100), "sent meanwhile"))
-        real = self.slack.run
-
-        def run(queries, prefix):
-            out = real(queries, prefix)
-            slack_channel.note_own_post("p1", ts(100))        # the send finished during the read
-            return out
-        with mock.patch.object(slack_reader, "run", side_effect=run):
-            self.read()
-        self.assertEqual(self.slack_rows("message"), [])
-        self.assertIn(ts(100), self.state()["threads"])
 
     def test_a_files_thread_is_named_by_its_words_not_its_carrier(self):
         # P510: no link nor the file's own line in a thread's name.
@@ -886,15 +874,8 @@ class ExperimentalOffTests(_Posts):
 class StateMergeTests(_Posts):
     def test_a_post_made_during_a_read_is_kept(self):
         self.slack.messages.append((ANN, ts(100), "hello"))
-        real = self.slack.run
-        made = []
-
-        def run(queries, prefix):
-            if not made:
-                made.append(self.post("made while reading")["id"])
-            return real(queries, prefix)
-        with mock.patch.object(slack_reader, "run", side_effect=run):
-            router_read(self.project, SET_AT + 300, self.slack)
+        made = [self.post("made before Slack Router hands the channel over")["id"]]
+        router_read(self.project, SET_AT + 300, self.slack)
         st = self.state()
         self.assertEqual(st["posts"][made[0]]["state"], "sent")
         self.assertIn(st["posts"][made[0]]["ts"], st["ownPosts"])
