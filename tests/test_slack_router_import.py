@@ -219,6 +219,44 @@ def test_imports_old_thread_projects_and_undo_removes_them(tmp_path):
     assert not (setup / "state.json").exists()
 
 
+def test_imported_thread_projects_survive_the_first_check(tmp_path):
+    # Review 16: check.py keeps a routed thread only while its "at" is a number of the last 14 days.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("slack_router_check_prune", ROOT / "services" / "slack-router" / "check.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    now = 1_800_000_000
+    old = old_setup(tmp_path)
+    old_state_path = old / "data" / "state.json"
+    old_state = json.loads(old_state_path.read_text())
+    recent = now - 3 * 86400
+    old_state["threadRoutes"] = {
+        "C0BUILD001:1799990000.000100": "Platform",                                    # the plain form: no time
+        "C0BUILD001:1799990000.000200": {"initiative": "Platform"},                    # no time
+        "C0BUILD001:1799990000.000300": {"initiative": "Platform", "at": "2027-01-13T10:00:00Z"},  # text, recent
+        "C0BUILD001:1799990000.000400": {"initiative": "Platform", "at": now - 40 * 86400},        # too old
+        "C0BUILD001:1799990000.000500": {"initiative": "Platform", "at": "last week"},             # unreadable
+        "C0BUILD001:1799990000.000600": {"initiative": "Platform", "at": recent},                  # kept as it is
+    }
+    old_state_path.write_text(json.dumps(old_state))
+    setup = tmp_path / "setup"
+
+    planned = migrate.plan(old, setup, PROJECTS)
+    assert planned["counts"]["threadRoutes"] == 6
+    assert migrate.apply(planned, now=now)["threadRoutes"] == 6
+
+    routes = json.loads((setup / "state.json").read_text())["threadRoutes"]
+    text_time = 1799834400.0                                                           # 2027-01-13T10:00:00Z
+    assert now - 14 * 86400 <= text_time <= now
+    assert [routes[f"C0BUILD001:1799990000.000{n}00"]["at"] for n in range(1, 7)] == \
+        [now, now, text_time, now, now, recent]
+    # what the check does to them, a minute later and again on the 13th day
+    for later in (now + 60, now + 13 * 86400):
+        cutoff = later - 14 * 86400
+        kept = {k for k, v in routes.items() if isinstance(v, dict) and check._recent(v.get("at"), cutoff)}
+        assert len(kept) == (6 if later == now + 60 else 4), kept      # the two older ones age out on their own time
+
+
 def test_undo_puts_the_map_back_and_can_itself_be_undone(tmp_path):
     old, setup = old_setup(tmp_path), tmp_path / "setup"
     setup.mkdir()

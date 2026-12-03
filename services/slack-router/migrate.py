@@ -341,6 +341,33 @@ def _cursors_of(data, depth=0):
     return found
 
 
+ROUTE_KEPT = 14 * 86400      # check.py forgets a routed thread whose "at" is older than this
+
+
+def _route_at(value, now):
+    """When an imported thread counts as routed, in the form check.py keeps:
+    its own time when that is a number (or a date as text) of the last 14
+    days, otherwise the import time, so the old state carries over for 14
+    more days instead of being forgotten by the first check."""
+    now = float(now)
+    at = 0.0
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        at = float(value)
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            at = float(text)
+        except ValueError:
+            try:
+                from datetime import datetime
+                at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text).timestamp()
+            except (ValueError, OverflowError, OSError):
+                at = 0.0
+    if at != at or not (now - ROUTE_KEPT <= at <= now):
+        return now
+    return at
+
+
 def _thread_routes_of(data):
     """Routed thread roots and their old projects from a router state file."""
     if not isinstance(data, dict) or not isinstance(data.get("threadRoutes"), dict):
@@ -657,6 +684,7 @@ def apply(planned, now=None):
                 route = dict(old_route)
                 project = str(route.get("initiative") or "")
                 route["initiative"] = aliases.get(_squash(project), project)
+                route["at"] = _route_at(route.get("at"), now)
                 routes[key] = route
                 thread_routes_added += 1
             state["threadRoutes"] = routes
