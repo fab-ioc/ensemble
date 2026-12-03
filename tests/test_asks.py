@@ -52,6 +52,48 @@ from tests.test_po_chat_clean import NODE, NOUN, SRC, _turn, fold_block  # noqa:
 
 CARD_URL = "http://127.0.0.1:8765/session?room=room-8d56cd21&msg=d6801a1e8ab0&part=ask:0"
 
+# As tests/test_p409_cards.py (a4f83ac): an answer through the hub shows the
+# room's points, which read the chat's cards in a thread of their own
+# (asks.warm_cards) listing every transcript under dashboard.PROJ_DIR, worked
+# out from HOME at import. Unisolated, it listed the person's own
+# ~/.claude/projects, and a thread still printing as the run ended can abort it
+# (exit 134). The module gets a home and a transcripts folder of its own, and
+# each endpoint test waits for its card reads before its files go.
+_HOME: tempfile.TemporaryDirectory | None = None
+_ENV_BEFORE: dict = {}
+_PATCHES: list = []
+
+
+def _join_cards():
+    for t in threading.enumerate():
+        if t.name.startswith("cards-"):
+            t.join(10)
+
+
+def setUpModule():
+    global _HOME, _ENV_BEFORE
+    _HOME = tempfile.TemporaryDirectory()
+    _ENV_BEFORE = dict(os.environ)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = _HOME.name
+    home = Path(_HOME.name)
+    (home / ".claude" / "projects").mkdir(parents=True)
+    _PATCHES[:] = [mock.patch.object(dashboard, "HOME", home),
+                   mock.patch.object(dashboard, "PROJ_DIR", home / ".claude" / "projects")]
+    for p in _PATCHES:
+        p.start()
+
+
+def tearDownModule():
+    _join_cards()
+    for p in reversed(_PATCHES):
+        p.stop()
+    _PATCHES.clear()
+    os.environ.clear()
+    os.environ.update(_ENV_BEFORE)
+    if _HOME is not None:
+        _HOME.cleanup()
+
+
 THREE = """Three things need you before I merge.
 
 1. **Ask:** Which retention for old transcripts?
@@ -294,6 +336,10 @@ class TheMarker(unittest.TestCase):
 
 
 class TheEndpoint(_World):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_join_cards)
+
     def _room(self):
         rid = self.solo_room()
         self.add("sid-1", turn("user", "[rotation] You are the PO.", self.t0), turn("assistant", THREE, self.t0 + 2))
