@@ -3285,7 +3285,12 @@ const refLabel = r => [refWho(r), (r.taskNo ? '#' + r.taskNo + ' ' : '') + (r.ta
 function refPreview(r) {
   // The person's message as their balloon shows it: no image placeholders.
   const text = r.from === 'user' ? stripImagePlaceholders(r.text) : r.text;
-  const t = attSplit(stripRefBlocks(text)).words.replace(/\s+/g, ' ').trim();
+  // Words, not Markdown (#468): emphasis and code marks go (**bold**, __bold__,
+  // *em*, _em_, `code`); a snake_case name keeps its _.
+  const t = attSplit(stripRefBlocks(text)).words.replace(/`+/g, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/(?<![\w])__([^_\n]+)__(?![\w])/g, '$1')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, '$1$2').replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?![\w_])/g, '$1$2')
+    .replace(/\s+/g, ' ').trim();
   return t.length > 60 ? t.slice(0, 59) + '…' : t;
 }
 // The chip for a link the hub has resolved, else null: the text keeps the link.

@@ -518,6 +518,20 @@ class HandOff(Hub):
         self.assertEqual(len(told[0]["slack"]["routes"]), 1)
         self.assertNotIn("already in its chat", told[0]["text"])
 
+    def test_a_failing_routing_line_does_not_fail_the_check(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "deploy done", "who": "Bob", "key": "f1"}])
+        with mock.patch.object(service_hub, "_tell_routes", side_effect=OSError("disk full")):
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["handoffs"], 1)
+        self.assertEqual(len(self.notices(orid)), 1, "the hand-off row is posted")
+        self.assertEqual(self.view()["lastCheck"]["ok"], True, "the check is recorded")
+        self.assertTrue((self.state / "services" / "sample" / "_hub" / "checks.jsonl").exists(), "and logged")
+        self.assertEqual(len([ln for rid, ln in self.typed if rid == orid]), 1, "and its PO is told")
+        self.assertEqual(self.routed(), [])
+
     def test_a_grouped_line_has_one_link_per_destination(self):
         self.switch(True)
         other, orid = self.other_po()

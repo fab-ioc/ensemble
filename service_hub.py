@@ -868,7 +868,10 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
             part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
             _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part,
                                **({"messageKind": kind} if kind else {})})
-    _tell_routes(m, [r for r in routes if r.get("mid")])
+    try:
+        _tell_routes(m, [r for r in routes if r.get("mid")])
+    except Exception as e:  # noqa: BLE001 — the Service's own line must never fail the check's record
+        _log(f"{m['name']}: the routing line was not posted: {e!r}")
     return n
 
 
