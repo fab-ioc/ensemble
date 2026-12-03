@@ -1564,8 +1564,14 @@ Open in Slack. A message with no matching row asks Slack Router's PO once;
 read or connector failures are Service failures and use the normal down and
 recovery notices. The PO can edit `routing.md`; copying it exports the same
 portable Markdown table. `watchlist.json` can list channels, threads (followed
-for 14 days), and on-call mentions with their target initiative. Slack Router
-never posts to Slack.
+for 14 days), and on-call mentions with their target initiative. An optional
+`Only` column filters a project or thread (authors, kinds, or a written rule a
+cheap model applies, one run a check at most); what it filters out is dropped
+silently and logged in `routes.jsonl`. A bare PR or ticket link is routed by
+its title (`gh`, or the Jira connector), an image-only message by what the
+image shows. Down and works-again notices also reach the person as an Inbox
+card unless `notify.json` says `{"person": false}`. Slack Router never posts
+to Slack.
 
 ## The hub is not yours to restart
 
