@@ -61,6 +61,10 @@ class ClaudeReadingTests(unittest.TestCase):
                                 side_effect=AssertionError("network used"))
         net.start()
         self.addCleanup(net.stop)
+        # Never this machine's Settings: a preference saved there decides the allocation.
+        settings = mock.patch.object(dashboard, "SETTINGS_FILE", self.tmp / "settings.json")
+        settings.start()
+        self.addCleanup(settings.stop)
 
     def test_fresh_local_reading_is_used(self):
         path = _statusline_file(self.tmp, age=120)
