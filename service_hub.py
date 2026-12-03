@@ -73,9 +73,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import agent_switch
 import experimental
+import hub_links
 
 _d = None   # the dashboard module, set by bind()
 
@@ -804,31 +806,47 @@ def _tell_person(m: dict, st: dict, ok: bool, error: str, now: float, room: str)
     st["health"] = rec
 
 
-def _room_keys(room_id: str) -> set:
+def _room_keys(room_id: str) -> dict:
+    """The hand-offs already in a PO chat: serviceKey -> the id of its row."""
     room = _d.chatroom.get_room(room_id)
-    return {m.get("serviceKey") for m in (room or {}).get("messages") or [] if m.get("serviceKey")}
+    return {m["serviceKey"]: m.get("id") or "" for m in (room or {}).get("messages") or [] if m.get("serviceKey")}
+
+
+def msg_url(room_id: str, mid: str) -> str:
+    """The link to a chat message: what its balloon's Copy link gives (session.html
+    msgLink), drawn as the reference chip that opens that balloon."""
+    return (f"http://127.0.0.1:{hub_links.hub_port()}/session?room={quote(room_id, safe='')}"
+            f"&msg={quote(mid, safe='')}")
 
 
 def _hand_off(m: dict, handoffs, now: float) -> int:
     """Post each hand-off as a guest row in its initiative's PO chat, and queue
-    the line that tells that PO. Returns how many were posted."""
+    the line that tells that PO. Returns how many were posted. The Service's own
+    chat gets one line naming where each went, with the link to its row (P523a)."""
     if not isinstance(handoffs, list):
         return 0
     n = 0
-    mine: dict[str, list] = {}
-    for h in handoffs[:50]:
+    routes: list[dict] = []
+    settings: dict[str, list] = {}
+    for h in handoffs:
         if isinstance(h, dict) and h.get("source") == "settings":
-            mine.setdefault(str(h.get("to")), []).append(h)
-    for to, hs in mine.items():
-        # #439 (P515): this hub's own posts first, so its person is known
-        # before another hub's post of the same check is shown.
+            settings.setdefault(str(h.get("to")), []).append(h)
+    for to, hs in settings.items():
+        # #439: the messages of an initiative's own channel, every one (no cap):
+        # kept in its channel's state and shown by #431/#434's rules (other
+        # hubs' posts and the replies to them); one that cannot be shown now is
+        # shown at a later try, never lost. Not a Router row, so not in the
+        # routing line either.
         p = _target(to)
-        if p and live(m["name"]):
-            import slack_channel                            # noqa: PLC0415
-            try:
-                slack_channel.note_own_posts(p, hs, now)
-            except Exception as error:
-                _log(f"{m['name']}: the own posts in {p.get('name')!r}'s channel could not be noted: {error}")
+        if not p or not _room_ok(p.get("poRoomId") or ""):
+            _log(f"{m['name']}: {len(hs)} message(s) of a channel for {to[:60]!r} have no PO chat to go to; skipped")
+            continue
+        import slack_channel                                # noqa: PLC0415
+        try:
+            n += slack_channel.take(p, hs, now)
+        except Exception as error:      # kept: shown at the next try
+            _log(f"{m['name']}: messages of {p.get('name')!r}'s channel could not be shown yet: {error}")
+    handoffs = [h for h in handoffs if not (isinstance(h, dict) and h.get("source") == "settings")]
     for h in handoffs[:50]:
         if not isinstance(h, dict) or not _short(h.get("text"), 1):
             continue
@@ -837,30 +855,24 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         if not p or not _room_ok(room):
             _log(f"{m['name']}: a hand-off to {str(h.get('to'))[:60]!r} has no PO chat to go to; skipped")
             continue
-        if h.get("source") == "settings":
-            # #439: a message of the initiative's own channel: shown by #431/#434's
-            # rules (other hubs' posts and the replies to them), not as a Router row.
-            if not live(m["name"]):
-                break
-            import slack_channel                            # noqa: PLC0415
-            try:
-                if slack_channel.routed(p, h, now):
-                    n += 1
-            except Exception as error:      # one message must not stop the others
-                _log(f"{m['name']}: a message of {p.get('name')!r}'s channel could not be shown: {error}")
-            continue
         key = f"{m['name']}:{_short(h.get('key'), 200)}" if h.get("key") else ""
-        if key and key in _room_keys(room):
-            continue
         who = _short(h.get("who"), 80) or m["title"]
         where = _short(h.get("where"), 120)
+        kind = h.get("kind") if h.get("kind") in ("question", "info") else ""
+        follow = _short(h.get("followUp"), 20)
+        route = {"room": room, "to": p.get("name") or "", "who": who, "where": where,
+                 **({"messageKind": kind} if kind else {}), **({"followUp": follow} if follow else {})}
+        had = _room_keys(room).get(key) if key else None
+        if had is not None:
+            # Already posted (an earlier check): its row is the one to link.
+            if had:
+                routes.append({**route, "mid": had, "again": True})
+            continue
         url = str(h.get("url") or "").strip()
         url = url if re.match(r"^https://\S+$", url) and len(url) <= 2000 else ""
         text = str(h["text"]).strip()[:TEXT_MAX]
         # A Slack message is a question (the person is in that conversation) or info
         # (#464); a later reply in a routed thread says which message it follows.
-        kind = h.get("kind") if h.get("kind") in ("question", "info") else ""
-        follow = _short(h.get("followUp"), 20)
         if follow:
             text = f"Follow-up to the {follow} message: {text}"[:TEXT_MAX]
         label = m["title"] + (f" · {where}" if where else "") + (f" · {kind}" if kind else "")
@@ -878,10 +890,49 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
             if not msg:
                 continue
             n += 1
+            routes.append({**route, "mid": msg.get("id") or ""})
             part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
             _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part,
                                **({"messageKind": kind} if kind else {})})
+    try:
+        _tell_routes(m, [r for r in routes if r.get("mid")])
+    except Exception as e:  # noqa: BLE001 — the Service's own line must never fail the check's record
+        _log(f"{m['name']}: the routing line was not posted: {e!r}")
     return n
+
+
+def _route_words(r: dict) -> str:
+    what = " · ".join(x for x in (r.get("where"), r.get("messageKind"),
+                                  "follow-up" if r.get("followUp") else "") if x)
+    return (f"to {r.get('to') or 'its initiative'}: **{r['who']}**" + (f" ({what})" if what else "")
+            + (" (already in its chat)" if r.get("again") else "") + f" {msg_url(r['room'], r['mid'])}")
+
+
+def _tell_routes(m: dict, routes: list[dict]) -> None:
+    """P523a: one line in the Service's own chat for a check's hand-offs, naming
+    each and linking the row it is in that initiative's PO chat (a row an earlier
+    check posted, when the hand-off was there already). A row this chat already
+    links is not named again. Wakes nobody."""
+    own = (project_of(m["name"]) or {}).get("poRoomId") or ""
+    if not routes or not _room_ok(own):
+        return
+    room = _d.chatroom.get_room(own)
+    told = {(r.get("room"), r.get("mid")) for x in (room or {}).get("messages") or []
+            if (x.get("slack") or {}).get("kind") == "routed"
+            for r in (x.get("slack") or {}).get("routes") or [] if isinstance(r, dict)}
+    routes = [r for r in routes if (r["room"], r["mid"]) not in told and r["room"] != own
+              and not told.add((r["room"], r["mid"]))][:50]       # a row named once, also within a check
+    if not routes:
+        return
+    if len(routes) == 1:
+        text = "Routed a Slack message " + _route_words(routes[0])
+    else:
+        text = f"Routed {len(routes)} Slack messages:\n" + "\n".join("- " + _route_words(r) for r in routes)
+    with _LOCK:
+        if live(m["name"]):
+            _d.chatroom.post_notice(own, SENDER, text,
+                                    {"noticeKind": NOTICE, "slack": {"kind": "routed", "service": m["title"],
+                                                                     "serviceName": m["name"], "routes": routes}})
 
 
 def _queue_ask(m: dict, ask: str, now: float) -> bool:

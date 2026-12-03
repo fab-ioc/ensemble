@@ -114,11 +114,11 @@ def test_a_set_channel_is_read_and_every_message_goes_to_its_initiative(tmp_path
     assert first["channel"] == CH and first["ts"] == "1800000000.000100" and first["root"] == ""
     assert first["text"].startswith(HUB)
     assert hs[0]["url"].startswith("https://acme.slack.com/archives/C0SET00001/p")
-    # Each top-level message's thread is followed, and the channel is not written to watchlist.json.
+    # Only a hub's post (a top-level message starting with a hub line) has its thread followed;
+    # a person's top-level message is not. The channel is not written to watchlist.json.
     w = watch(tmp_path)
     assert w["channels"] == []
-    assert {t["ts"] for t in w["threads"] if t.get("found") == "settings"} == {
-        "1800000000.000100", "1800000001.000100", "1800000002.000100"}
+    assert {t["ts"] for t in w["threads"] if t.get("found") == "settings"} == {"1800000000.000100"}
     # Read again: nothing twice.
     assert router.check(ctx)["handoffs"] == []
 
@@ -152,7 +152,7 @@ def test_an_ignore_row_still_stops_a_settings_message_but_not_the_persons_own(tm
 
 def test_removing_the_setting_removes_the_row_and_its_threads(tmp_path):
     setup(tmp_path)
-    ctx = Ctx(tmp_path, [channel()], {f"channel:{CH}": {"messages": [msg("1800000000.000100", "x")]}})
+    ctx = Ctx(tmp_path, [channel()], {f"channel:{CH}": {"messages": [msg("1800000000.000100", f"{HUB}\nx")]}})
     router.check(ctx)
     assert any(t.get("found") == "settings" for t in watch(tmp_path)["threads"])
     ctx.channels = []

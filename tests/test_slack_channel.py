@@ -183,8 +183,8 @@ class FakeSlack:
 def router_read(project: dict, now: float, slack: FakeSlack, channel: str = CHAN) -> list[dict]:
     """#439: a stand-in for Slack Router, which reads the channel now (the hub
     no longer does): each message of the channel and of its threads, oldest
-    first, handed to the hub as the Router hands it (``source: settings``).
-    Returns the items the hub showed."""
+    first, each once, handed to the hub as the Router hands it (``source:
+    settings``, through ``take``). Returns the items the hub showed."""
     def hand(m, root="", parent=None):
         (uid, name), t, text = slack._wire(m)
         sl = {"channel": channel, "ts": t, "root": root, "author": name, "authorId": uid,
@@ -201,8 +201,22 @@ def router_read(project: dict, now: float, slack: FakeSlack, channel: str = CHAN
             continue        # a canvas comment's thread is not in the channel's history
         parent = parent or next((m for m in slack.messages if m[1] == root), None)
         out += [hand(r, root, parent) for r in sorted(replies, key=lambda m: float(m[1])) if r[1] != root]
-    slack_channel.note_own_posts(project, out, now)     # as service_hub._hand_off does first
-    return [it for it in (slack_channel.routed(project, h, now) for h in out) if it]
+    # The Router hands a message once (its seen marks it as it hands it over).
+    # Each hub has its own Router (the hubs of a two-hub test differ by their state).
+    handed = slack.__dict__.setdefault("handed", {}).setdefault(str(slack_channel._state_file(project["id"])), set())
+    out = [h for h in out if (h["slack"]["ts"], h["slack"]["root"]) not in handed]
+    handed.update((h["slack"]["ts"], h["slack"]["root"]) for h in out)
+    shown = []
+    real = slack_channel._route
+
+    def route(p, sl, at):
+        how, it = real(p, sl, at)
+        if it:
+            shown.append(it)
+        return how, it
+    with mock.patch.object(slack_channel, "_route", side_effect=route):
+        slack_channel.take(project, out, now)           # as service_hub._hand_off does
+    return shown
 
 
 class _FakePty:
@@ -403,6 +417,83 @@ class RouterTests(_World):
         for r, want in cases:
             with self.subTest(want), mock.patch.object(service_hub, "load_state", return_value=r):
                 self.assertEqual(slack_channel.status_of(self.project)["state"], want)
+        # Read, but not this channel: its own failure shows.
+        d = service_hub.setup_dir("slack-router")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "state.json").write_text(json.dumps({"sourceFailures": {f"channel:{CHAN}": 1}}), encoding="utf-8")
+        with mock.patch.object(service_hub, "load_state", return_value={"on": True, "lastOkAt": SET_AT}):
+            got = slack_channel.status_of(self.project)
+        self.assertEqual(got["state"], "failed")
+        self.assertIn("could not read this channel", got["detail"])
+        (d / "state.json").write_text(json.dumps({"sourceFailures": {}}), encoding="utf-8")
+        with mock.patch.object(service_hub, "load_state", return_value={"on": True, "lastOkAt": SET_AT}):
+            self.assertEqual(slack_channel.status_of(self.project)["state"], "ok")
+        # An error that only names a token is no sign-out.
+        with mock.patch.object(service_hub, "load_state", return_value={
+                "on": True, "down": True, "lastCheck": {"error": "the answer ran out of tokens"}}):
+            self.assertEqual(slack_channel.status_of(self.project)["state"], "failed")
+
+
+class RoutedQueueTests(_World):
+    """#439: Slack Router marks a message read as it hands it over; the hub
+    keeps what it could not show yet and shows it later, each once."""
+
+    def handoffs(self, n):
+        for i in range(n):
+            self.slack.messages.append((BOB, ts(100 + i), f"news {i}"))
+        return [{"to": "p1", "source": "settings", "text": m[2],
+                 "slack": {"channel": CHAN, "ts": m[1], "root": "", "author": "Bob Example",
+                           "authorId": BOB[0], "bot": False, "text": self.slack._wire(m)[2]}}
+                for m in self.slack.messages]
+
+    def hand_off(self, hs):
+        import service_hub
+        with mock.patch.object(service_hub, "_target", return_value=self.project), \
+             mock.patch.object(service_hub, "_room_ok", return_value=True), \
+             mock.patch.object(service_hub, "_tell_routes"):
+            return service_hub._hand_off({"name": "slack-router", "title": "Slack Router"}, hs, SET_AT + 300)
+
+    def test_more_than_fifty_in_one_check_are_all_shown(self):
+        self.assertEqual(self.hand_off(self.handoffs(70)), 70)
+        self.assertEqual(len(self.slack_rows("message")), 70)
+        self.assertEqual(self.state()["routedQ"], [])
+
+    def test_a_row_the_chat_refuses_waits_and_comes_at_the_next_tick(self):
+        hs = self.handoffs(5)
+        real, calls = dashboard.chatroom.post_notice, []
+
+        def flaky(*a, **k):
+            calls.append(1)
+            return None if len(calls) == 3 else real(*a, **k)
+        with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=flaky):
+            self.assertEqual(self.hand_off(hs), 2)
+        self.assertEqual(len(self.state()["routedQ"]), 3)
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual([r["slack"]["text"] for r in self.slack_rows("message")], [f"news {i}" for i in range(5)])
+        self.assertEqual(self.state()["routedQ"], [])
+        self.assertEqual(self.hand_off(hs), 0)          # handed again: shown once
+
+    def test_experimental_off_keeps_them_until_on(self):
+        hs = self.handoffs(2)
+        with mock.patch.object(experimental, "enabled", return_value=False):
+            self.assertEqual(self.hand_off(hs), 0)
+        self.assertEqual(len(self.state()["routedQ"]), 2)
+        self.assertEqual(self.slack_rows(), [])
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual(len(self.slack_rows("message")), 2)
+
+    def test_a_message_that_always_fails_is_dropped_after_its_tries(self):
+        hs = self.handoffs(2)
+        with mock.patch.object(dashboard.chatroom, "post_notice", return_value=None):
+            for _ in range(slack_channel.MAX_TRIES):
+                self.hand_off([])
+                slack_channel.take(self.project, hs, SET_AT + 300)
+        self.assertEqual(len(self.state()["routedQ"]), 1)
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual([r["slack"]["text"] for r in self.slack_rows("message")], ["news 1"])
 
 
 class DownTests(_World):

@@ -238,6 +238,12 @@ def _channel_name(channel):
     return name if name.startswith("#") or not name else f"#{name}"
 
 
+# A hub's post in a collaboration channel starts with its line, "🤖 <hub> ·
+# <project> PO · <hub id>" (slack_channel._HUB_LINE, the hub's own reading).
+_HUB_LINE = re.compile(r"^[ \t*_]*(?:\U0001F916|:robot_face:)[ \t]*[^·\n]{1,40}?[ \t]*·[ \t]*"
+                       r"[^\n]{0,120}?[ \t]+PO[ \t]*·[ \t]*h[0-9a-f]{8}[ \t*_]*$", re.M)
+
+
 def _carry_settings(watch, state, settings, now):
     """Bring each initiative's channel into this check's marks (#439, "a move, not
     a loss"). A channel seen for the first time, or set again (its ``since``
@@ -249,7 +255,8 @@ def _carry_settings(watch, state, settings, now):
     known = state["settings"] if isinstance(state.get("settings"), dict) else {}
     changed = False
     for cid, c in settings.items():
-        since = str(c.get("since") or "") or str(now)
+        # A setting with no time of its own starts when this check first saw it, kept.
+        since = str(c.get("since") or "") or str(known.get(cid) or "") or f"{now:.6f}"
         if known.get(cid) == since:
             continue
         known[cid] = since
@@ -1247,10 +1254,11 @@ def check(ctx):
             where = locations.get(query.label, query.label)
             author_id = str(get("author_id") or get("authorId") or "")
             if channel_id in settings:
-                # #439: an initiative's channel: each thread begun there is followed
-                # (its replies are the other hubs' answers), a reply keeps it followed.
+                # #439: an initiative's channel: each thread a hub began there is
+                # followed (its replies are the other hubs' answers; a thread a
+                # person or a bot began shows nowhere), a reply keeps it followed.
                 top = str(get("thread_ts") or ts) == ts
-                if query.kind == "channel" and top:
+                if query.kind == "channel" and top and _HUB_LINE.match(str(get("text") or "")):
                     if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "settings",
                                str(settings[channel_id].get("workspace") or "")):
                         watch_changed = True

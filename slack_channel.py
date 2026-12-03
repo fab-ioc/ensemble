@@ -208,9 +208,12 @@ def _state_file(project_id: str):
 def _fresh(ch: dict) -> dict:
     return {"channel": ch["id"], "since": ch["setAt"], "name": ch.get("name") or "",
             "lastTs": f"{ch['setAt']:.6f}", "seen": {}, "threads": {}, "canvases": {},
-            "comments": {}, "ownPosts": [], "posts": {}, "docs": {}, "copies": {}, "sentLog": [], "brake": {},
+            "ownPosts": [], "posts": {}, "docs": {}, "copies": {}, "sentLog": [], "brake": {},
             "peers": {}, "leftAt": {}, "joinReqs": {}, "prefix": "", "queue": [], "lastWake": 0.0,
-            "page": {}, "lastTry": 0.0, "lastOk": 0.0}
+            "routedQ": [],
+            # Read only by router_channels: where the hub's own read had got
+            # to before #439, for Slack Router to start there.
+            "page": {}}
 
 
 def _load(project_id: str) -> dict:
@@ -255,6 +258,10 @@ def status_of(project: dict) -> dict | None:
         return None
     st = _state_for(project["id"], ch)
     s = router_status()
+    if s["state"] in ("new", "ok") and _channel_failing(ch["id"]):
+        # The Router reads, but not this channel (not a member, gone, refused).
+        s = {**s, "state": "failed", "detail": "Slack Router could not read this channel at its last check: "
+                                               "check that your Slack account is in it."}
     return {"state": s["state"], "detail": s["detail"],
             "since": s["since"], "lastOk": s["lastOk"], "lastTry": s["lastTry"],
             "name": ch.get("name") or st.get("name") or "",
@@ -270,7 +277,20 @@ def status_of(project: dict) -> dict | None:
 
 
 ROUTER = "slack-router"
-_SIGNED_OUT = re.compile(r"not[ _]signed[ _]in|sign(?:ed)?[ _-]?(?:in|out)|auth|token|login", re.I)
+_SIGNED_OUT = re.compile(r"not[ _]signed[ _]in|sign(?:ed)?[ _-]?(?:in|out)|needs[ _-]?auth|not[ _]authed|"
+                         r"unauthori[sz]ed|invalid[ _]auth|token[ _](?:expired|revoked)|log[ _-]?in", re.I)
+
+
+def _channel_failing(cid: str) -> bool:
+    """Whether Slack Router's last check failed to read this channel (its
+    ``sourceFailures``, cleared by the next good read)."""
+    import service_hub                                      # noqa: PLC0415
+    try:
+        r = json.loads((service_hub.setup_dir(ROUTER) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    fails = r.get("sourceFailures") if isinstance(r, dict) and isinstance(r.get("sourceFailures"), dict) else {}
+    return bool(fails.get(f"channel:{cid}"))
 _NO_CONNECTOR = re.compile(r"connector|no_tool|not[ _]connected|mcp", re.I)
 
 
@@ -567,32 +587,43 @@ def _routed_item(ch: dict, sl: dict) -> dict | None:
     return it
 
 
+SHOWN, SKIP, RETRY = "shown", "skip", "retry"
+MAX_ROUTED_Q = 2000         # #439: the channel's messages still to show, at most
+MAX_TRIES = 5               # a message that fails this often is dropped, said in the log
+
+
 def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
     """#439 (P482 step 4): one message of the project's own channel, read by
     Slack Router (the routing row the channel setting makes) and handed to this
-    hub: shown as the hub's own channel read showed it before (``_show``). The
-    hub no longer reads the channel itself. Returns the item shown in the PO
-    chat, or None: not to be shown (a person's message, this hub's own post, a
-    control post, one already shown) or refused (Experimental off, no channel
-    or PO chat, or a channel other than the one set: removed or changed
-    meanwhile)."""
+    hub: shown as the hub's own channel read showed it before (``_show``).
+    Returns the item shown in the PO chat, or None. ``take`` is the way in:
+    it keeps what could not be shown yet and tries it again."""
+    sl = h.get("slack") if isinstance(h, dict) and isinstance(h.get("slack"), dict) else {}
+    return _route(project, sl, time.time() if now is None else now)[1]
+
+
+def _route(project: dict, sl: dict, now: float) -> tuple[str, dict | None]:
+    """(SHOWN, the item) when shown in the PO chat; (SKIP, None) when it is
+    not to be shown (a person's message, this hub's own post, a control post,
+    one already shown, no channel or PO chat, or a channel other than the one
+    set: removed or changed meanwhile); (RETRY, None) when it could not be
+    shown now and must be tried again (Experimental off, the Slack refusal,
+    the PO chat refused the row)."""
     if not experimental.enabled():
-        return None
-    now = time.time() if now is None else now
+        return RETRY, None
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
-    sl = h.get("slack") if isinstance(h.get("slack"), dict) else {}
     if not ch or not room_id or str(sl.get("channel") or "") != ch["id"]:
-        return None
+        return SKIP, None
     it = _routed_item(ch, sl)
     if it is None:
-        return None
+        return SKIP, None
     pid = project["id"]
     with _LOCK:
         st = _state_for(pid, ch)
         if (float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]
                 or (it["kind"] == "reply" and f"m:{it['ts']}" in st["seen"])):
-            return None
+            return SKIP, None
     fh = from_hub(it)
     canvases = {}
     if fh and doc_of(fh["text"]):
@@ -602,7 +633,7 @@ def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
             canvases, prefix = _read_canvases([it["hubDoc"]["id"]], st["prefix"])
         except slack_reader.ReadError as e:
             if e.code == slack_reader.OFF:
-                return None
+                return RETRY, None
             canvases, prefix = {}, e.prefix
             _log(f"the canvas {it['hubDoc']['id']} another hub sent could not be read "
                  f"({_clean(str(e))[:200]}); its post shows without the copy")
@@ -611,8 +642,10 @@ def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
     after = []
     with _LOCK:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
-        if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"] or not experimental.enabled():
-            return None       # removed or changed meanwhile, or Experimental switched off
+        if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"]:
+            return SKIP, None       # removed or changed meanwhile
+        if not experimental.enabled():
+            return RETRY, None      # Experimental switched off meanwhile
         st = _state_for(pid, ch)
         st["prefix"] = prefix or st["prefix"]
         _note_canvases(st, it["raw"], now)
@@ -620,20 +653,118 @@ def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
             note_self(st, it["author"])     # P515: this hub's person
             st["seen"][it["key"]] = now
             _save(pid, st)
-            return None
+            return SKIP, None
         if it["bot"] and not _split_hub_line(it["raw"])[0]:
             st["seen"][it["key"]] = now
             _save(pid, st)
-            return None
-        st["lastOk"] = now
+            return SKIP, None
         posted, failed = _show(project, ch, st, room_id, [it], canvases, after, now)
         st["seen"] = {k: v for k, v in st["seen"].items() if now - float(v) <= KEEP_SEEN_S}
+        _prune_left(st, now)
         _save(pid, st)
     if after:
         _join().after_read(project, ch, after)
     if posted:
         _log(f"1 new in {_chan_label(ch, st)} posted to the PO chat (through Slack Router)")
-    return posted[0] if posted else None
+        return SHOWN, posted[0]
+    return (RETRY, None) if failed else (SKIP, None)
+
+
+def _prune_left(st: dict, now: float) -> None:
+    """A hub's leave is kept as long as a late post of it may still come (the
+    Router follows a thread 14 days; kept as long as ``seen``)."""
+    st["leftAt"] = {k: v for k, v in st["leftAt"].items() if now - float(v) <= KEEP_SEEN_S}
+
+
+_ROUTE_LOCK = threading.Lock()      # one taker of a channel's queue at a time
+
+
+def take(project: dict, hs: list[dict], now: float | None = None) -> int:
+    """#439: what Slack Router read in the project's channel in one check
+    (its hand-offs, ``source: settings``), kept in the channel's state
+    (``routedQ``) and shown in order (``_drain``). A message that cannot be
+    shown now (Experimental off, the PO chat refused the row, an error) stays
+    first in the queue and is tried again at the next check or the next
+    ``maybe_tick``: the Router marks it read when it hands it over, so the
+    hub never loses it. Returns how many rows were shown."""
+    now = time.time() if now is None else now
+    ch = sanitize(project.get("slackChannel"))
+    if not ch:
+        return 0
+    with _ROUTE_LOCK:
+        with _LOCK:
+            st = _state_for(project["id"], ch)
+            q = st["routedQ"]
+            have = {(e["slack"].get("ts"), e["slack"].get("root") or "") for e in q}
+            for h in hs or []:
+                sl = h.get("slack") if isinstance(h, dict) and isinstance(h.get("slack"), dict) else None
+                if not sl or str(sl.get("channel") or "") != ch["id"]:
+                    continue
+                k = (sl.get("ts"), sl.get("root") or "")
+                if k not in have:
+                    have.add(k)
+                    q.append({"slack": {f: sl[f] for f in _ROUTED_FIELDS if f in sl}, "at": now, "tries": 0})
+            if len(q) > MAX_ROUTED_Q:
+                _log(f"{len(q) - MAX_ROUTED_Q} message(s) of {_chan_label(ch, st)} waited too long to be shown; dropped")
+                del q[:len(q) - MAX_ROUTED_Q]
+            _save(project["id"], st)
+        return _drain(project, now)
+
+
+_ROUTED_FIELDS = ("channel", "ts", "root", "author", "authorId", "bot", "text",
+                  "parentAuthor", "parentAuthorId", "parentText")
+
+
+def _drain(project: dict, now: float) -> int:
+    """Shows the channel's queued messages in order, under ``_ROUTE_LOCK``:
+    this hub's own posts first (``note_own_posts``), then each in turn; stops
+    at the first that must wait (it is tried again later)."""
+    ch = sanitize(project.get("slackChannel"))
+    if not ch:
+        return 0
+    with _LOCK:
+        q = list(_state_for(project["id"], ch)["routedQ"])
+    if not q:
+        return 0
+    note_own_posts(project, q, now)
+    shown = 0
+    for e in q:
+        try:
+            how, _ = _route(project, e["slack"], now)
+        except Exception as error:      # kept: tried again, then dropped and said
+            _log(f"a message of {_chan_label(ch, {})} could not be shown: {str(error)[:200]}")
+            how = RETRY
+        with _LOCK:
+            st = _state_for(project["id"], ch)
+            cur = st["routedQ"]
+            if not cur or cur[0]["slack"] != e["slack"]:
+                _save(project["id"], st)
+                break                   # the channel changed meanwhile: its queue went with it
+            if how == RETRY:
+                cur[0]["tries"] = int(cur[0].get("tries") or 0) + 1
+                if cur[0]["tries"] < MAX_TRIES:
+                    _save(project["id"], st)
+                    break
+                _log(f"a message of {_chan_label(ch, st)} (ts {e['slack'].get('ts')}) failed "
+                     f"{MAX_TRIES} times; dropped")
+            cur.pop(0)
+            _save(project["id"], st)
+        shown += how == SHOWN
+    return shown
+
+
+def drain_all(now: float | None = None) -> None:
+    """What waits in each project's queue, tried again (``maybe_tick``)."""
+    now = time.time() if now is None else now
+    for p in _projects():
+        ch = sanitize(p.get("slackChannel"))
+        if not ch or not (_load(p["id"]).get("routedQ")):
+            continue
+        with _ROUTE_LOCK:
+            try:
+                _drain(p, now)
+            except Exception as e:
+                _log(f"routed queue error: {str(e)[:200]}")
 
 
 def _note_canvases(st: dict, raw: str, now: float) -> None:
@@ -668,7 +799,8 @@ def note_own_posts(project: dict, hs: list[dict], now: float | None = None) -> N
         st = _state_for(project["id"], ch)
         mine = False
         for it in items:
-            if float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]:
+            if (float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]
+                    or (it["kind"] == "reply" and f"m:{it['ts']}" in st["seen"])):
                 continue
             if own_post(st, {"kind": it["kind"], "ts": it["ts"], "text": it["raw"], "key": it["key"]}, now):
                 note_self(st, it["author"])
@@ -1666,6 +1798,7 @@ def maybe_tick(background: bool = True) -> None:
         threading.Thread(target=_join().read_joins, args=(now,), daemon=True, name="slack-joins").start()
     else:
         _join().read_joins(now)
+    drain_all(now)         # #439: what Slack Router handed that could not be shown yet
     for p in _projects():
         try:
             deliver(p, now)
