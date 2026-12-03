@@ -192,6 +192,71 @@ def test_import_again_adds_new_rows_in_place_and_never_overwrites_a_row_changed_
     assert routed(setup)[2][1] == "Release"
 
 
+def test_imports_old_thread_projects_and_undo_removes_them(tmp_path):
+    old = old_setup(tmp_path)
+    old_state_path = old / "data" / "state.json"
+    old_state = json.loads(old_state_path.read_text())
+    root, ts = "C0BUILD001:1799990000.000100", "1799990000.000100"
+    old_state["threadRoutes"] = {
+        root: {"initiative": "Platform", "ts": ts, "at": 1_799_990_000.0},
+        "not-a-thread-key": {"initiative": "Ignored"},
+    }
+    old_state_path.write_text(json.dumps(old_state))
+    original_old = digest(old)
+    setup = tmp_path / "setup"
+
+    planned = migrate.plan(old, setup, PROJECTS)
+    assert planned["counts"]["threadRoutes"] == 1
+
+    applied = migrate.apply(planned, now=1_800_000_000)
+    state = json.loads((setup / "state.json").read_text())
+    assert applied["threadRoutes"] == 1
+    assert state["threadRoutes"][root]["initiative"] == "Platform"
+    assert state["threadRoutes"][root]["ts"] == ts
+    assert digest(old) == original_old
+
+    migrate.undo(setup, applied["backup"])
+    assert not (setup / "state.json").exists()
+
+
+def test_imported_thread_projects_survive_the_first_check(tmp_path):
+    # Review 16: check.py keeps a routed thread only while its "at" is a number of the last 14 days.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("slack_router_check_prune", ROOT / "services" / "slack-router" / "check.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    now = 1_800_000_000
+    old = old_setup(tmp_path)
+    old_state_path = old / "data" / "state.json"
+    old_state = json.loads(old_state_path.read_text())
+    recent = now - 3 * 86400
+    old_state["threadRoutes"] = {
+        "C0BUILD001:1799990000.000100": "Platform",                                    # the plain form: no time
+        "C0BUILD001:1799990000.000200": {"initiative": "Platform"},                    # no time
+        "C0BUILD001:1799990000.000300": {"initiative": "Platform", "at": "2027-01-13T10:00:00Z"},  # text, recent
+        "C0BUILD001:1799990000.000400": {"initiative": "Platform", "at": now - 40 * 86400},        # too old
+        "C0BUILD001:1799990000.000500": {"initiative": "Platform", "at": "last week"},             # unreadable
+        "C0BUILD001:1799990000.000600": {"initiative": "Platform", "at": recent},                  # kept as it is
+    }
+    old_state_path.write_text(json.dumps(old_state))
+    setup = tmp_path / "setup"
+
+    planned = migrate.plan(old, setup, PROJECTS)
+    assert planned["counts"]["threadRoutes"] == 6
+    assert migrate.apply(planned, now=now)["threadRoutes"] == 6
+
+    routes = json.loads((setup / "state.json").read_text())["threadRoutes"]
+    text_time = 1799834400.0                                                           # 2027-01-13T10:00:00Z
+    assert now - 14 * 86400 <= text_time <= now
+    assert [routes[f"C0BUILD001:1799990000.000{n}00"]["at"] for n in range(1, 7)] == \
+        [now, now, text_time, now, now, recent]
+    # what the check does to them, a minute later and again on the 13th day
+    for later in (now + 60, now + 13 * 86400):
+        cutoff = later - 14 * 86400
+        kept = {k for k, v in routes.items() if isinstance(v, dict) and check._recent(v.get("at"), cutoff)}
+        assert len(kept) == (6 if later == now + 60 else 4), kept      # the two older ones age out on their own time
+
+
 def test_undo_puts_the_map_back_and_can_itself_be_undone(tmp_path):
     old, setup = old_setup(tmp_path), tmp_path / "setup"
     setup.mkdir()
@@ -552,7 +617,7 @@ class ActionRoutes(Hub):
             with self.subTest(project=project):
                 self.assertEqual(service_hub._project_folders(project), [str(expected)])
 
-    def test_the_page_can_preview_import_export_compare_and_undo(self):
+    def test_action_can_preview_import_export_and_undo(self):
         before = digest(self.old)
         code, got = self.act("sources")
         self.assertEqual(code, 200)
@@ -561,10 +626,11 @@ class ActionRoutes(Hub):
 
         code, got = self.act("preview", project="p-old")
         self.assertEqual((code, got["result"]["counts"]["new"], got["result"]["counts"]["read"]), (200, 6, 9))
+        self.assertTrue(got["result"]["previewToken"])
         self.assertNotIn("text", got["result"])
         self.assertFalse((self.dir / "routing.md").exists())          # a dry run writes nothing
 
-        code, got = self.act("import", folder=str(self.old))
+        code, got = self.act("import", project="p-old", previewToken=got["result"]["previewToken"])
         self.assertEqual(code, 200)
         self.assertTrue(got["result"]["backup"])
         self.assertEqual(len(routed(self.dir)), 6)
@@ -572,8 +638,6 @@ class ActionRoutes(Hub):
 
         code, got = self.act("export")
         self.assertEqual(got["result"]["text"], migrate.export(self.dir))
-        code, got = self.act("compare")
-        self.assertEqual((code, got["result"]["basis"]), (200, "map"))
 
         code, got = self.act("undo")
         self.assertEqual(code, 200)
@@ -583,11 +647,74 @@ class ActionRoutes(Hub):
     def test_refusals(self):
         self.assertEqual(self.act("preview")[0], 400)                  # no source chosen
         self.assertEqual(self.act("preview", folder=str(self.base / "nowhere"))[1]["result"]["counts"]["read"], 0)
+        self.assertEqual(self.act("import", folder=str(self.old))[0], 400)  # dry run token required
         self.assertEqual(self.act("nothing")[0], 400)
         self.assertEqual(self.act("undo")[0], 400)                     # no copy to put back
         self.assertEqual(self.call("POST", "/api/services/action", {"name": "nope", "action": "sources"})[0], 404)
         self.exp = False
         self.assertEqual(self.act("sources")[0], 403)
+
+    def test_apply_and_undo_are_refused_while_a_check_runs(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        with service_hub._RUN_LOCK:
+            service_hub._RUNNING.add("slack-router")
+        try:
+            code, got = self.act("import", project="p-old", previewToken=token)
+            self.assertEqual(code, 400)
+            self.assertIn("check of this Service is running", got["message"])
+            self.assertFalse((self.dir / "routing.md").exists())
+            self.assertEqual(self.act("undo", name="x")[0], 400)
+            self.assertEqual(self.act("export")[0], 200)               # reading is not held back
+            self.assertEqual(self.act("preview", project="p-old")[0], 200)
+        finally:
+            with service_hub._RUN_LOCK:
+                service_hub._RUNNING.discard("slack-router")
+        # the refusal did not spend the dry run: the same token applies once the check is over
+        self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        self.assertFalse(service_hub.running("slack-router"))          # and the slot is free again
+
+    def test_no_check_starts_while_an_import_writes(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        seen = []
+        mod_apply = {}
+
+        def spying(planned, *a, **k):
+            seen.append(service_hub.run_check("slack-router", force=True))
+            return mod_apply["fn"](planned, *a, **k)
+
+        code, got = self.act("sources")                                # loads the actions module
+        actions = next(m for _, m in service_hub._MODULES.values() if hasattr(m, "do_import"))
+        mod_apply["fn"] = actions.migrate.apply
+        with mock.patch.object(actions.migrate, "apply", spying):
+            self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        self.assertEqual(seen, [None])                                 # the check was held off
+
+    def test_a_token_applies_once_and_not_after_15_minutes(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        code, got = self.act("import", project="p-old", previewToken=token)
+        self.assertEqual(code, 400)                                    # the same token a second time
+        self.assertIn("Run a dry run", got["message"])
+
+        self.act("undo", name=self.act("sources")[1]["result"]["backups"][0])
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        actions = next(m for _, m in service_hub._MODULES.values() if hasattr(m, "do_import"))
+        later = actions.time.monotonic() + 15 * 60 + 1
+        with mock.patch.object(actions.time, "monotonic", return_value=later):
+            code, got = self.act("import", project="p-old", previewToken=token)
+        self.assertEqual(code, 400)                                    # 15 minutes and a second later
+        self.assertIn("Run a dry run", got["message"])
+
+    def test_apply_refuses_a_plan_that_changed_after_the_dry_run(self):
+        preview = self.act("preview", project="p-old")[1]["result"]
+        source_map = self.old / "routing-map.md"
+        source_map.write_text(source_map.read_text() + "\n| newly added | Release |\n")
+
+        code, got = self.act("import", project="p-old", previewToken=preview["previewToken"])
+
+        self.assertEqual(code, 400)
+        self.assertIn("changed after the dry run", got["message"])
+        self.assertFalse((self.dir / "routing.md").exists())
 
 
 def test_one_comparison_line_a_day_while_both_run(tmp_path):

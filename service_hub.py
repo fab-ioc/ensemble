@@ -616,9 +616,13 @@ def _project_folders(project):
 
 
 def run_action(name: str, action: str, args: dict | None = None):
-    """One of a Service's own actions, asked for from its page (#438): the
-    function ``ACTIONS[action]`` of the ``actions.py`` its folder ships, given
-    its setup folder, the hub's initiatives with their folders, and ``args``.
+    """One of a Service's own actions (#438), asked for by a PO's tool
+    (ensemble_slack_router_import): the function ``ACTIONS[action]`` of the
+    ``actions.py`` its folder ships, given its setup folder, the hub's
+    initiatives with their folders, and ``args``. An action the module names
+    in ``EXCLUSIVE`` writes the Service's state: it is refused while a check
+    of the Service runs (the check loaded the state before and would write
+    its own copy over the action's), and no check starts while it runs.
     Raises ActionError for a Service with no such action, or when the action
     says it cannot be done."""
     m = manifest(name)
@@ -642,10 +646,20 @@ def run_action(name: str, action: str, args: dict | None = None):
         folders = _project_folders(project)
         projects.append({"id": project["id"], "name": project.get("name") or "",
                          "folder": folders[0] if folders else "", "folders": folders})
+    exclusive = str(action) in (getattr(hit[1], "EXCLUSIVE", None) or ())
+    if exclusive:
+        with _RUN_LOCK:
+            if name in _RUNNING:
+                raise ActionError("A check of this Service is running now. Try again when it has finished.")
+            _RUNNING.add(name)
     try:
         return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
     except (ValueError, OSError) as exc:
         raise ActionError(str(exc)) from exc
+    finally:
+        if exclusive:
+            with _RUN_LOCK:
+                _RUNNING.discard(name)
 
 
 # ---------------------------------------------------------------------------

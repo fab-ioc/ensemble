@@ -34,6 +34,17 @@ When Slack refuses a read as `ratelimited`, that read waits 3 minutes, then 6, 1
 
 Search arguments: the connector's search tool is asked with one `query` holding Slack's modifiers (`from:`, `is:dm`, `after:`). If it refuses those arguments as invalid, the next check asks in the other form seen on a real workspace (`keywords`, `filters`, `after`); `state.json` keeps the form that works. Per-check token and cost usage is in the hub check log; daily totals are in `_hub/usage.json`. The check log compares each Slack read with the `$0.0015` target. To export the routing map, copy `routing.md`; it is the portable Markdown format.
 
+## Moving an old router
+
+When the person asks for an import, a project PO can use the PO-only `ensemble_slack_router_import` tool in an Ensemble PO chat. It is available only while Experimental is on; task owners cannot call it. The old setup is read in place and is never changed.
+
+1. Use `operation: "sources"` to list candidate initiatives and saved backups.
+2. Run `operation: "dry_run"` with the old initiative id or its folder. The tool returns the rows and counts, including routed-thread projects, unreadable rows, and clashes; it writes nothing. Share those counts and issues with the person.
+3. Apply only after the person approves the dry-run result. Pass its `previewToken` with `operation: "apply"`. The token expires after 15 minutes and is rejected if the source or plan changed; run a new dry run in either case.
+4. Use `operation: "undo"` with the backup name to restore Slack Router's state, or `operation: "export"` to return `routing.md` as portable Markdown.
+
+After an import, the daily comparison line compares Slack Router's routes with the old router's: with its log while both run, with its saved log or map once it is off. Switching the old router off is the person's step, taken when the daily lines agree; nothing here stops it. Imported thread projects are kept for 14 days from the import, or from their own time when that is within the last 14 days. The hub's page route for these actions (`POST /api/services/action`) still exists: it answers only the person's own browser with Experimental on, and no page calls it, so the tool is the way in for a PO. The cutover and undo sequence is in `Documents/ED-438-slack-router/migration-steps.html` of the Ensemble Dashboard project. An apply or undo is refused while a Slack Router check is running, and no check starts during one: try again a moment later.
+
 Example `watchlist.json`:
 
 ```json

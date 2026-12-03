@@ -77,6 +77,11 @@ class _Case(unittest.TestCase):
         rollouts = mock.patch.object(usage, "_rollout_files", return_value=[])
         rollouts.start()
         self.addCleanup(rollouts.stop)
+        # ... nor this machine's Settings (a Codex/Claude preference there decides
+        # every allocation): a missing file is the defaults.
+        settings = mock.patch.object(dashboard, "SETTINGS_FILE", self.tmp / "settings.json")
+        settings.start()
+        self.addCleanup(settings.stop)
 
     def rollout(self, *records) -> Path:
         self._n += 1

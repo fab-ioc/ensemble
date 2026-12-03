@@ -13,3 +13,5 @@ Slack Router reads Slack through the person's Claude Slack connector. It never p
 - After the person answers, add or correct its row in `routing.md` (an Ignore answer that should hold for good: a row with initiative `ignore`); Stage 5 will make this card learn the mapping directly.
 - A partial watch-list source error is logged and surfaced to the person after three consecutive failures for that source. Do not report it as an empty Slack result.
 - Connector or read failures use the Service down and recovery notices. The PO should not treat a failure as an empty Slack result.
+- The shipped daily comparison line still runs for imported setups, comparing new routes with the old setup's saved log or map. It does not mean that the old router is still running.
+- When the person asks for an import, use the PO-only `ensemble_slack_router_import` tool while Experimental is on. List sources, run `dry_run`, show the counts and issues, then wait for the person's approval before applying with its `previewToken`. Apply refuses without a current dry-run token. Use the tool's `undo` or `export` operation when asked; task owners cannot call it.

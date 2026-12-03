@@ -72,6 +72,8 @@ class Hub(unittest.TestCase):
         for p in (mock.patch.object(dashboard, "PROJECTS_ROOT", self.root),
                   mock.patch.object(dashboard, "DASHBOARD_DIR", state),
                   mock.patch.object(dashboard, "PROJECTS_FILE", state / "projects.json"),
+                  # Fixed when dashboard was imported, so not moved with DASHBOARD_DIR.
+                  mock.patch.object(dashboard, "SETTINGS_FILE", state / "settings.json"),
                   mock.patch.object(dashboard, "SESSION_PROJECTS_FILE", state / "session_projects.json"),
                   mock.patch.object(dashboard, "LABELS_FILE", state / "labels.json"),
                   mock.patch.object(chatroom, "ROOMS_DIR", base / "rooms"),
