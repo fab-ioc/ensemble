@@ -20,6 +20,7 @@ from unittest import mock
 import dashboard
 import experimental
 import rotation
+import service_hub
 import slack_channel
 import slack_reader
 
@@ -185,6 +186,7 @@ def router_read(project: dict, now: float, slack: FakeSlack, channel: str = CHAN
     no longer does): each message of the channel and of its threads, oldest
     first, each once, handed to the hub as the Router hands it (``source:
     settings``, through ``take``). Returns the items the hub showed."""
+    service_hub.set_on(slack_channel.ROUTER, True)     # the Router runs on this hub
     def hand(m, root="", parent=None):
         (uid, name), t, text = slack._wire(m)
         sl = {"channel": channel, "ts": t, "root": root, "author": name, "authorId": uid,
@@ -264,6 +266,7 @@ class _World(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+        service_hub.set_on(slack_channel.ROUTER, True)     # #439: Slack Router reads the channel
 
     def restart(self):
         slack_channel._LAST = 0.0
@@ -480,6 +483,36 @@ class RoutedQueueTests(_World):
             self.assertEqual(self.hand_off(hs), 0)
         self.assertEqual(len(self.state()["routedQ"]), 2)
         self.assertEqual(self.slack_rows(), [])
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual(len(self.slack_rows("message")), 2)
+
+    def test_slack_router_off_keeps_them_until_on(self):
+        hs = self.handoffs(2)
+        service_hub.set_on(slack_channel.ROUTER, False)
+        self.assertEqual(self.hand_off(hs), 0)
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual(self.slack_rows(), [])
+        self.assertEqual(len(self.state()["routedQ"]), 2)
+        service_hub.set_on(slack_channel.ROUTER, True)
+        slack_channel._LAST = 0.0
+        slack_channel.maybe_tick(background=False)
+        self.assertEqual(len(self.slack_rows("message")), 2)
+        self.assertEqual(self.state()["routedQ"], [])
+
+    def test_a_switch_off_counts_no_try(self):
+        """Waiting for a switch (Experimental, Slack Router, Claude off: the
+        Slack refusal) is not a failure: however long it lasts, nothing is dropped."""
+        hs = self.handoffs(2)
+        with mock.patch.object(slack_channel, "_route", return_value=(slack_channel.WAIT, None)):
+            for _ in range(slack_channel.MAX_TRIES + 2):
+                slack_channel.take(self.project, hs, SET_AT + 300)
+        self.assertEqual([e["tries"] for e in self.state()["routedQ"]], [0, 0])
+        with mock.patch.object(experimental, "enabled", return_value=False):
+            for _ in range(slack_channel.MAX_TRIES + 2):
+                slack_channel.take(self.project, hs, SET_AT + 300)
+        self.assertEqual([e["tries"] for e in self.state()["routedQ"]], [0, 0])
         slack_channel._LAST = 0.0
         slack_channel.maybe_tick(background=False)
         self.assertEqual(len(self.slack_rows("message")), 2)

@@ -1258,7 +1258,7 @@ def check(ctx):
                 # followed (its replies are the other hubs' answers; a thread a
                 # person or a bot began shows nowhere), a reply keeps it followed.
                 top = str(get("thread_ts") or ts) == ts
-                if query.kind == "channel" and top and _HUB_LINE.match(str(get("text") or "")):
+                if query.kind == "channel" and top and _HUB_LINE.match(str(get("text") or "").replace("\r\n", "\n").lstrip("\n")):
                     if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "settings",
                                str(settings[channel_id].get("workspace") or "")):
                         watch_changed = True

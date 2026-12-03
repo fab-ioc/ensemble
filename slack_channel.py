@@ -587,7 +587,7 @@ def _routed_item(ch: dict, sl: dict) -> dict | None:
     return it
 
 
-SHOWN, SKIP, RETRY = "shown", "skip", "retry"
+SHOWN, SKIP, RETRY, WAIT = "shown", "skip", "retry", "wait"   # WAIT: a switch is off; no try counted
 MAX_ROUTED_Q = 2000         # #439: the channel's messages still to show, at most
 MAX_TRIES = 5               # a message that fails this often is dropped, said in the log
 
@@ -607,10 +607,11 @@ def _route(project: dict, sl: dict, now: float) -> tuple[str, dict | None]:
     not to be shown (a person's message, this hub's own post, a control post,
     one already shown, no channel or PO chat, or a channel other than the one
     set: removed or changed meanwhile); (RETRY, None) when it could not be
-    shown now and must be tried again (Experimental off, the Slack refusal,
-    the PO chat refused the row)."""
-    if not experimental.enabled():
-        return RETRY, None
+    shown now and must be tried again (the PO chat refused the row); (WAIT,
+    None) when a switch is off (Experimental, Slack Router, the Slack refusal
+    when Claude is off): it waits, however long, without counting a try."""
+    if not _router_live():
+        return WAIT, None
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
     if not ch or not room_id or str(sl.get("channel") or "") != ch["id"]:
@@ -633,7 +634,7 @@ def _route(project: dict, sl: dict, now: float) -> tuple[str, dict | None]:
             canvases, prefix = _read_canvases([it["hubDoc"]["id"]], st["prefix"])
         except slack_reader.ReadError as e:
             if e.code == slack_reader.OFF:
-                return RETRY, None
+                return WAIT, None
             canvases, prefix = {}, e.prefix
             _log(f"the canvas {it['hubDoc']['id']} another hub sent could not be read "
                  f"({_clean(str(e))[:200]}); its post shows without the copy")
@@ -644,8 +645,8 @@ def _route(project: dict, sl: dict, now: float) -> tuple[str, dict | None]:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
         if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"]:
             return SKIP, None       # removed or changed meanwhile
-        if not experimental.enabled():
-            return RETRY, None      # Experimental switched off meanwhile
+        if not _router_live():
+            return WAIT, None       # Experimental or Slack Router switched off meanwhile
         st = _state_for(pid, ch)
         st["prefix"] = prefix or st["prefix"]
         _note_canvases(st, it["raw"], now)
@@ -668,6 +669,13 @@ def _route(project: dict, sl: dict, now: float) -> tuple[str, dict | None]:
         _log(f"1 new in {_chan_label(ch, st)} posted to the PO chat (through Slack Router)")
         return SHOWN, posted[0]
     return (RETRY, None) if failed else (SKIP, None)
+
+
+def _router_live() -> bool:
+    """Experimental and Slack Router both on: while either is off, what the
+    Router read waits in the queue and nothing of it shows."""
+    import service_hub                                      # noqa: PLC0415
+    return service_hub.live(ROUTER)
 
 
 def _prune_left(st: dict, now: float) -> None:
@@ -738,8 +746,9 @@ def _drain(project: dict, now: float) -> int:
             st = _state_for(project["id"], ch)
             cur = st["routedQ"]
             if not cur or cur[0]["slack"] != e["slack"]:
-                _save(project["id"], st)
-                break                   # the channel changed meanwhile: its queue went with it
+                break                   # the channel changed meanwhile: its queue went with it (not saved)
+            if how == WAIT:
+                break                   # a switch is off: tried again once it is on, no try counted
             if how == RETRY:
                 cur[0]["tries"] = int(cur[0].get("tries") or 0) + 1
                 if cur[0]["tries"] < MAX_TRIES:
@@ -756,6 +765,8 @@ def _drain(project: dict, now: float) -> int:
 def drain_all(now: float | None = None) -> None:
     """What waits in each project's queue, tried again (``maybe_tick``)."""
     now = time.time() if now is None else now
+    if not _router_live():
+        return              # Experimental or Slack Router off: the queue waits
     for p in _projects():
         ch = sanitize(p.get("slackChannel"))
         if not ch or not (_load(p["id"]).get("routedQ")):

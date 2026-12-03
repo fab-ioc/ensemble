@@ -123,6 +123,14 @@ def test_a_set_channel_is_read_and_every_message_goes_to_its_initiative(tmp_path
     assert router.check(ctx)["handoffs"] == []
 
 
+def test_a_hub_post_with_a_leading_blank_line_is_followed_as_the_hub_reads_it(tmp_path):
+    setup(tmp_path)
+    ctx = Ctx(tmp_path, [channel()], {f"channel:{CH}": {"messages": [
+        msg("1800000000.000100", f"\r\n{HUB}\r\nshared plan attached")]}})
+    router.check(ctx)
+    assert {t["ts"] for t in watch(tmp_path)["threads"] if t.get("found") == "settings"} == {"1800000000.000100"}
+
+
 def test_a_reply_in_a_followed_thread_carries_its_root_and_parent(tmp_path):
     setup(tmp_path)
     root = "1800000000.000100"
