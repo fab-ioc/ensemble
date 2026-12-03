@@ -874,6 +874,31 @@ MOVE_TOOLS = [
 ]
 MOVE_TOOL_NAMES = frozenset(t["name"] for t in MOVE_TOOLS)
 
+SLACK_ROUTER_TOOLS = [
+    {
+        "name": "ensemble_slack_router_import",
+        "description": (
+            "PO-only Slack Router migration tool. Use only when the person asks. Start with "
+            "operation=dry_run; show its counts and unreadable rows to the person. Apply only "
+            "after the person approves those counts, using the previewToken from that dry run. "
+            "Also supports sources, undo, and export. Requires Experimental to be on."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "operation": {"type": "string", "enum": ["sources", "dry_run", "apply", "undo", "export"]},
+                "project": {"type": "string", "description": "Old-router initiative id from sources."},
+                "folder": {"type": "string", "description": "Old-router folder path, if no initiative is listed."},
+                "previewToken": {"type": "string", "description": "Token returned by dry_run; required for apply."},
+                "name": {"type": "string", "description": "Backup name for undo."},
+                "take": {"type": "array", "items": {"type": "string"}, "description": "Clash choices to include in dry_run."},
+            },
+            "required": ["operation"],
+        },
+    },
+]
+SLACK_ROUTER_TOOL_NAMES = frozenset(t["name"] for t in SLACK_ROUTER_TOOLS)
+
 
 def _role_head(part: dict) -> str:
     return ((part or {}).get("role") or "").split(":", 1)[0].strip().lower()
@@ -917,6 +942,13 @@ def _slack_listed(room: dict) -> bool:
     return bool(project.get("slackChannel"))
 
 
+def _experimental_enabled():
+    try:
+        return bool(_d.experimental.enabled())
+    except Exception:
+        return False
+
+
 def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
     """Task schemas offered to this authenticated participant. ``listing``
     False: every tool the caller may call, also one not listed now (the Slack
@@ -935,6 +967,8 @@ def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
     if _is_project_po(room or {}, identity):
         tools += list(PO_MESSAGE_TOOLS)
         tools += list(MOVE_TOOLS)
+        if _experimental_enabled():
+            tools += list(SLACK_ROUTER_TOOLS)
         if not listing or _slack_listed(room or {}):
             tools += list(SLACK_TOOLS)
     return tools
@@ -2635,6 +2669,27 @@ def _move_check(ctx, args, handler):
     return _d.move_check.last() or {"note": "the move check has not run yet: run: true runs it"}
 
 
+def _slack_router_import(ctx, args, handler):
+    if not _is_project_po(ctx["room"], ctx["identity"]):
+        raise ToolError("ensemble_slack_router_import is only for a project's PO")
+    if not _experimental_enabled():
+        raise ToolError("Turn on Experimental to use Slack Router migration tools.")
+    if not isinstance(args, dict):
+        raise ToolError("operation is required")
+    operations = {"sources": "sources", "dry_run": "preview", "apply": "import",
+                  "undo": "undo", "export": "export"}
+    operation = str(args.get("operation") or "")
+    action = operations.get(operation)
+    if not action:
+        raise ToolError("operation must be sources, dry_run, apply, undo, or export")
+    if operation == "apply" and not str(args.get("previewToken") or "").strip():
+        raise ToolError("Run dry_run first, then apply with its previewToken after the person approves the counts.")
+    try:
+        return _d.service_hub.run_action("slack-router", action, args)
+    except _d.service_hub.ActionError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 _IMPL = {
     "ensemble_whoami": _whoami,
     "ensemble_report": _report,
@@ -2660,6 +2715,7 @@ _IMPL = {
     "ensemble_message_po": _message_po,
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
+    "ensemble_slack_router_import": _slack_router_import,
     "ensemble_slack_post": _slack_post,
     "ensemble_check_links": _check_links,
 }
@@ -2683,6 +2739,12 @@ def call(name: str, args: dict, room_id: str, identity: str, handler) -> tuple[s
                     f"{name} is available only to a reviewer during an active review")
             if name in RESTART_TOOL_NAMES:
                 raise ToolError(_d.RESTART_REFUSED)
+            if name in SLACK_ROUTER_TOOL_NAMES:
+                if not _is_project_po(ctx["room"], ctx["identity"]):
+                    raise ToolError(
+                        f"{name} is only for a project's PO: a task reports to its own PO "
+                        "with ensemble_report, and that PO writes to other projects' POs")
+                raise ToolError("Turn on Experimental to use Slack Router migration tools.")
             if name in PO_MESSAGE_TOOL_NAMES or name in MOVE_TOOL_NAMES:
                 raise ToolError(
                     f"{name} is only for a project's PO: a task reports to its own PO "

@@ -256,7 +256,8 @@ def scan(folder):
         roots = [Path(item).expanduser() for item in folder if str(item or "").strip()]
         results = [scan(root) for root in roots]
         out = {"source": [str(root) for root in roots], "files": [], "rows": [], "notes": [],
-               "watch": None, "watchFile": "", "stateFile": "", "cursors": {}, "problems": []}
+               "watch": None, "watchFile": "", "stateFile": "", "cursors": {},
+               "threadRoutes": {}, "problems": []}
         for root, part in zip(roots, results):
             out["files"].extend({**entry, "file": f"{root}:{entry['file']}"} for entry in part["files"])
             out["rows"].extend({**row, "file": f"{root}:{row['file']}"} for row in part["rows"])
@@ -266,8 +267,10 @@ def scan(folder):
             if not out["stateFile"] and part["stateFile"]:
                 out["stateFile"] = f"{root}:{part['stateFile']}"
                 out["cursors"].update(part["cursors"])
+                out["threadRoutes"].update(part["threadRoutes"])
             elif not out["stateFile"]:
                 out["cursors"].update(part["cursors"])
+                out["threadRoutes"].update(part["threadRoutes"])
         if not out["rows"] and not out["notes"]:
             out["problems"].append("no Markdown table with an initiative column was found in the selected folders")
         if out["watch"] is None:
@@ -275,7 +278,7 @@ def scan(folder):
         return out
     folder = Path(folder).expanduser()
     out = {"source": str(folder), "files": [], "rows": [], "notes": [], "watch": None, "watchFile": "",
-           "stateFile": "", "cursors": {}, "problems": []}
+           "stateFile": "", "cursors": {}, "threadRoutes": {}, "problems": []}
     if not folder.is_dir():
         out["problems"].append(f"{folder} is not a folder on this hub")
         return out
@@ -310,9 +313,15 @@ def scan(folder):
                                          f"{len(watch['on_call'])} on-call mentions"})
             continue
         cursors = _cursors_of(data)
-        if cursors and not out["stateFile"]:
-            out["cursors"], out["stateFile"] = cursors, name
-            out["files"].append({"file": name, "tables": 0, "rows": 0, "note": f"read up to a time for {len(cursors)} channels"})
+        thread_routes = _thread_routes_of(data)
+        if (cursors or thread_routes) and not out["stateFile"]:
+            out["cursors"], out["threadRoutes"], out["stateFile"] = cursors, thread_routes, name
+            details = []
+            if cursors:
+                details.append(f"read up to a time for {len(cursors)} channels")
+            if thread_routes:
+                details.append(f"{len(thread_routes)} routed threads with projects")
+            out["files"].append({"file": name, "tables": 0, "rows": 0, "note": "; ".join(details)})
     if not out["rows"] and not out["notes"]:
         out["problems"].append("no Markdown table with an initiative column was found in this folder")
     if out["watch"] is None:
@@ -329,6 +338,56 @@ def _cursors_of(data, depth=0):
                 found[str(key)] = str(value)
             elif isinstance(value, dict):
                 found.update(_cursors_of(value, depth + 1))
+    return found
+
+
+ROUTE_KEPT = 14 * 86400      # check.py forgets a routed thread whose "at" is older than this
+
+
+def _route_at(value, now):
+    """When an imported thread counts as routed, in the form check.py keeps:
+    its own time when that is a number (or a date as text) of the last 14
+    days, otherwise the import time, so the old state carries over for 14
+    more days instead of being forgotten by the first check."""
+    now = float(now)
+    at = 0.0
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        at = float(value)
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            at = float(text)
+        except ValueError:
+            try:
+                from datetime import datetime
+                at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text).timestamp()
+            except (ValueError, OverflowError, OSError):
+                at = 0.0
+    if at != at or not (now - ROUTE_KEPT <= at <= now):
+        return now
+    return at
+
+
+def _thread_routes_of(data):
+    """Routed thread roots and their old projects from a router state file."""
+    if not isinstance(data, dict) or not isinstance(data.get("threadRoutes"), dict):
+        return {}
+    found = {}
+    for key, value in data["threadRoutes"].items():
+        match = re.fullmatch(r"([CGD][A-Z0-9]{6,}):(\d{9,11}(?:\.\d+)?)", str(key))
+        if not match:
+            continue
+        if isinstance(value, str):
+            value = {"initiative": value}
+        if not isinstance(value, dict):
+            continue
+        project = value.get("initiative") or value.get("project")
+        if not isinstance(project, str) or not project.strip():
+            continue
+        route = dict(value)
+        route["initiative"] = project.strip()
+        route["ts"] = str(route.get("ts") or match.group(2))
+        found[str(key)] = route
     return found
 
 
@@ -527,6 +586,7 @@ def plan(folder, setup, projects=(), take=()):
             "changedHere": count("changed here"), "removedHere": count("removed here"),
             "noProject": sum(1 for r in rows if r["ok"] and not r.get("project")),
             "afterImport": len(merged) + len(kept_bad),
+            "threadRoutes": len(found.get("threadRoutes") or {}),
         },
         "unreadable": [r for r in rows if r.get("status") == "unreadable"],
         "clashes": clashes,
@@ -598,7 +658,8 @@ def apply(planned, now=None):
                     added[key] += 1
             watch[key] = mine
         _write(path, json.dumps(watch, ensure_ascii=False, indent=2) + "\n")
-    if planned.get("cursors"):
+    thread_routes_added = 0
+    if planned.get("cursors") or planned.get("threadRoutes"):
         # Where the old router had read up to, for a channel Slack Router has not read yet.
         path = setup / "state.json"
         try:
@@ -607,12 +668,26 @@ def apply(planned, now=None):
             state = {}
         if not isinstance(state, dict):
             state = {}
-        last = state["lastTs"] if isinstance(state.get("lastTs"), dict) else {}
-        for cid, ts in planned["cursors"].items():
-            if cid not in last:
-                last[cid] = ts
-                cursors += 1
-        state["lastTs"] = last
+        if planned.get("cursors"):
+            last = state["lastTs"] if isinstance(state.get("lastTs"), dict) else {}
+            for cid, ts in planned["cursors"].items():
+                if cid not in last:
+                    last[cid] = ts
+                    cursors += 1
+            state["lastTs"] = last
+        if planned.get("threadRoutes"):
+            routes = state["threadRoutes"] if isinstance(state.get("threadRoutes"), dict) else {}
+            aliases = planned.get("manifest", {}).get("aliases", {})
+            for key, old_route in planned["threadRoutes"].items():
+                if key in routes:
+                    continue
+                route = dict(old_route)
+                project = str(route.get("initiative") or "")
+                route["initiative"] = aliases.get(_squash(project), project)
+                route["at"] = _route_at(route.get("at"), now)
+                routes[key] = route
+                thread_routes_added += 1
+            state["threadRoutes"] = routes
         _write(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     record = dict(planned["manifest"])
     record["at"] = now
@@ -620,7 +695,8 @@ def apply(planned, now=None):
     record["unreadable"] = [{"file": r["file"], "line": r["line"], "raw": r["raw"], "reason": r["reason"]}
                             for r in planned["unreadable"]]
     _write(setup / MANIFEST, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-    return {"backup": backup, "counts": planned["counts"], "watchAdded": added, "cursors": cursors}
+    return {"backup": backup, "counts": planned["counts"], "watchAdded": added, "cursors": cursors,
+            "threadRoutes": thread_routes_added}
 
 
 def backups(setup):

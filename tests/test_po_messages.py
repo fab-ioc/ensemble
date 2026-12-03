@@ -175,6 +175,50 @@ class Scope(_World):
     def test_only_a_po_is_offered_the_tools(self):
         self.assertTrue({"ensemble_message_po", "ensemble_read_message"} <= self.names(self.opten))
         self.assertFalse({"ensemble_message_po", "ensemble_read_message"} & self.names(self.task))
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=True):
+            self.assertIn("ensemble_slack_router_import", self.names(self.opten))
+            self.assertNotIn("ensemble_slack_router_import", self.names(self.task))
+
+    def test_slack_router_import_tool_is_po_only_and_experimental_only(self):
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=True):
+            refused = self.refused(self.task, "ensemble_slack_router_import", operation="sources")
+            self.assertIn("only for a project's PO", refused)
+            with mock.patch.object(dashboard.service_hub, "run_action", side_effect=[
+                    {"initiatives": []}, {"counts": {"threadRoutes": 2}, "previewToken": "plan-token"},
+                    {"applied": True}, {"undone": True}, {"name": "routing.md", "text": "table"}]) as run:
+                self.assertEqual(self.ok(self.opten, "ensemble_slack_router_import", operation="sources"),
+                                 {"initiatives": []})
+                dry_run = self.ok(self.opten, "ensemble_slack_router_import", operation="dry_run",
+                                  project="old-router")
+                self.assertEqual(dry_run["counts"]["threadRoutes"], 2)
+                self.assertEqual(dry_run["previewToken"], "plan-token")
+                self.assertEqual(self.ok(self.opten, "ensemble_slack_router_import", operation="apply",
+                                         previewToken="plan-token"), {"applied": True})
+                # undo's own argument is called name, as the helper's is: call the tool directly
+                text, err = ensemble_tools.call("ensemble_slack_router_import",
+                                                {"operation": "undo", "name": "backup-1"},
+                                                self.opten, "claude", None)
+                self.assertFalse(err, text)
+                self.assertEqual(json.loads(text), {"undone": True})
+                self.assertEqual(self.ok(self.opten, "ensemble_slack_router_import", operation="export"),
+                                 {"name": "routing.md", "text": "table"})
+                self.assertEqual([call.args for call in run.call_args_list], [
+                    ("slack-router", "sources", {"operation": "sources"}),
+                    ("slack-router", "preview", {"operation": "dry_run", "project": "old-router"}),
+                    ("slack-router", "import", {"operation": "apply", "previewToken": "plan-token"}),
+                    ("slack-router", "undo", {"operation": "undo", "name": "backup-1"}),
+                    ("slack-router", "export", {"operation": "export"}),
+                ])
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=False):
+            refused = self.refused(self.opten, "ensemble_slack_router_import", operation="sources")
+            self.assertIn("Experimental", refused)
+
+    def test_slack_router_apply_requires_a_preview_token(self):
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=True), \
+             mock.patch.object(dashboard.service_hub, "run_action") as run:
+            refused = self.refused(self.opten, "ensemble_slack_router_import", operation="apply")
+        self.assertIn("dry_run first", refused)
+        run.assert_not_called()
 
     def test_the_slack_tool_is_listed_only_when_on_and_the_project_has_a_channel(self):
         # #459 (a #434 leftover): ensemble_slack_post is not listed to every PO.

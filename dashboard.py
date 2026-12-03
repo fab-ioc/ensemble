@@ -26134,7 +26134,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/services/action":
             # #438: one of a Service's own actions (Slack Router's import, undo,
-            # export, comparison). Only the page, and only while Experimental is on.
+            # export). A PO asks for these with ensemble_slack_router_import; this
+            # route answers only the person's own browser, only while Experimental
+            # is on, and no page calls it.
             why = self._page_refusal()
             if why:
                 self._send_json(403, {"error": "page_only", "message": why})
