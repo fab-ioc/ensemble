@@ -192,6 +192,33 @@ def test_import_again_adds_new_rows_in_place_and_never_overwrites_a_row_changed_
     assert routed(setup)[2][1] == "Release"
 
 
+def test_imports_old_thread_projects_and_undo_removes_them(tmp_path):
+    old = old_setup(tmp_path)
+    old_state_path = old / "data" / "state.json"
+    old_state = json.loads(old_state_path.read_text())
+    root, ts = "C0BUILD001:1799990000.000100", "1799990000.000100"
+    old_state["threadRoutes"] = {
+        root: {"initiative": "Platform", "ts": ts, "at": 1_799_990_000.0},
+        "not-a-thread-key": {"initiative": "Ignored"},
+    }
+    old_state_path.write_text(json.dumps(old_state))
+    original_old = digest(old)
+    setup = tmp_path / "setup"
+
+    planned = migrate.plan(old, setup, PROJECTS)
+    assert planned["counts"]["threadRoutes"] == 1
+
+    applied = migrate.apply(planned, now=1_800_000_000)
+    state = json.loads((setup / "state.json").read_text())
+    assert applied["threadRoutes"] == 1
+    assert state["threadRoutes"][root]["initiative"] == "Platform"
+    assert state["threadRoutes"][root]["ts"] == ts
+    assert digest(old) == original_old
+
+    migrate.undo(setup, applied["backup"])
+    assert not (setup / "state.json").exists()
+
+
 def test_undo_puts_the_map_back_and_can_itself_be_undone(tmp_path):
     old, setup = old_setup(tmp_path), tmp_path / "setup"
     setup.mkdir()
