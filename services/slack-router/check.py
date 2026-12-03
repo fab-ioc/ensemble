@@ -40,11 +40,16 @@ class Row(tuple):
     ``patterns``: what its Match, Topic, Ticket, Pull request, Thread and Channel
     cells name (lower case); ``thread``: those from a Thread cell; ``authors``:
     its Author cell's names or ids; ``kind``: its Kind cell (question | info | "");
-    ``only``: its Only cell's alternatives (#465, filters.py), () for none."""
+    ``only``: its Only cell's alternatives (#465, filters.py), () for none;
+    ``source``: where the row comes from, "routing.md" or "settings" (#439: an
+    initiative's own Slack channel, set and changed in its settings, never in
+    routing.md); ``channel``: a settings row's channel id."""
 
-    def __new__(cls, patterns, initiative, thread=(), authors=(), kind="", only=()):
+    def __new__(cls, patterns, initiative, thread=(), authors=(), kind="", only=(), source="routing.md",
+                channel=""):
         row = super().__new__(cls, (patterns, initiative))
         row.thread, row.authors, row.kind, row.only = tuple(thread), tuple(authors), kind, tuple(only)
+        row.source, row.channel = source, channel
         return row
 
     patterns = property(lambda self: self[0])
@@ -186,6 +191,46 @@ def _match(message, location, rows, author="", author_id="", only=()):
 def _route(message, location, rows):
     row, _ = _match(message, location, rows)
     return row.initiative if row else None
+
+
+# ---------- an initiative's own channel: a routing row from its settings (#439) ----------
+
+def _settings_channels(ctx):
+    """The channels initiatives name in their settings, as the hub gives them
+    (``ctx.slack_channels``): [{id, name, workspace, team, initiative (its id),
+    initiativeName, since, threads}], one per initiative. A check run without
+    the hub (a stand-in ctx) has none."""
+    get = getattr(ctx, "slack_channels", None)
+    try:
+        got = get() if callable(get) else []
+    except Exception as error:      # the settings must never fail a check
+        ctx.log(f"The initiatives' Slack channels could not be read ({error}); their rows are left out this check")
+        return []
+    return [c for c in got or [] if isinstance(c, dict) and c.get("id") and c.get("initiative")]
+
+
+def settings_rows(channels):
+    """One routing row per initiative's channel: that channel -> that initiative.
+    Matched by where a message was said only (its channel), never by its words;
+    an empty Only column; changed in the initiative's settings, not in routing.md."""
+    return [Row((str(c["id"]).casefold(),), str(c["initiative"]), source="settings", channel=str(c["id"]))
+            for c in channels]
+
+
+def routing_list(setup, channels=()):
+    """The routing list as a later screen shows it: each row with where it comes
+    from. routing.md's rows, then those from the initiatives' settings, each with
+    its initiative and channel (#439)."""
+    out = []
+    for row in _table(Path(setup) / "routing.md"):
+        out.append({"source": "routing.md", "match": list(row.patterns), "initiative": row.initiative,
+                    "kind": row.kind, "only": list(row.only), "authors": list(row.authors)})
+    for c in channels:
+        if isinstance(c, dict) and c.get("id") and c.get("initiative"):
+            out.append({"source": "settings", "channel": str(c["id"]), "channelName": str(c.get("name") or ""),
+                        "initiative": str(c["initiative"]), "initiativeName": str(c.get("initiativeName") or ""),
+                        "only": []})
+    return out
 
 
 # ---------- small talk: dropped without asking (#464) ----------
