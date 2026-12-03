@@ -804,6 +804,13 @@ _FILE_ID = re.compile(r"\b(F[A-Z0-9]{8,})\b")
 _FILE_NAME = re.compile(r"[^\s,;()\[\]:]+\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|pdf|mov|mp4)\b", re.I)
 
 
+def words(text: str) -> str:
+    """#465: a message's own words, without the lines Slack adds after them, even
+    when there is nothing else (a body that is only "Files: x.png" has no words).
+    The parsers keep such a body as it is, for callers that show it."""
+    return _TRAILER.sub("", "\n" + str(text or "")).strip("\n")
+
+
 def files_in(body: str) -> tuple:
     """#465: the files a message's "Files:" line names, [{"id", "name"}]. **Its
     layout has not been seen yet** (no Slack connector on the hub machine): a
@@ -832,7 +839,7 @@ def parse_channel(raw: str) -> dict:
     for i, m in enumerate(ms):
         end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
         raw_body = text[m.end():end].strip("\n")
-        body = _TRAILER.sub("", "\n" + raw_body).strip("\n")
+        body = _TRAILER.sub("", raw_body).strip("\n")
         uid = m.group("uid")
         out.append(Message(uid, m.group("name").strip(), m.group("ts"), body,
                            bot=uid == "USLACK" or uid.startswith("B"), files=files_in(raw_body)))
@@ -867,7 +874,7 @@ def parse_thread(raw: str) -> dict:
         when = _THREAD_TIME.search(block)
         start = max(fm.end(), tm.end(), when.end() if when else 0)
         raw_body = block[start:].strip("\n")
-        body = _TRAILER.sub("", "\n" + raw_body).strip("\n")
+        body = _TRAILER.sub("", raw_body).strip("\n")
         uid = fm.group("uid")
         msgs.append(Message(uid, fm.group("name").strip(), tm.group("ts"), body,
                             bot=bool(fm.group("bot")) or uid == "USLACK" or uid.startswith("B"),
@@ -987,7 +994,7 @@ def _hit_block(block: str) -> dict | None:
     hit["channel"] = chan.group("name").strip() if chan else ""
     tm = _HIT_TEXT.search(block)
     raw_text = _HIT_END.sub("", block[tm.end():]).strip("\n") if tm else ""
-    hit["text"] = _TRAILER.sub("", "\n" + raw_text).strip() if tm else ""
+    hit["text"] = _TRAILER.sub("", raw_text).strip() if tm else ""
     hit["has_text"] = bool(tm)
     hit["files"] = list(files_in(raw_text))
     return hit

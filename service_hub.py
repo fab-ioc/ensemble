@@ -763,32 +763,38 @@ def _tell_person(m: dict, st: dict, ok: bool, error: str, now: float, room: str)
     """#465 (gap 8): after 10 minutes down in its hours, counting awake time
     only, the person gets a card of the hub's own in the Service's PO chat
     (the Inbox shows it); again at most every 30 minutes while it stays down,
-    and once when it works again. See health.py."""
+    and once when it has worked again for 10 minutes; never a new down card
+    within 30 minutes of the last card. A card that was not posted (no PO
+    chat, the option off) counts for nothing. See health.py."""
     import health                                   # noqa: PLC0415
     sched = schedule_of(m)
     rec = st.get("health") if isinstance(st.get("health"), dict) else {}
     every = max(interval(sched, now), int(sched.get("everyS") or DEFAULT_EVERY_S))
-    minutes = health.down_minutes(rec)
     said = health.step(rec, ok, now, in_hours=in_hours(sched, now), max_gap=2 * every + 300)
-    if said and room and tells_person(m["name"]):
+    if not said:
+        st["health"] = rec
+        return
+    posted = None
+    if room and tells_person(m["name"]):
         title = m["title"]
+        down = health.down_minutes(rec)
         if said == "up":
-            text = (f"**{title} works again**: the check at {_hhmm(now)} was ok, after {minutes} "
-                    f"minute{'s' if minutes != 1 else ''} down in its hours.")
+            text = (f"**{title} works again** since {_hhmm(float(rec.get('upSince') or now))}, after {down} "
+                    f"minute{'s' if down != 1 else ''} down in its hours.")
             question = f"{title} works again."
         else:
-            down = health.down_minutes(rec)
             since = float(rec.get("since") or now)
             text = (f"**{title} is down** since {_hhmm(since)}: {down} minute{'s' if down != 1 else ''} in its "
                     f"hours. The last check at {_hhmm(now)} failed: {_short(error, 300)} The hub keeps "
                     f"checking and tells you here when it works again.")
             question = f"{title} is down."
         try:
-            health.tell(_d, rec, room, SENDER, f"service:{m['name']}", said, text, question, now)
+            posted = health.tell(_d, rec, room, SENDER, f"service:{m['name']}", said, text, question, now)
         except Exception as e:  # noqa: BLE001 — telling the person must never fail the check's record
             _log(f"{m['name']}: the person's {said} card was not posted: {e!r}")
-    elif said == "up":
+    if not posted and said == "up":
         health.close(_d, rec, now)
+    health.told(rec, said, posted=bool(posted))
     st["health"] = rec
 
 

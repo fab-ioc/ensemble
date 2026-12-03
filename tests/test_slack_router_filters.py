@@ -329,7 +329,16 @@ FILES_LINE = "Files: screenshot 2027-01-15.png (F0FILE0001, image/png)"
 
 def test_the_files_line_is_kept_on_each_message_and_is_not_its_text():
     got = slack_reader.parse_channel(json.dumps(channel({"ts": "1800000000.000001", "text": FILES_LINE})))
-    assert (got["messages"][0].text, got["messages"][0].files) == ("", ({"id": "F0FILE0001", "name": "2027-01-15.png"},))
+    # A body that is only the files line stays as it was for other readers (a project's
+    # Slack channel shows "Files: x.png"); the router takes its words, which are none.
+    assert (got["messages"][0].text, got["messages"][0].files) == (
+        FILES_LINE, ({"id": "F0FILE0001", "name": "2027-01-15.png"},))
+    assert slack_reader.words(got["messages"][0].text) == ""
+    assert slack_reader.words("see this\n" + FILES_LINE) == "see this"
+    from test_slack_channel import thread_answer
+    th = slack_reader.parse_thread(thread_answer((("U0PERSON01", "Sam Example"), "1800000000.000001", "a question"),
+                                                 [(("U0PERSON02", "Kim Example"), "1800000001.000001", FILES_LINE)]))
+    assert (th["replies"][0].text, [f["id"] for f in th["replies"][0].files]) == (FILES_LINE, ["F0FILE0001"])
     hit = slack_reader.parse_search(json.dumps(results(
         {"channel": "D0DIRECT01", "ts": "1800000000.000001", "text": "see this\n" + FILES_LINE})))["hits"][0]
     assert (hit["text"], [f["id"] for f in hit["files"]]) == ("see this", ["F0FILE0001"])

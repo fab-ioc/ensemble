@@ -58,8 +58,7 @@ const MOD_ENTER = 'Ctrl+Enter';
 const askUndoLeft = () => 0;
 const chatStamp = () => '';
 const replyKey = () => '';            // #408: no card is aimed at by the Send box here,
-const replyBtnHtml = () => '';        // and its Reply button is not this test's
-const isIssueCard = () => false;      // #451: no card here is an issue's (those take Plan it / Not now only)
+const replyBtnHtml = () => '<i data-reply></i>';   // its Reply button: only that it is there
 %s
 // This hub is served at https://hub.example-tailnet.ts.net (tailscale serve) and is
 // hubbox.example-tailnet.ts.net on its tailnet, as tailscale says (/api/config's origins, P358).
@@ -97,6 +96,12 @@ const T = {
     { label: 'Use the old one', detail: 'as in http://127.0.0.1:8765/session?room=room-1a2b3c4d&msg=msg0aaa0001', recommended: true },
     { label: 'See https://hub.example-tailnet.ts.net/session?room=room-1a2b3c4d&msg=msg0aaa0001', detail: '', recommended: false }] };
   out.card = askCardHtml(m, a, 1, {});
+  // #465: the hub's card that a Service is down takes Seen only, as an issue's card takes its own.
+  const hm = { id: 'hubcard00001', kind: 'hubcard', from: 'ensemble', healthCard: { subject: 'service:sample', kind: 'down' },
+               asks: [{ n: 0, question: 'Sample is down.', options: [{ label: 'Seen', detail: '' }] }] };
+  out.health = askCardHtml(hm, hm.asks[0], 1, {});
+  out.healthAsks = asksOf(hm).length;
+  out.plainHub = isHubCard({ ...hm, healthCard: undefined });
   out.answered = askCardHtml(m, a, 1, { asks: { selfcard0001: { 0: { option: 'Use the old one', comment: 'like https://hub.example-tailnet.ts.net/session?room=room-1a2b3c4d&msg=msg0aaa0001', at: 1 } } } });
   out.words = {
     self: hubUrlWords(T.self, 'selfcard0001'),
@@ -144,7 +149,9 @@ class CardLinks(unittest.TestCase):
             const(SESSION, "POINT_REFS"),
             block(SESSION, "// ---- PO message names: begin", "// ---- PO message names: end"),
             block(SESSION, "// ---- Card text: begin", "// ---- Card text: end"),
-            const(SESSION, "ASK_LOCAL"), fn(SESSION, "askAnswer"), fn(SESSION, "askCardHtml")])
+            const(SESSION, "ASK_LOCAL"), fn(SESSION, "askAnswer"), fn(SESSION, "askCardHtml"),
+            block(SESSION, "const isIssueCard = ", "const isHubCard = "),
+            "const askShown = m => m;", fn(SESSION, "asksOf")])
         cls.r = node(JS % src)
 
     def assertNoUrl(self, h):
@@ -235,6 +242,14 @@ class CardLinks(unittest.TestCase):
     def test_what_only_looks_like_a_url_stays_text(self):
         self.assertEqual(self.r["looksLike"], "Is hub.example.net/session?room=x a link, or http//nope, or www dot example?")
         self.assertEqual(self.r["html"], "A &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot; question?")
+
+    def test_the_hubs_health_card_takes_seen_only(self):
+        self.assertIn("data-reply", self.r["card"], "an agent's card ends with Reply")
+        h = self.r["health"]
+        self.assertIn('<span class="qa-ol">Seen</span></button>', h)
+        self.assertNotIn("data-reply", h, "the health card has no Reply, as an issue's card")
+        self.assertEqual(self.r["healthAsks"], 1, "its Seen option is drawn")
+        self.assertFalse(self.r["plainHub"])
 
     def test_the_card_question_options_and_comment(self):
         h = self.r["card"]

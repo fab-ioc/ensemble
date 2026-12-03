@@ -1013,7 +1013,7 @@ def check(ctx):
             newest = max(newest, at)
             cid = str(hit["channel_id"])
             root = str(hit.get("thread_ts") or hit["ts"])
-            text = str(hit.get("text") or "")
+            text = slack_reader.words(hit.get("text"))
             author_id = str(hit.get("author_id") or "")
             if purpose == "own":
                 if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search",
@@ -1112,7 +1112,7 @@ def check(ctx):
             collected.append({
                 "channel_id": channel_id, "ts": ts, "root": root,
                 "author": str(get("author") or "someone")[:80], "author_id": author_id,
-                "bot": bool(get("bot", False)), "text": str(get("text") or ""), "where": where,
+                "bot": bool(get("bot", False)), "text": slack_reader.words(get("text")), "where": where,
                 "personIn": thread_person_in or channel_id.startswith("D"),
                 "files": [f for f in (get("files") or ()) if isinstance(f, dict)],
             })
