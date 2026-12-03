@@ -2441,8 +2441,8 @@ document.addEventListener('click', e => {
   document.getElementById(action.dataset.phoneAction).click();
 });
 // The shared box under the chats (f0a5f87): its Team activity is the chat's on
-// screen, not this frame's own (it shows no messages). The setting is stored
-// for every chat, so this frame's label follows it.
+// screen, not this frame's own (it shows no messages): this frame's label
+// follows what that chat now shows.
 function wcTeamToggle() {
   let chat = null, frames = [];
   try { frames = [...window.parent.document.querySelectorAll('iframe')]; } catch (e) { return false; }
@@ -2453,8 +2453,7 @@ function wcTeamToggle() {
     } catch (e) {}   // another origin's frame
   }
   if (!chat) return false;
-  chat.toggleTeam();
-  try { TEAM_ALL = localStorage.getItem('cd-chat-team') === '1'; } catch (e) {}
+  TEAM_ALL = !!chat.toggleTeam();
   showChatBar([], 0);
   return true;
 }
@@ -5877,10 +5876,31 @@ window.addEventListener('cd-preview', () => {
   try { v = localStorage.getItem('cd-po-team'); } catch (e) {}
   poTeamShow(poTeamWant(v));
 });
-let TEAM_ALL = false;
-try { TEAM_ALL = localStorage.getItem('cd-chat-team') === '1'; } catch (e) {}
-// A thread (#210) shows all its messages: it is one topic, nothing to fold away.
-if (typeof THREAD_MODE !== 'undefined' && THREAD_MODE) TEAM_ALL = true;
+// Team activity shown in place (TEAM_ALL) or folded into gap rows. A PO chat,
+// where the person talks to the PO, folds it by default, one choice for every
+// PO chat (cd-chat-team). A task's chat is mostly that traffic, so it shows it
+// until the person folds it, a choice kept per task (cd-chat-team:<room>; #466,
+// GitHub issue 85). TEAM_PO: which of the two TEAM_ALL was read as; it is read
+// again once the hub says whether this is a PO chat (THREADED).
+const TEAM_KEY = 'cd-chat-team';
+let TEAM_ALL = false, TEAM_PO = false;
+function teamAllRead(po) {
+  TEAM_PO = !!po;
+  // A thread (#210) shows all its messages: it is one topic, nothing to fold away.
+  if (THREAD_MODE) return (TEAM_ALL = true);
+  try { TEAM_ALL = po ? localStorage.getItem(TEAM_KEY) === '1' : localStorage.getItem(TEAM_KEY + ':' + ROOM) !== '0'; }
+  catch (e) { TEAM_ALL = !po; }
+  return TEAM_ALL;
+}
+function teamAllStore() {
+  try {
+    if (TEAM_PO) localStorage.setItem(TEAM_KEY, TEAM_ALL ? '1' : '0');
+    else if (TEAM_ALL) localStorage.removeItem(TEAM_KEY + ':' + ROOM);
+    else localStorage.setItem(TEAM_KEY + ':' + ROOM, '0');
+  } catch (e) {}
+}
+// Before the room is read: what this browser last knew of it (thrRemember).
+{ let po = false; try { po = localStorage.getItem('ens-threaded:' + ROOM) === '1'; } catch (e) {} teamAllRead(po); }
 let GAP_OF_MID = new Map();     // a message in a closed gap → the gap's key, to land on it
 let GAP_N = 0, GAP_MSGS = 0;    // the gaps drawn, and the messages in them
 let MD_CACHE = new Map(), MD_CTX = '';
@@ -6512,9 +6532,10 @@ function showChatBar(items, quietRows) {
 function toggleTeam() {
   TEAM_ALL = !TEAM_ALL;
   foldUnkeep(FOLD);
-  try { localStorage.setItem('cd-chat-team', TEAM_ALL ? '1' : '0'); } catch (e) {}
+  teamAllStore();
   if (LAST_ITEMS) renderBubbles(LAST_ITEMS);
   else showChatBar([], 0);
+  return TEAM_ALL;
 }
 // Replace only the bubbles that changed. Rewriting every bubble on each 2 s
 // poll replaced every link in the chat under the pointer: a click whose press
@@ -10080,6 +10101,7 @@ function refreshShow(room, ticket, sendsGen) {
     CP_SIG = cpNow;
     if (!THR_NOTED || THREADED !== !!room.threaded) { THR_NOTED = true; thrRemember(!!room.threaded); }
     THREADED = !!room.threaded;
+    if (TEAM_PO !== THREADED) teamAllRead(THREADED);
     newThreadPaint();
     showThreadsBtn();
     // A thread the dashboard asked for before this chat knew it was a PO's

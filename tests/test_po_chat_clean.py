@@ -262,6 +262,9 @@ async function main() {
     const evalIn = async (expr) => { const r = await c.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, sessionId); if (r.exceptionDetails) throw new Error(expr.slice(0, 120) + ' :: ' + JSON.stringify(r.exceptionDetails).slice(0, 600)); return r.result.value; };
     const until = async (expr, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { let v = null; try { v = await evalIn(expr); } catch (e) {} if (v) return v; await sleep(150); } throw new Error('timeout: ' + expr); };
     const shot = async (name) => { if (!A.shots) return; const r = await c.send('Page.captureScreenshot', { format: 'png' }, sessionId); fs.writeFileSync(path.join(A.shots, name + '.png'), Buffer.from(r.data, 'base64')); };
+    // The room is flat (not threaded), so the page reads it as a task's chat, which shows
+    // its team activity until the person folds it (#466): this person folded it before.
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: `try { const k = 'cd-chat-team:' + ${JSON.stringify(A.po)}; if (localStorage.getItem(k) === null) localStorage.setItem(k, '0'); } catch (e) {}` }, sessionId);
     await c.send('Page.navigate', { url: A.base + '/session?room=' + A.po }, sessionId);
     await until('typeof CHAT_DRAWN !== "undefined" && CHAT_DRAWN && document.querySelectorAll("#msgs .msg[data-mid]").length >= 6 && typeof POINTS !== "undefined" && POINTS.items.length >= 2 && !document.getElementById("chatbar").hidden', 30000);
     await sleep(500);
@@ -331,10 +334,11 @@ async function main() {
       await sleep(300);
       o.team = await view(p);
       await p.shot(`po-chat-${w}-team`);
-      o.teamKept = await p.evalIn('localStorage.getItem("cd-chat-team")');
+      o.teamKept = await p.evalIn('[localStorage.getItem("cd-chat-team"), localStorage.getItem("cd-chat-team:" + ROOM)]');
       await p.evalIn('document.getElementById("team-all").click(); 0');
       await sleep(300);
       o.back = await view(p);
+      o.foldKept = await p.evalIn('[localStorage.getItem("cd-chat-team"), localStorage.getItem("cd-chat-team:" + ROOM)]');
       out[w] = o;
       await p.close();
     }
@@ -538,8 +542,11 @@ class InChrome(unittest.TestCase):
                 self.assertEqual(o["team"]["gaps"], 0)
                 self.assertGreater(o["team"]["hubRows"], 0)
                 self.assertTrue(o["team"]["note"].startswith("Everything shown"))
-                self.assertEqual(o["teamKept"], "1")
+                # A flat chat's choice is its own (#466): shown is its default, so no key;
+                # folded is kept for it; the PO chats' one choice is untouched.
+                self.assertEqual(o["teamKept"], [None, None])
                 self.assertEqual(o["back"]["gaps"], 2)
+                self.assertEqual(o["foldKept"], [None, "0"])
 
 
 if __name__ == "__main__":

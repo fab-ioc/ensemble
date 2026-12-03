@@ -1123,9 +1123,14 @@ alarm: **no colour of its own, never in the task list's Needs you group.**
   messages behind 8 lines"). **A gap names the asks inside it**: "2 name your asks: P231, P245"
   (`.gasks`, after the count, `--fg` at 600 as the asks' "answered", cut last; also in its tooltip;
   the hub's reminder of open asks is not counted). The bar's one button, **Team activity** (`#team-all`, pressed =
-  `--selected-bg`), shows everything in place as before, per browser (`cd-chat-team`). It replaced
+  `--selected-bg`), shows everything in place as before. It replaced
   "Just us", which still drew ~600 rows between the CEO's ~105 balloons over three days (measured in
   the #146 report). Never interleave hub rows between the person's balloons in the default view.
+  **That default is the PO chat's** (a threaded room), one choice for every PO chat per browser
+  (`cd-chat-team`). **A task's chat opens with Team activity shown** (#466, GitHub issue 85): its
+  conversation is mostly that traffic. The person can fold it; the fold is kept for that task in
+  this browser (`cd-chat-team:<room>`, `0`; shown again removes the key), over a new message and a
+  reload (`teamAllRead`, `teamAllStore` in `session.html`; `tests/test_task_team_open_cdp.py`).
 - **Outside the chat:** the task card (`.cpts`, beside the cost), the PO's header and its list row say
   "1 decision · 2 new" in `--fg-muted` words (`pointsCountText`), the tooltip in full ("Needs you:
   …"); nothing when nothing waits on the person. No lozenge: a card keeps
