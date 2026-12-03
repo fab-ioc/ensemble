@@ -1967,7 +1967,9 @@ def answer_by_tool(room_id: str, pid: str, summary: str, identity: str,
             return None
         # Its own key, also for two calls in one clock tick (a plan, then "it is
         # live"): a key seen before is the same answer again.
-        _answer(p, f"tool:{int(now * 1000)}:{len(p['answers'])}", "", now, "tool", summary=f"{identity}: {summary}".strip(),
+        # (counted among its tool answers, which a session read again never drops).
+        n = sum(1 for a in p["answers"] if a.get("how") == "tool")
+        _answer(p, f"tool:{int(now * 1000)}:{n}", "", now, "tool", summary=f"{identity}: {summary}".strip(),
                 plan=plan, task=task_ref(task) if plan else "")
         _save(room_id, led)
         return dict(p)
