@@ -459,6 +459,103 @@ class HandOff(Hub):
         self.assertEqual(len(lines), 1, "two hand-offs, one line to that PO")
         self.assertIn("A question means the person is in that conversation: do read-only analysis", lines[0])
 
+    # ---- P523a: the Service's own chat links each hand-off's row ----
+    def routed(self):
+        own = self.service_project()["poRoomId"]
+        return [r for r in self.notices(own) if (r.get("slack") or {}).get("kind") == "routed"]
+
+    def test_the_service_chat_links_the_row_a_hand_off_posted(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "Is staging down?", "who": "Avery", "where": "DM",
+                             "key": "q1", "kind": "question"}])
+        service_hub.run_check("sample", MON_10)
+        row = self.notices(orid)[0]
+        told = self.routed()
+        self.assertEqual(len(told), 1)
+        r = told[0]
+        self.assertEqual(r["noticeKind"], "slack", "drawn by the Service's row code, outside the fold")
+        self.assertEqual([(x["room"], x["mid"]) for x in r["slack"]["routes"]], [(orid, row["id"])])
+        link = f"http://127.0.0.1:{service_hub.hub_links.hub_port()}/session?room={orid}&msg={row['id']}"
+        self.assertEqual(r["text"], f"Routed a Slack message to Option Trading: **Avery** (DM · question) {link}")
+        self.assertEqual(dashboard.resolve_message_ref(orid, row["id"])["id"], row["id"], "the link resolves")
+        # The Service's own PO is not woken by it.
+        self.assertFalse([ln for rid, ln in self.typed if rid == self.service_project()["poRoomId"]])
+
+    def test_a_deduped_hand_off_links_the_row_already_there(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "deploy done", "who": "Bob", "key": "i9"}])
+        service_hub.run_check("sample", MON_10)
+        first = self.notices(orid)[0]
+        # The Service's chat does not link it (a row from before P523a): the hand-off comes again.
+        own = self.service_project()["poRoomId"]
+        real = chatroom.get_room
+        with mock.patch.object(chatroom, "get_room",
+                               lambda rid, *a, **k: ({**real(rid), "messages": []} if rid == own
+                                                     else real(rid, *a, **k))):
+            service_hub.run_check("sample", MON_10 + 60)
+        rows = self.notices(orid)
+        self.assertEqual(len(rows), 1, "not posted again")
+        told = self.routed()
+        self.assertEqual(len(told), 2)
+        self.assertEqual([(x["room"], x["mid"], x.get("again")) for x in told[1]["slack"]["routes"]],
+                         [(orid, first["id"], True)])
+        self.assertIn("(already in its chat)", told[1]["text"])
+        self.assertIn(f"&msg={first['id']}", told[1]["text"])
+        # Once the Service's chat links that row, the same hand-off again adds nothing.
+        service_hub.run_check("sample", MON_10 + 120)
+        self.assertEqual(len(self.routed()), 2)
+
+    def test_one_key_twice_in_a_check_names_its_row_once(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "x", "who": "Bob", "key": "k"},
+                            {"to": "Option Trading", "text": "x", "who": "Bob", "key": "k"}])
+        service_hub.run_check("sample", MON_10)
+        self.assertEqual(len(self.notices(orid)), 1)
+        told = self.routed()
+        self.assertEqual(len(told[0]["slack"]["routes"]), 1)
+        self.assertNotIn("already in its chat", told[0]["text"])
+
+    def test_a_failing_routing_line_does_not_fail_the_check(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "deploy done", "who": "Bob", "key": "f1"}])
+        with mock.patch.object(service_hub, "_tell_routes", side_effect=OSError("disk full")):
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["handoffs"], 1)
+        self.assertEqual(len(self.notices(orid)), 1, "the hand-off row is posted")
+        self.assertEqual(self.view()["lastCheck"]["ok"], True, "the check is recorded")
+        self.assertTrue((self.state / "services" / "sample" / "_hub" / "checks.jsonl").exists(), "and logged")
+        self.assertEqual(len([ln for rid, ln in self.typed if rid == orid]), 1, "and its PO is told")
+        self.assertEqual(self.routed(), [])
+
+    def test_a_grouped_line_has_one_link_per_destination(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        third, trid = self.other_po("Dock")
+        self.plan(handoffs=[{"to": "Option Trading", "text": "a\nb", "who": "Ana and 2 others", "where": "#launch",
+                             "key": "t1", "messages": 3},
+                            {"to": "Dock", "text": "crane is late", "who": "Bob", "where": "DM", "key": "d1"},
+                            {"to": "Dock", "text": "ok, merged", "who": "Cy", "where": "#yard", "key": "d2",
+                             "kind": "info", "followUp": "10:42"},
+                            {"to": "No such project", "text": "lost", "key": "x"}])
+        entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(entry["handoffs"], 3)
+        told = self.routed()
+        self.assertEqual(len(told), 1, "one line for the check")
+        rows = self.notices(orid) + self.notices(trid)
+        self.assertEqual([(x["room"], x["mid"]) for x in told[0]["slack"]["routes"]],
+                         [(orid, x["id"]) for x in self.notices(orid)] + [(trid, x["id"]) for x in self.notices(trid)])
+        text = told[0]["text"]
+        self.assertTrue(text.startswith("Routed 3 Slack messages:\n- to Option Trading: **Ana and 2 others** (#launch) "))
+        self.assertIn("- to Dock: **Cy** (#yard · info · follow-up) ", text)
+        for r, rid in zip(rows, (orid, trid, trid)):
+            self.assertIn(f"/session?room={rid}&msg={r['id']}", text)
+        self.assertEqual(text.count("/session?room="), 3)
+
     def test_info_alone_asks_for_no_analysis(self):
         self.switch(True)
         other, orid = self.other_po()
@@ -809,6 +906,9 @@ class Row(unittest.TestCase):
               ".replace(/\"/g,'&quot;');\nconst stampHtml = () => '';\nconst THREAD_MODE = false;\n"
               "const ROOM_OBJ = null, THR_META = {}, A_NEW = '';\nconst fileHref = p => '/fileview?path=' + p;\n"
               "const isSlackRow = m => !!m && m.noticeKind === 'slack';\n"
+              "const location = { origin: 'http://127.0.0.1:8797' };\n"
+              "const mdToHtml = s => esc(s);\n"
+              + SESSION[SESSION.index("const refHref"):SESSION.index("\n", SESSION.index("const refHref") + 120) + 1]
               + SESSION[a:b] + f"\nprocess.stdout.write(slackRowHtml({json.dumps(m)}));")
         return subprocess.run([NODE, "-e", js], capture_output=True, text=True, check=True).stdout
 
@@ -829,6 +929,22 @@ class Row(unittest.TestCase):
                          "slack": {"kind": "message", "author": "X", "text": "t", "service": "S",
                                    "permalink": "javascript:alert(1)"}})
         self.assertNotIn("sl-open", bad)
+
+    def test_a_routed_line_carries_each_link(self):
+        """P523a: drawn as the Hub line, its words through the chat's markdown (where a
+        link to a balloon is its chip), each route linked at this page's address."""
+        html = self.draw({"id": "r", "kind": "notice", "noticeKind": "slack", "text": "stale",
+                          "slack": {"kind": "routed", "service": "Sample", "routes": [
+                              {"room": "room-aaaa1111", "mid": "abc123def456", "to": "Dock", "who": "Bob*",
+                               "where": "DM", "messageKind": "question"},
+                              {"room": "room-bbbb2222", "mid": "fff000eee111", "to": "Yard", "who": "Cy",
+                               "again": True}]}})
+        self.assertIn('<span class="rl hub">Hub</span>', html)
+        self.assertIn("Routed 2 Slack messages:- to Dock: **Bob** (DM · question) "
+                      "http://127.0.0.1:8797/session?room=room-aaaa1111&amp;msg=abc123def456", html)
+        self.assertIn("- to Yard: **Cy** (already in its chat) "
+                      "http://127.0.0.1:8797/session?room=room-bbbb2222&amp;msg=fff000eee111", html)
+        self.assertNotIn("stale", html)
 
     def test_down_and_up_rows(self):
         down = self.draw({"id": "d", "kind": "notice", "noticeKind": "slack",

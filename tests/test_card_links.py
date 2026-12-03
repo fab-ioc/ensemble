@@ -1,4 +1,5 @@
 """An ask reference pasted into a balloon renders as a card link."""
+import json
 import shutil
 import unittest
 
@@ -38,3 +39,22 @@ console.log(JSON.stringify({ref, html, named: refChipHtml(ref), away}));
         self.assertIn('>Project icons: A or B?</span>', result['named'])
         self.assertNotIn('Question · PO<', result['named'])
         self.assertNotIn('Second one?', result['named'])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class ChipExcerpt(unittest.TestCase):
+    """A message chip's excerpt is words: Markdown emphasis and code marks go (#468)."""
+
+    def test_the_excerpt_drops_emphasis_and_code_marks(self):
+        source = fn(SESSION, "refPreview")
+        texts = ["**Avery** (Sample · DM · question): Is staging down?",
+                 "Ran `pytest -q` and __all__ passed, *really*, _twice_",
+                 "keep snake_case_name and 2*3*4 as they are"]
+        result = node(r"""
+const stripImagePlaceholders = t => t, stripRefBlocks = t => t, attSplit = t => ({words: t});
+%s
+console.log(JSON.stringify(%s.map(text => refPreview({from: 'ensemble', text}))));
+""" % (source, json.dumps(texts)))
+        self.assertEqual(result[0], "Avery (Sample · DM · question): Is staging down?")
+        self.assertEqual(result[1], "Ran pytest -q and all passed, really, twice")
+        self.assertEqual(result[2], "keep snake_case_name and 2*3*4 as they are")

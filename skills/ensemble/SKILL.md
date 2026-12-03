@@ -1560,7 +1560,8 @@ the Service's daily usage. Its setup is in
 table row has a `Match` and an `Initiative`. Matching is plain code, case
 insensitive, and first row wins. The initiative is its exact project name or
 id. Routed rows go to that project's PO with author, location, message and
-Open in Slack. A message with no matching row asks Slack Router's PO once;
+Open in Slack; Slack Router's own chat gets a Hub line per check naming
+each hand-off with the chip of its row there. A message with no matching row asks Slack Router's PO once;
 read or connector failures are Service failures and use the normal down and
 recovery notices. The PO can edit `routing.md`; copying it exports the same
 portable Markdown table. `watchlist.json` can list channels, threads (followed
