@@ -165,6 +165,12 @@ out.gapN = gaps[0] ? gaps[0].idx.length : 0;
 out.row = gaps[0] ? T.gapRowHtml(gaps[0], items, false) : '';
 out.asks = gaps[0] ? T.gapAsksWords(gaps[0], items) : '';
 out.none = T.gapAsksWords({ idx: [0, 1] }, [hub('digest', {}), po('Nothing new.', 'digest', {})]);
+// #465: the hub's card that a Service is down stays in view, as an issue's card does.
+const card = (extra) => Object.assign({ id: 'hc' + (++n), kind: 'hubcard', from: 'ensemble', text: '**Sample is down**', ts: n,
+  asks: [{ n: 0, question: 'Sample is down.', options: [{ label: 'Seen' }] }] }, extra);
+out.healthCard = T.forCeo(card({ healthCard: { subject: 'service:sample', kind: 'down' } }));
+out.issueCard = T.forCeo(card({ issueCard: { repo: 'o/r', number: 1 } }));
+out.otherHubCard = T.forCeo(card({}));
 console.log(JSON.stringify(out));
 """
 
@@ -186,6 +192,9 @@ class RealCases(unittest.TestCase):
             self.assertTrue(c["forCeo"], c["where"])
             self.assertTrue(c["why"], c["where"])
             self.assertFalse(c["hub"], "the hub line itself is still team activity: " + c["where"])
+
+    def test_the_hubs_health_card_is_not_folded(self):
+        self.assertEqual((self.o["healthCard"], self.o["issueCard"], self.o["otherHubCard"]), (True, True, False))
 
     def test_the_reasons(self):
         why = {c["where"].split(",")[0]: c["why"] for c in self.o["real"]}

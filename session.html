@@ -3946,6 +3946,9 @@ const isPoMsg = m => !!m && m.kind === 'pomsg';
 const isSlackRow = m => !!m && m.kind === 'notice' && m.noticeKind === 'slack';
 // #451: the hub's card for someone else's GitHub issue (Plan it / Not now), and a note of a comment on one.
 const isIssueCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.issueCard && Array.isArray(m.asks);
+// #465: the hub's card that a Service is down or works again (one option, Seen): shown as an issue's card is.
+const isHealthCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.healthCard && Array.isArray(m.asks);
+const isHubCard = m => isIssueCard(m) || isHealthCard(m);
 const isIssueNote = m => !!m && m.kind === 'notice' && m.noticeKind === 'issue' && m.issueNote != null;
 // #451: a note sits right under its issue's card (after the card's earlier
 // notes) when the card is in this chat; otherwise where it came.
@@ -4522,7 +4525,7 @@ function askShown(m) {
 const ASK_CACHE = new Map();
 function asksOf(m) {
   m = askShown(m);
-  if (isIssueCard(m) && m.id) return m.asks;
+  if (isHubCard(m) && m.id) return m.asks;
   if (!m || !m.id || m.from === 'user' || m.from === 'ensemble' || m.divider || m.kind === 'pomsg' || m.kind === 'notice' || m.askAudience === 'po') return [];
   if (typeof ROOM_OBJ !== 'undefined' && ROOM_OBJ && Array.isArray(ROOM_OBJ.participants)) {
     const sender = ROOM_OBJ.participants.find(p => p.identity === m.from);
@@ -4659,7 +4662,7 @@ function askCardHtml(m, a, total, P) {
   // at this question; aimed, the card is marked and Reply says so.
   const aimed = replyKey() === key;
   return `<div class="qa${aimed ? ' aimed' : ''}" data-ask="${esc(key)}">${head}<div class="qa-opts" role="group" aria-label="${esc('Answer: ' + hubUrlWords(a.question, m.id, a.n))}">${opts}`
-    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${isIssueCard(m) ? '' : replyBtnHtml(key, aimed)}</div></div>`;  // #451: an issue's card takes Plan it / Not now only
+    + `${multi ? askMultiSendHtml(key, picked.size) : ''}${isHubCard(m) ? '' : replyBtnHtml(key, aimed)}</div></div>`;  // #451, #465: the hub's cards take their own options only
 }
 // A card's Reply (#408): "↩ Reply", or "Replying in the box ↓" while the box is aimed at it.
 function replyBtnHtml(key, on) {
@@ -5017,7 +5020,7 @@ function forCeo(m, N = CHAT_NAMES) {
   if (isPersons(m)) return true;
   if (m.cp || m.cpr) return true;     // a checkpoint: the person's way back (#197)
   if (isSlackRow(m)) return true;     // #431: a guest wrote to the project's channel
-  if (isIssueCard(m) || isIssueNote(m)) return true;     // #451: someone else's issue, for the CEO
+  if (isHubCard(m) || isIssueNote(m)) return true;     // #451: someone else's issue; #465: a Service down, for the CEO
   if (isHubInput(m) || isLandmark(m) || m.from === 'ensemble') return false;
   if (isPoMsg(m)) return namesCeo(m.text, N);
   if (isDecision(m)) return true;
