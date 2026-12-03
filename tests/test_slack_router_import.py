@@ -654,6 +654,57 @@ class ActionRoutes(Hub):
         self.exp = False
         self.assertEqual(self.act("sources")[0], 403)
 
+    def test_apply_and_undo_are_refused_while_a_check_runs(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        with service_hub._RUN_LOCK:
+            service_hub._RUNNING.add("slack-router")
+        try:
+            code, got = self.act("import", project="p-old", previewToken=token)
+            self.assertEqual(code, 400)
+            self.assertIn("check of this Service is running", got["message"])
+            self.assertFalse((self.dir / "routing.md").exists())
+            self.assertEqual(self.act("undo", name="x")[0], 400)
+            self.assertEqual(self.act("export")[0], 200)               # reading is not held back
+            self.assertEqual(self.act("preview", project="p-old")[0], 200)
+        finally:
+            with service_hub._RUN_LOCK:
+                service_hub._RUNNING.discard("slack-router")
+        # the refusal did not spend the dry run: the same token applies once the check is over
+        self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        self.assertFalse(service_hub.running("slack-router"))          # and the slot is free again
+
+    def test_no_check_starts_while_an_import_writes(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        seen = []
+        mod_apply = {}
+
+        def spying(planned, *a, **k):
+            seen.append(service_hub.run_check("slack-router", force=True))
+            return mod_apply["fn"](planned, *a, **k)
+
+        code, got = self.act("sources")                                # loads the actions module
+        actions = next(m for _, m in service_hub._MODULES.values() if hasattr(m, "do_import"))
+        mod_apply["fn"] = actions.migrate.apply
+        with mock.patch.object(actions.migrate, "apply", spying):
+            self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        self.assertEqual(seen, [None])                                 # the check was held off
+
+    def test_a_token_applies_once_and_not_after_15_minutes(self):
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        self.assertEqual(self.act("import", project="p-old", previewToken=token)[0], 200)
+        code, got = self.act("import", project="p-old", previewToken=token)
+        self.assertEqual(code, 400)                                    # the same token a second time
+        self.assertIn("Run a dry run", got["message"])
+
+        self.act("undo", name=self.act("sources")[1]["result"]["backups"][0])
+        token = self.act("preview", project="p-old")[1]["result"]["previewToken"]
+        actions = next(m for _, m in service_hub._MODULES.values() if hasattr(m, "do_import"))
+        later = actions.time.monotonic() + 15 * 60 + 1
+        with mock.patch.object(actions.time, "monotonic", return_value=later):
+            code, got = self.act("import", project="p-old", previewToken=token)
+        self.assertEqual(code, 400)                                    # 15 minutes and a second later
+        self.assertIn("Run a dry run", got["message"])
+
     def test_apply_refuses_a_plan_that_changed_after_the_dry_run(self):
         preview = self.act("preview", project="p-old")[1]["result"]
         source_map = self.old / "routing-map.md"

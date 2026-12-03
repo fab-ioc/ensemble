@@ -1584,7 +1584,9 @@ plan requires a new dry run. `undo` restores the dated pre-import files, and
 `export` returns the portable routing table. The old setup is read-only. The
 shipped daily comparison line remains for imported setups, using the old
 router's saved log or map without requiring its process to be running. The
-person-facing procedure is in the [migration and recovery steps](</home/fab/EnsembleProjects/Ensemble Dashboard/Documents/ED-438-slack-router/migration-steps.html>).
+person-facing procedure is in `Documents/ED-438-slack-router/migration-steps.html`
+of the Ensemble Dashboard project. Apply and undo are refused while a Slack
+Router check is running; try again a moment later.
 
 ## The hub is not yours to restart
 

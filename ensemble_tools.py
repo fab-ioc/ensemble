@@ -878,9 +878,9 @@ SLACK_ROUTER_TOOLS = [
     {
         "name": "ensemble_slack_router_import",
         "description": (
-            "PO-only Slack Router migration tool. Use only when the CEO asks. Start with "
-            "operation=dry_run; show its counts and unreadable rows to the CEO. Apply only "
-            "after the CEO approves those counts, using the previewToken from that dry run. "
+            "PO-only Slack Router migration tool. Use only when the person asks. Start with "
+            "operation=dry_run; show its counts and unreadable rows to the person. Apply only "
+            "after the person approves those counts, using the previewToken from that dry run. "
             "Also supports sources, undo, and export. Requires Experimental to be on."
         ),
         "inputSchema": {
@@ -2683,7 +2683,7 @@ def _slack_router_import(ctx, args, handler):
     if not action:
         raise ToolError("operation must be sources, dry_run, apply, undo, or export")
     if operation == "apply" and not str(args.get("previewToken") or "").strip():
-        raise ToolError("Run dry_run first, then apply with its previewToken after the CEO approves the counts.")
+        raise ToolError("Run dry_run first, then apply with its previewToken after the person approves the counts.")
     try:
         return _d.service_hub.run_action("slack-router", action, args)
     except _d.service_hub.ActionError as exc:

@@ -105,3 +105,5 @@ def export(setup, projects, args):
 
 ACTIONS = {"sources": sources, "preview": preview, "import": do_import, "undo": undo,
            "export": export}
+# These write state.json: never while a check runs, and no check while they do (service_hub.run_action).
+EXCLUSIVE = frozenset({"import", "undo"})
