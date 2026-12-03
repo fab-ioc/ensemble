@@ -56,9 +56,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const holds = [], asked = [], askedT = []; let T0 = Date.now();
 const path = u => { const x = new URL(u); return x.pathname + x.search; };
 const rule = async (m, kind, n) => {
-  // Held: every request the browser makes for it in the next n ms (opening a
-  // task puts its frame in twice, so its page is asked twice).
+  // Held: every request the browser makes for it in the next n ms.
   if (kind === 'hold') { holds.push({re: new RegExp(m), until: Date.now() + n}); return {ok: true}; }
+  // Held until the guard has given the frame its address again: every
+  // request the browser makes for it before that (opening a task puts its
+  // frame in twice, so its page is asked twice). Not for a time from now: on
+  // a busy machine the board took over 2.5 s to ask for the PO chat, which
+  // then came on its first try and the guard had nothing to do.
+  if (kind === 'first') { holds.push({re: new RegExp(m), m, first: true}); return {ok: true}; }
   return fetch(A.base + '/__fg/rule?' + new URLSearchParams({m, kind, n: String(n)})).then(r => r.json());
 };
 const askedFor = m => asked.filter(p => new RegExp(m).test(p)).length;
@@ -77,10 +82,12 @@ async function main() {
     if (m.method === 'Fetch.requestPaused') { paused(m.params, m.sessionId); return; }
     if(w) { waits.delete(m.id); m.error?w[1](Error(m.error.message)):w[0](m.result); } };
   const send=(method,params={},sessionId) => new Promise((res,rej) => { const id=++seq; waits.set(id,[res,rej]); c.send(JSON.stringify({id,method,params,sessionId})); });
-  function paused(p, sid) {
+  async function paused(p, sid) {
     const at = path(p.request.url);
     asked.push(at); askedT.push([Date.now() - T0, at]);
-    if (holds.some(h => Date.now() < h.until && h.re.test(at))) return;
+    // The guard notes its retry before it sets the address, so the request
+    // that set makes finds it noted.
+    for (const h of holds) if (h.re.test(at) && (h.first ? !(await retries(h.m).catch(() => 0)) : Date.now() < h.until)) return;
     send('Fetch.continueRequest', {requestId: p.requestId}, sid).catch(() => {});
   }
   await send('Fetch.enable', {patterns: [{urlPattern: '*/session?*', requestStage: 'Request'}]});
@@ -107,7 +114,7 @@ async function main() {
   try {
     // 1. The PO chat's first page is never answered.
     const poRe = '^/session\\?id=' + enc(A.po) + '&embed=1$';
-    await rule(poRe, 'hold', A.wait / 2);
+    await rule(poRe, 'first');
     T0 = Date.now();
     await send('Page.navigate',{url:A.base+'/'},s);
     await until(`typeof ALL_ROWS !== 'undefined' && ALL_ROWS.some(r=>r.roomId===${JSON.stringify(A.po)})`, 'rows');
@@ -119,7 +126,7 @@ async function main() {
 
     // 2. A task's chat opened in the middle (openDetail), first page held.
     const taskRe = '^/session\\?id=' + enc(A.task) + '&embed=1$';
-    await rule(taskRe, 'hold', A.wait / 2);
+    await rule(taskRe, 'first');
     await openTask(A.task);
     await until(loaded(DET), 'task chat loads', 300);
     out.task = {retries: await retries(taskRe), hits: await hits(taskRe), asked: askedFor(taskRe)};
@@ -127,7 +134,7 @@ async function main() {
 
     // 3. A thread shown in place over the PO chat, first page held.
     const thrRe = '^/session\\?id=' + enc(A.po) + '&embed=1&side=1&thread=';
-    await rule(thrRe, 'hold', A.wait / 2);
+    await rule(thrRe, 'first');
     await ev(`${PO}.contentDocument.querySelector('#msgs .thr-open[data-thr]').click(); 0`);
     await until(`!!${THR}?.contentDocument?.querySelector('#msgs .msg[data-mid]')`, 'thread loads', 300);
     out.thread = {retries: await retries(thrRe), hits: await hits(thrRe), asked: askedFor(thrRe)};
@@ -174,7 +181,7 @@ async function main() {
 
     // 8. Another address set during the wait: the guard follows the new one.
     const nextRe = '^/session\\?id=' + enc(A.next) + '&embed=1$';
-    await rule(nextRe, 'hold', A.wait / 2);
+    await rule(nextRe, 'first');
     await openTask(A.next);
     await until(`!!${DET}`, 'next frame');
     await sleep(A.wait / 3);
