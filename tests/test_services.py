@@ -661,6 +661,139 @@ class DownAndUp(Hub):
         self.assertEqual(service_hub.today("sample", MON_10)["failed"], 1)
 
 
+
+class PersonNotices(Hub):
+    """#465 (gap 8): down 10 minutes in its hours (awake time only), the person
+    gets the hub's own card in the Service's PO chat; again at most every 30
+    minutes; once when it works again; nothing at night or across a sleep."""
+
+    def cards(self, rid):
+        room = chatroom.get_room(rid, public=False) or {}
+        return [m for m in room.get("messages") or [] if m.get("kind") == "hubcard"]
+
+    def fail_every_minute(self, start, minutes):
+        for i in range(minutes + 1):
+            service_hub.run_check("sample", start + 60 * i)
+
+    def test_ten_awake_minutes_then_every_thirty_then_works_again_once(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        self.fail_every_minute(MON_10, 9)
+        self.assertEqual(self.cards(rid), [], "9 minutes down: nobody told yet")
+        service_hub.run_check("sample", MON_10 + 600)
+        cards = self.cards(rid)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["healthCard"], {"subject": "service:sample", "kind": "down"})
+        self.assertTrue(chatroom.is_hub_card(cards[0]))
+        self.assertEqual(cards[0]["askAudience"], "user")
+        self.assertIn("**Sample is down** since 10:00", cards[0]["text"])
+        self.assertIn("Slack said no", cards[0]["text"])
+        self.assertEqual([o["label"] for o in cards[0]["asks"][0]["options"]], ["Seen"])
+        self.fail_every_minute(MON_10 + 660, 28)
+        self.assertEqual(len(self.cards(rid)), 1, "not again before 30 more minutes")
+        service_hub.run_check("sample", MON_10 + 600 + 1800)
+        cards = self.cards(rid)
+        self.assertEqual([c["healthCard"]["kind"] for c in cards], ["down", "again"])
+        led = dashboard.points.load(rid)["asks"]
+        self.assertTrue(led[cards[0]["id"]]["0"].get("closed"), "the older card is closed: one open at a time")
+        self.plan()
+        for i in range(10):                      # works again at 10:41; up for 9 minutes: not said yet
+            service_hub.run_check("sample", MON_10 + 2460 + 60 * i)
+        self.assertEqual(len(self.cards(rid)), 2, "works again is held until it has worked 10 minutes")
+        service_hub.run_check("sample", MON_10 + 2460 + 600)
+        service_hub.run_check("sample", MON_10 + 2460 + 660)
+        cards = self.cards(rid)
+        self.assertEqual([c["healthCard"]["kind"] for c in cards], ["down", "again", "up"], "works again: once")
+        self.assertIn("**Sample works again** since 10:41", cards[2]["text"])
+        self.assertTrue(led and dashboard.points.load(rid)["asks"][cards[1]["id"]]["0"].get("closed"))
+        self.assertEqual(self.typed, [], "no card wakes the PO")
+
+    def test_nothing_outside_hours_and_a_sleep_counts_for_nothing(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        for i in range(8):                        # Friday 20:00 to 21:45, every 15 minutes (its outside interval)
+            service_hub.run_check("sample", local(2026, 11, 27, 20) + 900 * i)
+        self.assertEqual(self.cards(rid), [], "nothing outside the hours")
+        # In hours: 5 minutes down, the machine sleeps 2 hours, 4 more minutes down.
+        self.fail_every_minute(MON_10, 5)
+        self.fail_every_minute(MON_10 + 300 + 7200, 4)
+        self.assertEqual(self.cards(rid), [], "9 awake minutes: the sleep did not count")
+        service_hub.run_check("sample", MON_10 + 7500 + 300)
+        self.assertEqual(len(self.cards(rid)), 1, "10 awake minutes")
+
+    def test_works_again_at_night_is_said_the_next_morning(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        evening = local(2026, 11, 30, 17, 40)
+        self.fail_every_minute(evening, 12)
+        self.assertEqual(len(self.cards(rid)), 1)
+        self.plan()
+        service_hub.run_check("sample", MON_20)
+        self.assertEqual(len(self.cards(rid)), 1, "not at night")
+        morning = local(2026, 12, 1, 9, 5)
+        self.fail_every_minute(morning, 9)           # (the plan is ok: these checks pass)
+        self.assertEqual(len(self.cards(rid)), 1, "9 awake minutes up in its hours: not yet")
+        service_hub.run_check("sample", morning + 600)
+        self.assertEqual([c["healthCard"]["kind"] for c in self.cards(rid)], ["down", "up"])
+
+    def test_a_flapping_service_gets_a_card_at_most_every_thirty_minutes(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        t = MON_10
+        for _ in range(4):                           # 12 minutes down, 11 up, again and again
+            self.plan(fail="Slack said no")
+            self.fail_every_minute(t, 12)
+            self.plan()
+            self.fail_every_minute(t + 780, 10)      # (the plan is ok: these checks pass)
+            t += 1440
+        cards = self.cards(rid)
+        # Down at 10:10, up at 10:23 (10 minutes after it worked again). The second outage
+        # (10:24) would be told at 10:34, 11 minutes after the last card: not then. The third
+        # (10:48) is told at 10:58, 35 minutes after the last card; the fourth is not.
+        self.assertEqual([c["healthCard"]["kind"] for c in cards], ["down", "up", "down", "up"])
+        self.assertIn("since 10:00", cards[0]["text"])
+        self.assertIn("since 10:48", cards[2]["text"])
+
+    def test_no_works_again_when_the_down_card_could_not_be_posted(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        with mock.patch.object(service_hub, "_room_ok", return_value=False):
+            self.fail_every_minute(MON_10, 12)
+        self.assertEqual(self.cards(rid), [])
+        self.plan()
+        self.fail_every_minute(MON_10 + 780, 12)
+        self.assertEqual(self.cards(rid), [], "never told it was down: no lone works-again card")
+
+    def test_the_option_can_be_switched_off(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.setup.mkdir(parents=True, exist_ok=True)
+        (self.setup / "notify.json").write_text('{"person": false}')
+        self.plan(fail="Slack said no")
+        self.fail_every_minute(MON_10, 15)
+        self.assertEqual(self.cards(rid), [])
+        self.assertEqual(len(self.notices(rid)), 1, "the PO's own down notice stays")
+
+    def test_seen_is_the_only_answer_and_goes_to_nobody(self):
+        self.switch(True)
+        rid = self.service_project()["poRoomId"]
+        self.plan(fail="Slack said no")
+        self.fail_every_minute(MON_10, 10)
+        mid = self.cards(rid)[0]["id"]
+        started = list(self.started)
+        code, _ = self.call("POST", "/api/room/ask", {"roomId": rid, "mid": mid, "n": 0, "option": "Plan it"})
+        self.assertEqual(code, 400)
+        code, body = self.call("POST", "/api/room/ask", {"roomId": rid, "mid": mid, "n": 0, "option": "Seen"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self.started, started, "nobody is started or typed to")
+        self.assertEqual(self.typed, [])
+        code, body = self.call("POST", "/api/room/ask/undo", {"roomId": rid, "mid": mid, "n": 0})
+        self.assertEqual((code, body.get("withdrawn")), (200, True))
+
 NODE = shutil.which("node")
 SESSION = (ROOT / "session.html").read_text(encoding="utf-8").replace("\r\n", "\n")
 

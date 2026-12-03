@@ -15,6 +15,11 @@ Per-person files are in `~/.ensemble/services/slack-router/`.
 - Small talk is dropped without asking and logged in `routes.jsonl` as `ignored` with `why`: greetings, thanks, congratulations, a bare acknowledgement ("ok"), emoji only, and a pasted table or PnL with no question. The test is rules only (no model, no extra Slack read).
 - Several messages of one thread for one project in a check go to its PO as one hand-off.
 - `routing.md` is a Markdown table. Rows are tested from top to bottom; the first matching row wins. `Initiative` must be the exact project name or id on this hub, or `ignore` (any case) to drop what the row matches without asking. A row matches when every cell it fills matches: `Match` (and `Topic`, `Ticket`, `Pull request`, `Thread`, `Channel`) as a substring of the message or where it was said, and `Author` as the author's name or Slack id (comma separated for several). An `Author` cell alone is a row too. An optional `Kind` column (`question` or `info`) forces the message kind.
+- An optional `Only` column asks for less. A row with `Initiative` and `Only` and no other cell filled is that project's filter, not a route: every message routed to the project must pass it. On a row that matches something, `Only` applies to what that row routes; a `Thread` row with `Only` is how one thread asks for less. The cell holds alternatives separated by `;` (a message passes when one passes); each alternative is any of `from: Name, U0ABC` (only these authors), `kind: proposal, decision, question` (told by words, no model), and `rule: …` or the words alone (a short written rule, for example `only the three topics: billing, export, login`). All terms of one alternative must pass. A filtered-out message is dropped silently and logged in `routes.jsonl` with `filtered: true` and `why: "Only: …"`; its thread still keeps the project.
+- Written rules cost one cheap model run per check at most (purpose `filter`), for all the messages that need one (up to 40 checks); a check with no rule to apply makes no run. If the run fails or leaves a message unanswered, the message goes through (it is logged): a filter never drops blind.
+- A message that is little more than a pull request or ticket link or number has its title looked up before matching, and a row matching the title wins. GitHub pull requests and issues are read with the person's own `gh`; Jira issues through their Claude Jira (Atlassian) connector. A bare number (`#123`) needs `titles.repos`. Each title is kept a day, a failed lookup is tried again after an hour and the message routes on its text. A missing tool (no `gh`, `gh` not signed in, no Jira connector) is skipped for a day. Watch-list settings: `"titles": {"on": true, "github": true, "jira": true, "repos": ["acme/app"], "jiraPrefix": "…"}`; `"on": false` turns lookups off.
+- A message with only an image or file and no text is never dropped as small talk. Its file is read through the Slack connector's `slack_read_file` and a cheap model says in a line what it shows; routing uses that line. When the file cannot be read, the message routes by its thread or conversation (Thread and Channel rows, then the thread's project), else it goes to the ask queue as "image, no text". Jira titles and images share one cheap lookup run per check, made only when there is something not yet known to look up.
+- When the Router is down for 10 minutes of awake time in its hours, the person gets a card in their Inbox too (not only the PO), repeated at most every 30 minutes; "works again" is said once, after it has worked for 10 awake minutes in its hours, and no new down card comes within 30 minutes of the last card, so a Router that flaps is not told about more often. Nothing is sent outside the hours or for time the machine was asleep. Write `notify.json` with `{"person": false}` in this folder to turn the person's cards off.
 - `state.json` tracks the Slack cursor and dedupe history. The hub keeps check logs in `~/.ensemble/services/slack-router/_hub/checks.jsonl`.
 
 The Service checks every minute Monday to Friday from 08:00 to 19:00, and every 15 minutes at other times. To change the hours, write `schedule.json` in this folder; it overrides the shipped schedule, and Settings shows the hours in force. For example, 07:00 to 20:00:
@@ -41,10 +46,11 @@ Example `watchlist.json`:
 Example `routing.md`:
 
 ```markdown
-| Match | Author | Kind | Initiative |
-| --- | --- | --- | --- |
-| [build ticket](https://example.invalid/tickets/42) | | | Example Project |
-| release channel | | info | Example Project |
-| | Morgan Example | | Example Project |
-| lunch | | | ignore |
+| Match | Author | Kind | Only | Initiative |
+| --- | --- | --- | --- | --- |
+| [build ticket](https://example.invalid/tickets/42) | | | | Example Project |
+| release channel | | info | | Example Project |
+| | Morgan Example | | | Example Project |
+| | | | kind: decision; from: Morgan Example | Example Project |
+| lunch | | | | ignore |
 ```

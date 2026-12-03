@@ -1877,7 +1877,8 @@ def post_hub_card(room_id: str, sender: str, text: str, asks: list, meta: dict) 
     else's GitHub issue, *Plan it* / *Not now*). Wakes nobody and leaves
     status and the hop count alone, like :func:`post_notice`; its asks are
     answered on the card, never typed to an agent. ``meta`` marks what it
-    is about (``issueCard``). Returns the message, or None if there is no room."""
+    is about (``issueCard``; #465: ``healthCard``, a down or works-again
+    notice, health.py). Returns the message, or None if there is no room."""
     with _LOCK:
         room = _load(room_id)
         if room is None:
@@ -1894,7 +1895,7 @@ def post_hub_card(room_id: str, sender: str, text: str, asks: list, meta: dict) 
 def is_hub_card(m: dict) -> bool:
     """A card the hub posted (:func:`post_hub_card`), not an agent's."""
     return (isinstance(m, dict) and m.get("kind") == "hubcard" and isinstance(m.get("asks"), list)
-            and isinstance(m.get("issueCard"), dict))
+            and (isinstance(m.get("issueCard"), dict) or isinstance(m.get("healthCard"), dict)))
 
 
 def read_messages(room_id: str, since_ts: float = 0.0, for_identity: str = "") -> list[dict]:
