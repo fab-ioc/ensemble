@@ -13,6 +13,24 @@ Per-person files are in `~/.ensemble/services/slack-router/`.
 
 The Service checks every minute Monday to Friday from 08:00 to 19:00, and every 15 minutes at other times. Per-check token and cost usage is in the hub check log; daily totals are in `_hub/usage.json`. The check log compares each Slack read with the `$0.0015` target. To export the routing map, copy `routing.md`; it is the portable Markdown format.
 
+## Moving from an old router
+
+Use **Import and compare** in Slack Router's Service actions on the hub where
+the old router lives. The import reads its files in place and never changes or
+copies them. Review the dry run first: it lists the tables and rows found,
+unreadable rows, and clashes with rows already in Slack Router. Apply only when
+the plan is right. Existing Slack Router rows are preserved; resolve any
+clashes in the import screen. Undo restores Slack Router's backup from before
+the most recent import.
+
+Keep both routers running for a few days. Slack Router logs the old and new
+initiative for comparable messages and posts a short daily difference line in
+its Service chat. Re-import just before switching off the old router so recent
+changes are included. Check the migration sequence in the
+[migration steps page](../../Documents/ED-438-slack-router/migration-steps.html)
+for the order, old launchd commands, and recovery steps. Slack Router never
+stops the old job for you.
+
 Example `watchlist.json`:
 
 ```json

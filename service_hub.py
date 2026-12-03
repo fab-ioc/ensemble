@@ -573,6 +573,58 @@ def _check_fn(m: dict):
     return mod.check
 
 
+class ActionError(Exception):
+    """A Service's action could not be done; the text is for the person."""
+
+
+def _project_folders(project):
+    folders = [str(value) for value in (project.get("home"), project.get("path")) if value]
+    folders = list(dict.fromkeys(folders))
+    if len(folders) > 1:
+        try:
+            home, code = (Path(value).resolve() for value in folders)
+            if code.is_relative_to(home):
+                folders = [str(home)]
+            elif home.is_relative_to(code):
+                folders = [str(code)]
+        except (OSError, ValueError):
+            pass
+    return folders
+
+
+def run_action(name: str, action: str, args: dict | None = None):
+    """One of a Service's own actions, asked for from its page (#438): the
+    function ``ACTIONS[action]`` of the ``actions.py`` its folder ships, given
+    its setup folder, the hub's initiatives with their folders, and ``args``.
+    Raises ActionError for a Service with no such action, or when the action
+    says it cannot be done."""
+    m = manifest(name)
+    path = (m or {}).get("code", Path("")) / "actions.py"
+    if not m or not path.is_file():
+        raise ActionError("This Service has no such action.")
+    mtime = path.stat().st_mtime
+    hit = _MODULES.get(str(path))
+    if not hit or hit[0] != mtime:
+        spec = importlib.util.spec_from_file_location(f"ensemble_service_{name.replace('-', '_')}_actions", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hit = _MODULES[str(path)] = (mtime, mod)
+    fn = getattr(hit[1], "ACTIONS", {}).get(str(action))
+    if fn is None:
+        raise ActionError("This Service has no such action.")
+    projects = []
+    for project in _d.load_projects():
+        if is_service(project):
+            continue
+        folders = _project_folders(project)
+        projects.append({"id": project["id"], "name": project.get("name") or "",
+                         "folder": folders[0] if folders else "", "folders": folders})
+    try:
+        return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
+    except (ValueError, OSError) as exc:
+        raise ActionError(str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # A check
 # ---------------------------------------------------------------------------

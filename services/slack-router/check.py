@@ -40,21 +40,30 @@ def _table(path: Path, ctx=None):
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
+    return _table_lines(lines, ctx)
+
+
+def _table_lines(lines, ctx=None):
     rows = []
     headers = None
     for number, line in enumerate(lines, 1):
         if not line.lstrip().startswith("|"):
+            headers = None
             continue
         cells = _split_row(line)
         normalized = [re.sub(r"[^a-z0-9]+", "_", c.lower()).strip("_") for c in cells]
-        if "initiative" in normalized and any(h in normalized for h in ("match", "topic", "ticket", "pull_request", "thread", "channel")):
-            headers = normalized
+        following = _split_row(lines[number]) if number < len(lines) and lines[number].lstrip().startswith("|") else []
+        is_separator = lambda row: bool(row) and all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in row)
+        if is_separator(following):
+            supported = "initiative" in normalized and any(
+                h in normalized for h in ("match", "topic", "ticket", "pull_request", "thread", "channel"))
+            headers = normalized if supported else None
             continue
         if headers is None:
-            if not all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in cells) and ctx:
+            if not is_separator(cells) and ctx:
                 ctx.log(f"routing.md row {number} skipped: no supported header with an initiative column")
             continue
-        if all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in cells):
+        if is_separator(cells):
             continue
         if len(cells) > len(headers) and headers[-1] == "initiative":
             primary = next((headers.index(h) for h in ("match", "topic", "ticket", "pull_request", "thread", "channel") if h in headers), 0)
@@ -108,6 +117,32 @@ def _save_state(path, state):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
+
+
+def _log_routes(path, entries, keep=5000):
+    """Append this check's routing decisions; the file keeps the newest ``keep``."""
+    try:
+        old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        lines = list(old)
+        seen = set()
+        for line in old:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("ts"):
+                seen.add((str(entry.get("channel") or ""), str(entry["ts"])))
+        for entry in entries:
+            key = (str(entry.get("channel") or ""), str(entry.get("ts") or ""))
+            if key[1] and key not in seen:
+                lines.append(json.dumps(entry, ensure_ascii=False))
+                seen.add(key)
+        lines = lines[-keep:]
+        temp = path.with_suffix(".jsonl.tmp")
+        temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        pass
 
 
 def _timestamp(value):
@@ -320,7 +355,8 @@ def check(ctx):
         str(item.get("key")): item for item in state["pendingAsks"]
         if isinstance(item, dict) and item.get("key")
     }
-    handoffs, asks, service_notices = [], [], []
+    handoffs, asks, service_notices, routed = [], [], [], []
+    routed_keys = set()
     failed_labels = set(errors)
     for label, error in errors.items():
         streak = state["sourceFailures"][label]
@@ -430,6 +466,14 @@ def check(ctx):
             author = str(get("author") or "someone")[:80]
             author_id = str(get("author_id") or get("authorId") or "")
             is_bot = bool(get("bot", False))
+            if not is_bot and author_id not in person_ids:
+                # What this router decided, for the comparison with an old one (migrate.py).
+                route_key = (channel_id, ts)
+                if route_key not in routed_keys:
+                    routed_keys.add(route_key)
+                    routed.append({"ts": ts, "channel": channel_id, "who": author, "where": where,
+                                   "text": text, "at": now,
+                                   "initiative": str((target or {}).get("name") or initiative or "")})
             thread_root = str(query.args.get("message_ts") or get("thread_ts") or ts)
             if query.kind == "channel" and author_id and author_id in person_ids:
                 if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",
@@ -534,6 +578,24 @@ def check(ctx):
         asks.append(f"{len(pending_asks)} more unmatched Slack messages are queued for the next check.")
     asks.extend(service_notices)
 
+    # While an old router runs alongside (something was imported): one line a day on
+    # how the two routed the last 24 hours' messages.
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if state.get("compareDay") != day and (Path(ctx.dir) / "import.json").exists():
+        if state.get("compareDay"):
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("slack_router_migrate_daily", Path(__file__).with_name("migrate.py"))
+                migrate = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(migrate)
+                line = migrate.daily_line(ctx.dir, now)
+            except Exception as error:      # the comparison must never fail a check
+                ctx.log(f"The daily comparison could not be made: {error}")
+                line = ""
+            if line:
+                asks.append(line)
+        state["compareDay"] = day
+
     cutoff = now - 14 * 86400
     seen = {k: v for k, v in seen.items() if _recent(v, cutoff)}
     asked = {k: v for k, v in asked.items() if _recent(v, cutoff)}
@@ -558,6 +620,8 @@ def check(ctx):
     if watch_changed:
         watch_path.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _save_state(state_path, state)
+    if routed:
+        _log_routes(Path(ctx.dir) / "routes.jsonl", routed)
     response = {"handoffs": handoffs}
     if asks:
         response["ask"] = "\n".join(asks)
