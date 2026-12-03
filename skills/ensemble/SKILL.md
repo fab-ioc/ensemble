@@ -1567,6 +1567,18 @@ portable Markdown table. `watchlist.json` can list channels, threads (followed
 for 14 days), and on-call mentions with their target initiative. Slack Router
 never posts to Slack.
 
+To move an old router onto this hub, use **Import and compare** in Slack
+Router's Service actions. The old setup stays where it is and is read-only:
+the import scans its watch list, routing tables and state, then shows a dry-run
+plan before writing anything. Review unreadable rows and clashes, apply the
+import, and keep both routers running while the daily comparison reports
+differences in the Service chat. New and changed routing rows and the comparison
+history live in the Service's own data folder (`routes.jsonl` and
+`_hub/comparison.jsonl`). Import again before switching the old router off.
+Undo restores the backup Slack Router made before its last import. The PO's
+`HOW.md` explains the migration and recovery steps. Slack Router never stops
+the old router or posts to Slack.
+
 ## The hub is not yours to restart
 
 The Ensemble hub (the `Ensemble` scheduled task, a `python`/`pythonw` process

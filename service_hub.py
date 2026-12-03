@@ -573,6 +573,58 @@ def _check_fn(m: dict):
     return mod.check
 
 
+class ActionError(Exception):
+    """A Service's action could not be done; the text is for the person."""
+
+
+def _project_folders(project):
+    folders = [str(value) for value in (project.get("home"), project.get("path")) if value]
+    folders = list(dict.fromkeys(folders))
+    if len(folders) > 1:
+        try:
+            home, code = (Path(value).resolve() for value in folders)
+            if code.is_relative_to(home):
+                folders = [str(home)]
+            elif home.is_relative_to(code):
+                folders = [str(code)]
+        except (OSError, ValueError):
+            pass
+    return folders
+
+
+def run_action(name: str, action: str, args: dict | None = None):
+    """One of a Service's own actions, asked for from its page (#438): the
+    function ``ACTIONS[action]`` of the ``actions.py`` its folder ships, given
+    its setup folder, the hub's initiatives with their folders, and ``args``.
+    Raises ActionError for a Service with no such action, or when the action
+    says it cannot be done."""
+    m = manifest(name)
+    path = (m or {}).get("code", Path("")) / "actions.py"
+    if not m or not path.is_file():
+        raise ActionError("This Service has no such action.")
+    mtime = path.stat().st_mtime
+    hit = _MODULES.get(str(path))
+    if not hit or hit[0] != mtime:
+        spec = importlib.util.spec_from_file_location(f"ensemble_service_{name.replace('-', '_')}_actions", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hit = _MODULES[str(path)] = (mtime, mod)
+    fn = getattr(hit[1], "ACTIONS", {}).get(str(action))
+    if fn is None:
+        raise ActionError("This Service has no such action.")
+    projects = []
+    for project in _d.load_projects():
+        if is_service(project):
+            continue
+        folders = _project_folders(project)
+        projects.append({"id": project["id"], "name": project.get("name") or "",
+                         "folder": folders[0] if folders else "", "folders": folders})
+    try:
+        return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
+    except (ValueError, OSError) as exc:
+        raise ActionError(str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # A check
 # ---------------------------------------------------------------------------
@@ -626,7 +678,8 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
             entry["handoffs"] = _hand_off(m, out.get("handoffs"), now)
             if ok and isinstance(out.get("ask"), str) and out["ask"].strip():
                 entry["ask"] = _queue_ask(m, out["ask"], now)
-            _record(m, ok, error, now)
+            wait = out.get("wait") if isinstance(out.get("wait"), dict) else None
+            _record(m, ok, error, now, wait)
         _append_log(name, entry)
         if on:
             deliver(name, now)
@@ -641,12 +694,19 @@ def running(name: str) -> bool:
         return name in _RUNNING
 
 
-def _record(m: dict, ok: bool, error: str, now: float) -> None:
-    """The check's outcome on the Service's state, and the down and up notices."""
+def _record(m: dict, ok: bool, error: str, now: float, wait: dict | None = None) -> None:
+    """The check's outcome on the Service's state, and the down and up notices.
+    ``wait``: {"why", "until"} when a source the check reads asked it to wait
+    (#464: Slack's ratelimited); the state line says so. Not a failure."""
     name = m["name"]
     with _LOCK:
         st = load_state(name)
         st["lastCheck"] = {"at": now, "ok": ok, **({"error": error} if error else {})}
+        try:
+            st["wait"] = ({"why": _short(wait.get("why"), 80), "until": float(wait["until"])}
+                          if ok and wait and wait.get("why") and float(wait.get("until") or 0) > now else None)
+        except (TypeError, ValueError):
+            st["wait"] = None
         room = (project_of(name) or {}).get("poRoomId") or ""
         on = live(name)
         if ok:
@@ -700,7 +760,13 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         url = str(h.get("url") or "").strip()
         url = url if re.match(r"^https://\S+$", url) and len(url) <= 2000 else ""
         text = str(h["text"]).strip()[:TEXT_MAX]
-        label = m["title"] + (f" · {where}" if where else "")
+        # A Slack message is a question (the person is in that conversation) or info
+        # (#464); a later reply in a routed thread says which message it follows.
+        kind = h.get("kind") if h.get("kind") in ("question", "info") else ""
+        follow = _short(h.get("followUp"), 20)
+        if follow:
+            text = f"Follow-up to the {follow} message: {text}"[:TEXT_MAX]
+        label = m["title"] + (f" · {where}" if where else "") + (f" · {kind}" if kind else "")
         with _LOCK:         # an off switch waits for this post, or this post sees it
             if not live(m["name"]):
                 break
@@ -709,12 +775,15 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
                                           {"noticeKind": NOTICE, **({"serviceKey": key} if key else {}),
                                            "slack": {"kind": "message", "author": who, "text": text,
                                                      "permalink": url, "service": m["title"],
-                                                     "serviceName": m["name"], "where": where}})
+                                                     "serviceName": m["name"], "where": where,
+                                                     **({"messageKind": kind, "personIn": kind == "question"}
+                                                        if kind else {})}})
             if not msg:
                 continue
             n += 1
             part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
-            _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part})
+            _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part,
+                               **({"messageKind": kind} if kind else {})})
     return n
 
 
@@ -748,8 +817,12 @@ def wake_line(m: dict, items: list[dict]) -> str:
                 f"(Your Service's setup is in {setup_dir(m['name'])}.)")
     lines = "\n".join(f"- {i['text']}" for i in items)
     n = len(items)
+    question = ("\nA question means the person is in that conversation: do read-only analysis for them "
+                "(read code, logs, tasks and the thread; change nothing, post nothing to Slack) and put what "
+                "you found in your chat. Info is for you to know; act on it only if it is your work."
+                if any(i.get("messageKind") == "question" for i in items) else "")
     return (f"{PREFIX}{m['title']} has {n} message{'s' if n != 1 else ''} for you "
-            f"(also shown in your chat):\n{lines}")
+            f"(also shown in your chat):\n{lines}{question}")
 
 
 def deliver(name: str, now: float | None = None) -> int:
@@ -853,6 +926,7 @@ def view(now: float | None = None) -> list[dict]:
                     "lastCheck": st.get("lastCheck"), "failures": int(st.get("failures") or 0),
                     "down": bool(st.get("down")), "downSince": st.get("downSince"),
                     "lastOkAt": st.get("lastOkAt"), "running": running(name),
+                    "wait": st.get("wait") if isinstance(st.get("wait"), dict) else None,
                     "tokensToday": t["tokens"], "costToday": t["costUsd"], "checksToday": t["checks"],
                     "how": how_text(m)})
     return out
