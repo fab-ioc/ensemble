@@ -1072,6 +1072,29 @@ class PageRowTests(unittest.TestCase):
         self.assertIn('<div class="sl-body">Say Friday</div>', mine)
         self.assertIn("On the line: “Ships Monday”", comment)
 
+    def test_an_answer_to_a_comment(self):
+        # #441: drawn as the answer to that comment, its line above its words.
+        theirs = self.row({"kind": "reply", "author": "Sam", "text": "Friday stays", "hub": {"name": "Linux hub"},
+                           "fileAnswer": {"name": "release-notes.md", "path": "/h/x.md"}, "line": "Ships Monday"})
+        self.assertIn('<span class="rl-note">answer to your comment on release-notes.md</span>', theirs)
+        self.assertIn("On the line: “Ships Monday”", theirs)
+        self.assertIn('<div class="sl-text">Friday stays</div>', theirs)
+        self.assertIn('class="sl-reply-btn"', theirs)
+        mine = self.row({"kind": "outgoing", "by": "owner", "postId": "q1", "parentAuthor": "Dana",
+                         "text": "↩ on “Ships Monday”: Friday stays",
+                         "fileAnswer": {"name": "Release notes.md", "line": "Ships Monday"}})
+        self.assertIn("answer to the comment on Release notes.md · sent to Dana", mine)
+        self.assertIn("On the line: “Ships Monday”", mine)
+        self.assertIn('<div class="sl-body">Friday stays</div>', mine)
+        # The thread page has only this hub's post: its line is read from its words.
+        post = self.row({"kind": "post", "postId": "q1", "text": "↩ on “Ships Monday”: Friday stays"})
+        self.assertIn("On the line: “Ships Monday”", post)
+        self.assertIn('<div class="sl-body">Friday stays</div>', post)
+        plain = self.row({"kind": "post", "postId": "q1", "text": "Build 1187 is out."})
+        self.assertIn('<div class="sl-body">Build 1187 is out.</div>', plain)
+        self.assertNotIn("On the line", plain)
+        self.assertNotIn("Slack", theirs + mine + post)
+
     def test_the_brake_row(self):
         room = {**self.ROOM, "slackBrake": {"on": True, "mid": "b1", "posts": 30}}
         on = self.row({"kind": "brake", "posts": 30}, room=room, mid="b1")
@@ -1341,6 +1364,89 @@ class TwoHubTests(_World):
         self.assertTrue(c["text"].startswith("**Dana Example** commented on Release notes.md, on the line "
                                              "“Release is \"Friday\".”: Can we move this"), c["text"])
         self.assertEqual(self.sess.typed, [])
+
+    def _commented(self):
+        """Linux shares a file, Mac comments on a line of it: (Linux's comment row, Mac's file row)."""
+        self.use("Linux hub")
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nRelease is Friday.\n")
+        slack_channel.share("p1", path="Documents/Release notes.md", note="Draft", now=self.clock,
+                            background=False)
+        [row] = self.read("Mac hub")
+        slack_channel.comment("p1", row["slack"]["doc"]["path"], "Release is Friday.", "Monday?",
+                              now=self.clock, background=False)
+        [c] = [r for r in self.read("Linux hub") if r["slack"]["kind"] == "reply"]
+        return c, row
+
+    def test_an_answer_to_a_comment_lands_under_that_comment_on_both_hubs(self):
+        # #441: the owner's Reply on a comment row answers that comment: it
+        # names the line, on both hubs, in the file's thread.
+        c, row = self._commented()
+        slack_channel.reply("p1", c["id"], "Friday stays.", now=self.clock, background=False)
+        carrier = row["slack"]["ts"]
+        _, replies = self.slack.threads[(CHAN, carrier)]
+        self.assertEqual(replies[-1][2], "🤖 Linux hub · Made-up PO · h1111aaaa\n"
+                                         "↩ on “Release is Friday.”: Friday stays.")
+        [mine] = [r for r in self.slack_rows() if r["slack"]["kind"] == "outgoing"
+                  and r["slack"].get("fileAnswer")]
+        self.assertEqual(mine["text"], "**You** answered the comment on Release notes.md, on the line "
+                                       "“Release is Friday.”: Friday stays.")
+        self.assertEqual(mine["slack"]["threadTs"], carrier)
+        rows = self.read("Mac hub")
+        [a] = [r for r in rows if r["slack"].get("fileAnswer")]
+        self.assertEqual(a["slack"]["kind"], "reply")
+        self.assertEqual(a["slack"]["text"], "Friday stays.")
+        self.assertEqual(a["slack"]["line"], "Release is Friday.")
+        self.assertEqual(a["slack"]["fileAnswer"], {"name": "release-notes.md", "path": row["slack"]["doc"]["path"]})
+        self.assertEqual(a["outsideThread"], row["outsideThread"])       # under the file and its comment
+        self.assertTrue(a["text"].startswith("**Owner Example** answered your comment on release-notes.md, on "
+                                             "the line “Release is Friday.”: Friday stays."), a["text"])
+        # Mac answers back: it goes on commenting that line.
+        slack_channel.reply("p1", a["id"], "Then Monday for 2.5.", now=self.clock, background=False)
+        self.assertEqual(self.slack.threads[(CHAN, carrier)][1][-1][2].split("\n", 1)[1],
+                         "💬 on “Release is Friday.”: Then Monday for 2.5.")
+        back = [r for r in self.read("Linux hub") if r["slack"].get("fileComment") and r["slack"]["kind"] == "reply"]
+        self.assertEqual([r["slack"]["text"] for r in back], ["Monday?", "Then Monday for 2.5."])
+        self.assertEqual(back[-1]["slack"]["line"], "Release is Friday.")
+        self.assertEqual(self.sess.typed, [])
+
+    def test_an_answer_after_the_file_was_shared_again_still_names_it(self):
+        # #441, review 1: comment, fix, share again, answer: the copy keeps
+        # the posts that carried it before.
+        c, row = self._commented()
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nRelease is Monday.\n")
+        slack_channel.share("p1", path="Documents/Release notes.md", note="Fixed", now=self.clock,
+                            background=False)
+        slack_channel.reply("p1", c["id"], "Moved to Monday.", now=self.clock, background=False)
+        rows = self.read("Mac hub")
+        [a] = [r for r in rows if r["slack"].get("fileAnswer")]
+        self.assertEqual(a["slack"]["fileAnswer"], {"name": "release-notes.md", "path": row["slack"]["doc"]["path"]})
+        self.assertEqual(a["outsideThread"], row["outsideThread"])
+        slack_channel.reply("p1", a["id"], "Thanks.", now=self.clock, background=False)
+        [back] = [r for r in self.slack_rows() if r["slack"]["kind"] == "outgoing"
+                  and r["slack"].get("fileComment") and r["slack"]["text"].endswith("Thanks.")]
+        self.assertEqual(back["slack"]["fileComment"]["path"], row["slack"]["doc"]["path"])
+
+    def test_an_answer_is_measured_without_the_line_it_names(self):
+        c, _ = self._commented()
+        with self.assertRaises(slack_channel.Refused):
+            slack_channel.reply("p1", c["id"], "x" * 3601, now=self.clock, background=False)
+        slack_channel.reply("p1", c["id"], "x" * 3600, now=self.clock, background=False)
+
+    def test_the_po_answering_a_comment_with_its_tool_names_the_line_too(self):
+        # #441: the PO's replyTo on a comment row is the same answer.
+        c, row = self._commented()
+        slack_channel.post("p1", "Friday stays.", reply_to=c["slack"]["permalink"], by="claude",
+                           now=self.clock, background=False)
+        _, replies = self.slack.threads[(CHAN, row["slack"]["ts"])]
+        self.assertTrue(replies[-1][2].endswith("\n↩ on “Release is Friday.”: Friday stays."), replies[-1][2])
+        [mine] = [r for r in self.slack_rows() if r["slack"].get("fileAnswer")]
+        self.assertTrue(mine["text"].startswith("**PO** answered the comment on Release notes.md"), mine["text"])
+        # A plain reply (not to a comment) is unchanged.
+        self.post("Linux hub", "Build 1187 is out.")
+        [p] = [r for r in self.read("Mac hub") if r["slack"]["kind"] != "outgoing"
+               and r["slack"]["text"] == "Build 1187 is out."]
+        slack_channel.reply("p1", p["id"], "Thanks.", now=self.clock, background=False)
+        self.assertTrue(self.slack.threads[(CHAN, p["slack"]["ts"])][1][-1][2].endswith("\nThanks."))
 
     def test_what_the_page_and_the_file_view_get_to_share_and_comment(self):
         # #434 (P511): "Share with <collaborator>…" and the comment's place.

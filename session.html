@@ -9293,6 +9293,7 @@ function slWords(s) {
   let t = String(s.text || '');
   if (s.doc) t = t.split('\n').filter(l => !/^📄 /.test(l) && !SLACK_LINK_RE.test(l.trim())).join('\n');
   if (s.fileComment) t = t.replace(/^💬 on “[\s\S]*?”:\s*/, '');      // its line is shown above it
+  if (s.fileAnswer) t = t.replace(/^↩ on (?:“[\s\S]*?”|the file):\s*/, '');   // #441: so is the line it answers
   return t.trim();
 }
 const slChipHtml = (p, name) => p
@@ -9306,8 +9307,9 @@ function slCopiedHtml(p) {
 }
 // {cls, from, body} of a row of this hub's: what the owner shared (You) or the PO sent because they asked.
 function slOutParts(m, s, at) {
-  const po = s.by === 'po', fc = s.fileComment, to = s.parentAuthor || slWho();
+  const po = s.by === 'po', fc = s.fileComment, fa = s.fileAnswer, to = s.parentAuthor || slWho();
   const note = fc ? `comment on ${fc.name || 'the file'} · sent to ${to}`
+    : fa ? `answer to the comment on ${fa.name || 'the file'} · sent to ${to}`
     : po ? `sent to ${s.threadTs ? to : slWho()} · you asked`
     : s.threadTs ? `reply · sent to ${to}` : `shared with ${slWho()}`;
   const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
@@ -9315,7 +9317,7 @@ function slOutParts(m, s, at) {
   const words = slWords(s);
   let why = p && (p.state === 'failed' || p.state === 'unsure') ? String(p.why || '') : '';
   if (why && p.state === 'failed' && !/^not sent/i.test(why)) why = 'Not sent: ' + why;
-  const line = fc && fc.line ? `<div class="sl-online">On the line: “${esc(fc.line)}”</div>` : '';
+  const ol = (fc || fa || {}).line, line = ol ? `<div class="sl-online">On the line: “${esc(ol)}”</div>` : '';
   const doc = s.doc ? slChipHtml(s.doc.path || '', s.doc.name || s.doc.title || 'file') : '';
   const body = s.doc ? doc + (words ? `<div class="sl-muted">Note: ${esc(words)}</div>` : '')
     : line + (words ? `<div class="sl-body">${esc(words)}</div>` : '');
@@ -9325,13 +9327,14 @@ function slOutParts(m, s, at) {
 }
 // {cls, from, body} of a row from the other hub (P508): its person, its hub and what it is.
 function slInParts(m, s, at, nested) {
-  const fc = s.fileComment;
+  const fc = s.fileComment, fa = s.fileAnswer;
   const what = fc ? 'comment on ' + (fc.name || 'your file')
+    : fa ? 'answer to your comment on ' + (fa.name || 'the file')
     : s.kind === 'reply' ? (s.who || s.author || 'They') + ' replied' : s.doc ? 'shared a file' : 'shared with you';
   const reply = !nested && slShare() && (s.kind === 'message' || s.kind === 'reply')
     ? `<button type="button" class="sl-reply-btn" data-mid="${esc(m.id || '')}" title="${esc('Answer ' + (s.who || s.author || 'them') + ': it shows under this in their PO chat')}">Reply</button>` : '';
   const words = slWords(s);
-  const line = fc && s.line ? `<div class="sl-online">On the line: “${esc(s.line)}”</div>` : '';
+  const line = (fc || fa) && s.line ? `<div class="sl-online">On the line: “${esc(s.line)}”</div>` : '';
   const doc = s.doc && s.doc.path ? slChipHtml(s.doc.path, s.doc.path.split('/').pop()) + slCopiedHtml(s.doc.path) : '';
   return { cls: 'sl-in', from: `<span class="rl outside">${esc(s.who || s.author || 'Someone')}</span><span class="rl-note">${esc(what)}</span>${at}${reply}`,
            body: line + (words ? `<div class="sl-text">${esc(words)}</div>` : '') + doc, key: reply ? 'r' : '' };
@@ -9422,8 +9425,11 @@ function slParts(m, s, at, nested) {
     const row = s.rowMid && SL_ROWS.get(s.rowMid);
     if (row) return slOutParts(row, row.slack || {}, at);
     const p = s.postId ? slPost(s.postId) : null, st = p && SL_STATE[p.state];
+    // #441: a comment on a file (💬) or its answer (↩): its line above its words.
+    const hd = /^(?:💬|↩) on (?:“([\s\S]*?)”|the file):\s*/.exec(slWords(s));
+    const ln = hd && hd[1] ? `<div class="sl-online">On the line: “${esc(hd[1])}”</div>` : '';
     return { cls: 'sl-out', from: `<span class="rl hub">Sent from this hub</span>${at}${st ? `<span class="sl-loz ${st[1]}">${st[0]}</span>` : ''}`,
-             body: `<div class="sl-body">${esc(slWords(s))}</div>`, key: p ? p.state : '' };
+             body: ln + `<div class="sl-body">${esc(hd ? slWords(s).slice(hd[0].length) : slWords(s))}</div>`, key: p ? p.state : '' };
   }
   if (s.kind === 'joined' || s.kind === 'joinAnswer' || s.kind === 'left') return slJoinParts(m, s, at);
   if (s.hub && s.hub.name) return slInParts(m, s, at, nested);
