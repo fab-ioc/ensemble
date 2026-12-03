@@ -194,7 +194,9 @@ class NoHubNameTests(unittest.TestCase):
         self.assertFalse(s["hubField"])
         self.assertNotIn("Hub name", s["text"])
         self.assertNotIn("Says which hub sent something", s["text"])
-        self.assertIn("Read collaboration channels every", s["labels"])    # the rest of the section is there
+        # the rest of the section is there (#439: the channel-read interval went; Slack Router reads it)
+        self.assertIn("Experimental features", s["labels"])
+        self.assertNotIn("Read collaboration channels every", s["labels"])
         self.assertNotIn("Hub name", s["labels"])
 
     def test_a_hub_name_saved_before_stays_on_disk_unread(self):

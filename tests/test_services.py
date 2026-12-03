@@ -440,6 +440,30 @@ class HandOff(Hub):
         service_hub.run_check("sample", MON_10 + 60)
         self.assertEqual(len(self.notices(orid)), 1)
 
+    def test_a_channel_message_goes_to_the_channel_code_not_a_router_row(self):
+        """#439: the hand-offs from a routing row a channel setting made (source
+        settings) all go to slack_channel.take, past the 50 cap, one call per
+        initiative; never a Router guest row, a [service] line or a routing line."""
+        import slack_channel
+        self.switch(True)
+        other, orid = self.other_po()
+        hs = [{"to": "Option Trading", "text": f"m{i}", "source": "settings", "kind": "info",
+               "slack": {"channel": "C0123456789", "ts": f"17950{i:05d}.000000", "text": f"m{i}"}}
+              for i in range(70)]
+        self.plan(handoffs=hs + [{"to": "Option Trading", "text": "Is staging down?", "who": "Avery",
+                                  "where": "DM", "key": "q1", "kind": "question"}])
+        calls = []
+        with mock.patch.object(slack_channel, "take",
+                               side_effect=lambda p, got, now: calls.append((p["name"], len(got))) or 3):
+            entry = service_hub.run_check("sample", MON_10)
+        self.assertEqual(calls, [("Option Trading", 70)])
+        self.assertEqual(entry["handoffs"], 4, "what take showed, and the one Router row")
+        rows = self.notices(orid)
+        self.assertEqual([r["slack"]["author"] for r in rows], ["Avery"])
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("m1", lines[0])
+
     def test_a_question_and_a_follow_up_say_so_on_the_row_and_in_the_po_line(self):
         """#464: the kind shows in the row's existing label; a question asks for read-only analysis."""
         self.switch(True)

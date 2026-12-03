@@ -850,13 +850,16 @@ where the transport is set up and when the connector is down. The owner
 chooses what the collaborator sees, one message or one file at a time (*Share
 with <collaborator>…* on a message of your chat or in a file's view), replies
 to what came in (*Reply* on its row), comments on a line of a file that came
-in (in its file view), or asks you in words to send something. The hub reads
-the channel every few minutes and when you wake, through the owner's own Claude
-Slack connector, and shows each post of the other hub (one that starts with a
-hub line) in your chat as its own row, as from the collaborator; a reply sits
-in the thread of what it answers. A message a person typed in Slack itself
-(no hub line) and a comment typed on a canvas there are ignored: they show
-nowhere. Each item comes once; a restart does not repeat it.
+in (in its file view), or asks you in words to send something. The channel
+is read by Slack Router (Hub Settings, *Experimental*, *Services*; #439): the
+channel setting is one of its routing rows, and every message of the channel
+comes to this project's hub, through the owner's own Claude Slack connector.
+The hub shows each post of the other hub (one that starts with a hub line) in
+your chat as its own row, as from the collaborator; a reply sits in the thread
+of what it answers. A message a person typed in Slack itself (no hub line) is
+dropped: it shows nowhere. Comments typed on a canvas are not read (a later
+step adds them). Each item comes once; a restart does not repeat it. With
+Slack Router off, the channel is not read.
 
 - **What comes back is for the owner, and does not wake you.** The rows are
   in your chat (`chat_read` gives each with a link at its end, for `replyTo`)
@@ -908,12 +911,10 @@ nothing.
 - *Not sent* on your row: a `[slack]` line tells you why; post again only if it
   still matters. *Maybe sent* means the call went out but no answer came back:
   do not post it again; let the owner ask the collaborator whether it arrived.
-- A *Slack not connected* (or *not signed in*) line means the hub cannot read
-  the channel: the CEO connects Slack in claude.ai, Settings, Connectors. The
-  hub retries every 30 minutes and says when it reads again; nothing is missed.
-  A *Slack read in part* line means the channel was read but a thread, comment
-  thread or canvas was not (the line says which); the hub tries it again at
-  each read and says when everything is read again.
+- When Slack cannot be read, Slack Router is down: it tells the CEO, and the
+  project's settings say why (*not connected*, *not signed in*); the CEO
+  connects Slack in claude.ai, Settings, Connectors. It tries again at its next
+  check; nothing is missed.
 
 The PO is one long-lived session per project (`poRoomId` in the project's
 `project.json`). The product owner talks mainly to it, tasks report to it, and
@@ -1572,7 +1573,13 @@ silently and logged in `routes.jsonl`. A bare PR or ticket link is routed by
 its title (`gh`, or the Jira connector), an image-only message by what the
 image shows. Down and works-again notices also reach the person as an Inbox
 card unless `notify.json` says `{"person": false}`. Slack Router never posts
-to Slack.
+to Slack. A project's *Collaboration channel* (its settings) is a routing row
+too (#439), made and changed there, never in `routing.md`: that channel and
+the threads begun in it are read, and every message goes to that project's
+hub, whoever wrote it, unless an `ignore` row matches it; no words, `Only`
+column or small-talk rule apply. The hub then shows only other hubs' posts and
+the replies to them (#434). The hub itself reads Slack only for the answer to
+its own join request (no project yet).
 
 ## The hub is not yours to restart
 

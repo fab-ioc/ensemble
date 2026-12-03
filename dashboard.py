@@ -2368,9 +2368,6 @@ _SETTINGS_DEFAULTS = {
     # the cheap model that writes it up.
     "digestIntervalMin": digest.DEFAULT_INTERVAL_MIN,
     "digestModel": digest.DEFAULT_MODEL,
-    # A project's Slack channel (#431, slack_channel.py): read this often, in
-    # minutes (also when its PO wakes, at most once a minute).
-    "slackPollMin": slack_channel.DEFAULT_POLL_MIN,
     # #434: this hub's id in the first line of every post it makes in a
     # Collaboration channel; made once. P515: a hub has no name of its own
     # (it is shown by its person's): "hubName" is never read or set again,
@@ -2625,7 +2622,7 @@ def settings_for_page() -> dict:
     out["experimentalOn"] = allowed and out.get(experimental.SETTING) is True
     if not allowed:
         out.pop(experimental.SETTING, None)
-        out.pop("slackPollMin", None)
+    out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     return out
 
@@ -3375,10 +3372,6 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = max(60, min(24 * 3600, v))
         if k == "digestIntervalMin":
             v = digest.clamp_interval(v)
-            if v is None:
-                continue
-        if k == "slackPollMin":
-            v = slack_channel.clamp_poll(v)
             if v is None:
                 continue
         if k == "hubName":

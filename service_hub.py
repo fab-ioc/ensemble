@@ -528,6 +528,12 @@ class Ctx:
     def projects(self) -> list[dict]:
         return _others()
 
+    def slack_channels(self) -> list[dict]:
+        """#439: the Slack channel each initiative names in its settings, for
+        Slack Router's routing rows (``slack_channel.router_channels``)."""
+        import slack_channel                                # noqa: PLC0415
+        return slack_channel.router_channels([p for p in _d.load_projects() if not is_service(p)])
+
     def read_slack(self, queries, *, prefix: str = ""):
         """Run the read-only Slack check and include its usage in this check."""
         if self.runs >= 1:
@@ -821,6 +827,26 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         return 0
     n = 0
     routes: list[dict] = []
+    settings: dict[str, list] = {}
+    for h in handoffs:
+        if isinstance(h, dict) and h.get("source") == "settings":
+            settings.setdefault(str(h.get("to")), []).append(h)
+    for to, hs in settings.items():
+        # #439: the messages of an initiative's own channel, every one (no cap):
+        # kept in its channel's state and shown by #431/#434's rules (other
+        # hubs' posts and the replies to them); one that cannot be shown now is
+        # shown at a later try, never lost. Not a Router row, so not in the
+        # routing line either.
+        p = _target(to)
+        if not p or not _room_ok(p.get("poRoomId") or ""):
+            _log(f"{m['name']}: {len(hs)} message(s) of a channel for {to[:60]!r} have no PO chat to go to; skipped")
+            continue
+        import slack_channel                                # noqa: PLC0415
+        try:
+            n += slack_channel.take(p, hs, now)
+        except Exception as error:      # kept: shown at the next try
+            _log(f"{m['name']}: messages of {p.get('name')!r}'s channel could not be shown yet: {error}")
+    handoffs = [h for h in handoffs if not (isinstance(h, dict) and h.get("source") == "settings")]
     for h in handoffs[:50]:
         if not isinstance(h, dict) or not _short(h.get("text"), 1):
             continue

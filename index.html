@@ -5964,20 +5964,6 @@ window.DOC_LISTENERS_PAUSED = false;
     <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
     <p class="cfg-hint" data-noun="Features still being tried, shown only to the people on this hub's list: {a project}'s collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel {a project} has set is kept and comes back when this is on.">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
     <div id="pref-experimental-on" hidden>
-      <h5 class="sp-sub">Collaboration channel</h5>
-      <!-- #431: how often the hub reads each project's collaboration channel into its PO chat. -->
-      <div class="pref-row" style="margin-top: 14px;">
-        <label class="pref-label" for="pref-slack-poll">Read collaboration channels every</label>
-        <select id="pref-slack-poll" class="pref-select">
-          <option value="1">1 minute</option>
-          <option value="2">2 minutes</option>
-          <option value="5">5 minutes</option>
-          <option value="10">10 minutes</option>
-          <option value="15">15 minutes</option>
-          <option value="30">30 minutes</option>
-        </select>
-      </div>
-      <p class="cfg-hint">1, 2, 5, 10, 15 or 30 minutes. Also when a PO wakes, at most once a minute. A project sets its collaboration channel in its settings.</p>
       <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
       <h5 class="sp-sub">Services</h5>
       <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
@@ -10054,8 +10040,6 @@ function renderPrefs() {
   const expOn = document.getElementById('pref-experimental-on');
   if (expOn) expOn.hidden = !PREFS.experimentalOn;
   svcPrefsRender();   // #437: Settings › Experimental › Services
-  const slackPoll = document.getElementById('pref-slack-poll');
-  if (slackPoll && document.activeElement !== slackPoll) slackPoll.value = String(PREFS.slackPollMin || 5);
   const paceBrake = document.getElementById('pref-pace-brake');
   if (paceBrake && document.activeElement !== paceBrake) {
     paceBrake.value = PREFS.paceBrake || 'hold';
@@ -10661,7 +10645,6 @@ function initSetupSettings() {
     await refreshProjects(); renderRows(); ldpPaint();
   });
   svcPrefsWire();
-  document.getElementById('pref-slack-poll')?.addEventListener('change', ev => setPref('slackPollMin', +ev.target.value));
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
     catch(e) { ev.target.checked = !ev.target.checked; }
@@ -22627,10 +22610,12 @@ async function taskToolsChoose(pid) {
 }
 
 // ---- A project's Slack channel (#431, GitHub issue 75) ------------------------
-// The hub reads the channel set here into the PO chat (slack_channel.py)
-// through the person's own Claude Slack connector, and never posts to it.
-// The row says when it was last read, or in an amber lozenge why it cannot be.
-const SLACK_DOWN = { not_connected: 'not connected', not_signed_in: 'not signed in', failed: 'cannot read', partial: 'read in part' };
+// #439: Slack Router reads the channel set here (the routing row the setting
+// makes) through the person's own Claude Slack connector and hands its
+// messages to the PO chat (slack_channel.routed). The row says when Slack
+// Router last read well, in an amber lozenge why it cannot read, or in a grey
+// one that it is off.
+const SLACK_DOWN = { not_connected: 'not connected', not_signed_in: 'not signed in', failed: 'cannot read' };
 function slackAgoWords(ts) {
   const s = Math.max(0, Date.now() / 1000 - (+ts || 0));
   if (s < 60) return 'just now';
@@ -22647,29 +22632,30 @@ function slackValueHtml(ch) {
   const st = ch.status || {}, down = SLACK_DOWN[st.state];
   const name = esc(slackChanName(ch));
   if (down) return `${name} <span class="loz warning" title="${esc(st.detail || '')}">${esc(down)}</span>`;
-  return `${name} <span class="ps-q">· ${st.state === 'ok' && st.lastOk ? 'read ' + esc(slackAgoWords(st.lastOk)) : 'not read yet'}</span>`;
+  if (st.state === 'router_off') return `${name} <span class="loz neutral" title="Slack Router is off">not read</span>`;
+  return `${name} <span class="ps-q" title="Slack Router’s last good check">· ${st.state === 'ok' && st.lastOk ? 'read ' + esc(slackAgoWords(st.lastOk)) : 'not read yet'}</span>`;
 }
 const slackClock = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-// The state box under the hint: why it cannot be read and what to do, amber.
+// The state box under the hint: why it cannot be read and what to do, amber;
+// Slack Router off, grey (nothing is wrong: it is switched off).
 function slackStateHtml(ch) {
   const st = (ch && ch.status) || {};
+  if (st.state === 'router_off') return '<div class="sc-state" role="status">Not read: Slack Router is off. Switch it on in Settings › Experimental › Services.</div>';
   if (!SLACK_DOWN[st.state]) return '';
-  const since = st.state === 'partial' ? (st.lastOk ? `Read at ${slackClock(st.lastOk)}, but not all of it` : 'Read, but not all of it')
-    : (st.lastOk ? `Not read since ${slackClock(st.lastOk)}` : 'Not read yet');
+  const since = st.lastOk ? `Not read since ${slackClock(st.lastOk)}` : 'Not read yet';
   const what = st.state === 'not_connected' ? 'Claude has no Slack connector. Connect Slack in claude.ai › Settings › Connectors, with the account Claude Code signs in with.'
     : st.state === 'not_signed_in' ? 'Claude’s Slack connector is signed out. Sign in again in claude.ai › Settings › Connectors.'
     : (st.detail || 'The connector answered in a form the hub does not know.');
-  const again = st.state === 'partial' ? 'The hub tries again at each read.' : 'The hub tries again every 30 minutes.';
+  const again = 'Slack Router tries again at its next check.';
   return `<div class="sc-state warn" role="status">${esc(since)}: ${esc(what)} ${esc(again)}</div>`;
 }
 function slackChannelDialogHtml(pj, typed, err) {
   const ch = pj.slackChannel || null;
   const val = typed != null ? typed : ch ? (ch.url || [ch.name, ch.id].filter(Boolean).join(' ')) : '';
-  const every = +(PREFS && PREFS.slackPollMin) || 5;
   return `<h3>Collaboration channel</h3>`
     + `<div class="im-field sc-field"><label for="slack-channel-in">Slack channel link, or name and id</label>`
     + `<input type="text" id="slack-channel-in" autocomplete="off" spellcheck="false" placeholder="https://….slack.com/archives/C…" value="${esc(val)}"></div>`
-    + `<p class="cfg-hint">The hub reads this channel’s messages, thread replies and canvas comments every ${every} minute${every === 1 ? '' : 's'}, and when the PO wakes, through your own Claude Slack connector. It never posts.</p>`
+    + `<p class="cfg-hint">Slack Router reads this channel through your own Claude Slack connector and brings the other hubs’ posts and their replies into the PO chat. Changing or removing it here changes Slack Router’s routing row.</p>`
     + (err ? `<p class="sc-err" role="alert">${esc(err)}</p>` : '')
     + slackStateHtml(ch)
     + `<div class="actions sc-acts">${ch ? '<button type="button" id="slack-channel-rm" class="secondary sc-rm">Remove channel</button>' : ''}`

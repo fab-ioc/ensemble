@@ -930,8 +930,9 @@ def start_scheduler() -> None:
                 issues.maybe_tick()
             except Exception as e:
                 _log(f"issues check error: {str(e)[:200]}")
-            # A project's Slack channel (#431, slack_channel.py): read on a
-            # thread of its own when due, the PO woken once a minute at most.
+            # A project's Slack channel (#431, slack_channel.py): what became of
+            # the PO's own posts, and the answers to a join request. The channel
+            # itself is read by Slack Router (#439).
             try:
                 _d.slack_channel.maybe_tick()
             except Exception as e:

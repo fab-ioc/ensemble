@@ -40,11 +40,16 @@ class Row(tuple):
     ``patterns``: what its Match, Topic, Ticket, Pull request, Thread and Channel
     cells name (lower case); ``thread``: those from a Thread cell; ``authors``:
     its Author cell's names or ids; ``kind``: its Kind cell (question | info | "");
-    ``only``: its Only cell's alternatives (#465, filters.py), () for none."""
+    ``only``: its Only cell's alternatives (#465, filters.py), () for none;
+    ``source``: where the row comes from, "routing.md" or "settings" (#439: an
+    initiative's own Slack channel, set and changed in its settings, never in
+    routing.md); ``channel``: a settings row's channel id."""
 
-    def __new__(cls, patterns, initiative, thread=(), authors=(), kind="", only=()):
+    def __new__(cls, patterns, initiative, thread=(), authors=(), kind="", only=(), source="routing.md",
+                channel=""):
         row = super().__new__(cls, (patterns, initiative))
         row.thread, row.authors, row.kind, row.only = tuple(thread), tuple(authors), kind, tuple(only)
+        row.source, row.channel = source, channel
         return row
 
     patterns = property(lambda self: self[0])
@@ -188,6 +193,99 @@ def _route(message, location, rows):
     return row.initiative if row else None
 
 
+# ---------- an initiative's own channel: a routing row from its settings (#439) ----------
+
+def _settings_channels(ctx):
+    """The channels initiatives name in their settings, as the hub gives them
+    (``ctx.slack_channels``): [{id, name, workspace, team, initiative (its id),
+    initiativeName, since, threads}], one per initiative. A check run without
+    the hub (a stand-in ctx) has none."""
+    get = getattr(ctx, "slack_channels", None)
+    try:
+        got = get() if callable(get) else []
+    except Exception as error:      # the settings must never fail a check
+        ctx.log(f"The initiatives' Slack channels could not be read ({error}); their rows are left out this check")
+        return []
+    return [c for c in got or [] if isinstance(c, dict) and c.get("id") and c.get("initiative")]
+
+
+def settings_rows(channels):
+    """One routing row per initiative's channel: that channel -> that initiative.
+    Matched by where a message was said only (its channel), never by its words;
+    an empty Only column; changed in the initiative's settings, not in routing.md."""
+    return [Row((str(c["id"]).casefold(),), str(c["initiative"]), source="settings", channel=str(c["id"]))
+            for c in channels]
+
+
+def routing_list(setup, channels=()):
+    """The routing list as a later screen shows it: each row with where it comes
+    from. routing.md's rows, then those from the initiatives' settings, each with
+    its initiative and channel (#439)."""
+    out = []
+    for row in _table(Path(setup) / "routing.md"):
+        out.append({"source": "routing.md", "match": list(row.patterns), "initiative": row.initiative,
+                    "kind": row.kind, "only": list(row.only), "authors": list(row.authors)})
+    for c in channels:
+        if isinstance(c, dict) and c.get("id") and c.get("initiative"):
+            out.append({"source": "settings", "channel": str(c["id"]), "channelName": str(c.get("name") or ""),
+                        "initiative": str(c["initiative"]), "initiativeName": str(c.get("initiativeName") or ""),
+                        "only": []})
+    return out
+
+
+def _channel_name(channel):
+    name = str(channel.get("name") or channel.get("id") or "").strip()
+    return name if name.startswith("#") or not name else f"#{name}"
+
+
+# A hub's post in a collaboration channel starts with its line, "🤖 <hub> ·
+# <project> PO · <hub id>" (slack_channel._HUB_LINE, the hub's own reading).
+_HUB_LINE = re.compile(r"^[ \t*_]*(?:\U0001F916|:robot_face:)[ \t]*[^·\n]{1,40}?[ \t]*·[ \t]*"
+                       r"[^\n]{0,120}?[ \t]+PO[ \t]*·[ \t]*h[0-9a-f]{8}[ \t*_]*$", re.M)
+
+
+def _carry_settings(watch, state, settings, now):
+    """Bring each initiative's channel into this check's marks (#439, "a move, not
+    a loss"). A channel seen for the first time, or set again (its ``since``
+    changed), is read from where the hub's own read had got to (``since``), never
+    from earlier than this check had already read; the threads the hub followed
+    there are followed here, each from its last activity. A channel no longer in
+    any settings loses its row and the threads followed for it. True when the
+    watch list changed."""
+    known = state["settings"] if isinstance(state.get("settings"), dict) else {}
+    changed = False
+    for cid, c in settings.items():
+        # A setting with no time of its own starts when this check first saw it, kept.
+        since = str(c.get("since") or "") or str(known.get(cid) or "") or f"{now:.6f}"
+        if known.get(cid) == since:
+            continue
+        known[cid] = since
+        state["lastTs"][cid] = max(str(state["lastTs"].get(cid) or since), since, key=_timestamp)
+        state["pages"].pop(cid, None)
+        threads = c.get("threads") if isinstance(c.get("threads"), dict) else {}
+        for root, last in threads.items():
+            if not root or _timestamp(last or root) + FOLLOW <= now:
+                continue
+            last = str(last or root)
+            if _follow(watch, state, cid, str(root), _channel_name(c), _timestamp(last) + FOLLOW, "settings",
+                       str(c.get("workspace") or "")):
+                changed = True
+            label = f"thread:{cid}:{root}"
+            state["threadLast"][label] = max(str(state["threadLast"].get(label) or "0"), last, key=_timestamp)
+    for cid in [k for k in known if k not in settings]:
+        known.pop(cid)
+        state["pages"].pop(cid, None)
+    for thread in list(watch.get("threads", [])) if isinstance(watch.get("threads"), list) else []:
+        if isinstance(thread, dict) and thread.get("found") == "settings" and str(thread.get("channelId")) not in settings:
+            watch["threads"].remove(thread)
+            label = f"thread:{thread.get('channelId', '')}:{thread.get('ts', '')}"
+            for key in ("threadExpiry", "threadPoll", "threadLast", "threadPages"):
+                state[key].pop(label, None)
+            changed = True
+    state["settings"] = known
+    return changed
+
+
 # ---------- small talk: dropped without asking (#464) ----------
 
 _GREET = {"hi", "hello", "hey", "hiya", "heya", "yo", "morning", "gm", "good", "evening", "afternoon", "night",
@@ -314,6 +412,7 @@ def _recent(value, cutoff):
 
 FOLLOW = 14 * 86400          # a thread is followed this long after the person's last message in it
 MAX_PENDING_ASKS = 200       # unmatched messages waiting to be asked about; the oldest go first
+RAW_MAX = 200000             # #439: a settings channel's message text as Slack gave it (hubs' control posts are long)
 THREADS_PER_CHECK = 10       # thread reads in one check; the rest wait their turn
 GROUPS_PER_CHECK = 3         # on-call groups searched for in one check
 WAITS = (180, 360, 720, 900)  # a read Slack refused as ratelimited waits this long, then longer (#464)
@@ -499,7 +598,7 @@ def check(ctx):
                          ("pendingAsks", []), ("pages", {}), ("threadPages", {}),
                          ("threadExpiry", {}), ("threadPoll", {}), ("threadLast", {}), ("sourceFailures", {}),
                          ("sourceNotices", {}), ("person", {}), ("discovery", {}), ("slowDown", {}),
-                         ("threadRoutes", {}), ("onCall", {})):
+                         ("threadRoutes", {}), ("onCall", {}), ("settings", {})):
         if key not in state:
             state[key] = default
         elif not isinstance(state[key], type(default)):
@@ -516,11 +615,25 @@ def check(ctx):
     projects = ctx.projects()
     by_name = {str(p.get("name", "")).casefold(): p for p in projects}
     by_id = {str(p.get("id", "")): p for p in projects}
+    # #439: each initiative's own Slack channel (its settings) is a routing row: the
+    # channel is read as a watched one (in memory, never written to watchlist.json)
+    # and all it says goes to that initiative, where the hub's P508 rule applies.
+    settings = {}
+    for c in _settings_channels(ctx):
+        settings.setdefault(str(c["id"]), c)
+    setting_rows = {r.channel: r for r in settings_rows(list(settings.values()))}
+    watch_changed = _carry_settings(watch, state, settings, now)
+    read_channels = [c for c in watch.get("channels", []) if isinstance(c, dict)]
+    watched_ids = {str(c.get("id")) for c in read_channels}
+    for cid, c in settings.items():
+        if cid not in watched_ids:
+            read_channels.append({"id": cid, "name": _channel_name(c), "workspace": str(c.get("workspace") or ""),
+                                  "team": str(c.get("team") or ""), "since": c.get("since") or now})
     queries = []
     locations = {}
     channel_entries = {}
     query_meta = {}
-    for channel in watch.get("channels", []):
+    for channel in read_channels:
         if not isinstance(channel, dict) or not channel.get("id"):
             continue
         cid = str(channel["id"])
@@ -543,8 +656,8 @@ def check(ctx):
         channel_id = str(query.args["channel_id"])
         thread_entry = _thread_entry(watch, channel_id, str(query.args["message_ts"])) or {}
         channel_entries[channel_id] = next((
-            c for c in watch.get("channels", [])
-            if isinstance(c, dict) and str(c.get("id")) == channel_id
+            c for c in read_channels
+            if str(c.get("id")) == channel_id
             and (c.get("workspace") or c.get("team"))
         ), thread_entry)
         query_meta[label] = {"kind": "thread", "source": label, "oldest": str(query.args["message_ts"])}
@@ -681,8 +794,7 @@ def check(ctx):
         state["sourceFailures"].pop(label, None)
         state["sourceNotices"].pop(label, None)
 
-    watch_changed = False
-    names = {str(c.get("id")): str(c.get("name") or c.get("id")) for c in watch.get("channels", []) if isinstance(c, dict)}
+    names = {str(c.get("id")): str(c.get("name") or c.get("id")) for c in read_channels}
 
     def log_route(item, initiative, **more):
         if item["bot"] or item["author_id"] in person_ids:
@@ -725,6 +837,9 @@ def check(ctx):
             return
         author_id, text, where = item["author_id"], item["text"], item["where"]
         root = item["root"]
+        if channel_id in setting_rows:
+            by_setting(item, key)
+            return
         if author_id and author_id in person_ids:
             seen[key] = now     # the person's own messages are never routed
             return
@@ -842,6 +957,41 @@ def check(ctx):
         else:
             go()
 
+    def by_setting(item, key):
+        """#439: a message of an initiative's own channel goes to that initiative,
+        whoever wrote it (the person's own posts too: the hub knows its own and
+        shows them once, #434). Only an ignore row of routing.md stops it; no
+        words, no Only column and no small-talk rule: what the hub shows of the
+        channel is decided there (P508: other hubs' posts and the replies to them)."""
+        row = setting_rows[item["channel_id"]]
+        if not (item["author_id"] and item["author_id"] in person_ids):
+            ignore_rows = [r for r in rows if str(r.initiative).casefold() == "ignore"]
+            hit, _ = _match(item["text"], item["where"], ignore_rows, item["author"], item["author_id"])
+            if hit:
+                seen[key] = now
+                log_route(item, "ignore", ignored=True, why="an ignore row in routing.md")
+                return
+        target = by_id.get(row.initiative)
+        seen[key] = now
+        if not target:
+            ctx.log(f"A message of an initiative's channel was dropped: that initiative ({row.initiative}) "
+                    "is no longer on this hub")
+            return
+        channel_id, ts, root = item["channel_id"], item["ts"], item["root"]
+        log_route(item, str(target.get("name") or row.initiative), how="location", source="settings")
+        slack = {"channel": channel_id, "ts": ts, "root": root if root and root != ts else "",
+                 "author": item["author"], "authorId": item["author_id"], "bot": item["bot"],
+                 "text": item.get("raw", item["text"])}
+        for name in ("parentAuthor", "parentAuthorId", "parentText"):
+            if item.get(name):
+                slack[name] = item[name]
+        handoffs.append({
+            "to": target.get("id"), "who": item["author"], "where": item["where"],
+            "url": _message_url(channel_entries.get(channel_id, {}), channel_id, ts, root),
+            "key": key, "text": item["text"][:4000], "kind": "info", "personIn": False,
+            "source": "settings", "slack": slack,
+        })
+
     collected = []
 
     def fresh(item):
@@ -857,7 +1007,7 @@ def check(ctx):
         repos = [str(r) for r in conf.get("repos") or [] if isinstance(r, str) and "/" in r][:5]
         gh_left = lk.GH_PER_CHECK
         jira_wanted, files_wanted = {}, {}
-        for item in [i for i in batch if fresh(i)]:
+        for item in [i for i in batch if fresh(i) and i["channel_id"] not in setting_rows]:
             if _image_only(item):
                 item["imageOnly"] = True
                 ids = [str(f.get("id")) for f in item["files"] if f.get("id")]
@@ -1088,6 +1238,11 @@ def check(ctx):
         # A thread the person wrote in: anything in it is a question for them.
         thread_person_in = bool(entry and entry.get("personIn")) or (query.kind == "thread" and any(
             str(get("author_id") or get("authorId") or "") in person_ids for get in getters))
+        parent = {}
+        if query.kind == "thread" and channel_id in settings and isinstance(answer, dict) and answer.get("parent"):
+            first = getters[0]
+            parent = {"parentAuthor": str(first("author") or ""), "parentAuthorId": str(first("author_id") or ""),
+                      "parentText": str(first("text") or "")[:RAW_MAX]}
         for get in getters:
             ts = str(get("ts") or "")
             if not ts:
@@ -1098,7 +1253,22 @@ def check(ctx):
                 continue
             where = locations.get(query.label, query.label)
             author_id = str(get("author_id") or get("authorId") or "")
-            if query.kind == "channel" and author_id and author_id in person_ids:
+            if channel_id in settings:
+                # #439: an initiative's channel: each thread a hub began there is
+                # followed (its replies are the other hubs' answers; a thread a
+                # person or a bot began shows nowhere), a reply keeps it followed.
+                top = str(get("thread_ts") or ts) == ts
+                if query.kind == "channel" and top and _HUB_LINE.match(str(get("text") or "").replace("\r\n", "\n").lstrip("\n")):
+                    if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "settings",
+                               str(settings[channel_id].get("workspace") or "")):
+                        watch_changed = True
+                elif query.kind == "thread" and entry is not None:
+                    until = max(_timestamp(ts) + FOLLOW, _timestamp(entry.get("expiresAt")))
+                    if until != _timestamp(entry.get("expiresAt")):
+                        entry["expiresAt"] = until
+                        state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = until
+                        watch_changed = True
+            elif query.kind == "channel" and author_id and author_id in person_ids:
                 if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",
                            str(channel_entries.get(channel_id, {}).get("workspace") or ""), person_in=True):
                     watch_changed = True
@@ -1115,6 +1285,7 @@ def check(ctx):
                 "bot": bool(get("bot", False)), "text": slack_reader.words(get("text")), "where": where,
                 "personIn": thread_person_in or channel_id.startswith("D"),
                 "files": [f for f in (get("files") or ()) if isinstance(f, dict)],
+                **({"raw": str(get("text") or "")[:RAW_MAX], **parent} if channel_id in settings else {}),
             })
 
         page_answer = answer if isinstance(answer, dict) else {}

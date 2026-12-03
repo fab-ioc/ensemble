@@ -25,15 +25,16 @@ shown as shared rows:
 * ``left`` (top level): the sender stopped sharing through the channel.
 
 **The joining hub** keeps its requests in ``DASHBOARD_DIR/slack/joins.json``
-(no project exists yet). Each waiting request's thread is read as often as
-the channels are (``slack_channel.poll_min``); the first ``letin`` or
+(no project exists yet). Each waiting request's thread is read every
+``JOIN_READ_S`` (5 minutes; from #439 the hub's one Slack read of its own:
+the channels are read by Slack Router); the first ``letin`` or
 ``decline`` addressed to this hub is the answer. A ``letin`` sets up a
 documents project from what arrived: its name and colour, the channel, the
 documents in its Documents folder at the paths they had, the members as the
 channel's peers, and a first row in its PO chat. No PO is woken.
 
-**A hub already in** sees a ``join`` in its channel read
-(``slack_channel.read_project``), keeps it in the channel state
+**A hub already in** sees a ``join`` among its channel's messages (Slack
+Router hands them to ``slack_channel.routed``, #439), keeps it in the channel state
 (``joinReqs``) and shows it as an Inbox card (``inbox_rows``). Let in or
 Decline (``answer``) posts the answer; another hub's answer closes the card.
 
@@ -67,6 +68,7 @@ MAX_DOCS = 40               # documents sent with one Let in
 MAX_LISTED = 200            # files looked at in a Documents folder for the card
 DOC_EXTS = (".md", ".markdown")
 KEEP_DONE_S = 30 * 86400    # an answered or withdrawn request is kept this long
+JOIN_READ_S = 5 * 60        # a waiting request's thread is read this often (#439: was the channels' interval)
 
 _JLOCK = threading.Lock()   # joins.json
 _RJ = threading.Lock()      # one read of the requests' threads at a time (a Let in sets up once)
@@ -403,7 +405,7 @@ def again(jid: str, now: float | None = None, background: bool = True) -> dict:
 def _due_joins(now: float) -> list[dict]:
     with _JLOCK:
         d = _jload()
-    every = sc.poll_min() * 60
+    every = JOIN_READ_S
     return [copy.deepcopy(r) for r in d["joins"].values()
             if r.get("state") == "waiting" and r.get("ts") and now - float(r.get("lastTry") or 0) >= every]
 
@@ -653,7 +655,7 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=No
 
 def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float, after: list) -> bool:
     """A control post read in a project's channel (under ``sc._LOCK``, in
-    ``read_project``): handled here and never shown as a shared row. Posts
+    ``slack_channel._show``): handled here and never shown as a shared row. Posts
     to make in answer (a hello back) go to ``after``. False for a hub post
     that is not a control post."""
     ctl = control_of(fh["text"])
@@ -701,15 +703,20 @@ def on_control(project: dict, ch: dict, st: dict, it: dict, fh: dict, now: float
         if jr is not None and jr.get("state") == "open" and jr.get("hubId") == fh["id"]:
             jr.update(state="withdrawn", answer={"at": float(it["ts"])})
     elif verb == "hello" and it["kind"] == "message":
-        known = fh["id"] in peers
-        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
-        if not known:
-            after.append(("hello-back", it["ts"]))
+        if float(it["ts"]) > float(st["leftAt"].get(fh["id"]) or 0):
+            known = fh["id"] in peers
+            peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+            if not known:
+                after.append(("hello-back", it["ts"]))
     elif verb == "hello-back" and it["kind"] == "reply":
-        peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
+        # #439: Slack Router may hand a reply after a later message of the
+        # same hub: a hello-back older than that hub's leave adds it no more.
+        if float(it["ts"]) > float(st["leftAt"].get(fh["id"]) or 0):
+            peers[fh["id"]] = {"name": author, "hub": fh["hub"], "at": now}
     elif verb == "left" and it["kind"] == "message":
         by = sc.peer_label(st, fh["id"], author, fh["hub"])
         peers.pop(fh["id"], None)
+        st["leftAt"][fh["id"]] = float(it["ts"])
         _notice(room_id, f"**{by}** left the collaboration", "left", ch, author=author, who=by,
                 hub={"name": fh["hub"], "id": fh["id"]})
     _prune_reqs(st, now)
