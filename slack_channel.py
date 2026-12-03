@@ -69,6 +69,7 @@ import time.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import platform
@@ -570,31 +571,32 @@ def _routed_item(ch: dict, sl: dict) -> dict | None:
     return it
 
 
-def routed(project: dict, h: dict, now: float | None = None) -> bool:
+def routed(project: dict, h: dict, now: float | None = None) -> dict | None:
     """#439 (P482 step 4): one message of the project's own channel, read by
     Slack Router (the routing row the channel setting makes) and handed to this
     hub: shown as the hub's own channel read showed it before (``_show``). The
-    hub no longer reads the channel itself. True when the message was taken
-    (shown, or known and not to be shown); False when it is refused: Experimental
-    off, no channel or PO chat, or a channel other than the one set (removed or
-    changed meanwhile)."""
+    hub no longer reads the channel itself. Returns the item shown in the PO
+    chat, or None: not to be shown (a person's message, this hub's own post, a
+    control post, one already shown) or refused (Experimental off, no channel
+    or PO chat, or a channel other than the one set: removed or changed
+    meanwhile)."""
     if not experimental.enabled():
-        return False
+        return None
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
     sl = h.get("slack") if isinstance(h.get("slack"), dict) else {}
     if not ch or not room_id or str(sl.get("channel") or "") != ch["id"]:
-        return False
+        return None
     it = _routed_item(ch, sl)
     if it is None:
-        return False
+        return None
     pid = project["id"]
     with _LOCK:
         st = _state_for(pid, ch)
         if (float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]
                 or (it["kind"] == "reply" and f"m:{it['ts']}" in st["seen"])):
-            return True
+            return None
     fh = from_hub(it)
     canvases = {}
     if fh and doc_of(fh["text"]):
@@ -604,7 +606,7 @@ def routed(project: dict, h: dict, now: float | None = None) -> bool:
             canvases, prefix = _read_canvases([it["hubDoc"]["id"]], st["prefix"])
         except slack_reader.ReadError as e:
             if e.code == slack_reader.OFF:
-                return False
+                return None
             canvases, prefix = {}, e.prefix
             _log(f"the canvas {it['hubDoc']['id']} another hub sent could not be read "
                  f"({_clean(str(e))[:200]}); its post shows without the copy")
@@ -614,7 +616,7 @@ def routed(project: dict, h: dict, now: float | None = None) -> bool:
     with _LOCK:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
         if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"] or not experimental.enabled():
-            return False       # removed or changed meanwhile, or Experimental switched off
+            return None       # removed or changed meanwhile, or Experimental switched off
         st = _state_for(pid, ch)
         st["prefix"] = prefix or st["prefix"]
         for cm in _CANVAS_LINK.finditer(it["raw"]):
@@ -626,11 +628,11 @@ def routed(project: dict, h: dict, now: float | None = None) -> bool:
             note_self(st, it["author"])     # P515: this hub's person
             st["seen"][it["key"]] = now
             _save(pid, st)
-            return True
+            return None
         if it["bot"] and not _split_hub_line(it["raw"])[0]:
             st["seen"][it["key"]] = now
             _save(pid, st)
-            return True
+            return None
         st["lastOk"] = now
         posted, failed = _show(project, ch, st, room_id, [it], canvases, after, now)
         st["seen"] = {k: v for k, v in st["seen"].items() if now - float(v) <= KEEP_SEEN_S}
@@ -639,7 +641,7 @@ def routed(project: dict, h: dict, now: float | None = None) -> bool:
         _join().after_read(project, ch, after)
     if posted:
         _log(f"1 new in {_chan_label(ch, st)} posted to the PO chat (through Slack Router)")
-    return not failed
+    return posted[0] if posted else None
 
 
 def router_channels(projects: list[dict]) -> list[dict]:

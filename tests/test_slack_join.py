@@ -18,7 +18,7 @@ import inbox
 import slack_channel
 import slack_join
 import slack_reader
-from tests.test_slack_channel import CHAN, SET_AT, WS
+from tests.test_slack_channel import CHAN, SET_AT, WS, router_read
 import tests.test_slack_posts as tsp
 
 _ENABLED = experimental.enabled
@@ -90,7 +90,7 @@ class JoinTests(tsp.TwoHubTests):
     def member_reads(self, name):
         self.use(name)
         self.clock += 120
-        slack_channel.read_project(self.project, self.clock)
+        router_read(self.project, self.clock, self.slack)
         with slack_channel._LOCK:
             return slack_channel._load("p1").get("joinReqs") or {}
 

@@ -31,7 +31,7 @@ import slack_channel
 import slack_guard
 import slack_reader
 import threads
-from tests.test_slack_channel import ANN, CHAN, PREFIX, SET_AT, WS, _World, ts
+from tests.test_slack_channel import ANN, CHAN, PREFIX, SET_AT, WS, _World, router_read, ts
 
 # #436: these tests are of a hub where Experimental is on (set by hand, as in
 # test_slack_channel: a test here ends with mock.patch.stopall); off is ExperimentalOffTests.
@@ -239,7 +239,7 @@ class PostTests(_Posts):
 class ReplyTests(_Posts):
     def read(self, at=None):
         slack_channel._LAST = 0.0
-        slack_channel.read_project(self.project, at or SET_AT + 300)
+        router_read(self.project, at or SET_AT + 300, self.slack)
 
     def test_a_reply_goes_to_its_thread(self):
         self.slack.messages.append((ANN, ts(100), "When is the next build?"))
@@ -894,7 +894,7 @@ class StateMergeTests(_Posts):
                 made.append(self.post("made while reading")["id"])
             return real(queries, prefix)
         with mock.patch.object(slack_reader, "run", side_effect=run):
-            slack_channel.read_project(self.project, SET_AT + 300)
+            router_read(self.project, SET_AT + 300, self.slack)
         st = self.state()
         self.assertEqual(st["posts"][made[0]]["state"], "sent")
         self.assertIn(st["posts"][made[0]]["ts"], st["ownPosts"])
@@ -1204,7 +1204,7 @@ class TwoHubTests(_World):
     def read(self, name):
         self.use(name)
         self.clock += 120
-        slack_channel.read_project(self.project, self.clock)
+        router_read(self.project, self.clock, self.slack)
         return self.slack_rows()
 
     def test_a_post_from_the_other_hub_shows_as_its_person_and_wakes_no_one(self):

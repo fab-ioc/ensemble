@@ -35,7 +35,7 @@ import slack_channel  # noqa: E402
 import slack_reader  # noqa: E402
 from test_project_settings import Hub  # noqa: E402
 import test_slack_channel  # noqa: E402
-from test_slack_channel import ANN, CHAN, SET_AT, WS, _World, ts  # noqa: E402
+from test_slack_channel import ANN, CHAN, SET_AT, WS, _World, router_read, ts  # noqa: E402
 
 
 class ListTests(unittest.TestCase):
@@ -132,7 +132,7 @@ class SlackOffTests(_World):
     def assert_nothing_happens(self):
         slack_channel.maybe_tick(background=False)
         self.restart()
-        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 300), [])
+        self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 300), [])
         self.assertEqual(self.slack.runs, [])
         self.assertEqual(self.room["messages"], [])
@@ -147,7 +147,7 @@ class SlackOffTests(_World):
 
     def test_on_reads_posts_and_wakes_as_before(self):
         self.allowed, self.settings = True, {"experimental": True}
-        self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 300)), 1)
+        self.assertEqual(len(router_read(self.project, SET_AT + 300, self.slack)), 1)
         self.assertEqual(len(self.slack_rows()), 1)
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 360), [])    # P506: the channel wakes no one
         self.queue_outcome()
@@ -156,7 +156,7 @@ class SlackOffTests(_World):
 
     def test_what_was_queued_waits_while_off_and_comes_when_on(self):
         self.settings = {"experimental": True}
-        slack_channel.read_project(self.project, SET_AT + 300)
+        router_read(self.project, SET_AT + 300, self.slack)
         self.queue_outcome()
         self.settings = {}
         self.assertEqual(slack_channel.deliver(self.project, SET_AT + 360), [])
@@ -173,7 +173,7 @@ class SlackOffTests(_World):
             self.slack.runs.append(queries)
             raise slack_reader.ReadError(experimental.REFUSAL, slack_reader.OFF, prefix=prefix)
         slack_reader.run.side_effect = refuse
-        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 300), [])
+        self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
         self.assertEqual(len(self.slack.runs), 1)
         self.assertEqual(self.room["messages"], [])
         self.assertNotEqual(slack_channel.status_of(self.project).get("state"), "down")
@@ -190,13 +190,13 @@ class SlackOffTests(_World):
             self.settings = {}          # switched off while the run was going
             return out
         slack_reader.run.side_effect = off_while_reading
-        self.assertEqual(slack_channel.read_project(self.project, SET_AT + 300), [])
+        self.assertEqual(router_read(self.project, SET_AT + 300, self.slack), [])
         self.assertEqual(len(self.slack.runs), 1)
         self.assertEqual(self.room["messages"], [])
         # On again: the same message is read and posted then, nothing lost.
         slack_reader.run.side_effect = real
         self.settings = {"experimental": True}
-        self.assertEqual(len(slack_channel.read_project(self.project, SET_AT + 360)), 1)
+        self.assertEqual(len(router_read(self.project, SET_AT + 360, self.slack)), 1)
         self.assertEqual(len(self.slack_rows()), 1)
 
     def test_switched_off_after_the_first_row_the_rest_waits_for_on(self):
@@ -209,21 +209,21 @@ class SlackOffTests(_World):
             self.settings = {}          # switched off while the first row was posted
             return out
         with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=off_after_first):
-            slack_channel.read_project(self.project, SET_AT + 300)
+            router_read(self.project, SET_AT + 300, self.slack)
         self.assertEqual(len(self.slack_rows()), 1)
         self.assertEqual(self.state()["queue"], [])         # P506: nothing from the channel is queued
         # On again: the second row comes, the first is not posted twice.
         self.settings = {"experimental": True}
-        slack_channel.read_project(self.project, SET_AT + 360)
+        router_read(self.project, SET_AT + 360, self.slack)
         self.assertEqual([r["slack"]["text"] for r in self.slack_rows()],
                          ["made-up news", "made-up second news"])
 
     def test_switched_off_between_two_status_lines_the_second_is_not_posted(self):
         self.settings = {"experimental": True}
-        slack_channel.read_project(self.project, SET_AT + 300)         # its thread is watched
+        router_read(self.project, SET_AT + 300, self.slack)         # its thread is watched
         self.slack.init = {"type": "system", "subtype": "init", "tools": [],
                            "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}]}
-        slack_channel.read_project(self.project, SET_AT + 600)         # cannot be read
+        router_read(self.project, SET_AT + 600, self.slack)         # cannot be read
         self.assertEqual(len(self.slack_rows("down")), 1)
         # Back, but the thread fails: "read again" then "read in part"; off after the first.
         self.slack.init = None
@@ -235,14 +235,14 @@ class SlackOffTests(_World):
             self.settings = {}
             return out
         with mock.patch.object(dashboard.chatroom, "post_notice", side_effect=off_after_first):
-            slack_channel.read_project(self.project, SET_AT + 2400)
+            router_read(self.project, SET_AT + 2400, self.slack)
         self.assertEqual(len(self.slack_rows("up")), 1)
         self.assertEqual([r["slack"]["state"] for r in self.slack_rows("down")], ["not_connected"])
         self.assertFalse(self.state()["status"]["downNoticed"])        # said once it is on again
 
     def test_a_wake_is_not_typed_once_the_switch_went_off(self):
         self.settings = {"experimental": True}
-        slack_channel.read_project(self.project, SET_AT + 300)
+        router_read(self.project, SET_AT + 300, self.slack)
         self.queue_outcome()
         real = slack_channel._po_state
 
