@@ -526,6 +526,12 @@ class Ctx:
     def projects(self) -> list[dict]:
         return _others()
 
+    def slack_channels(self) -> list[dict]:
+        """#439: the Slack channel each initiative names in its settings, for
+        Slack Router's routing rows (``slack_channel.router_channels``)."""
+        import slack_channel                                # noqa: PLC0415
+        return slack_channel.router_channels([p for p in _d.load_projects() if not is_service(p)])
+
     def read_slack(self, queries, *, prefix: str = ""):
         """Run the read-only Slack check and include its usage in this check."""
         if self.runs >= 1:
@@ -816,6 +822,18 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         room = (p or {}).get("poRoomId") or ""
         if not p or not _room_ok(room):
             _log(f"{m['name']}: a hand-off to {str(h.get('to'))[:60]!r} has no PO chat to go to; skipped")
+            continue
+        if h.get("source") == "settings":
+            # #439: a message of the initiative's own channel: shown by #431/#434's
+            # rules (other hubs' posts and the replies to them), not as a Router row.
+            if not live(m["name"]):
+                break
+            import slack_channel                            # noqa: PLC0415
+            try:
+                if slack_channel.routed(p, h, now):
+                    n += 1
+            except Exception as error:      # one message must not stop the others
+                _log(f"{m['name']}: a message of {p.get('name')!r}'s channel could not be shown: {error}")
             continue
         key = f"{m['name']}:{_short(h.get('key'), 200)}" if h.get("key") else ""
         if key and key in _room_keys(room):

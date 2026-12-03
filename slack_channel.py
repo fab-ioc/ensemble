@@ -5,17 +5,15 @@
 was set). Nothing here creates a channel or invites anyone. A project with no
 channel is untouched: no read, no state, no line.
 
-**Step 1.** Every ``slackPollMin`` minutes (a hub setting, default 5), and
-when the project's PO wakes (at most once a minute), the hub reads the
-channel through the person's own Claude Slack connector (:mod:`slack_reader`:
-one short Haiku run, Slack read tools only, nothing ever posted):
-
-* the channel's new top-level messages (from the last one seen; the first read
-  starts where the channel was set),
-* the replies in the threads of its recent messages (``slack_read_thread``),
-* the comments on the canvases its messages link to: ``slack_read_canvas``
-  lists the comment threads, and each comment thread read with
-  ``slack_read_thread`` gives the commented line as its first message.
+**Step 1, from #439 (P482 step 4).** The hub no longer reads the channel
+itself. The channel setting is a routing row of Slack Router (the Service,
+``services/slack-router/check.py``): the Router reads the channel and the
+threads begun there through the person's own Claude Slack connector, and
+hands every message to this project's hub (``routed``), which shows it by the
+rules below. Removing or changing the setting removes or changes that row.
+Slack Router off, or Experimental off: the channel is not read. The
+channel's canvases' comments are not read (#441 adds them: ``add_canvas`` and
+``st["canvases"]`` name the canvases).
 
 **Once only.** ``DASHBOARD_DIR/slack/<project id>.json`` keeps the channel,
 the last message time, the keys of every item delivered (``m:<ts>``,
@@ -56,42 +54,21 @@ Resume (a safety net).
 writes notices, nothing else. Slack text is flattened to
 plain words, so a wake line can never be a slash command.
 
-**Down.** No connector, not signed in, or a failed run: the channel's state
-says so (the project's settings show it), the PO chat gets ONE line per
-outage, and the hub tries again every ``RETRY_DOWN_S`` (30 min). When reads
-work again, one line says so; nothing is missed (the next read starts at the
-last message seen).
-
-**Read in part.** A thread, comment thread or canvas that cannot be read
-(other than one that is gone), or a channel or thread answer cut short with
-no cursor: the state is ``partial`` with what
-was not read, the PO chat gets one line, and the read is tried again each time.
-
-**Nothing skipped.** The channel is read on with each answer's cursor, up to
-``MAX_PAGES`` pages per read, and from where the last read stopped after that
-(``page``). A thread (comment thread) is read the same way: one longer than
-``MAX_PAGES`` pages goes on at the next read from the cursor this one
-stopped at, and once read to its end, the next read starts at its last page
-(``tcur``), so a long thread's new replies are read too. Where the channel and
-the threads are read from moves only when every item read was posted. Each read takes the ``HOT_READS`` threads with the latest
-activity and the ``TURN_READS`` read longest ago, so every watched thread is
-read in turn. Known limits: a thread is watched for ``WATCH_S`` (14 days) after
-its last activity and at most ``MAX_WATCH`` are watched.
+**Down.** Slack Router's own state says whether the channel is read (it
+tells the person when it is down, #465).
 
 Seams for the later steps: ``add_canvas`` (step 3: a document the PO made a
 canvas), ``note_own_post`` (step 2: the PO's own posts are not delivered back
 to it), and ``slack_reader.run`` taking any planned calls (a write run, behind
-a click, later). For #439 (Slack Man reads the channel instead of this hub):
-``own_post(st, item, now)`` (is a Slack item a post of the PO's own: not shown
-twice) and ``reply_thread(item)`` (the thread a reply to it goes to) each take
-one Slack item, whoever read it.
+a click, later). ``own_post(st, item, now)`` (is a Slack item a post of the
+PO's own: not shown twice) and ``reply_thread(item)`` (the thread a reply to it
+goes to) each take one Slack item, whoever read it (#439: Slack Router).
 
 Bound to the dashboard module like ``issues``: nothing here reads ``_d`` at
 import time.
 """
 from __future__ import annotations
 
-import copy
 import json
 import os
 import platform
@@ -113,21 +90,11 @@ def bind(dashboard_module) -> None:
     _d = dashboard_module
 
 
-POLL_CHOICES = (1, 2, 5, 10, 15, 30)       # minutes, hub setting slackPollMin
-DEFAULT_POLL_MIN = 5
 TICK_S = 60                 # how often maybe_tick looks
-WAKE_READ_S = 60            # a PO that wakes has the channel read, at most this often
-RETRY_DOWN_S = 30 * 60      # a channel that cannot be read is tried this often
 MAX_AGE_S = 24 * 3600       # a queued item for a stopped PO is kept this long
 KEEP_SEEN_S = 30 * 86400
-WATCH_S = 14 * 86400        # a thread is read for replies this long after its last activity
-HOT_READS = 10              # each read: the threads (and comment threads) with the latest activity ...
-TURN_READS = 10             # ... and this many more, the longest unread first, so every one is read in turn
-MAX_WATCH = 300             # threads (and comment threads) watched at most; beyond, the quietest are dropped
-MAX_PAGES = 5               # pages of one channel or thread read in one go
 THREAD_LIMIT = 100
 MAX_CANVASES = 10
-CHANNEL_LIMIT = 100
 EXCERPT = 300
 TEXT_MAX = 4000
 _WAKE_MAX = 4000
@@ -142,14 +109,11 @@ PREFIX = "[slack] "
 NOTICE = "slack"
 
 _LOCK = threading.Lock()        # one change of a state file at a time
-_READING = threading.Lock()     # one read run at a time
 _LAST = 0.0
 # What a read keeps from the state as it is when it saves: sends, clicks and
 # deliver change these while a read runs.
 SHARED = ("queue", "lastWake", "posts", "ownPosts", "docs", "copies", "sentLog", "brake",
           "joinReqs", "peers")   # #459: a Let in, a Leave change these meanwhile
-_PO_BUSY: dict[str, bool] = {}  # PO room -> busy at the last look (a wake is idle -> busy)
-_WOKE: set[str] = set()         # project ids whose PO woke since their last read
 
 
 def _join():
@@ -288,16 +252,16 @@ def _save(project_id: str, st: dict) -> None:
 
 def status_of(project: dict) -> dict | None:
     """What the project's settings show of its channel: ``{state, detail,
-    since, lastOk, lastTry}``; None without a channel. ``state``: new (not read
-    yet), ok, partial (read, but some thread or canvas could not be: ``detail``
-    says which), not_connected, not_signed_in, failed."""
+    since, lastOk, lastTry}``; None without a channel. ``state`` (#439: Slack
+    Router's, ``router_status``): router_off, new, ok, not_connected,
+    not_signed_in, failed."""
     ch = sanitize(project.get("slackChannel"))
     if not ch:
         return None
     st = _state_for(project["id"], ch)
-    s = st["status"]
-    return {"state": s.get("state") or "new", "detail": s.get("detail") or "",
-            "since": s.get("since") or 0.0, "lastOk": st["lastOk"], "lastTry": st["lastTry"],
+    s = router_status()
+    return {"state": s["state"], "detail": s["detail"],
+            "since": s["since"], "lastOk": s["lastOk"], "lastTry": s["lastTry"],
             "name": ch.get("name") or st.get("name") or "",
             "paused": bool(st["brake"].get("on")),      # #434: the loop brake stopped posting
             "collaborator": collaborator(st),           # P510: "Share with <collaborator>…"
@@ -308,6 +272,33 @@ def status_of(project: dict) -> dict | None:
                               "label": peer_label(st, k, v.get("name"), v.get("hub"))}
                              for k, v in (st.get("peers") or {}).items() if isinstance(v, dict)),
                             key=lambda v: (v["label"].lower(), v["hub"]))}
+
+
+ROUTER = "slack-router"
+_SIGNED_OUT = re.compile(r"not[ _]signed[ _]in|sign(?:ed)?[ _-]?(?:in|out)|auth|token|login", re.I)
+_NO_CONNECTOR = re.compile(r"connector|no_tool|not[ _]connected|mcp", re.I)
+
+
+def router_status() -> dict:
+    """Whether the channel is read, from #439 by Slack Router: ``{state,
+    detail, since, lastOk, lastTry}`` from the Router's own state. ``state``:
+    router_off (Slack Router is off), new (not checked yet), ok, or, while it
+    is down, not_signed_in, not_connected or failed (``detail``: its error)."""
+    import service_hub                                      # noqa: PLC0415
+    r = service_hub.load_state(ROUTER)
+    last = r.get("lastCheck") if isinstance(r.get("lastCheck"), dict) else {}
+    out = {"state": "new", "detail": "", "since": 0.0, "lastOk": float(r.get("lastOkAt") or 0.0),
+           "lastTry": float(last.get("at") or 0.0)}
+    if not r.get("on"):
+        out["state"] = "router_off"
+    elif r.get("down"):
+        err = _clean(last.get("error"))[:300]
+        out.update(since=float(r.get("downSince") or 0.0), detail=err,
+                   state="not_signed_in" if _SIGNED_OUT.search(err) else
+                   "not_connected" if _NO_CONNECTOR.search(err) else "failed")
+    elif out["lastOk"]:
+        out.update(state="ok", since=out["lastOk"])
+    return out
 
 
 def collaborator(st: dict) -> str:
@@ -407,99 +398,11 @@ def thread_key(conv: str, ts: str) -> str:
 # Reading
 # ---------------------------------------------------------------------------
 
-def _channel_query(ch: dict, st: dict):
-    """The channel read: on from the last message seen, or, while a long
-    backlog is read page by page across reads, the page the last read stopped at."""
-    pg = st["page"]
-    args = {"channel_id": ch["id"], "oldest": pg.get("oldest") or st["lastTs"], "limit": CHANNEL_LIMIT,
-            "response_format": "detailed"}
-    if pg.get("cursor"):
-        args["cursor"] = pg["cursor"]
-    return slack_reader.Query("channel", "channel", args)
-
-
-def _pick(watch: dict, read_at: dict, tag: str, activity) -> list:
-    """The watched keys read this time: the ``HOT_READS`` with the latest
-    activity, then the ``TURN_READS`` read longest ago, so each is read in turn."""
-    keys = sorted(watch, key=lambda k: -activity(k))
-    hot, rest = keys[:HOT_READS], keys[HOT_READS:]
-    rest.sort(key=lambda k: float(read_at.get(f"{tag}{k}") or 0))
-    return hot + rest[:TURN_READS]
-
-
-def _queries_a(ch: dict, st: dict) -> list:
-    q = [_channel_query(ch, st)]
-    for ts in _pick(st["threads"], st["readAt"], "t:", lambda t: float(st["threads"][t])):
-        q.append(_thread_query(ch["id"], ts, cursor=(st["tcur"].get(f"t:{ts}") or {}).get("c") or ""))
-    # P508: a comment typed on a canvas in Slack is not part of this: the
-    # canvases and their comment threads are not read.
-    return q
-
-
 def _thread_query(conv: str, ts: str, label: str = "", cursor: str = ""):
     args = {"channel_id": conv, "message_ts": ts, "limit": THREAD_LIMIT, "response_format": "detailed"}
     if cursor:
         args["cursor"] = cursor
     return slack_reader.Query(label or f"thread:{ts}", "thread", args)
-
-
-def _comment_query(key: str, cursor: str = ""):
-    conv, ts = key.split(":", 1)
-    return _thread_query(conv, ts, f"comments:{key}", cursor)
-
-
-def _read_pages(res, queries, prefix: str) -> str:
-    """Read on, with each answer's cursor, the channel and threads that have
-    more pages, up to ``MAX_PAGES`` each, and join the pages into the first
-    answer. Returns the tool prefix. A later page that fails is that read's
-    error (for the channel, the whole read's: ``read_project`` raises it).
-    Each answer's ``from`` is the cursor its last page was read with ("" for
-    the first page): a thread read to its end is read from there next time."""
-    by_label = {q.label: q for q in queries}
-    for lb, a in res.answers.items():
-        if lb in by_label:
-            a["from"] = by_label[lb].args.get("cursor") or ""
-    for _ in range(MAX_PAGES - 1):
-        todo = [slack_reader.Query(lb, by_label[lb].kind, {**by_label[lb].args, "cursor": a["next"]})
-                for lb, a in res.answers.items()
-                if lb in by_label and by_label[lb].kind in ("channel", "thread") and a.get("next")
-                and lb not in res.errors]
-        if not todo:
-            break
-        more, prefix = slack_reader.run(todo, prefix)
-        for q in todo:
-            a = res.answers[q.label]
-            if q.label in more.errors:
-                res.errors[q.label] = more.errors[q.label]
-                continue
-            b = more.answers.get(q.label) or {}
-            if q.kind == "channel":
-                have = {m.ts for m in a["messages"]}
-                a["messages"] = sorted(a["messages"] + [m for m in b.get("messages") or [] if m.ts not in have],
-                                       key=lambda m: float(m.ts))
-            else:
-                top = a.get("parent")
-                have = {m.ts for m in a["replies"]} | ({top.ts} if top else set())
-                page = ([b["parent"]] if b.get("parent") else []) + list(b.get("replies") or [])
-                a["replies"] = sorted(a["replies"] + [m for m in page if m.ts not in have],
-                                      key=lambda m: float(m.ts))
-            a["next"], a["more"], a["from"] = b.get("next") or "", b.get("more"), q.args["cursor"]
-    return prefix
-
-
-def _truncated(ans: dict, n: int, limit: int) -> bool:
-    """An answer that holds only part of what is there."""
-    more = ans.get("more")
-    return bool(ans.get("next")) or bool(more) or (more is None and n >= limit)
-
-
-_GONE = re.compile(r"thread_not_found|message_not_found|not_found|no longer exists|was deleted|"
-                   r"\bdeleted\b|not found", re.I)
-
-
-def _gone(err) -> bool:
-    """A read that failed because what it reads is not there any more."""
-    return getattr(err, "code", "") == "slack_error" and bool(_GONE.search(f"{err} {getattr(err, 'raw', '')}"))
 
 
 def _po_room(project: dict) -> str:
@@ -515,256 +418,6 @@ def _room_keys(room_id: str) -> set:
 def _chan_label(ch: dict, st: dict) -> str:
     name = ch.get("name") or st.get("name") or ""
     return f"#{name}" if name else ch["id"]
-
-
-def _down(project: dict, ch: dict, st: dict, err: slack_reader.ReadError, now: float) -> None:
-    s = st["status"]
-    code = err.code if err.code in ("not_connected", "not_signed_in") else "failed"
-    if err.prefix:
-        st["prefix"] = err.prefix
-    was_down = s.get("state") in ("not_connected", "not_signed_in", "failed")
-    st["status"] = {"state": code, "since": s.get("since") if was_down else now,
-                    "detail": _clean(str(err))[:500], "downNoticed": bool(was_down and s.get("downNoticed"))}
-    _log(f"{_chan_label(ch, st)} cannot be read ({err.code}): {str(err)[:200]}")
-    if st["status"]["downNoticed"]:
-        return
-    lozenge = {"not_connected": "Slack not connected", "not_signed_in": "Slack not signed in"}.get(
-        code, "Slack cannot be read")
-    text = (f"{_chan_label(ch, st)} cannot be read: {_clean(str(err))[:400]} "
-            f"The hub tries again every {RETRY_DOWN_S // 60} minutes.")
-    # #436: asked again right before the line; switched off, it is posted once on again.
-    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
-            "noticeKind": NOTICE, "slack": {"kind": "down", "state": code, "label": lozenge,
-                                            "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
-        st["status"]["downNoticed"] = True
-
-
-def _up(project: dict, ch: dict, st: dict, now: float) -> None:
-    s = st["status"]
-    was_down = s.get("state") in ("not_connected", "not_signed_in", "failed")
-    # #436: asked again right before the line (switched off meanwhile: no line).
-    if s.get("downNoticed") and s.get("state") in ("not_connected", "not_signed_in", "failed", "partial") \
-            and experimental.enabled():
-        text = (f"{_chan_label(ch, st)} is read again. Nothing was missed: the read starts where "
-                f"the last one stopped." if was_down else
-                f"{_chan_label(ch, st)} is read in full again.")
-        _d.chatroom.post_notice(_po_room(project), SENDER, text,
-                                {"noticeKind": NOTICE, "slack": {"kind": "up", "channel": ch["id"],
-                                                                 "channelName": ch.get("name") or st.get("name") or ""}})
-    st["status"] = {"state": "ok", "since": now if s.get("state") != "ok" else s.get("since") or now,
-                    "detail": "", "downNoticed": False}
-    st["lastOk"] = now
-
-
-def _partial(project: dict, ch: dict, st: dict, problems: list, now: float) -> None:
-    """The channel was read, but not all of it: the settings say what was not,
-    and the PO chat gets one line until everything is read again."""
-    s = st["status"]
-    if s.get("state") != "partial":
-        _up(project, ch, st, now)
-        s = st["status"]
-    detail = _clean("; ".join(p.rstrip(".") for p in problems))[:499] + "."
-    st["status"] = {"state": "partial", "since": s.get("since") if s.get("state") == "partial" else now,
-                    "detail": detail, "downNoticed": bool(s.get("state") == "partial" and s.get("downNoticed"))}
-    st["lastOk"] = now
-    _log(f"{_chan_label(ch, st)} read in part: {detail[:200]}")
-    if st["status"]["downNoticed"]:
-        return
-    text = (f"{_chan_label(ch, st)} was read, but not all of it: {detail} "
-            f"The hub tries again at each read.")
-    # #436: asked again right before the line; switched off, it is posted once on again.
-    if experimental.enabled() and _d.chatroom.post_notice(_po_room(project), SENDER, text, {
-            "noticeKind": NOTICE, "slack": {"kind": "down", "state": "partial", "label": "Slack read in part",
-                                            "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or ""}}):
-        st["status"]["downNoticed"] = True
-
-
-def _item(kind: str, msg, ch: dict, st: dict, key: str, thread: str, **extra) -> dict:
-    return {"key": key, "kind": kind, "author": _clean(msg.author)[:80] or "someone",
-            "authorId": msg.author_id, "ts": msg.ts, "text": _text(msg.text), "thread": thread, **extra}
-
-
-def _collect(ch: dict, st: dict, res, now: float) -> tuple[list[dict], list, list]:
-    """(new items, oldest first; comment threads still to be read for the
-    first time; what could not be read, in words). Updates the watch lists in
-    ``st``, but not where the channel is read from: ``read_project`` moves that
-    only once every item is posted."""
-    since = float(st["since"])
-    seen = st["seen"]
-    items = []
-    ans = res.answers.get("channel") or {}
-    if ans.get("name") and not st.get("name"):
-        st["name"] = _clean(ans["name"])[:80]
-    for m in ans.get("messages") or []:
-        if float(m.ts) <= since:
-            continue
-        key = f"m:{m.ts}"
-        for cm in _CANVAS_LINK.finditer(m.text or ""):
-            fid = cm.group(1)
-            if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
-                st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
-        if own_post(st, {"kind": "message", "ts": m.ts, "text": m.text, "key": key}, now):
-            note_self(st, m.author)     # P515: this hub's person, before any other hub's post is shown
-            continue
-        if key in seen or (m.bot and not _split_hub_line(m.text)[0]):
-            continue
-        st["threads"].setdefault(m.ts, float(m.ts))
-        items.append(_item("message", m, ch, st, key, thread_key(ch["id"], m.ts)))
-    for label, ans in res.answers.items():
-        if not label.startswith("thread:"):
-            continue
-        parent_ts = label.split(":", 1)[1]
-        parent = ans.get("parent")
-        if parent is not None and parent.ts != parent_ts:
-            # A read from a saved cursor: its first message is a reply.
-            ans["replies"], parent = [parent] + list(ans.get("replies") or []), None
-        known = st["tcur"].get(f"t:{parent_ts}") or {}
-        pa = _clean(parent.author)[:80] if parent else known.get("a") or ""
-        pt = _excerpt(_split_hub_line(parent.text)[1], 200) if parent else known.get("t") or ""
-        if parent:
-            ans["parentWords"] = (pa, pt)
-        for r in ans.get("replies") or []:
-            key = f"r:{parent_ts}:{r.ts}"
-            st["threads"][parent_ts] = max(float(st["threads"].get(parent_ts) or 0), float(r.ts))
-            if (key in seen or f"m:{r.ts}" in seen or (r.bot and not _split_hub_line(r.text)[0])
-                    # P515: an own reply also tells this hub's person (note_self gives None)
-                    or (own_post(st, {"kind": "reply", "ts": r.ts, "text": r.text, "key": key}, now)
-                        and note_self(st, r.author) is None)
-                    or float(r.ts) <= since
-                    or any(i["key"] == f"m:{r.ts}" for i in items)):
-                continue
-            items.append(_item("reply", r, ch, st, key, thread_key(ch["id"], parent_ts), parentTs=parent_ts,
-                               parentAuthor=pa, parentText=pt))
-    problems = _read_errors(st, res, now)
-    for label, ans in res.answers.items():
-        if (label.startswith("thread:") and label not in res.errors and not ans.get("next")
-                and _truncated(ans, len(ans.get("replies") or []) + 1, THREAD_LIMIT)):
-            problems.append(f"the thread of {label.split(':', 1)[1]} gave only part of its replies, with no "
-                            f"way to ask for the rest; the later ones are not read")
-    new_threads = []
-    for label, ans in res.answers.items():
-        if not label.startswith("canvas:"):
-            continue
-        fid = label.split(":", 1)[1]
-        cv = st["canvases"].setdefault(fid, {"title": "", "at": now})
-        cv.pop("error", None)
-        if ans.get("title"):
-            cv["title"] = _clean(ans["title"])[:200]
-        for conv, ts in ans.get("threads") or []:
-            ck = f"{conv}:{ts}"
-            if ck not in st["comments"]:
-                # Watched from when it was first seen (an old comment thread is
-                # read once, finds nothing new, and is dropped after WATCH_S).
-                st["comments"][ck] = {"canvas": fid, "at": now}
-                new_threads.append(ck)
-    items += _comments(ch, st, res, now)
-    _prune(st, now)
-    items.sort(key=lambda i: float(i["ts"]))
-    return items, new_threads, problems
-
-
-def _why(err) -> str:
-    """Why one read failed, for the person: an answer in a form not known says
-    so (its raw text is in the hub log and the state, not in the settings)."""
-    if getattr(err, "code", "") == "unreadable":
-        return "its answer is in a form the hub does not know yet"
-    return _clean(str(err))[:160]
-
-
-def _read_errors(st: dict, res, now: float) -> list:
-    """Notes every read made (so each watched thread is read in turn) and
-    sorts out the reads that failed: a thread or comment thread that is gone
-    is no longer read; any other failure is kept, read again, and said."""
-    for label in list(res.answers) + list(res.errors):
-        if label.startswith("thread:"):
-            st["readAt"]["t:" + label.split(":", 1)[1]] = now
-        elif label.startswith("comments:"):
-            st["readAt"]["c:" + label.split(":", 1)[1]] = now
-    problems = []
-    for label, err in res.errors.items():
-        kind, _, key = label.partition(":")
-        if kind == "canvas":
-            cv = st["canvases"].setdefault(key, {"title": "", "at": now})
-            cv["error"] = _clean(str(err))[:300]
-            problems.append(f"the canvas {cv.get('title') or key} cannot be read: {_why(err)}.")
-        elif kind in ("thread", "comments") and _gone(err):
-            (st["threads"] if kind == "thread" else st["comments"]).pop(key, None)
-        elif kind == "thread":
-            problems.append(f"the thread of {key} cannot be read: {_why(err)}.")
-        elif kind == "comments":
-            problems.append(f"a canvas comment thread cannot be read: {_why(err)}.")
-    for label, ans in res.answers.items():
-        if (label.startswith("comments:") and label not in res.errors and not ans.get("next")
-                and _truncated(ans, len(ans.get("replies") or []) + 1, THREAD_LIMIT)):
-            problems.append("a canvas comment thread gave only part of its comments, with no way to ask for "
-                            "the rest; the later ones are not read.")
-    _resume(st, res)
-    return problems
-
-
-def _resume(st: dict, res) -> None:
-    """Where each thread (comment thread) read is read from next time: on from
-    where a long one stopped (its next cursor), else its last page when it took
-    more than one (``from``), else from its start. A read from a saved cursor
-    that failed starts from the start again (the cursor may have run out)."""
-    for label in list(res.answers) + list(res.errors):
-        kind, _, key = label.partition(":")
-        if kind not in ("thread", "comments"):
-            continue
-        tk = ("t:" if kind == "thread" else "c:") + key
-        old = st["tcur"].get(tk) or {}
-        ans = res.answers.get(label) or {}
-        cur = "" if label in res.errors else ans.get("next") or ans.get("from") or ""
-        if not cur:
-            st["tcur"].pop(tk, None)
-            continue
-        pa, pt = ans.get("parentWords") or (old.get("a") or "", old.get("t") or "")
-        st["tcur"][tk] = {"c": cur, "a": pa, "t": pt}
-
-
-def _prune(st: dict, now: float) -> None:
-    """Watch a thread (comment thread) for ``WATCH_S`` after its last
-    activity, at most ``MAX_WATCH`` of each, the quietest dropped first."""
-    th = sorted(((t, a) for t, a in st["threads"].items() if now - float(a) <= WATCH_S), key=lambda x: -float(x[1]))
-    cm = sorted(((k, v) for k, v in st["comments"].items() if now - float(v.get("at") or 0) <= WATCH_S),
-                key=lambda x: -float(x[1].get("at") or 0))
-    if len(th) > MAX_WATCH or len(cm) > MAX_WATCH:
-        _log(f"watching only the {MAX_WATCH} latest threads and comment threads")
-    st["threads"], st["comments"] = dict(th[:MAX_WATCH]), dict(cm[:MAX_WATCH])
-    keep = {f"t:{t}" for t in st["threads"]} | {f"c:{k}" for k in st["comments"]}
-    st["readAt"] = {k: v for k, v in st["readAt"].items() if k in keep}
-    st["tcur"] = {k: v for k, v in st["tcur"].items() if k in keep}
-
-
-def _comments(ch: dict, st: dict, res, now: float) -> list[dict]:
-    """The new comments in the comment threads read (``comments:<conv>:<ts>``).
-    The thread's first message is the commented line and the rest are the
-    comments; a thread with nothing after its first message is one comment
-    whose line is not known."""
-    since, seen, own = float(st["since"]), st["seen"], set(st["ownPosts"])
-    out = []
-    for label, ans in res.answers.items():
-        if not label.startswith("comments:"):
-            continue
-        ck = label.split(":", 1)[1]
-        conv, tts = ck.split(":", 1)
-        rec = st["comments"].setdefault(ck, {"canvas": "", "at": float(tts)})
-        cv = st["canvases"].get(rec.get("canvas") or "") or {}
-        parent, replies = ans.get("parent"), list(ans.get("replies") or [])
-        if parent is not None and parent.ts != tts:
-            replies, parent = [parent] + replies, None
-        line = _excerpt(parent.text, 400) if parent and replies else rec.get("line") or ""
-        if line:
-            rec["line"] = line
-        for c in replies or ([parent] if parent else []):
-            rec["at"] = max(float(rec.get("at") or 0), float(c.ts))
-            key = f"c:{conv}:{tts}:{c.ts}"
-            if key in seen or c.bot or c.ts in own or float(c.ts) <= since:
-                continue
-            out.append(_item("comment", c, ch, st, key, thread_key(conv, tts), canvasId=rec.get("canvas") or "",
-                             canvasTitle=cv.get("title") or "", canvasUrl=cv.get("url") or "", line=line,
-                             conv=conv, threadTs=tts))
-    return out
 
 
 def _permalink(it: dict, ch: dict) -> str:
@@ -825,185 +478,197 @@ def wake_line(items: list[dict], chan: str) -> tuple[str, list[dict]]:
     return "", []
 
 
-def read_project(project: dict, now: float | None = None) -> list[dict]:
-    """Read one project's channel once and post what is new. Returns the new items."""
+def _show(project: dict, ch: dict, st: dict, room_id: str, items: list[dict], canvases: dict,
+          after: list, now: float) -> tuple[list[dict], bool]:
+    """Shows each item of the channel in the PO chat as #434 (P508) says, under
+    ``_LOCK``: (the items posted, whether a post failed). Only another hub's
+    posts and the replies to them become rows; this hub's own posts are known
+    and not shown again; a join, an answer, a hello or a leave is handled
+    (``after`` gets what ``slack_join.after_read`` does next); the canvas a hub
+    post names is copied; a message a person typed there is seen and shown
+    nowhere."""
+    posted, failed = [], False
+    in_room = _room_keys(room_id) if items else set()
+    chan = _chan_label(ch, st)
+    for it in items:
+        if it["key"] in in_room:
+            st["seen"][it["key"]] = now
+            continue
+        if own_post(st, it, now):
+            # The PO's own post (#434), come back through the channel: not shown.
+            note_self(st, it.get("author"))
+            continue
+        fh, doc = from_hub(it), None
+        if not fh:
+            # #434 (P508): Slack is only the transport between hubs. A
+            # message a person typed there (no hub line) or a comment on a
+            # canvas is not part of it: seen, shown nowhere.
+            st["seen"][it["key"]] = now
+            continue
+        if _join().on_control(project, ch, st, it, fh, now, after):
+            # #459: a join, an answer, a hello or a leave: handled, never shown as a row
+            st["seen"][it["key"]] = now
+            continue
+        it["link"] = _permalink(it, ch)
+        # A post another hub made for its person: shown as from that
+        # person (the Slack author), its hub line aside; with that hub's
+        # machine only when the person has two hubs here (P515).
+        st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
+        it.update(text=_text(fh["text"]), who=peer_label(st, fh["id"], it["author"], fh["hub"]))
+        fc = _FILE_COMMENT.match(it["text"]) if it["kind"] == "reply" else None
+        if fc:
+            # P508: a comment on a file this hub shared, made in the other
+            # hub's file view: a reply in the thread of its carrier post.
+            mine = next((q for q in st["posts"].values()
+                         if q.get("ts") == it.get("parentTs") and q.get("doc")), None)
+            it.update(fileComment=True, line=_excerpt(fc.group("line"), 400), text=fc.group("text").strip(),
+                      docName=((mine or {}).get("doc") or {}).get("name") or "",
+                      docPath=((mine or {}).get("doc") or {}).get("path") or "")
+        hd = it.get("hubDoc")
+        if hd and hd["id"] in canvases:
+            doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]],
+                               carrier=it["ts"], folder=it["who"], hub_id_=fh["id"])
+        meta = {"noticeKind": NOTICE, "slackKey": it["key"], "outsideThread": it["thread"],
+                "slack": {"kind": it["kind"], "author": it["author"], "authorId": it["authorId"],
+                          "who": it["who"],
+                          "hub": {"name": fh["hub"], "id": fh["id"], "project": fh["project"]},
+                          **({"doc": doc} if doc else {}),
+                          "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or "",
+                          "ts": it["ts"], "parentTs": it.get("parentTs") or it.get("threadTs") or "",
+                          "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
+                          "line": it.get("line") or "", "permalink": it["link"], "text": it["text"],
+                          **({"fileComment": {"name": it.get("docName") or "", "path": it.get("docPath") or ""}}
+                             if it.get("fileComment") else {})}}
+        # #436: asked again before each row: switched off mid-loop, the rest is not shown.
+        if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
+                                                                     _notice_text(it, chan), meta):
+            failed = True
+            break
+        # #434 (P506): shown, never typed into the PO: what comes back from
+        # the channel does not wake it or ask it to answer.
+        st["seen"][it["key"]] = now
+        posted.append(it)
+    return posted, failed
+
+
+def _routed_item(ch: dict, sl: dict) -> dict | None:
+    """The #431 item of a message Slack Router read in the channel (``sl``: the
+    hand-off's ``slack``: channel, ts, root, author, authorId, bot, text,
+    parentAuthor, parentText)."""
+    ts, root = str(sl.get("ts") or ""), str(sl.get("root") or "")
+    if not re.fullmatch(r"\d{1,12}(?:\.\d{1,8})?", ts) or (root and not re.fullmatch(r"\d{1,12}(?:\.\d{1,8})?", root)):
+        return None
+    raw = str(sl.get("text") or "")
+    it = {"author": _clean(sl.get("author"))[:80] or "someone", "authorId": str(sl.get("authorId") or "")[:40],
+          "ts": ts, "text": _text(raw), "raw": raw, "bot": bool(sl.get("bot"))}
+    if root and root != ts:
+        it.update(key=f"r:{root}:{ts}", kind="reply", thread=thread_key(ch["id"], root), parentTs=root,
+                  parentAuthor=_clean(sl.get("parentAuthor"))[:80],
+                  parentText=_excerpt(_split_hub_line(sl.get("parentText"))[1], 200))
+    else:
+        it.update(key=f"m:{ts}", kind="message", thread=thread_key(ch["id"], ts))
+    return it
+
+
+def routed(project: dict, h: dict, now: float | None = None) -> bool:
+    """#439 (P482 step 4): one message of the project's own channel, read by
+    Slack Router (the routing row the channel setting makes) and handed to this
+    hub: shown as the hub's own channel read showed it before (``_show``). The
+    hub no longer reads the channel itself. True when the message was taken
+    (shown, or known and not to be shown); False when it is refused: Experimental
+    off, no channel or PO chat, or a channel other than the one set (removed or
+    changed meanwhile)."""
     if not experimental.enabled():
-        return []          # #436: no read and no model run while Experimental is off
-    if not _d.agent_switch.is_on("claude"):
-        return []          # #445: the read is a Claude run, and Claude is off in Settings
+        return False
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     room_id = _po_room(project)
-    if not ch or not room_id:
-        return []
+    sl = h.get("slack") if isinstance(h.get("slack"), dict) else {}
+    if not ch or not room_id or str(sl.get("channel") or "") != ch["id"]:
+        return False
+    it = _routed_item(ch, sl)
+    if it is None:
+        return False
     pid = project["id"]
     with _LOCK:
         st = _state_for(pid, ch)
-        st["lastTry"] = now
-        _save(pid, st)
-    err, base = None, copy.deepcopy(st)
-    problems, chan_ans, canvases, after = [], {}, {}, []
-    try:
-        queries = _queries_a(ch, st)
-        res, prefix = slack_reader.run(queries, st["prefix"])
-        st["prefix"] = prefix or st["prefix"]
-        if "channel" not in res.errors:
-            st["prefix"] = _read_pages(res, queries, st["prefix"]) or st["prefix"]
-        if "channel" in res.errors:
-            raise res.errors["channel"]
-        chan_ans = res.answers.get("channel") or {}
-        items, _new_threads, problems = _collect(ch, st, res, now)
-        # #434: the canvases other hubs' posts name, read now to be copied.
-        for it in items:
-            fh = from_hub(it)
-            if fh and doc_of(fh["text"]):
-                it["hubDoc"] = doc_of(fh["text"])
-        fids = sorted({it["hubDoc"]["id"] for it in items if it.get("hubDoc")})
-        if fids:
-            try:
-                canvases, prefix = _read_canvases(fids, st["prefix"])
-                st["prefix"] = prefix or st["prefix"]
-            except slack_reader.ReadError as e:
-                if e.code == slack_reader.OFF:
-                    raise
-                st["prefix"] = e.prefix or st["prefix"]
-                problems.append(f"the canvases other hubs sent could not be read ({_clean(str(e))[:200]}); "
-                                "their posts show without the copy")
-            for f in fids:
-                if f not in canvases and not any(f in p for p in problems):
-                    problems.append(f"the canvas {f} another hub sent could not be read; its post shows "
-                                    "without the copy")
-    except slack_reader.ReadError as e:
-        if e.code == slack_reader.OFF:
-            return []      # Experimental was switched off during the read: nothing changes
-        # Nothing of a failed read is kept but the tool prefix it saw: the
-        # next read starts where this one did, so nothing is missed.
-        err, items = e, []
-        base["prefix"] = st["prefix"]
-        st = base
+        if (float(it["ts"]) <= float(st["since"]) or it["key"] in st["seen"]
+                or (it["kind"] == "reply" and f"m:{it['ts']}" in st["seen"])):
+            return True
+    fh = from_hub(it)
+    canvases = {}
+    if fh and doc_of(fh["text"]):
+        # #434: the canvas another hub's post names, read now (outside the lock) to be copied.
+        it["hubDoc"] = doc_of(fh["text"])
+        try:
+            canvases, prefix = _read_canvases([it["hubDoc"]["id"]], st["prefix"])
+        except slack_reader.ReadError as e:
+            if e.code == slack_reader.OFF:
+                return False
+            canvases, prefix = {}, e.prefix
+            _log(f"the canvas {it['hubDoc']['id']} another hub sent could not be read "
+                 f"({_clean(str(e))[:200]}); its post shows without the copy")
+    else:
+        prefix = ""
+    after = []
     with _LOCK:
         now_ch = sanitize((_d.find_project(pid) or {}).get("slackChannel"))
-        if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"]:
-            return []      # the channel was removed or changed meanwhile: nothing of this read is posted
-        if not experimental.enabled():
-            return []      # #436: Experimental was switched off during the read: nothing is posted or kept
-        cur = _state_for(pid, ch)
-        if cur["since"] != st["since"]:
-            return []      # the channel was changed meanwhile
-        # deliver, a send or a click may have changed these meanwhile
-        new_own = [t for t in st["ownPosts"] if t not in base["ownPosts"]]
-        found = {k: p["ts"] for k, p in st["posts"].items()
-                 if p.get("ts") and not (base["posts"].get(k) or {}).get("ts")}
-        for k in SHARED:
-            st[k] = cur[k]
-        # own posts this read knew by their words (no time back): kept as known
-        st["ownPosts"] = (st["ownPosts"] + [t for t in new_own if t not in st["ownPosts"]])[-200:]
-        for k, t in found.items():
-            if k in st["posts"] and not st["posts"][k].get("ts"):
-                st["posts"][k]["ts"] = t
-        for t, at in cur["threads"].items():      # a post sent meanwhile: its thread is watched
-            if t not in base["threads"]:
-                st["threads"].setdefault(t, at)
-        for fid, cv in cur["canvases"].items():   # a canvas made meanwhile
-            if fid not in base["canvases"]:
-                st["canvases"].setdefault(fid, cv)
-        if err is not None:
-            _down(project, ch, st, err, now)
-            _save(pid, st)
-            return []
-        msgs = chan_ans.get("messages") or []
-        stuck = not chan_ans.get("next") and _truncated(chan_ans, len(msgs), CHANNEL_LIMIT)
-        if stuck:
-            problems.insert(0, "the channel has more new messages than Slack gave in one answer, with no "
-                               "way to ask for the rest; the older ones may be missing")
-        if problems:
-            _partial(project, ch, st, problems, now)
-        else:
-            _up(project, ch, st, now)
-        posted, failed = [], False
-        in_room = _room_keys(room_id) if items else set()
-        chan = _chan_label(ch, st)
-        for it in items:
-            if it["key"] in in_room:
-                st["seen"][it["key"]] = now
-                continue
-            if own_post(st, it, now):
-                # The PO's own post (#434), sent while this read ran: not shown.
-                note_self(st, it.get("author"))
-                continue
-            fh, doc = from_hub(it), None
-            if not fh:
-                # #434 (P508): Slack is only the transport between hubs. A
-                # message a person typed there (no hub line) or a comment on a
-                # canvas is not part of it: seen, shown nowhere.
-                st["seen"][it["key"]] = now
-                continue
-            if _join().on_control(project, ch, st, it, fh, now, after):
-                # #459: a join, an answer, a hello or a leave: handled, never shown as a row
-                st["seen"][it["key"]] = now
-                continue
-            it["link"] = _permalink(it, ch)
-            # A post another hub made for its person: shown as from that
-            # person (the Slack author), its hub line aside; with that hub's
-            # machine only when the person has two hubs here (P515).
-            st["peers"][fh["id"]] = {"name": it["author"], "hub": fh["hub"], "at": now}
-            it.update(text=_text(fh["text"]), who=peer_label(st, fh["id"], it["author"], fh["hub"]))
-            fc = _FILE_COMMENT.match(it["text"]) if it["kind"] == "reply" else None
-            if fc:
-                # P508: a comment on a file this hub shared, made in the other
-                # hub's file view: a reply in the thread of its carrier post.
-                mine = next((q for q in st["posts"].values()
-                             if q.get("ts") == it.get("parentTs") and q.get("doc")), None)
-                it.update(fileComment=True, line=_excerpt(fc.group("line"), 400), text=fc.group("text").strip(),
-                          docName=((mine or {}).get("doc") or {}).get("name") or "",
-                          docPath=((mine or {}).get("doc") or {}).get("path") or "")
-            hd = it.get("hubDoc")
-            if hd and hd["id"] in canvases:
-                doc = _copy_canvas(project, st, hd["id"], fh["hub"], hd["title"], canvases[hd["id"]],
-                                   carrier=it["ts"], folder=it["who"], hub_id_=fh["id"])
-            meta = {"noticeKind": NOTICE, "slackKey": it["key"], "outsideThread": it["thread"],
-                    "slack": {"kind": it["kind"], "author": it["author"], "authorId": it["authorId"],
-                              "who": it["who"],
-                              **({"hub": {"name": fh["hub"], "id": fh["id"], "project": fh["project"]}}
-                                 if fh else {}),
-                              **({"doc": doc} if doc else {}),
-                              "channel": ch["id"], "channelName": ch.get("name") or st.get("name") or "",
-                              "ts": it["ts"], "parentTs": it.get("parentTs") or it.get("threadTs") or "",
-                              "canvasId": it.get("canvasId") or "", "canvasTitle": it.get("canvasTitle") or "",
-                              "line": it.get("line") or "", "permalink": it["link"], "text": it["text"],
-                              **({"fileComment": {"name": it.get("docName") or "", "path": it.get("docPath") or ""}}
-                                 if it.get("fileComment") else {})}}
-            # #436: asked again before each row: switched off mid-loop, the rest
-            # waits (the cursor stays) and is read again once it is on.
-            if not experimental.enabled() or not _d.chatroom.post_notice(room_id, SENDER,
-                                                                         _notice_text(it, chan), meta):
-                failed = True
-                break
-            # #434 (P506): shown, never typed into the PO: what comes back from
-            # the channel does not wake it or ask it to answer.
+        if not now_ch or now_ch["id"] != ch["id"] or now_ch["setAt"] != ch["setAt"] or not experimental.enabled():
+            return False       # removed or changed meanwhile, or Experimental switched off
+        st = _state_for(pid, ch)
+        st["prefix"] = prefix or st["prefix"]
+        for cm in _CANVAS_LINK.finditer(it["raw"]):
+            # The canvases named in the channel (#441 reads their comments).
+            fid = cm.group(1)
+            if fid not in st["canvases"] and len(st["canvases"]) < MAX_CANVASES:
+                st["canvases"][fid] = {"title": "", "at": now, "url": cm.group(0)}
+        if own_post(st, {"kind": it["kind"], "ts": it["ts"], "text": it["raw"], "key": it["key"]}, now):
+            note_self(st, it["author"])     # P515: this hub's person
             st["seen"][it["key"]] = now
-            posted.append(it)
-        # Where the channel is read from next moves only when every item read
-        # is posted: otherwise the next read reads the same messages again, and
-        # the ones posted now are known by their keys.
-        if failed:
-            st["tcur"] = base["tcur"]
-        if failed or stuck:
-            st["lastTs"], st["page"] = base["lastTs"], base["page"]
-        elif chan_ans.get("next"):
-            top = max([m.ts for m in msgs] + [base["page"].get("top") or base["lastTs"]], key=float)
-            st["page"] = {"oldest": base["page"].get("oldest") or base["lastTs"], "cursor": chan_ans["next"],
-                          "top": top}
-        else:
-            st["lastTs"] = max([m.ts for m in msgs] + [base["page"].get("top") or "0", base["lastTs"]], key=float)
-            st["page"] = {}
+            _save(pid, st)
+            return True
+        if it["bot"] and not _split_hub_line(it["raw"])[0]:
+            st["seen"][it["key"]] = now
+            _save(pid, st)
+            return True
+        st["lastOk"] = now
+        posted, failed = _show(project, ch, st, room_id, [it], canvases, after, now)
         st["seen"] = {k: v for k, v in st["seen"].items() if now - float(v) <= KEEP_SEEN_S}
         _save(pid, st)
     if after:
         _join().after_read(project, ch, after)
     if posted:
-        _log(f"{len(posted)} new in {chan} posted to the PO chat")
-    return posted
+        _log(f"1 new in {_chan_label(ch, st)} posted to the PO chat (through Slack Router)")
+    return not failed
+
+
+def router_channels(projects: list[dict]) -> list[dict]:
+    """The channels the projects name in their settings, for Slack Router's
+    routing rows (#439): ``[{id, name, workspace, team, initiative,
+    initiativeName, since, threads}]`` for each project with a channel and a PO
+    chat. ``since`` and ``threads`` carry over where the hub's own read had got
+    to (``since``: its cursor, ``threads``: {thread ts: last activity}), so the
+    move loses nothing and shows nothing twice; a channel the hub never read
+    starts when it was set."""
+    out = []
+    for p in projects or []:
+        ch = sanitize((p or {}).get("slackChannel"))
+        if not ch or not _po_room(p):
+            continue
+        st = _load(p["id"])
+        since, threads = (f"{ch['setAt']:.6f}" if ch["setAt"] > 0 else ""), {}
+        if st.get("channel") == ch["id"] and float(st.get("since") or 0) == ch["setAt"]:
+            page = st.get("page") if isinstance(st.get("page"), dict) else {}
+            since = str(page.get("oldest") or st.get("lastTs") or since)
+            for t, at in (st.get("threads") or {}).items():
+                try:
+                    threads[str(t)] = f"{float(at):.6f}"
+                except (TypeError, ValueError):
+                    continue
+        out.append({"id": ch["id"], "name": ch["name"] or str(st.get("name") or ""), "workspace": ch["workspace"],
+                    "team": ch["team"], "initiative": str(p["id"]), "initiativeName": str(p.get("name") or ""),
+                    "since": since, "threads": threads})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1940,74 +1605,23 @@ def deliver(project: dict, now: float | None = None) -> list[dict]:
 # The schedule
 # ---------------------------------------------------------------------------
 
-def poll_min() -> int:
-    v = (_d.load_settings() or {}).get("slackPollMin", DEFAULT_POLL_MIN)
-    return clamp_poll(v) or DEFAULT_POLL_MIN
-
-
-def clamp_poll(v) -> int | None:
-    try:
-        v = int(v)
-    except (TypeError, ValueError):
-        return None
-    return v if v in POLL_CHOICES else min(POLL_CHOICES, key=lambda c: abs(c - v))
-
-
 def _projects() -> list[dict]:
     return [p for p in _d.load_projects() if sanitize(p.get("slackChannel")) and _po_room(p)]
 
 
-def _due(project: dict, now: float) -> bool:
-    ch = sanitize(project.get("slackChannel"))
-    with _LOCK:
-        st = _state_for(project["id"], ch)
-    last = float(st["lastTry"])
-    if st["status"].get("state") in ("not_connected", "not_signed_in", "failed"):
-        return now - last >= RETRY_DOWN_S
-    if project["id"] in _WOKE and now - last >= WAKE_READ_S:
-        return True
-    return now - last >= poll_min() * 60
-
-
-def _note_wakes(projects: list[dict]) -> None:
-    """A PO that went from idle (or stopped) to busy since the last look has woken."""
-    for p in projects:
-        rid = _po_room(p)
-        try:
-            with _d.rotation.GATE:
-                busy = _po_state(rid)[0] == "busy"
-        except Exception:
-            continue
-        if busy and not _PO_BUSY.get(rid, True):
-            _WOKE.add(p["id"])
-        _PO_BUSY[rid] = busy
-
-
-def _read_due(projects: list[dict], now: float) -> None:
-    try:
-        for p in projects:
-            if _due(p, now):
-                _WOKE.discard(p["id"])
-                try:
-                    read_project(p, now)
-                except Exception as e:
-                    _log(f"read error: {str(e)[:200]}")
-    finally:
-        _READING.release()
-
-
 def maybe_tick(background: bool = True) -> None:
-    """Called from the progress check's loop: once a minute, reads the channels
-    that are due (on a thread of their own: a run takes seconds) and wakes the
-    POs that have something queued."""
+    """Called from the progress check's loop, once a minute: types to each PO
+    what became of its own posts (``deliver``), and reads the answers to this
+    hub's join requests (#459, a hub with no project in the channel yet: the
+    one Slack read the hub still makes itself). The channel itself is read by
+    Slack Router from #439 (its routing row from the project's settings,
+    ``routed``)."""
     global _LAST
     now = time.time()
     if now - _LAST < TICK_S:
         return
     _LAST = now
     if not experimental.enabled():
-        _WOKE.clear()
-        _PO_BUSY.clear()
         return             # #436: Slack is experimental: nothing is read, nothing wakes
     if not _join().due(now):
         pass
@@ -2016,16 +1630,7 @@ def maybe_tick(background: bool = True) -> None:
         threading.Thread(target=_join().read_joins, args=(now,), daemon=True, name="slack-joins").start()
     else:
         _join().read_joins(now)
-    projects = _projects()
-    if not projects:
-        return
-    _note_wakes(projects)
-    if any(_due(p, now) for p in projects) and _READING.acquire(blocking=False):
-        if background:
-            threading.Thread(target=_read_due, args=(projects, now), daemon=True, name="slack-read").start()
-        else:
-            _read_due(projects, now)
-    for p in projects:
+    for p in _projects():
         try:
             deliver(p, now)
         except Exception as e:
