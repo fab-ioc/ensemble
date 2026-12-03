@@ -691,10 +691,12 @@ def take(project: dict, hs: list[dict], now: float | None = None) -> int:
     """#439: what Slack Router read in the project's channel in one check
     (its hand-offs, ``source: settings``), kept in the channel's state
     (``routedQ``) and shown in order (``_drain``). A message that cannot be
-    shown now (Experimental off, the PO chat refused the row, an error) stays
-    first in the queue and is tried again at the next check or the next
-    ``maybe_tick``: the Router marks it read when it hands it over, so the
-    hub never loses it. Returns how many rows were shown."""
+    shown now stays first in the queue and is tried again at the next check
+    or the next ``maybe_tick``: while a switch is off (Experimental, Slack
+    Router, Claude) it waits with no try counted; a row the PO chat refused
+    or an error counts a try (dropped at ``MAX_TRIES``). The Router marks it
+    read when it hands it over, so the hub keeps it. Returns how many rows
+    were shown."""
     now = time.time() if now is None else now
     ch = sanitize(project.get("slackChannel"))
     if not ch:

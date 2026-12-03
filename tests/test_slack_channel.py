@@ -517,6 +517,23 @@ class RoutedQueueTests(_World):
         slack_channel.maybe_tick(background=False)
         self.assertEqual(len(self.slack_rows("message")), 2)
 
+    def test_claude_off_on_a_canvas_read_waits_without_a_try(self):
+        text = "\U0001F916 Other hub · Other PO · h2222bbbb\nNotes for Friday\n\U0001F4C4 Notes (canvas F0CANVAS01)"
+        hs = [{"to": "p1", "source": "settings", "text": text,
+               "slack": {"channel": CHAN, "ts": ts(100), "root": "", "author": "Bob Example",
+                         "authorId": BOB[0], "bot": False, "text": text}}]
+        off = slack_reader.ReadError("Claude is off", code=slack_reader.OFF)
+        with mock.patch.object(slack_channel, "_read_canvases", side_effect=off):
+            for _ in range(slack_channel.MAX_TRIES + 2):
+                slack_channel.take(self.project, hs, SET_AT + 300)
+        self.assertEqual([e["tries"] for e in self.state()["routedQ"]], [0])
+        self.assertEqual(self.slack_rows(), [])
+        with mock.patch.object(slack_channel, "_read_canvases", return_value=({}, "")):
+            slack_channel._LAST = 0.0
+            slack_channel.maybe_tick(background=False)
+        self.assertEqual(self.state()["routedQ"], [])
+        self.assertEqual(len(self.slack_rows()), 1)
+
     def test_a_message_that_always_fails_is_dropped_after_its_tries(self):
         hs = self.handoffs(2)
         with mock.patch.object(dashboard.chatroom, "post_notice", return_value=None):
