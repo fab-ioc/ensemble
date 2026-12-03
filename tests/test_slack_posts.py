@@ -1072,6 +1072,29 @@ class PageRowTests(unittest.TestCase):
         self.assertIn('<div class="sl-body">Say Friday</div>', mine)
         self.assertIn("On the line: “Ships Monday”", comment)
 
+    def test_an_answer_to_a_comment(self):
+        # #441: drawn as the answer to that comment, its line above its words.
+        theirs = self.row({"kind": "reply", "author": "Sam", "text": "Friday stays", "hub": {"name": "Linux hub"},
+                           "fileAnswer": {"name": "release-notes.md", "path": "/h/x.md"}, "line": "Ships Monday"})
+        self.assertIn('<span class="rl-note">answer to your comment on release-notes.md</span>', theirs)
+        self.assertIn("On the line: “Ships Monday”", theirs)
+        self.assertIn('<div class="sl-text">Friday stays</div>', theirs)
+        self.assertIn('class="sl-reply-btn"', theirs)
+        mine = self.row({"kind": "outgoing", "by": "owner", "postId": "q1", "parentAuthor": "Dana",
+                         "text": "↩ on “Ships Monday”: Friday stays",
+                         "fileAnswer": {"name": "Release notes.md", "line": "Ships Monday"}})
+        self.assertIn("answer to the comment on Release notes.md · sent to Dana", mine)
+        self.assertIn("On the line: “Ships Monday”", mine)
+        self.assertIn('<div class="sl-body">Friday stays</div>', mine)
+        # The thread page has only this hub's post: its line is read from its words.
+        post = self.row({"kind": "post", "postId": "q1", "text": "↩ on “Ships Monday”: Friday stays"})
+        self.assertIn("On the line: “Ships Monday”", post)
+        self.assertIn('<div class="sl-body">Friday stays</div>', post)
+        plain = self.row({"kind": "post", "postId": "q1", "text": "Build 1187 is out."})
+        self.assertIn('<div class="sl-body">Build 1187 is out.</div>', plain)
+        self.assertNotIn("On the line", plain)
+        self.assertNotIn("Slack", theirs + mine + post)
+
     def test_the_brake_row(self):
         room = {**self.ROOM, "slackBrake": {"on": True, "mid": "b1", "posts": 30}}
         on = self.row({"kind": "brake", "posts": 30}, room=room, mid="b1")
@@ -1385,6 +1408,29 @@ class TwoHubTests(_World):
         self.assertEqual([r["slack"]["text"] for r in back], ["Monday?", "Then Monday for 2.5."])
         self.assertEqual(back[-1]["slack"]["line"], "Release is Friday.")
         self.assertEqual(self.sess.typed, [])
+
+    def test_an_answer_after_the_file_was_shared_again_still_names_it(self):
+        # #441, review 1: comment, fix, share again, answer: the copy keeps
+        # the posts that carried it before.
+        c, row = self._commented()
+        (self.home / "Documents" / "Release notes.md").write_text("# Release notes\n\nRelease is Monday.\n")
+        slack_channel.share("p1", path="Documents/Release notes.md", note="Fixed", now=self.clock,
+                            background=False)
+        slack_channel.reply("p1", c["id"], "Moved to Monday.", now=self.clock, background=False)
+        rows = self.read("Mac hub")
+        [a] = [r for r in rows if r["slack"].get("fileAnswer")]
+        self.assertEqual(a["slack"]["fileAnswer"], {"name": "release-notes.md", "path": row["slack"]["doc"]["path"]})
+        self.assertEqual(a["outsideThread"], row["outsideThread"])
+        slack_channel.reply("p1", a["id"], "Thanks.", now=self.clock, background=False)
+        [back] = [r for r in self.slack_rows() if r["slack"]["kind"] == "outgoing"
+                  and r["slack"].get("fileComment") and r["slack"]["text"].endswith("Thanks.")]
+        self.assertEqual(back["slack"]["fileComment"]["path"], row["slack"]["doc"]["path"])
+
+    def test_an_answer_is_measured_without_the_line_it_names(self):
+        c, _ = self._commented()
+        with self.assertRaises(slack_channel.Refused):
+            slack_channel.reply("p1", c["id"], "x" * 3601, now=self.clock, background=False)
+        slack_channel.reply("p1", c["id"], "x" * 3600, now=self.clock, background=False)
 
     def test_the_po_answering_a_comment_with_its_tool_names_the_line_too(self):
         # #441: the PO's replyTo on a comment row is the same answer.

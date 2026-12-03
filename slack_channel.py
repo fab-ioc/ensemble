@@ -544,9 +544,9 @@ def _show(project: dict, ch: dict, st: dict, room_id: str, items: list[dict], ca
         if fa:
             # #441: the other hub's answer to a comment this hub made on a
             # file it shared: in the thread of that file's carrier post.
+            top = it.get("parentTs") or it.get("threadTs") or ""
             cp = next((c for c in st["copies"].values()
-                       if c.get("carrier") and c.get("carrier") == (it.get("parentTs") or it.get("threadTs"))),
-                      None)
+                       if top and (c.get("carrier") == top or top in (c.get("carriers") or []))), None)
             it.update(fileAnswer=True, line=_excerpt(fa.group("line"), 400), text=fa.group("text").strip(),
                       docName=os.path.basename(str((cp or {}).get("path") or "")),
                       docPath=str((cp or {}).get("path") or ""))
@@ -1250,6 +1250,8 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
     body = str(text or "").replace("\r\n", "\n").strip()
     if not body and not document:
         raise Refused("text is empty.")
+    if len(body) > POST_MAX - 400:
+        raise Refused(f"text is longer than {POST_MAX - 400} characters.")
     room_id = _po_room(proj)
     parent = _reply_target(room_id, ch, reply_to) if reply_to else None
     answer = (parent or {}).get("onLine") if not about and not document else None
@@ -1260,8 +1262,6 @@ def post(project_id: str, text, reply_to: str = "", document: str = "", by: str 
         body = _on_line(answer["mark"], answer["line"]) + body
         if answer["mark"] == "💬":
             about = {"name": answer["name"], "path": answer["path"], "line": answer["line"]}
-    if len(body) > POST_MAX - 400:
-        raise Refused(f"text is longer than {POST_MAX - 400} characters.")
     doc = _document(proj, document) if document else None
     line = hub_line(proj.get("name") or "")
     rec = {"id": "sp-" + uuid.uuid4().hex[:10], "at": now, "by": str(by or "")[:40], "state": "sending",
@@ -1749,9 +1749,13 @@ def _copy_canvas(project: dict, st: dict, fid: str, hub: str, title: str, conten
     except OSError as e:
         _log(f"canvas {fid} not copied: {e}")
         return None
+    # #441: the posts that carried it before stay known (the last 20), so an
+    # answer to a comment made under an earlier share still finds this file.
+    before = [str(x) for x in (old.get("carriers") or []) if x] + ([str(old["carrier"])] if old.get("carrier") else [])
     st["copies"][fid] = {"path": path, "title": title, "hub": hub, "hubId": hub_id_ or old.get("hubId") or "",
                          "at": time.time(),
-                         "carrier": carrier or old.get("carrier") or ""}
+                         "carrier": carrier or old.get("carrier") or "",
+                         "carriers": [x for i, x in enumerate(before) if x != carrier and x not in before[:i]][-20:]}
     return {"path": path, "title": title or os.path.basename(path), "updated": bool(old)}
 
 
