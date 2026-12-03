@@ -1965,7 +1965,9 @@ def answer_by_tool(room_id: str, pid: str, summary: str, identity: str,
         p = _find(led, _norm_id(pid or ""))
         if p is None or p["state"] == "split":
             return None
-        _answer(p, f"tool:{int(now * 1000)}", "", now, "tool", summary=f"{identity}: {summary}".strip(),
+        # Its own key, also for two calls in one clock tick (a plan, then "it is
+        # live"): a key seen before is the same answer again.
+        _answer(p, f"tool:{int(now * 1000)}:{len(p['answers'])}", "", now, "tool", summary=f"{identity}: {summary}".strip(),
                 plan=plan, task=task_ref(task) if plan else "")
         _save(room_id, led)
         return dict(p)

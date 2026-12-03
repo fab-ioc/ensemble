@@ -1141,6 +1141,16 @@ class Stages(_World):
                 self.assertEqual(listed["taskStatus"], "Done")
                 self.assertNotIn("note", listed, "said live: no longer awaiting go-live")
 
+    def test_a_plan_and_its_answer_in_one_clock_tick_are_two_answers(self):
+        # A coarse clock (Windows' ticks are about 15 ms) or a quick second call:
+        # "it is live" right after the plan still delivers it.
+        rid = self.solo_room()
+        self.send(rid, "Add export", at=self.t0)
+        with mock.patch.object(points.time, "time", return_value=self.t0 + 60):
+            self.assertEqual(points.answer_by_tool(rid, "P1", "started", "claude", plan=True, task="#12")["state"], "planned")
+            p = points.answer_by_tool(rid, "P1", "it is live", "claude")
+        self.assertEqual((p["state"], len(p["answers"])), ("delivered", 2))
+
     def test_the_fresh_session_is_told_what_it_planned(self):
         rid = self.solo_room()
         self.send(rid, "Add export", at=self.t0)
