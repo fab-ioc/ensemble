@@ -705,7 +705,12 @@ def check(ctx):
         if earlier:
             # A thread keeps the project its first routed message went to, unless a
             # row names this reply itself (a Thread row or its own words).
+            # An Author-only row is about who, not this reply, so it does not move
+            # the thread, except an ignore row: an ignored author stays ignored.
             row, how = _match(text, where, rows, item["author"], author_id, only=("thread", "text"))
+            if not row:
+                ignores = [r for r in rows if str(r.initiative).casefold() == "ignore"]
+                row, how = _match(text, where, ignores, item["author"], author_id, only=("author",))
         else:
             row, how = _match(text, where, rows, item["author"], author_id)
         initiative = row.initiative if row else None

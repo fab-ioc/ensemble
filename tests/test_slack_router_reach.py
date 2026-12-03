@@ -329,17 +329,44 @@ def test_a_routed_threads_replies_keep_its_project_unless_a_row_names_the_reply(
     ctx.now += 120
     ctx.answer[f"thread:C0CHANNEL1:{root}"] = thread(
         {"ts": root, "text": "deploy of the pricer tonight"},
-        {"ts": "1799999100.000001", "text": "ok, merged", "who": "Bob Example", "uid": "U0BOB0001"},
+        {"ts": "1799999100.000001", "text": "merged, pricer is live", "who": "Bob Example", "uid": "U0BOB0001"},
+        {"ts": "1799999100.500001", "text": "ok"},
         {"ts": "1799999101.000001", "text": "thanks"},
+        {"ts": "1799999101.500001", "text": ":tada:"},
         {"ts": "1799999102.000001", "text": "this needs a hotfix first"})
     second = router.check(ctx)
     to = {h["to"]: h for h in second["handoffs"]}
     # "#project-chat" names only where it was said: the thread's project wins.
-    assert to["initiative-one"]["text"] == "ok, merged"
+    assert to["initiative-one"]["text"] == "merged, pricer is live"
     assert to["initiative-one"]["followUp"] == router._clock(root)
     assert to["initiative-two"]["text"] == "this needs a hotfix first", "a row naming the reply's own words"
+    sent = " ".join(h["text"] for h in second["handoffs"])
+    for quiet in ("ok", "thanks", ":tada:"):
+        assert quiet not in sent.split(" "), f"{quiet!r} follows the thread but makes no card"
     assert "ask" not in second
-    assert any(r.get("why") == "small talk: thanks" for r in routes(tmp_path)), "followed, but no card"
+    why = {r["text"]: r.get("why") for r in routes(tmp_path) if r.get("ignored")}
+    assert why == {"ok": "small talk: acknowledgement", "thanks": "small talk: thanks",
+                   ":tada:": "small talk: emoji only"}, "followed, but no card"
+
+
+def test_in_a_routed_thread_an_author_row_moves_nothing_but_an_ignored_author_stays_ignored(tmp_path):
+    routing = ("| Match | Author | Initiative |\n| --- | --- | --- |\n| deploy | | Initiative One |\n"
+               "| | Bob Example | Initiative Two |\n| | U0BOT0001 | ignore |\n")
+    root = "1799999000.000001"
+    ctx = Ctx(tmp_path, {"threads": [{"channelId": "C0CHANNEL1", "ts": root, "name": "#project-chat",
+                                      "expiresAt": NOW + 86400}]}, routing)
+    ctx.answer[f"thread:C0CHANNEL1:{root}"] = thread({"ts": root, "text": "deploy of the pricer tonight"})
+    assert [h["to"] for h in router.check(ctx)["handoffs"]] == ["initiative-one"]
+    ctx.now += 120
+    ctx.answer[f"thread:C0CHANNEL1:{root}"] = thread(
+        {"ts": root, "text": "deploy of the pricer tonight"},
+        {"ts": "1799999100.000001", "text": "pricer build 14821 green", "who": "Build Bot", "uid": "U0BOT0001"},
+        {"ts": "1799999101.000001", "text": "rollback plan is in the doc", "who": "Bob Example",
+         "uid": "U0BOB0001"})
+    second = router.check(ctx)
+    assert [(h["to"], h["text"]) for h in second["handoffs"]] == [
+        ("initiative-one", "rollback plan is in the doc")], "Bob's row is about who, the thread keeps its project"
+    assert any(r.get("ignored") and r["text"] == "pricer build 14821 green" for r in routes(tmp_path))
 
 
 # ---------- 6. Slack asks to slow down ----------
@@ -406,6 +433,8 @@ def test_the_author_column_alone_or_with_a_match(tmp_path):
     assert router._match("my pr 14821", "#dev", rows, "Ann Example", "U0ANN0001")[0] is None
     assert router._match("anything", "#dev", rows, "Carol Example", "U0CAROL01") == (rows[1], "author")
     assert router._match("my pr", "#dev", rows, "Bob", "U0BOB0001")[0] is None, "a name is matched whole"
+    assert router._match("lunch?", "#dev", rows, "Bob Example", "U0BOB0001")[0] is None, \
+        "an Author with a Match needs both"
 
 
 def test_replies_of_one_thread_in_one_check_are_one_hand_off(tmp_path):
