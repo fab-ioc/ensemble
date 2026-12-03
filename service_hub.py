@@ -826,7 +826,8 @@ def _tell_routes(m: dict, routes: list[dict]) -> None:
     told = {(r.get("room"), r.get("mid")) for x in (room or {}).get("messages") or []
             if (x.get("slack") or {}).get("kind") == "routed"
             for r in (x.get("slack") or {}).get("routes") or [] if isinstance(r, dict)}
-    routes = [r for r in routes if (r["room"], r["mid"]) not in told and r["room"] != own][:50]
+    routes = [r for r in routes if (r["room"], r["mid"]) not in told and r["room"] != own
+              and not told.add((r["room"], r["mid"]))][:50]       # a row named once, also within a check
     if not routes:
         return
     if len(routes) == 1:

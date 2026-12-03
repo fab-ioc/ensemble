@@ -507,6 +507,17 @@ class HandOff(Hub):
         service_hub.run_check("sample", MON_10 + 120)
         self.assertEqual(len(self.routed()), 2)
 
+    def test_one_key_twice_in_a_check_names_its_row_once(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "x", "who": "Bob", "key": "k"},
+                            {"to": "Option Trading", "text": "x", "who": "Bob", "key": "k"}])
+        service_hub.run_check("sample", MON_10)
+        self.assertEqual(len(self.notices(orid)), 1)
+        told = self.routed()
+        self.assertEqual(len(told[0]["slack"]["routes"]), 1)
+        self.assertNotIn("already in its chat", told[0]["text"])
+
     def test_a_grouped_line_has_one_link_per_destination(self):
         self.switch(True)
         other, orid = self.other_po()
