@@ -20339,6 +20339,9 @@ function svcState(s) {
   }
   if (!lc || !lc.at) return { cls: '', html: s.running ? 'Checking now…' : 'Not checked yet' };
   if (!lc.ok) return { cls: 'svc-warn', html: `Last check failed ${clockOf(lc.at)} · ${tok}` };
+  // A source asked the check to wait (#464: Slack's ratelimited): not a failure, said in words.
+  const w = s.wait;
+  if (w && w.why && +w.until * 1000 > Date.now()) return { cls: '', html: `${esc(w.why)} · next read ${clockOf(w.until)} · ${tok}` };
   return { cls: '', html: `Checked <span data-svc-at="${+lc.at}"></span> · ${tok}` };
 }
 // The SERVICES section of the left panel (only while Experimental is on and

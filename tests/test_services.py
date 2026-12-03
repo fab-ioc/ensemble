@@ -296,6 +296,28 @@ class Schedule(Hub):
         self.assertEqual(service_hub.tick(MON_10 + 120, background=False), ["sample"])
         self.assertIn("Every 2 minutes", self.view()["scheduleWords"])
 
+    def test_settings_shows_the_hours_in_force(self):
+        """#464: schedule.json's hours replace the shipped ones on the Settings line."""
+        self.switch(True)
+        (self.setup / "schedule.json").write_text(json.dumps(
+            {"everyS": 60, "outsideEveryS": 900, "hours": {"days": [1, 2, 3, 4, 5], "from": "07:00", "to": "20:00"}}))
+        words = self.view()["scheduleWords"]
+        self.assertIn("07:00", words)
+        self.assertIn("20:00", words)
+        self.assertNotIn("08:00", words)
+
+    def test_a_wait_the_check_reports_is_shown_and_is_not_a_failure(self):
+        """#464: Slack's ratelimited: the state line says so; no failure, no notice."""
+        self.switch(True)
+        self.plan(wait={"why": "Slack asked to slow down", "until": MON_10 + 600})
+        service_hub.run_check("sample", MON_10)
+        v = self.view()
+        self.assertEqual(v["wait"], {"why": "Slack asked to slow down", "until": MON_10 + 600})
+        self.assertEqual((v["failures"], v["down"], v["lastCheck"]["ok"]), (0, False, True))
+        self.plan()
+        service_hub.run_check("sample", MON_10 + 700, force=True)
+        self.assertIsNone(self.view()["wait"], "cleared once the check no longer waits")
+
     def test_one_catch_up_after_a_sleep(self):
         self.switch(True)
         service_hub.tick(MON_10 - 3 * 3600, background=False)
@@ -417,6 +439,43 @@ class HandOff(Hub):
         # The same key again is not posted again.
         service_hub.run_check("sample", MON_10 + 60)
         self.assertEqual(len(self.notices(orid)), 1)
+
+    def test_a_question_and_a_follow_up_say_so_on_the_row_and_in_the_po_line(self):
+        """#464: the kind shows in the row's existing label; a question asks for read-only analysis."""
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "Is staging down?", "who": "Avery", "where": "DM",
+                             "key": "q1", "kind": "question"},
+                            {"to": "Option Trading", "text": "ok, merged", "who": "Bob", "where": "#launch",
+                             "key": "i1", "kind": "info", "followUp": "10:42"}])
+        service_hub.run_check("sample", MON_10)
+        rows = self.notices(orid)
+        self.assertEqual(len(rows), 2)
+        self.assertIn("(Sample · DM · question): Is staging down?", rows[0]["text"])
+        self.assertEqual((rows[0]["slack"]["messageKind"], rows[0]["slack"]["personIn"]), ("question", True))
+        self.assertIn("(Sample · #launch · info): Follow-up to the 10:42 message: ok, merged", rows[1]["text"])
+        self.assertEqual(rows[0]["noticeKind"], rows[1]["noticeKind"])
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1, "two hand-offs, one line to that PO")
+        self.assertIn("A question means the person is in that conversation: do read-only analysis", lines[0])
+
+    def test_info_alone_asks_for_no_analysis(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": "deploy done", "key": "i2", "kind": "info"}])
+        service_hub.run_check("sample", MON_10)
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("read-only analysis", lines[0])
+
+    def test_several_hand_offs_to_one_po_make_one_wake(self):
+        self.switch(True)
+        other, orid = self.other_po()
+        self.plan(handoffs=[{"to": "Option Trading", "text": f"reply {i}", "key": f"r{i}"} for i in range(4)])
+        service_hub.run_check("sample", MON_10)
+        lines = [ln for rid, ln in self.typed if rid == orid]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("[service] Sample has 4 messages"))
 
     def test_a_link_that_is_not_https_is_dropped_and_a_busy_po_is_told_later(self):
         self.switch(True)

@@ -34,6 +34,26 @@ def _cell_patterns(cell):
     return [v.strip().casefold() for v in values if v and v.strip()]
 
 
+class Row(tuple):
+    """One routing row: the pair (``patterns``, ``initiative``) as before, so the
+    import compares and reads it as it did, with what the row adds as attributes.
+    ``patterns``: what its Match, Topic, Ticket, Pull request, Thread and Channel
+    cells name (lower case); ``thread``: those from a Thread cell; ``authors``:
+    its Author cell's names or ids; ``kind``: its Kind cell (question | info | "")."""
+
+    def __new__(cls, patterns, initiative, thread=(), authors=(), kind=""):
+        row = super().__new__(cls, (patterns, initiative))
+        row.thread, row.authors, row.kind = tuple(thread), tuple(authors), kind
+        return row
+
+    patterns = property(lambda self: self[0])
+    initiative = property(lambda self: self[1])
+
+
+PATTERN_COLUMNS = ("match", "topic", "ticket", "pull_request", "thread", "channel")
+KINDS = ("question", "info")
+
+
 def _table(path: Path, ctx=None):
     """Read supported routing tables in order; report malformed rows visibly."""
     try:
@@ -41,6 +61,16 @@ def _table(path: Path, ctx=None):
     except FileNotFoundError:
         return []
     return _table_lines(lines, ctx)
+
+
+def _authors(cell):
+    """An Author cell: names or ids, comma separated; ``<@U1>``, ``@name`` and case do not matter."""
+    out = []
+    for part in re.split(r"[,;]", cell or ""):
+        part = re.sub(r"^<@([A-Z0-9]+)(?:\|[^>]*)?>$", r"\1", part.strip()).lstrip("@").strip()
+        if part:
+            out.append(part.casefold())
+    return tuple(out)
 
 
 def _table_lines(lines, ctx=None):
@@ -55,8 +85,7 @@ def _table_lines(lines, ctx=None):
         following = _split_row(lines[number]) if number < len(lines) and lines[number].lstrip().startswith("|") else []
         is_separator = lambda row: bool(row) and all(re.fullmatch(r":?-{3,}:?", c.replace(" ", "")) for c in row)
         if is_separator(following):
-            supported = "initiative" in normalized and any(
-                h in normalized for h in ("match", "topic", "ticket", "pull_request", "thread", "channel"))
+            supported = "initiative" in normalized and any(h in normalized for h in PATTERN_COLUMNS + ("author",))
             headers = normalized if supported else None
             continue
         if headers is None:
@@ -66,7 +95,7 @@ def _table_lines(lines, ctx=None):
         if is_separator(cells):
             continue
         if len(cells) > len(headers) and headers[-1] == "initiative":
-            primary = next((headers.index(h) for h in ("match", "topic", "ticket", "pull_request", "thread", "channel") if h in headers), 0)
+            primary = next((headers.index(h) for h in PATTERN_COLUMNS if h in headers), 0)
             extra = len(cells) - len(headers)
             cells[primary:primary + extra + 1] = [" | ".join(cells[primary:primary + extra + 1])]
         if len(cells) != len(headers):
@@ -75,25 +104,122 @@ def _table_lines(lines, ctx=None):
             continue
         row = dict(zip(headers, cells))
         patterns = []
-        for key in ("match", "topic", "ticket", "pull_request", "thread", "channel"):
+        for key in PATTERN_COLUMNS:
             patterns.extend(_cell_patterns(row.get(key, "")))
+        thread = tuple(_cell_patterns(row.get("thread", "")))
+        authors = _authors(row.get("author", ""))
         initiative = row.get("initiative", "").strip()
-        if not patterns or not initiative:
+        if not (patterns or authors) or not initiative:
             if ctx:
                 ctx.log(f"routing.md row {number} skipped: needs a match value and initiative")
             continue
-        rows.append((patterns, initiative))
+        kind = row.get("kind", "").strip().casefold()
+        if kind and kind not in KINDS:
+            if ctx:
+                ctx.log(f"routing.md row {number}: Kind {kind!r} is not question or info; the message decides")
+            kind = ""
+        rows.append(Row(patterns, initiative, thread, authors, kind))
     return rows
 
 
+def _plain(text):
+    text = re.sub(r"<((?:https?://)[^>|]+)\|([^>]+)>", r"\2 \1", str(text), flags=re.I)
+    return re.sub(r"<((?:https?://)[^>]+)>", r"\1", text, flags=re.I)
+
+
+def _author_is(row, author, author_id):
+    if not row.authors:
+        return True
+    name, uid = str(author or "").casefold(), str(author_id or "").casefold()
+    return any(a == uid or a == name or re.search(r"(?<!\w)" + re.escape(a) + r"(?!\w)", name)
+               for a in row.authors if a)
+
+
+def _match(message, location, rows, author="", author_id="", only=()):
+    """(the first row that matches, how): how is "thread" (a Thread cell),
+    "text" (a cell found in the message's own words), "location" (only in
+    where it was said) or "author" (an Author cell alone); (None, "").
+    ``only``: the hows a row may match by; the others are passed over."""
+    text = _plain(message).casefold()
+    where = str(location).casefold()
+    for row in rows:
+        if not _author_is(row, author, author_id):
+            continue
+        if not row.patterns:
+            how = "author"
+        else:
+            hay = f"{where}\n{text}"
+            if not any(p in hay for p in row.patterns):
+                continue
+            how = ("thread" if any(p in hay for p in row.thread)
+                   else "text" if any(p in text for p in row.patterns) else "location")
+        if not only or how in only:
+            return row, how
+    return None, ""
+
+
 def _route(message, location, rows):
-    text = re.sub(r"<((?:https?://)[^>|]+)\|([^>]+)>", r"\2 \1", str(message), flags=re.I)
-    text = re.sub(r"<((?:https?://)[^>]+)>", r"\1", text, flags=re.I)
-    haystack = f"{location}\n{text}".casefold()
-    for patterns, initiative in rows:
-        if any(pattern in haystack for pattern in patterns):
-            return initiative
-    return None
+    row, _ = _match(message, location, rows)
+    return row.initiative if row else None
+
+
+# ---------- small talk: dropped without asking (#464) ----------
+
+_GREET = {"hi", "hello", "hey", "hiya", "heya", "yo", "morning", "gm", "good", "evening", "afternoon", "night",
+          "welcome", "back", "bye", "cya", "later", "weekend", "day"}
+_THANKS = {"thanks", "thank", "thx", "ty", "tks", "tnx", "cheers", "ta", "appreciated", "appreciate", "grazie",
+           "merci", "danke"}
+_CONGRATS = {"congrats", "congratulations", "congratz", "gratz", "well", "done", "bravo", "kudos", "happy",
+             "birthday", "bday", "anniversary", "nice", "great", "awesome", "amazing", "brilliant", "lovely",
+             "fantastic", "excellent", "wonderful", "job", "work", "one", "yay", "woohoo", "wow"}
+_ACK = {"ok", "okay", "k", "kk", "okey", "cool", "noted", "sure", "np", "lol", "haha", "hehe", "ah", "oh",
+        "great", "perfect", "nice", "got", "it", "will", "do", "sounds", "good", "fine", "ack"}
+_FILLER = {"you", "u", "ya", "so", "much", "very", "really", "all", "everyone", "everybody", "team", "guys",
+           "folks", "the", "a", "lot", "again", "both", "man", "mate", "for", "this", "that", "and", "to",
+           "too", "as", "always", "and", "y'all", "yall", "all!", "of", "on", "your", "my", "our", "big",
+           "many", "huge", "dear", "friends", "people", "there", "x", "xx"}
+_SMALL = _GREET | _THANKS | _CONGRATS | _ACK | _FILLER
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\U0001F3FB-\U0001F3FF]+")
+_NUMBER = re.compile(r"[-+(]?[$€£]?\d[\d,.']*%?[)]?")
+
+
+def _small_talk(text):
+    """Why a message is plain small talk that never becomes a card, or "".
+    Rules only: greetings, thanks, congratulations, a bare acknowledgement,
+    emoji only, and a pasted table or PnL with no question in it."""
+    raw = str(text or "")
+    words = re.sub(r"<[@!#][^>]*>|:[a-z0-9_+'-]+:", " ", raw)
+    words = _EMOJI.sub(" ", words)
+    tokens = re.findall(r"[a-z']+|\d+", words.casefold())
+    if not tokens:
+        return "emoji only" if raw.strip() else "empty"
+    if "?" not in raw:
+        lines = [l for l in raw.splitlines() if l.strip()]
+        tabular = [l for l in lines if "|" in l or "\t" in l or len(_NUMBER.findall(l)) >= 2]
+        if len(lines) >= 3 and len(tabular) >= 0.6 * len(lines):
+            return "pasted table, no question"
+        if re.search(r"\b(?:pnl|p&l|p ?& ?l|profit and loss)\b", raw, re.I) and len(_NUMBER.findall(raw)) >= 3:
+            return "PnL paste, no question"
+    if "?" in raw or len(tokens) > 15:
+        return ""
+    found = set(tokens)
+    if tokens[0] in {"congrats", "congratulations", "congratz", "gratz", "kudos", "bravo"} or (
+            {"happy", "birthday"} <= found):
+        return "congratulations"
+    # A name or two is still small talk ("thanks Morgan!"): words written with a
+    # capital that are not at the start of a sentence's work words.
+    unknown = [t for t in tokens if t not in _SMALL]
+    names = all(re.search(r"(?<![\w'])" + re.escape(t[:1].upper() + t[1:]) + r"\b", raw) for t in unknown)
+    if len(tokens) <= 12 and len(unknown) <= 2 and names and (not unknown or found & (_GREET | _THANKS | _CONGRATS)):
+        if found & {"congrats", "congratulations", "congratz", "gratz", "bravo", "kudos", "birthday", "bday",
+                    "anniversary"} or {"well", "done"} <= found:
+            return "congratulations"
+        if found & _THANKS:
+            return "thanks"
+        if found & (_GREET - {"good", "day", "back", "later"}) or {"good", "morning"} <= found:
+            return "greeting"
+        return "acknowledgement"
+    return ""
 
 
 def _messages(answer):
@@ -159,6 +285,12 @@ def _recent(value, cutoff):
 FOLLOW = 14 * 86400          # a thread is followed this long after the person's last message in it
 MAX_PENDING_ASKS = 200       # unmatched messages waiting to be asked about; the oldest go first
 THREADS_PER_CHECK = 10       # thread reads in one check; the rest wait their turn
+GROUPS_PER_CHECK = 3         # on-call groups searched for in one check
+WAITS = (180, 360, 720, 900)  # a read Slack refused as ratelimited waits this long, then longer (#464)
+_GROUP_ID = re.compile(r"\bS[A-Z0-9]{6,}\b")
+_VALIDATION = re.compile(r"validation|invalid[_ ]param|unknown (?:argument|parameter|field)|unexpected (?:argument|keyword)"
+                         r"|additional properties|required property", re.I)
+SEARCH_FORMS = ("query", "filters")
 
 
 def _sub(parent, key):
@@ -167,27 +299,40 @@ def _sub(parent, key):
     return parent[key]
 
 
-def _follow(watch, state, channel_id, root, name, expires, found, workspace=""):
+def _thread_entry(watch, channel_id, root):
+    for thread in watch.get("threads", []) if isinstance(watch.get("threads"), list) else []:
+        if isinstance(thread, dict) and str(thread.get("channelId")) == channel_id and str(thread.get("ts")) == root:
+            return thread
+    return None
+
+
+def _follow(watch, state, channel_id, root, name, expires, found, workspace="", person_in=False):
     """Follow a thread until ``expires``, or extend one already followed. True when the watch list changed."""
     label = f"thread:{channel_id}:{root}"
     if not isinstance(watch.get("threads"), list):
         watch["threads"] = []
-    for thread in watch["threads"]:
-        if isinstance(thread, dict) and str(thread.get("channelId")) == channel_id and str(thread.get("ts")) == root:
-            if _timestamp(thread.get("expiresAt") or state["threadExpiry"].get(label)) >= expires:
-                return False
-            thread["expiresAt"] = expires
-            state["threadExpiry"][label] = expires
-            return True
+    thread = _thread_entry(watch, channel_id, root)
+    if thread is not None:
+        changed = False
+        if person_in and not thread.get("personIn"):
+            thread["personIn"] = True
+            changed = True
+        if _timestamp(thread.get("expiresAt") or state["threadExpiry"].get(label)) >= expires:
+            return changed
+        thread["expiresAt"] = expires
+        state["threadExpiry"][label] = expires
+        return True
     entry = {"channelId": channel_id, "ts": root, "name": name, "expiresAt": expires, "found": found}
     if workspace:
         entry["workspace"] = workspace
+    if person_in:
+        entry["personIn"] = True
     watch["threads"].append(entry)
     state["threadExpiry"][label] = expires
     return True
 
 
-def _thread_queries(watch, now, state):
+def _thread_queries(watch, now, state, waiting=lambda label: False):
     out = []
     expiry_by_thread = state.setdefault("threadExpiry", {})
     pages = state.setdefault("threadPages", {})
@@ -200,7 +345,7 @@ def _thread_queries(watch, now, state):
             expiry = float(thread.get("expiresAt") or expiry_by_thread.setdefault(label, now + 14 * 86400))
         except (TypeError, ValueError):
             continue
-        if expiry < now:
+        if expiry < now or waiting(label):
             continue
         channel_id, ts = str(thread.get("channelId", "")), str(thread.get("ts", ""))
         if channel_id and ts:
@@ -220,6 +365,82 @@ def _thread_queries(watch, now, state):
     # then the ones not read for longest.
     out.sort(key=lambda item: (item[0] not in pages, _timestamp(polls.get(item[0], 0))))
     return out[:THREADS_PER_CHECK]
+
+
+def _search_args(form, terms, filters, since, extra=None):
+    """One search's arguments, in the form this connector takes (see HOW.md):
+    "query" puts the words and Slack's search modifiers in one ``query``;
+    "filters" gives them as ``keywords`` and ``filters`` with an ``after`` time,
+    the form seen on a real workspace (#439)."""
+    if form == "filters":
+        args = {"filters": " ".join(filters), "after": str(int(since - 120)), "include_context": False,
+                "response_format": "detailed"}
+        if terms:
+            args["keywords"] = list(terms)
+    else:
+        # Slack's after: takes a day, so ask from two days before and drop what is not new.
+        day = time.strftime("%Y-%m-%d", time.gmtime(since - 2 * 86400))
+        args = {"query": " ".join(list(terms) + list(filters) + [f"after:{day}"])}
+    args.update({"limit": 20, "sort": "timestamp", "sort_dir": "desc"})
+    args.update(extra or {})
+    return args
+
+
+def _groups(watch):
+    """The on-call groups: [(group id or "", text token, initiative, the person is in it)]."""
+    out = []
+    for entry in watch.get("on_call", []) if isinstance(watch.get("on_call"), list) else []:
+        if not isinstance(entry, dict):
+            continue
+        token = str(entry.get("mention") or "")
+        ids = _GROUP_ID.findall(f"{entry.get('id') or ''} {token}")
+        out.append((ids[0] if ids else "", token, str(entry.get("initiative") or ""), entry.get("member", True)))
+    return out
+
+
+def _dm_wanted(watch, hit):
+    """Whether a DM or group DM is read: ``dms`` "all" (the default), "none", or a
+    list of conversation ids, people's ids or names."""
+    dms = watch.get("dms", "all")
+    if dms in (None, "all", True, "*"):
+        return True
+    if dms in ("none", False, "off") or not isinstance(dms, list):
+        return False
+    wanted = {str(x).strip().lstrip("@").casefold() for x in dms if str(x).strip()}
+    return bool(wanted & {str(hit.get("channel_id") or "").casefold(), str(hit.get("author_id") or "").casefold(),
+                          str(hit.get("author") or "").casefold()})
+
+
+def _clock(ts):
+    return time.strftime("%H:%M", time.localtime(_timestamp(ts)))
+
+
+def _group_handoffs(handoffs):
+    """Several messages of one thread for one PO in a check: one hand-off (#464)."""
+    out, by_thread = [], {}
+    for h in handoffs:
+        thread = h.pop("thread", "")
+        if not thread:
+            out.append(h)
+            continue
+        first = by_thread.get((h["to"], thread))
+        if first is None:
+            by_thread[(h["to"], thread)] = h
+            h["_parts"] = [h]
+            out.append(h)
+        else:
+            first["_parts"].append(h)
+    for h in out:
+        parts = h.pop("_parts", None)
+        if not parts or len(parts) == 1:
+            continue
+        people = list(dict.fromkeys(p["who"] for p in parts))
+        h["text"] = "\n".join((f"{p['who']}: " if len(people) > 1 else "") + p["text"] for p in parts)[:4000]
+        h["who"] = (", ".join(people) if len(people) <= 3 else f"{people[0]} and {len(people) - 1} others")[:80]
+        h["kind"] = "question" if any(p.get("kind") == "question" for p in parts) else h.get("kind", "info")
+        h["personIn"] = any(p.get("personIn") for p in parts)
+        h["messages"] = len(parts)
+    return out
 
 
 def check(ctx):
@@ -247,12 +468,19 @@ def check(ctx):
     for key, default in (("lastTs", {}), ("seen", {}), ("asked", {}), ("pending", []),
                          ("pendingAsks", []), ("pages", {}), ("threadPages", {}),
                          ("threadExpiry", {}), ("threadPoll", {}), ("threadLast", {}), ("sourceFailures", {}),
-                         ("sourceNotices", {}), ("person", {}), ("discovery", {})):
+                         ("sourceNotices", {}), ("person", {}), ("discovery", {}), ("slowDown", {}),
+                         ("threadRoutes", {}), ("onCall", {})):
         if key not in state:
             state[key] = default
         elif not isinstance(state[key], type(default)):
             ctx.log(f"state.json field {key} was invalid; resetting that field")
             state[key] = default
+    slow = state["slowDown"]
+
+    def waiting(label):
+        entry = slow.get(label)
+        return isinstance(entry, dict) and _timestamp(entry.get("until")) > now
+
     rows = _table(routing_path, ctx)
     projects = ctx.projects()
     by_name = {str(p.get("name", "")).casefold(): p for p in projects}
@@ -266,6 +494,10 @@ def check(ctx):
             continue
         cid = str(channel["id"])
         label = f"channel:{cid}"
+        locations[label] = str(channel.get("name") or cid)
+        channel_entries[cid] = channel
+        if waiting(label):
+            continue        # Slack asked to slow down: the next read catches up from the same mark
         args = {"channel_id": cid, "limit": 100, "response_format": "detailed"}
         page = state["pages"].get(cid) or {}
         cursor = page.get("oldest") or state["lastTs"].get(cid) or channel.get("since") or now
@@ -273,18 +505,12 @@ def check(ctx):
         if page.get("cursor"):
             args["cursor"] = page["cursor"]
         queries.append(slack_reader.Query(label=label, kind="channel", args=args))
-        locations[label] = str(channel.get("name") or cid)
-        channel_entries[cid] = channel
         query_meta[label] = {"kind": "channel", "source": cid, "oldest": str(cursor)}
-    for label, query, name in _thread_queries(watch, now, state):
+    for label, query, name in _thread_queries(watch, now, state, waiting):
         queries.append(query)
         locations[label] = name
         channel_id = str(query.args["channel_id"])
-        thread_entry = next((
-            t for t in watch.get("threads", [])
-            if isinstance(t, dict) and str(t.get("channelId")) == channel_id
-            and str(t.get("ts")) == str(query.args["message_ts"])
-        ), {})
+        thread_entry = _thread_entry(watch, channel_id, str(query.args["message_ts"])) or {}
         channel_entries[channel_id] = next((
             c for c in watch.get("channels", [])
             if isinstance(c, dict) and str(c.get("id")) == channel_id
@@ -293,33 +519,75 @@ def check(ctx):
         query_meta[label] = {"kind": "thread", "source": label, "oldest": str(query.args["message_ts"])}
 
     # Who the person is, and the threads they are in: a personIds entry in the watch
-    # list wins; otherwise the signed-in user's id is looked up once and kept. Their
-    # own recent messages are then searched for: every hit's thread is followed.
+    # list wins; otherwise the signed-in user's id is looked up once and kept. Then
+    # searches: their own recent messages (every hit's thread is followed), their
+    # DMs and group DMs, and mentions of them and of their on-call groups anywhere.
     override = [str(x) for x in watch.get("personIds", []) if x] if isinstance(watch.get("personIds"), list) else []
     cached = str(state["person"].get("id") or "")
     person_ids = set(override or ([cached] if cached else []))
     disc = state["discovery"]
     no_tool, search_last, search_pages = _sub(disc, "noTool"), _sub(disc, "last"), _sub(disc, "pages")
-    discovery = []
+    form_failed = _sub(disc, "formFailed")
+    form = disc.get("form") if disc.get("form") in SEARCH_FORMS else SEARCH_FORMS[0]
+    groups = _groups(watch)
+    discovery, search_keys = [], {}
+    active = set()
     if not person_ids:
         if _timestamp(no_tool.get("profile")) + 86400 <= now:
             discovery.append(slack_reader.Query(label="discover:profile", kind="profile", args={}))
+    elif _timestamp(no_tool.get("search")) + 86400 <= now and all(
+            _timestamp(form_failed.get(f)) + 86400 > now for f in SEARCH_FORMS):
+        ctx.log("Known limit: Slack's search took its arguments in neither form; DMs and mentions are not "
+                "read. Tried again a day after the last refusal.")
     elif _timestamp(no_tool.get("search")) + 86400 <= now:
-        for pid in sorted(person_ids)[:3]:
-            page = search_pages.get(pid) if isinstance(search_pages.get(pid), dict) else {}
-            since = _timestamp(search_last.get(pid)) or now - FOLLOW
-            # Slack's after: takes a day, so ask from two days before and drop what is not new.
-            text = page.get("query") or f"from:<@{pid}> after:{time.strftime('%Y-%m-%d', time.gmtime(since - 2 * 86400))}"
-            args = {"query": text, "limit": 20, "sort": "timestamp", "sort_dir": "desc"}
+        me = sorted(person_ids)
+        plan = []           # (key, terms, filters, extra, purpose, id)
+        for pid in me[:3]:
+            plan.append((pid, [], [f"from:<@{pid}>"], {}, "own", pid))
+        not_me = [f"-from:<@{pid}>" for pid in me[:3]]
+        if watch.get("dms", "all") not in ("none", False, "off"):
+            plan.append(("dms", [], ["is:dm"] + not_me, {"include_bots": False}, "dm", ""))
+        if watch.get("mentions", True) is not False:
+            for pid in me[:3]:
+                # The bare id finds both forms a mention is stored in (#464).
+                plan.append((f"mention:{pid}", [pid], not_me, {"include_bots": True}, "mention", pid))
+        for gid in list(dict.fromkeys(g for g, *_ in groups if g))[:GROUPS_PER_CHECK]:
+            plan.append((f"group:{gid}", [gid], not_me, {"include_bots": True}, "group", gid))
+        for key, terms, filters, extra, purpose, ident in plan:
+            label = f"discover:search:{key}"
+            active.add(key)
+            if waiting(label):
+                continue
+            page = search_pages.get(key) if isinstance(search_pages.get(key), dict) else {}
+            # A search not made before starts now (as a new channel does); one the
+            # person's own messages, 14 days back, to find the threads they are in.
+            since = _timestamp(search_last.get(key)) or (now - FOLLOW if purpose == "own" else now)
+            args = page.get("args") if isinstance(page.get("args"), dict) and page.get("form") == form else None
+            if args is None:
+                args = _search_args(form, terms, filters, since, extra)
+                if purpose == "own" and page.get("query") and form == "query":
+                    args["query"] = page["query"]       # a page round begun before this version
+            else:
+                args = dict(args)
             if page.get("cursor"):
                 args["cursor"] = page["cursor"]
-            discovery.append(slack_reader.Query(label=f"discover:search:{pid}", kind="search", args=args))
-    for key in [k for k in search_last if k not in person_ids]:
-        search_last.pop(key, None)
-        search_pages.pop(key, None)
+            query = slack_reader.Query(label=label, kind="search", args=args)
+            discovery.append(query)
+            search_keys[label] = (key, purpose, ident, since)
+        for key in [k for k in list(search_last) + list(search_pages) if k not in active]:
+            search_last.pop(key, None)      # a search no longer made (a group taken off the list)
+            search_pages.pop(key, None)
+
+    def slow_down_word():
+        waits = [_timestamp(e.get("until")) for e in slow.values() if isinstance(e, dict) and _timestamp(e.get("until")) > now]
+        return {"why": "Slack asked to slow down", "until": min(waits)} if waits else None
 
     if not queries and not discovery:
         if not state["pending"] and not state["pendingAsks"]:
+            wait = slow_down_word()
+            if wait:
+                _save_state(state_path, state)
+                return {"wait": wait}
             return None
 
     if queries or discovery:
@@ -333,11 +601,25 @@ def check(ctx):
     else:
         result, prefix = (None, str(state.get("prefix") or ""))
     state["prefix"] = prefix
-    all_errors = result.errors if result else {}
+    all_errors = dict(result.errors) if result else {}
+    # Slack asked to slow down: that read waits 3 minutes, then 6, then up to 15. It is
+    # not a failure of the source and makes no notice; the next read catches up.
+    for label in [l for l, e in all_errors.items() if getattr(e, "code", "") == "ratelimited"]:
+        before = slow.get(label) if isinstance(slow.get(label), dict) else {}
+        step = next((i + 1 for i, w in enumerate(WAITS) if w == before.get("wait")), 0)
+        wait = WAITS[min(step, len(WAITS) - 1)]
+        slow[label] = {"until": now + wait, "wait": wait}
+        ctx.log(f"{label}: Slack asked to slow down; read again at {_clock(now + wait)}")
+        all_errors.pop(label)
+    for label in (result.answers if result else {}):
+        slow.pop(label, None)
+    for label in [l for l, e in slow.items() if not isinstance(e, dict) or _timestamp(e.get("until")) + 3600 < now]:
+        slow.pop(label, None)       # an hour after its wait, a source no longer read starts again at 3 minutes
     errors = {label: error for label, error in all_errors.items() if not label.startswith("discover:")}
     for label, error in errors.items():
         ctx.log(f"{label}: {error.code}: {error}")
         state["sourceFailures"][label] = int(state["sourceFailures"].get(label, 0) or 0) + 1
+    asked_labels = [q.label for q in queries if q.label not in result.errors] if result else []
     if errors and len(errors) == len(queries):
         # Every source failed: the hub's Service down notice tells the person. The streaks
         # are kept, so a source still failing once the others recover is named at once.
@@ -357,34 +639,150 @@ def check(ctx):
     }
     handoffs, asks, service_notices, routed = [], [], [], []
     routed_keys = set()
+    handled = set()
     failed_labels = set(errors)
     for label, error in errors.items():
         streak = state["sourceFailures"][label]
         if streak >= 3 and not state["sourceNotices"].get(label):
             service_notices.append(f"Slack Router cannot read {locations.get(label, label)} after {streak} checks ({error.code}). Check the watch list.")
             state["sourceNotices"][label] = True
-    for query in queries:
-        if query.label not in failed_labels:
-            state["sourceFailures"].pop(query.label, None)
-            state["sourceNotices"].pop(query.label, None)
+    for label in asked_labels:
+        state["sourceFailures"].pop(label, None)
+        state["sourceNotices"].pop(label, None)
 
     watch_changed = False
     names = {str(c.get("id")): str(c.get("name") or c.get("id")) for c in watch.get("channels", []) if isinstance(c, dict)}
+
+    def log_route(item, initiative, **more):
+        if item["bot"] or item["author_id"] in person_ids:
+            return
+        route_key = (item["channel_id"], item["ts"])
+        if route_key in routed_keys:
+            return
+        routed_keys.add(route_key)
+        routed.append({"ts": item["ts"], "channel": item["channel_id"], "who": item["author"], "where": item["where"],
+                       "text": item["text"], "at": now, "initiative": initiative, **more})
+
+    def thread_route(channel_id, root):
+        entry = _thread_entry(watch, channel_id, root) or {}
+        if entry.get("project"):
+            return {"initiative": entry["project"], "ts": entry.get("projectTs") or root}
+        got = state["threadRoutes"].get(f"{channel_id}:{root}")
+        return got if isinstance(got, dict) and got.get("initiative") else None
+
+    def remember_route(channel_id, root, initiative, ts):
+        nonlocal watch_changed
+        if not root or thread_route(channel_id, root):
+            return
+        state["threadRoutes"][f"{channel_id}:{root}"] = {"initiative": initiative, "ts": ts, "at": now}
+        entry = _thread_entry(watch, channel_id, root)
+        if entry is not None:
+            entry["project"], entry["projectTs"] = initiative, ts
+            watch_changed = True
+
+    def consider(item):
+        """One message read from Slack: dropped, handed off, kept pending or queued to ask."""
+        channel_id, ts = item["channel_id"], item["ts"]
+        key = f"slack:{channel_id}:{ts}"
+        if key in handled:
+            return
+        handled.add(key)
+        if key in seen:
+            seen[key] = now  # still being read: keep it in the dedupe history
+            return
+        if key in pending:
+            return
+        author_id, text, where = item["author_id"], item["text"], item["where"]
+        root = item["root"]
+        if author_id and author_id in person_ids:
+            seen[key] = now     # the person's own messages are never routed
+            return
+        mention_groups = [g for g in groups if (g[0] and g[0] in text) or (g[1] and g[1].casefold() in text.casefold())]
+        person_in = bool(item.get("personIn")) or any(pid in text for pid in person_ids) or any(
+            state["onCall"].get(g[0], {}).get("member", g[3]) if g[0] else g[3] for g in mention_groups)
+        follow_up = ""
+        earlier = thread_route(channel_id, root) if root and root != ts else None
+        if earlier:
+            # A thread keeps the project its first routed message went to, unless a
+            # row names this reply itself (a Thread row or its own words).
+            row, how = _match(text, where, rows, item["author"], author_id, only=("thread", "text"))
+        else:
+            row, how = _match(text, where, rows, item["author"], author_id)
+        initiative = row.initiative if row else None
+        kind = row.kind if row and row.kind else ""
+        if earlier and not row:
+            initiative = str(earlier["initiative"])
+            follow_up = _clock(earlier.get("ts") or root)
+        elif initiative and initiative.casefold() == "ignore":
+            seen[key] = now
+            log_route(item, "ignore", ignored=True, why="an ignore row in routing.md")
+            return
+        why = _small_talk(text)
+        if why:
+            seen[key] = now
+            log_route(item, "ignore", ignored=True, why=f"small talk: {why}")
+            return
+        if initiative is None:
+            # Explicit on-call group mentions use the named initiative as a fallback route.
+            initiative = next((g[2] for g in mention_groups if g[2]), None)
+        kind = kind or ("question" if person_in else "info")
+        target = by_id.get(initiative) or by_name.get(str(initiative).casefold())
+        log_route(item, str((target or {}).get("name") or initiative or ""), kind=kind, personIn=person_in)
+        url = _message_url(channel_entries.get(channel_id, {"workspace": item.get("workspace", "")}), channel_id, ts, root)
+        if target:
+            handoffs.append({
+                "to": target.get("id"), "who": item["author"], "where": where,
+                "url": url, "key": key, "text": text[:4000], "kind": kind, "personIn": person_in,
+                **({"followUp": follow_up} if follow_up else {}), "thread": f"{channel_id}:{root or ts}",
+            })
+            seen[key] = now
+            remember_route(channel_id, root or ts, str(target.get("name") or initiative), ts)
+        elif initiative:
+            # Keep a configured route pending until its project exists.
+            ctx.log(f"Route pending for project not on this hub: {initiative}")
+            pending[key] = {
+                "key": key, "initiative": initiative, "who": item["author"],
+                "where": where, "text": text[:4000], "channelId": channel_id,
+                "url": url, "attempts": 1, "at": now, "kind": kind, "personIn": person_in,
+            }
+            remember_route(channel_id, root or ts, initiative, ts)
+        elif item["bot"]:
+            seen[key] = now
+        else:
+            if key not in asked and key not in pending_asks:
+                pending_asks[key] = {
+                    "key": key, "who": item["author"], "where": where,
+                    "text": text[:280], "url": url, "kind": kind,
+                }
+
+    found_items = []
     for query in discovery:
         error = all_errors.get(query.label)
         answer = result.answers.get(query.label) if result else None
+        key, purpose, ident, since = search_keys.get(query.label, ("", query.kind, "", now))
+        if query.label in slow and query.label not in (result.answers if result else {}):
+            continue        # waiting: its mark stays where it was
         if error is not None:
             if getattr(error, "code", "") == "no_tool":
                 no_tool[query.kind] = now
                 ctx.log("Known limit: the Slack connector has no " + (
-                    "message search, so only threads the person starts on a watched channel are found"
+                    "message search, so only threads the person starts on a watched channel are found, "
+                    "and DMs and mentions elsewhere are not read"
                     if query.kind == "search" else
                     "profile lookup, so the person is not known; add personIds to the watch list") + ". Tried again in a day.")
             else:
                 ctx.log(f"{query.label}: {getattr(error, 'code', 'error')}: {error}")
-                if query.kind == "search" and query.args.get("cursor"):
+                if query.kind == "search" and _VALIDATION.search(str(getattr(error, "raw", "") or error)):
+                    # The connector does not take this form of search: try the other one.
+                    form_failed[form] = now
+                    other = next(f for f in SEARCH_FORMS if f != form)
+                    if disc.get("form", SEARCH_FORMS[0]) == form:
+                        disc["form"] = other
+                        ctx.log(f"Slack's search did not take its arguments as {form!r}; the next check asks as {other!r}")
+                    search_pages.pop(key, None)
+                elif query.kind == "search" and query.args.get("cursor"):
                     # A cursor Slack no longer takes: the round starts over; nothing was marked done.
-                    search_pages.pop(query.label.rsplit(":", 1)[-1], None)
+                    search_pages.pop(key, None)
             continue
         if not isinstance(answer, dict):
             continue
@@ -395,17 +793,17 @@ def check(ctx):
                 person_ids.add(str(answer["id"]))
                 ctx.log("The person's Slack id was looked up and kept")
             continue
-        pid = query.label.rsplit(":", 1)[-1]
+        form_failed.pop(form, None)
         hits = [h for h in answer.get("hits") or [] if isinstance(h, dict) and h.get("channel_id") and h.get("ts")]
-        authors = {str(h.get("author_id")) for h in hits if h.get("author_id")}
-        if authors and pid not in authors and not override:
-            # The search for this id answered with someone else's messages: the id changed.
-            ctx.log("The search no longer answers for the kept Slack id; it is looked up again")
-            state["person"] = {}
-            search_pages.pop(pid, None)
-            continue
-        page = search_pages.get(pid) if isinstance(search_pages.get(pid), dict) else {}
-        since = _timestamp(search_last.get(pid)) or now - FOLLOW
+        if purpose == "own":
+            authors = {str(h.get("author_id")) for h in hits if h.get("author_id")}
+            if authors and ident not in authors and not override:
+                # The search for this id answered with someone else's messages: the id changed.
+                ctx.log("The search no longer answers for the kept Slack id; it is looked up again")
+                state["person"] = {}
+                search_pages.pop(key, None)
+                continue
+        page = search_pages.get(key) if isinstance(search_pages.get(key), dict) else {}
         newest = max(_timestamp(page.get("newest")), since)
         for hit in hits:
             at = _timestamp(hit["ts"])
@@ -414,16 +812,62 @@ def check(ctx):
             newest = max(newest, at)
             cid = str(hit["channel_id"])
             root = str(hit.get("thread_ts") or hit["ts"])
-            if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search", str(hit.get("workspace") or "")):
-                watch_changed = True
+            text = str(hit.get("text") or "")
+            author_id = str(hit.get("author_id") or "")
+            if purpose == "own":
+                if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search",
+                           str(hit.get("workspace") or ""), person_in=True):
+                    watch_changed = True
+                continue
+            if author_id in ("USLACKBOT", "USLACK") and purpose == "group":
+                # Slackbot's "added to / removed from" a group: whether the person is in it.
+                said = text.casefold()
+                if "removed from" in said or "added to" in said:
+                    state["onCall"][ident] = {"member": "added to" in said, "at": at}
+                continue
+            if purpose == "mention" and text and ident not in text:
+                continue        # an answer that does not name the person: not a mention
+            if purpose == "group" and text and ident not in text:
+                continue
+            if purpose == "dm" and not _dm_wanted(watch, hit):
+                continue
+            if not hit.get("has_text"):
+                ctx.log(f"{query.label}: a search hit without its text ({cid} {hit['ts']}); its thread is read instead")
+            is_dm = purpose == "dm" or cid.startswith("D") or str(hit.get("channel") or "").startswith("mpdm-")
+            channel_name = str(hit.get("channel") or "")
+            where = ("DM" if cid.startswith("D") else "group DM") if is_dm else (
+                names.get(cid) or (channel_name if channel_name.startswith("#") or not channel_name else f"#{channel_name}")
+                or cid)
+            person_in = is_dm or purpose == "mention" or (purpose == "group" and state["onCall"].get(ident, {}).get(
+                "member", next((g[3] for g in groups if g[0] == ident), True)))
+            if not is_dm and (purpose in ("mention", "group") or not hit.get("has_text")):
+                # A mention's thread is followed for 14 days, as one the person wrote in.
+                label = f"thread:{cid}:{root}"
+                new = _thread_entry(watch, cid, root) is None
+                if _follow(watch, state, cid, root, where, at + FOLLOW, purpose,
+                           str(hit.get("workspace") or ""), person_in=bool(person_in)):
+                    watch_changed = True
+                if new and hit.get("has_text"):
+                    # What came before the mention is not news; what follows it is.
+                    state["threadLast"][label] = max(str(hit["ts"]), str(state["threadLast"].get(label) or "0"),
+                                                     key=_timestamp)
+            if not hit.get("has_text"):
+                continue
+            found_items.append({
+                "channel_id": cid, "ts": str(hit["ts"]), "root": str(hit.get("thread_ts") or ""),
+                "author": str(hit.get("author") or "someone")[:80], "author_id": author_id,
+                "bot": bool(hit.get("bot")), "text": text, "where": where, "personIn": bool(person_in),
+                "workspace": str(hit.get("workspace") or ""),
+            })
         if answer.get("next") and answer.get("more") is not False:
             # One page a check, however many there are: the mark moves only when all are read.
-            search_pages[pid] = {"cursor": str(answer["next"]), "newest": newest, "query": query.args["query"]}
+            search_pages[key] = {"cursor": str(answer["next"]), "newest": newest, "form": form,
+                                 "args": {k: v for k, v in query.args.items() if k != "cursor"}}
         else:
-            search_pages.pop(pid, None)
-            search_last[pid] = newest
+            search_pages.pop(key, None)
+            search_last[key] = newest
     for query in queries:
-        if query.label in failed_labels:
+        if query.label in failed_labels or query.label in slow and query.label not in result.answers:
             continue
         answer = result.answers.get(query.label)
         if query.kind == "thread" and isinstance(answer, dict):
@@ -434,84 +878,41 @@ def check(ctx):
         # A thread is read whole each time: skip what an earlier full read already handled,
         # so a reply older than the dedupe history is never handed over twice.
         thread_done = _timestamp(state["threadLast"].get(query.label, 0)) if query.kind == "thread" else 0.0
-        for msg in messages:
-            get = msg.get if isinstance(msg, dict) else lambda name, default=None: getattr(msg, name, default)
+        channel_id = str(query.args.get("channel_id") or "")
+        thread_root = str(query.args.get("message_ts") or "")
+        entry = _thread_entry(watch, channel_id, thread_root) if query.kind == "thread" else None
+        getters = [m.get if isinstance(m, dict) else (lambda name, default=None, m=m: getattr(m, name, default))
+                   for m in messages]
+        # A thread the person wrote in: anything in it is a question for them.
+        thread_person_in = bool(entry and entry.get("personIn")) or (query.kind == "thread" and any(
+            str(get("author_id") or get("authorId") or "") in person_ids for get in getters))
+        for get in getters:
             ts = str(get("ts") or "")
             if not ts:
                 continue
-            channel_id = str(query.args.get("channel_id") or "")
-            key = f"slack:{channel_id}:{ts}"
             if not newest_ts or _timestamp(ts) > _timestamp(newest_ts):
                 newest_ts = ts
             if query.kind == "thread" and _timestamp(ts) <= thread_done:
                 continue
-            if key in seen:
-                seen[key] = now  # still being read: keep it in the dedupe history
-                continue
-            if key in pending:
-                continue
             where = locations.get(query.label, query.label)
-            text = str(get("text") or "")
-            initiative = _route(text, where, rows)
-            # Explicit on-call group mentions use the named initiative as a fallback route.
-            if initiative is None:
-                for mention in watch.get("on_call", []):
-                    if not isinstance(mention, dict):
-                        continue
-                    token = str(mention.get("mention") or "")
-                    if token and token.casefold() in text.casefold():
-                        initiative = str(mention.get("initiative") or "")
-                        break
-            target = by_id.get(initiative) or by_name.get(str(initiative).casefold())
-            author = str(get("author") or "someone")[:80]
             author_id = str(get("author_id") or get("authorId") or "")
-            is_bot = bool(get("bot", False))
-            if not is_bot and author_id not in person_ids:
-                # What this router decided, for the comparison with an old one (migrate.py).
-                route_key = (channel_id, ts)
-                if route_key not in routed_keys:
-                    routed_keys.add(route_key)
-                    routed.append({"ts": ts, "channel": channel_id, "who": author, "where": where,
-                                   "text": text, "at": now,
-                                   "initiative": str((target or {}).get("name") or initiative or "")})
-            thread_root = str(query.args.get("message_ts") or get("thread_ts") or ts)
             if query.kind == "channel" and author_id and author_id in person_ids:
                 if _follow(watch, state, channel_id, ts, where, _timestamp(ts) + FOLLOW, "channel",
-                           str(channel_entries.get(channel_id, {}).get("workspace") or "")):
+                           str(channel_entries.get(channel_id, {}).get("workspace") or ""), person_in=True):
                     watch_changed = True
-            elif query.kind == "thread" and author_id and author_id in person_ids:
-                for thread in watch.get("threads", []):
-                    if isinstance(thread, dict) and str(thread.get("channelId")) == channel_id and str(thread.get("ts")) == thread_root:
-                        until = max(_timestamp(ts) + FOLLOW, _timestamp(thread.get("expiresAt")))
-                        if until != _timestamp(thread.get("expiresAt")):
-                            thread["expiresAt"] = until
-                            state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = until
-                            watch_changed = True
-            if target:
-                url = _message_url(channel_entries.get(channel_id, {}), channel_id, ts, thread_root)
-                handoffs.append({
-                    "to": target.get("id"), "who": author, "where": where,
-                    "url": url, "key": key, "text": text[:4000],
-                })
-                seen[key] = now
-            elif initiative:
-                # Keep a configured route pending until its project exists.
-                ctx.log(f"Route pending for project not on this hub: {initiative}")
-                url = _message_url(channel_entries.get(channel_id, {}), channel_id, ts, thread_root)
-                pending[key] = {
-                    "key": key, "initiative": initiative, "who": author,
-                    "where": where, "text": text[:4000], "channelId": channel_id,
-                    "url": url, "attempts": 1, "at": now,
-                }
-            elif is_bot or author_id in person_ids:
-                seen[key] = now
-            else:
-                if key not in asked and key not in pending_asks:
-                    url = _message_url(channel_entries.get(channel_id, {}), channel_id, ts, thread_root)
-                    pending_asks[key] = {
-                        "key": key, "who": author, "where": where,
-                        "text": text[:280], "url": url,
-                    }
+            elif query.kind == "thread" and author_id and author_id in person_ids and entry is not None:
+                until = max(_timestamp(ts) + FOLLOW, _timestamp(entry.get("expiresAt")))
+                if until != _timestamp(entry.get("expiresAt")):
+                    entry["expiresAt"] = until
+                    state["threadExpiry"][f"thread:{channel_id}:{thread_root}"] = until
+                    watch_changed = True
+            root = thread_root or str(get("thread_ts") or "")
+            consider({
+                "channel_id": channel_id, "ts": ts, "root": root,
+                "author": str(get("author") or "someone")[:80], "author_id": author_id,
+                "bot": bool(get("bot", False)), "text": str(get("text") or ""), "where": where,
+                "personIn": thread_person_in or channel_id.startswith("D"),
+            })
 
         page_answer = answer if isinstance(answer, dict) else {}
         next_cursor = str(page_answer.get("next") or "")
@@ -521,7 +922,6 @@ def check(ctx):
         has_more = more is True or (bool(next_cursor) and more is not False)
         if query.kind == "channel":
             cid = str(query.args["channel_id"])
-            page = state["pages"].get(cid) or {}
             if has_more and next_cursor:
                 state["pages"][cid] = {"oldest": query_meta[query.label]["oldest"], "cursor": next_cursor}
             else:
@@ -547,6 +947,8 @@ def check(ctx):
                     state["threadLast"][query.label] = newest_ts
                 delay = 60 if ctx.in_hours else 900
                 state.setdefault("threadPoll", {})[query.label] = now + delay
+    for item in sorted(found_items, key=lambda i: _timestamp(i["ts"])):
+        consider(item)
 
     remaining = []
     for item in pending.values():
@@ -557,6 +959,7 @@ def check(ctx):
                 "where": item.get("where") or "Slack", "text": item.get("text") or "",
                 "key": item.get("key"),
                 "url": item.get("url") or "",
+                "kind": item.get("kind") or "info", "personIn": bool(item.get("personIn")),
             })
             seen[str(item.get("key"))] = now
         elif now - _timestamp(item.setdefault("at", now)) > FOLLOW:
@@ -568,10 +971,13 @@ def check(ctx):
                 service_notices.append(f"A routing row points to {item.get('initiative')}, but that initiative is not on this hub yet.")
                 item["noticeSent"] = True
             remaining.append(item)
+    handoffs = _group_handoffs(handoffs)
 
     to_ask = list(pending_asks.items())[:5]
     for key, item in to_ask:
-        asks.append(f"Unmatched Slack message from {item['who']} in {item['where']}: {item['text']} {item['url']}")
+        asks.append(f"Unmatched Slack message from {item['who']} in {item['where']}"
+                    + (" (the person is in it)" if item.get("kind") == "question" else "")
+                    + f": {item['text']} {item['url']}")
         asked[key] = now
         pending_asks.pop(key, None)
     if pending_asks:
@@ -601,6 +1007,9 @@ def check(ctx):
     asked = {k: v for k, v in asked.items() if _recent(v, cutoff)}
     state["seen"] = dict(sorted(seen.items(), key=lambda pair: _timestamp(pair[1]))[-10000:])
     state["asked"] = dict(sorted(asked.items(), key=lambda pair: _timestamp(pair[1]))[-10000:])
+    state["threadRoutes"] = dict(sorted(
+        ((k, v) for k, v in state["threadRoutes"].items() if isinstance(v, dict) and _recent(v.get("at"), cutoff)),
+        key=lambda pair: _timestamp(pair[1].get("at")))[-5000:])
     state["pending"] = remaining
     queued = list(pending_asks.values())
     if len(queued) > MAX_PENDING_ASKS:
@@ -625,4 +1034,7 @@ def check(ctx):
     response = {"handoffs": handoffs}
     if asks:
         response["ask"] = "\n".join(asks)
+    wait = slow_down_word()
+    if wait:
+        response["wait"] = wait
     return response

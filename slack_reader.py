@@ -98,7 +98,7 @@ TIMEOUT_S = 150
 
 class ReadError(Exception):
     """A read failed. ``code``: not_connected | not_signed_in | new_prefix |
-    write_tool | unplanned_call | slack_error | unreadable | timeout | error
+    write_tool | unplanned_call | slack_error | ratelimited | unreadable | timeout | error
     | experimental_off (#436). A write adds refused | no_call | unsure (it may
     have gone out).
     ``prefix``: the Slack tools' prefix the run's first line showed, when it
@@ -138,7 +138,7 @@ class Message:
 class Result:
     answers: dict = field(default_factory=dict)    # label -> parsed answer
     raw: dict = field(default_factory=dict)        # label -> the tool's text
-    errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | unreadable | no_tool)
+    errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | ratelimited | unreadable | no_tool)
     tokens: int = 0
     cost: float = 0.0
 
@@ -342,9 +342,12 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
             res.raw[q.label] = raw
             # One read that failed (a deleted thread, a canvas in an unknown
             # layout) is that read's error, not the run's: the caller decides.
-            if c.get("is_error"):
-                res.errors[q.label] = ReadError(f"the Slack read {q.label} failed: {raw[:300]}",
-                                                "slack_error", raw)
+            if c.get("is_error") or _refused_answer(raw):
+                limited = bool(RATE_LIMITED.search(raw[:2000]))
+                res.errors[q.label] = ReadError(
+                    f"Slack asked to slow down ({q.label}): {raw[:300]}" if limited
+                    else f"the Slack read {q.label} failed: {raw[:300]}",
+                    "ratelimited" if limited else "slack_error", raw)
                 continue
             try:
                 res.answers[q.label] = PARSE[q.kind](raw)
@@ -357,6 +360,23 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
         raise ReadError("these Slack reads got no answer: " + ", ".join(missing) + (f" ({why})" if why else ""),
                         tokens=tokens, cost=cost)
     return res, found
+
+
+# Slack's answer to a read it turned down for now: its error codes, or the
+# HTTP 429 the connector passes on. Not a failure of the source (#464).
+RATE_LIMITED = re.compile(r"\b(?:rate_?limited|ratelimit(?:ed)?|too many requests)\b|\b429\b", re.I)
+
+
+def _refused_answer(raw: str) -> bool:
+    """An answer that is Slack's error, not a result, though the call was not
+    marked failed: {"ok": false, "error": ...} or {"error": "ratelimited"}."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return bool(RATE_LIMITED.match(raw.strip())) and len(raw) < 500
+    return (isinstance(data, dict) and isinstance(data.get("error"), str)
+            and (data.get("ok") is False or len(data) <= 2) and not any(
+                isinstance(data.get(k), str) for k in ("messages", "results", "result")))
 
 
 def run(queries, prefix: str) -> tuple[Result, str]:
@@ -912,31 +932,81 @@ def parse_profile(raw: str) -> dict:
     return {"id": ids[0]}
 
 
+_RESULT_HEAD = re.compile(r"^#{2,3} Result\b.*$", re.M)
+_HIT_CHANNEL = re.compile(r"^Channel:[ \t]*(?P<name>.*?)[ \t]*\((?:ID: )?(?P<id>[CGD][A-Z0-9]{6,})\)[ \t]*$", re.M)
+_HIT_FROM = re.compile(
+    r"^From:[ \t]*(?P<name>.*?)\s*(?:<[^>]*>)?\s*\((?:ID: )?(?P<uid>[A-Z0-9]{6,})\)\s*(?P<bot>\[BOT\])?[ \t]*$", re.M)
+_HIT_TS = re.compile(r"^Message[ _]?(?:TS|ts):[ \t]*(?P<ts>\d{9,11}\.\d{6})[ \t]*$", re.M)
+_HIT_TEXT = re.compile(r"^Text:[ \t]*", re.M)
+_HIT_END = re.compile(r"(?:\n[ \t]*-{3,}[ \t]*)+\s*$")
+
+
+def _hit_block(block: str) -> dict | None:
+    """One "### Result" block of a search answer, or None when it names no message."""
+    link = _ANSWER_PERMALINK.search(block)
+    chan, frm, tsm = _HIT_CHANNEL.search(block), _HIT_FROM.search(block), _HIT_TS.search(block)
+    if link:
+        t = _LINK_THREAD.search(link.group(5) or "")
+        hit = {"channel_id": link.group(2), "ts": f"{link.group(3)}.{link.group(4)}",
+               "thread_ts": t.group(1) if t else "", "workspace": link.group(1)}
+    elif chan and tsm:
+        t = _THREAD_LINE.search(block)
+        hit = {"channel_id": chan.group("id"), "ts": tsm.group("ts"),
+               "thread_ts": t.group(1) if t else "", "workspace": ""}
+    else:
+        return None
+    if frm:
+        uid = frm.group("uid")
+        hit.update(author_id=uid, author=frm.group("name").strip(),
+                   bot=bool(frm.group("bot")) or uid in ("USLACK", "USLACKBOT") or uid.startswith("B"))
+    else:
+        who = _ANY_USER.findall(block[:link.start()] if link else block)
+        hit.update(author_id=who[-1] if who else "", author="", bot=False)
+    hit["channel"] = chan.group("name").strip() if chan else ""
+    tm = _HIT_TEXT.search(block)
+    hit["text"] = _TRAILER.sub("", _HIT_END.sub("", block[tm.end():]).strip("\n")).strip() if tm else ""
+    hit["has_text"] = bool(tm)
+    return hit
+
+
 def parse_search(raw: str) -> dict:
     """slack_search_public_and_private: {"hits": [{"channel_id", "ts",
-    "thread_ts", "workspace", "author_id"}], "next", "more"}. **Its layout
-    has not been seen yet**: a hit is read from its permalink, which holds the
-    conversation, the message time and, for a reply, its thread; without
-    permalinks, from a block naming a conversation id and a message time. An
-    answer with text but no hit and no "no results" is not taken as empty: it
-    fails (``ParseError``)."""
+    "thread_ts", "workspace", "author_id", "author", "bot", "channel" (its
+    name), "text", "has_text"}], "next", "more"}. The layout (recorded on a
+    real workspace, #439): "### Result i of N" blocks with Channel, From,
+    Time, Message_ts, Permalink and Text lines. A hit is read from its
+    permalink, which holds the conversation, the message time and, for a
+    reply, its thread; without one, from its Channel and Message_ts lines.
+    An answer without result blocks is read from its permalinks alone, else
+    from any block naming a conversation id and a message time. An answer
+    with text but no hit and no "no results" is not taken as empty: it fails
+    (``ParseError``)."""
     text, data = _flat_answer(raw)
-    hits, at = [], 0
-    for m in _ANSWER_PERMALINK.finditer(text):
-        t = _LINK_THREAD.search(m.group(5) or "")
-        who = _ANY_USER.findall(text[at:m.start()])
-        hits.append({"channel_id": m.group(2), "ts": f"{m.group(3)}.{m.group(4)}",
-                     "thread_ts": t.group(1) if t else "", "workspace": m.group(1),
-                     "author_id": who[-1] if who else ""})
-        at = m.end()
-    if not hits:
+    hits = []
+    heads = list(_RESULT_HEAD.finditer(text))
+    for i, h in enumerate(heads):
+        hit = _hit_block(text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)])
+        if hit:
+            hits.append(hit)
+    if not heads:
+        at = 0
+        for m in _ANSWER_PERMALINK.finditer(text):
+            t = _LINK_THREAD.search(m.group(5) or "")
+            who = _ANY_USER.findall(text[at:m.start()])
+            hits.append({"channel_id": m.group(2), "ts": f"{m.group(3)}.{m.group(4)}",
+                         "thread_ts": t.group(1) if t else "", "workspace": m.group(1),
+                         "author_id": who[-1] if who else "", "author": "", "bot": False,
+                         "channel": "", "text": "", "has_text": False})
+            at = m.end()
+    if not hits and not heads:
         for block in re.split(r"\n\s*\n|^(?:===|---|###).*$", text, flags=re.M):
             conv, ts = _CONV.search(block), _TS.search(block)
             if conv and ts:
                 t, who = _THREAD_LINE.search(block), _ANY_USER.search(block)
                 hits.append({"channel_id": conv.group(1), "ts": ts.group(1),
                              "thread_ts": t.group(1) if t else "", "workspace": "",
-                             "author_id": who.group(1) if who else ""})
+                             "author_id": who.group(1) if who else "", "author": "", "bot": False,
+                             "channel": "", "text": "", "has_text": False})
     if not hits and text.strip() and not _NO_HITS.search(text) and data.get("results") != "":
         raise ParseError(f"the search answer has no hit the hub recognises: {text[:200]!r}")
     return {"hits": hits, **page_of(data)}

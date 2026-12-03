@@ -678,7 +678,8 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
             entry["handoffs"] = _hand_off(m, out.get("handoffs"), now)
             if ok and isinstance(out.get("ask"), str) and out["ask"].strip():
                 entry["ask"] = _queue_ask(m, out["ask"], now)
-            _record(m, ok, error, now)
+            wait = out.get("wait") if isinstance(out.get("wait"), dict) else None
+            _record(m, ok, error, now, wait)
         _append_log(name, entry)
         if on:
             deliver(name, now)
@@ -693,12 +694,19 @@ def running(name: str) -> bool:
         return name in _RUNNING
 
 
-def _record(m: dict, ok: bool, error: str, now: float) -> None:
-    """The check's outcome on the Service's state, and the down and up notices."""
+def _record(m: dict, ok: bool, error: str, now: float, wait: dict | None = None) -> None:
+    """The check's outcome on the Service's state, and the down and up notices.
+    ``wait``: {"why", "until"} when a source the check reads asked it to wait
+    (#464: Slack's ratelimited); the state line says so. Not a failure."""
     name = m["name"]
     with _LOCK:
         st = load_state(name)
         st["lastCheck"] = {"at": now, "ok": ok, **({"error": error} if error else {})}
+        try:
+            st["wait"] = ({"why": _short(wait.get("why"), 80), "until": float(wait["until"])}
+                          if ok and wait and wait.get("why") and float(wait.get("until") or 0) > now else None)
+        except (TypeError, ValueError):
+            st["wait"] = None
         room = (project_of(name) or {}).get("poRoomId") or ""
         on = live(name)
         if ok:
@@ -752,7 +760,13 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
         url = str(h.get("url") or "").strip()
         url = url if re.match(r"^https://\S+$", url) and len(url) <= 2000 else ""
         text = str(h["text"]).strip()[:TEXT_MAX]
-        label = m["title"] + (f" · {where}" if where else "")
+        # A Slack message is a question (the person is in that conversation) or info
+        # (#464); a later reply in a routed thread says which message it follows.
+        kind = h.get("kind") if h.get("kind") in ("question", "info") else ""
+        follow = _short(h.get("followUp"), 20)
+        if follow:
+            text = f"Follow-up to the {follow} message: {text}"[:TEXT_MAX]
+        label = m["title"] + (f" · {where}" if where else "") + (f" · {kind}" if kind else "")
         with _LOCK:         # an off switch waits for this post, or this post sees it
             if not live(m["name"]):
                 break
@@ -761,12 +775,15 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
                                           {"noticeKind": NOTICE, **({"serviceKey": key} if key else {}),
                                            "slack": {"kind": "message", "author": who, "text": text,
                                                      "permalink": url, "service": m["title"],
-                                                     "serviceName": m["name"], "where": where}})
+                                                     "serviceName": m["name"], "where": where,
+                                                     **({"messageKind": kind, "personIn": kind == "question"}
+                                                        if kind else {})}})
             if not msg:
                 continue
             n += 1
             part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
-            _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part})
+            _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part,
+                               **({"messageKind": kind} if kind else {})})
     return n
 
 
@@ -800,8 +817,12 @@ def wake_line(m: dict, items: list[dict]) -> str:
                 f"(Your Service's setup is in {setup_dir(m['name'])}.)")
     lines = "\n".join(f"- {i['text']}" for i in items)
     n = len(items)
+    question = ("\nA question means the person is in that conversation: do read-only analysis for them "
+                "(read code, logs, tasks and the thread; change nothing, post nothing to Slack) and put what "
+                "you found in your chat. Info is for you to know; act on it only if it is your work."
+                if any(i.get("messageKind") == "question" for i in items) else "")
     return (f"{PREFIX}{m['title']} has {n} message{'s' if n != 1 else ''} for you "
-            f"(also shown in your chat):\n{lines}")
+            f"(also shown in your chat):\n{lines}{question}")
 
 
 def deliver(name: str, now: float | None = None) -> int:
@@ -905,6 +926,7 @@ def view(now: float | None = None) -> list[dict]:
                     "lastCheck": st.get("lastCheck"), "failures": int(st.get("failures") or 0),
                     "down": bool(st.get("down")), "downSince": st.get("downSince"),
                     "lastOkAt": st.get("lastOkAt"), "running": running(name),
+                    "wait": st.get("wait") if isinstance(st.get("wait"), dict) else None,
                     "tokensToday": t["tokens"], "costToday": t["costUsd"], "checksToday": t["checks"],
                     "how": how_text(m)})
     return out

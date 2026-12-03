@@ -229,8 +229,9 @@ def test_thread_paging_keeps_cursor_and_links_to_message(tmp_path):
     one = router.check(ctx)
     two = router.check(ctx)
 
-    assert len(one["handoffs"]) == 100
-    assert len(two["handoffs"]) == 20
+    # One thread's replies in one check go to the PO as one hand-off (#464).
+    assert len(one["handoffs"]) == 1 and one["handoffs"][0]["messages"] == 100
+    assert len(two["handoffs"]) == 1 and two["handoffs"][0]["messages"] == 20
     assert ctx.args[1]["cursor"] == "THREAD_CURSOR_2"
     assert not json.loads((tmp_path / "state.json").read_text())["threadPages"]
     assert one["handoffs"][0]["url"].startswith("https://acme.slack.com/archives/C_FAKE/p")
@@ -517,7 +518,7 @@ def test_watch_list_person_id_overrides_the_lookup(tmp_path):
 
     router.check(ctx)
 
-    assert [kind for kind, _ in ctx.asked[0]] == ["search"]
+    assert {kind for kind, _ in ctx.asked[0]} == {"search"}       # no profile lookup
     assert ctx.asked[0][0][1]["query"].startswith("from:<@U0CHOSEN01> ")
 
 
@@ -598,12 +599,12 @@ def test_full_thread_page_without_cursor_does_not_hide_the_unread_replies(tmp_pa
     ctx = ThreadCtx(tmp_path, [])
     first = router.check(ctx)
     state = json.loads((tmp_path / "state.json").read_text())
-    assert len(first["handoffs"]) == 20
+    assert len(first["handoffs"]) == 1 and first["handoffs"][0]["messages"] == 20
     assert state["threadLast"] == {}                    # not marked as handled up to the newest reply
     ctx.window = slice(0, 60)
     ctx.now += 120
     second = router.check(ctx)
-    assert sorted(h["text"] for h in second["handoffs"]) == sorted(f"release {i}" for i in range(40))
+    assert sorted(second["handoffs"][0]["text"].split("\n")) == sorted(f"release {i}" for i in range(40))
 
 
 def test_a_source_that_keeps_failing_alone_is_named_once_the_others_answer(tmp_path):

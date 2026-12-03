@@ -21,4 +21,4 @@ def check(ctx):
         raise RuntimeError(plan["raise"])
     if plan.get("fail"):
         return {"ok": False, "error": plan["fail"]}
-    return {k: plan[k] for k in ("handoffs", "ask") if k in plan} or None
+    return {k: plan[k] for k in ("handoffs", "ask", "wait") if k in plan} or None
