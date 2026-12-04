@@ -839,9 +839,10 @@ def compare(setup, since=0.0, limit=200):
             old = (logged.get((channel, ts)) or logged.get((_channel_key(channel), ts))
                    or logged.get((_channel_key(where), ts)) or logged.get(ts))
         else:
-            old = check._route(str(entry.get("text") or ""), str(entry.get("where") or ""), old_rows) or ""
+            # The text routing read (lines before readable text have it in "text").
+            text = str(entry.get("routedText") or entry.get("text") or "")
+            old = check._route(text, str(entry.get("where") or ""), old_rows) or ""
             if not old:
-                text = str(entry.get("text") or "")
                 for mention in old_watch.get("on_call", []) if isinstance(old_watch, dict) else []:
                     if isinstance(mention, dict) and mention.get("mention") and str(mention["mention"]).casefold() in text.casefold():
                         old = str(mention.get("initiative") or "")

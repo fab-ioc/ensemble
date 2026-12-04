@@ -207,9 +207,34 @@ def reroute(setup, projects, args):
                        "fromId": (old or {}).get("id") or "", "to": new["name"], "toId": new["id"], "by": by,
                        "movedThread": move},
              "thread": {"channel": channel, "root": line["thread"], "ts": ts, "project": new["name"], "at": now}
-             if move else None}
+             if move else None,
+             "key": f"slack:{channel}:{ts}"}
     return {**shown, "routedTo": new["name"], "from": from_name or None, "movedThread": move,
             "handoffs": [handoff], "notices": notices, "afterPost": after}
+
+
+def _unqueue(state, key, rid, now):
+    """A rerouted message still waiting in state.json (held for a project not
+    on the hub yet, or queued to ask its writer where it goes) leaves that
+    queue and counts as seen, so the next check neither hands it to the old
+    project nor asks about it. True when something was taken out."""
+    def same(item):
+        return isinstance(item, dict) and ((key and item.get("key") == key) or item.get("routeId") == rid)
+    taken = False
+    for name in ("pending", "pendingAsks"):
+        queue = state.get(name)
+        if isinstance(queue, list) and any(same(item) for item in queue):
+            state[name] = [item for item in queue if not same(item)]
+            taken = True
+    if taken and key:
+        seen = state.get("seen")
+        if isinstance(seen, dict):
+            seen[key] = now
+        elif isinstance(seen, list):
+            seen.append(key)
+        else:
+            state["seen"] = {key: now}
+    return taken
 
 
 def rerouted(setup, projects, after):
@@ -224,18 +249,23 @@ def rerouted(setup, projects, after):
         note = (f"The rerouted line could not be written to the route log ({e}): the log still names the old "
                 "project, so rerouting it again would hand it to the new PO a second time.")
     move = after.get("thread")
-    if not move:
-        return note
-    channel, root = move["channel"], move["root"]
     state_path, watch_path = Path(setup) / "state.json", Path(setup) / "watchlist.json"
     state = check._load(state_path, None)
     if not isinstance(state, dict) and state_path.exists():
-        return " ".join(x for x in (note, "The Router's state.json could not be read, so the thread was not moved: "
-                                          "its later replies still go where they went.") if x)
+        return " ".join(x for x in (note, "The Router's state.json could not be read, so "
+                                    + ("the thread was not moved: its later replies still go where they went."
+                                       if move else "a copy of the message still waiting there may also reach "
+                                                    "the old project, or its writer may be asked about it.")) if x)
     state = state if isinstance(state, dict) else {}
-    state.setdefault("threadRoutes", {})[f"{channel}:{root}"] = {"initiative": move["project"], "ts": move["ts"],
-                                                                 "at": move["at"]}
-    check._save_state(state_path, state)
+    changed = _unqueue(state, after.get("key"), after["event"]["routeId"], after["event"]["at"])
+    if move:
+        channel, root = move["channel"], move["root"]
+        state.setdefault("threadRoutes", {})[f"{channel}:{root}"] = {"initiative": move["project"], "ts": move["ts"],
+                                                                     "at": move["at"]}
+    if changed or move:
+        check._save_state(state_path, state)
+    if not move:
+        return note
     watch = check._load(watch_path, None)
     entry = check._thread_entry(watch, channel, root) if isinstance(watch, dict) else None
     if entry is not None:
