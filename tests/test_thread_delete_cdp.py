@@ -168,14 +168,14 @@ class ThreadDelete(unittest.TestCase):
 
     def test_the_menu(self):
         m = self.got['menu']
-        self.assertEqual(m['items'], ['Open', 'Open as a tab Ctrl/⌘-click', 'Delete thread…'])
-        self.assertEqual(m['danger'], [False, False, True])
+        self.assertEqual(m['items'], ['Open', 'Open as a tab Ctrl/⌘-click', 'Rename thread… F2', 'Delete thread…'])
+        self.assertEqual(m['danger'], [False, False, False, True])
         self.assertTrue(m['rule'])
         self.assertEqual(m['head'], self.got['title2'])
         self.assertEqual(m['expanded'], 'true')
         self.assertTrue(self.got['toggled'])
         r = self.got['right']
-        self.assertEqual((r['label'], r['n']), ('Actions for ' + r['title'], 3))
+        self.assertEqual((r['label'], r['n']), ('Actions for ' + r['title'], 4))
 
     def test_the_delete_key_asks_and_cancel_keeps(self):
         c, t = self.got['confirm'], self.got['thread3']

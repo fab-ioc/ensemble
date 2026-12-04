@@ -1655,6 +1655,14 @@ self-contained component, so a later layout can host it elsewhere.
   or a running task reporting in it. It is the hub's one thread delete (`POST /api/room/threads`):
   the row goes, the focus goes to the next row, the chat goes back to Main if the thread was on
   screen, its tab closes, and a toast says it. The phone's `.pm-thr` rows have no ⋯.
+  **Renaming a thread** (#472, GitHub issue 88): the same menu holds **Rename thread…** (its `kbd`
+  F2, an ordinary item) after the rule, just above Delete thread…; F2 on a focused thread row does
+  it too (computer only; never Main chat, All N threads… or Team activity). The row becomes
+  `.ldp-tedit` (24px, the row button and ⋯ hidden by `.ldp-renaming`) holding `input.ldp-tname`
+  (20px, `--surface`, `--border-strong`, the 1px `--focus-ring`), its text selected and the automatic
+  title as placeholder (empty = back to it). Enter or a click elsewhere saves, Esc cancels, both give
+  the focus back to the row; it is the chat pencil's rename (`POST /api/room/thread/name`), and a
+  failure puts the old name back with a toast.
   Which scope: a loose task open in the middle, else the PO screen's project, else the one the
   bar names (`ibxLdPid()`). While the
   Inbox is on screen or on its strip the bar's **Inbox N** gives way (`body.ld-ibx`); in its own
