@@ -20922,12 +20922,14 @@ function ldtRename(pid, tid) {
       ldtTitled(pid, tid, t, out.name || auto, !!out.name);
     } catch (e) {
       ldtTitled(pid, tid, t, was, wasNamed);
-      toast('Not renamed: ' + ((e && e.message) || 'the hub did not answer') + '. Try again.', 5000, 'err');
+      const m = (e && e.message) || 'the hub did not answer';
+      toast(m === 'no_such_thread' || m === 'no_such_room' ? 'Not renamed: that thread is gone.'
+        : 'Not renamed: ' + m + '. Try again.', 5000, 'err');
       return;
     }
     // Its chat pages read it at once rather than at their next tick.
-    for (const f of document.querySelectorAll('iframe')) {
-      try { if ((f.src || '').includes('room=' + encodeURIComponent(room)) || f.getAttribute('data-room') === room) f.contentWindow.refresh?.(); } catch (e) {}
+    for (const f of document.querySelectorAll('iframe[data-room]')) {
+      try { if (f.dataset.room === room) f.contentWindow.refresh?.(); } catch (e) {}
     }
   };
   inp.addEventListener('keydown', e => {

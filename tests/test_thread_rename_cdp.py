@@ -145,6 +145,11 @@ STEPS = _JS[:_JS.index('  const out={};')] + r"""
     await key('F2', 'F2', 113);
     await until(`!!document.querySelector('${L(k3)} input.ldp-tname')`, 'field for blur');
     await type('Blurred name');
+    // A full repaint of the panel while the field is open: it stays, focused, with its text, and nothing is posted.
+    await ev(`(() => { LDP.sig = ''; ldpPaint(); ldtPaintAll(); return 0; })()`);
+    await sleep(300);
+    out.repainted = await ev(`(() => { const i = document.querySelector('${L(k3)} input.ldp-tname');
+      return {field: !!i, focused: !!i && document.activeElement === i, value: i ? i.value : null, posts: window.__names.length}; })()`);
     p = await at('#ld-projs .ldp-title') || await at('#ld-projs');
     await click(p.x, p.y);
     await until(`window.__names.length === 3`, 'posted on blur').catch(() => {});
@@ -162,6 +167,17 @@ STEPS = _JS[:_JS.index('  const out={};')] + r"""
     await key('Enter', 'Enter', 13);
     await sleep(500);
     out.refused = await ev(`({name: ${NAME(k3)}, toast: _toastEl().hidden ? '' : _toastEl().querySelector('.msg').textContent})`);
+    // The thread went elsewhere while the field was open: the toast says so in words.
+    await ev(`(() => { const f2 = window.fetch; window.fetch = function (u, o) {
+      if (String(u).includes('/api/room/thread/name')) return Promise.resolve(new Response(JSON.stringify({error: 'no_such_thread'}), {status: 404, headers: {'Content-Type': 'application/json'}}));
+      return f2.apply(this, arguments); }; return 0; })()`);
+    await ev(`ldtBtn(document.querySelector('${L(k3)}')).focus(); 0`);
+    await key('F2', 'F2', 113);
+    await until(`!!document.querySelector('${L(k3)} input.ldp-tname')`, 'field for gone');
+    await type('Gone name');
+    await key('Enter', 'Enter', 13);
+    await sleep(500);
+    out.gone = await ev(`({name: ${NAME(k3)}, toast: _toastEl().hidden ? '' : _toastEl().querySelector('.msg').textContent})`);
     out.errors = errors;
     console.log(JSON.stringify(out));
   } finally { await send('Browser.close').catch(()=>{}); ch.kill(); }
@@ -236,6 +252,12 @@ class ThreadRename(unittest.TestCase):
 
     def test_a_refused_rename_puts_the_old_name_back(self):
         self.assertEqual(self.got['refused'], {'name': 'Blurred name', 'toast': 'Not renamed: disk full. Try again.'})
+
+    def test_a_repaint_keeps_the_open_field(self):
+        self.assertEqual(self.got['repainted'], {'field': True, 'focused': True, 'value': 'Blurred name', 'posts': 2})
+
+    def test_a_gone_thread_says_so(self):
+        self.assertEqual(self.got['gone'], {'name': 'Blurred name', 'toast': 'Not renamed: that thread is gone.'})
 
     def test_the_page_threw_nothing(self):
         self.assertEqual(self.got['errors'], [])
