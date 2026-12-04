@@ -955,8 +955,8 @@ def check(ctx):
         routed.append({"routeId": route_id(channel_id, ts), "ts": ts, "channel": channel_id,
                        "who": item["author"], "where": item["where"],
                        "text": text, "at": now, "initiative": initiative,
-                       # The text routing read, when the readable one differs (ids, links):
-                       # the comparison with the old router routes the same form (migrate.compare).
+                       # The message as Slack wrote it (ids, links), when the readable one differs:
+                       # the comparison with the old router routes this form (migrate.compare).
                        **({"routedText": item["text"]} if item["text"] != text else {}),
                        "url": url, **({"thread": item["root"]} if item.get("root") else {}), **more})
 
