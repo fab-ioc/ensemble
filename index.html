@@ -4465,6 +4465,15 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp-tmenu[aria-expanded="true"] { color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .ldp-tmenu:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus-ring); }
   .pm-thr .ldp-tmenu { display: none; }
+  /* #472 (GitHub issue 88, as drawn): Rename thread… turns the row's name into a field
+     in the row; the row and its ⋯ step aside while it is open. 20px, so the row stays 24px. */
+  .ldp-tline.ldp-renaming > .ldp-trow, .ldp-tline.ldp-renaming > .ldp-tmenu { display: none; }
+  .ldp-tedit { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-width: 0; min-height: 24px; padding: 2px 6px;
+    border-radius: var(--r-200); background: var(--surface); font-size: 12px; line-height: 1.4; }
+  .ldp-tname { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 20px; margin: 0; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--r-100);
+    background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; line-height: 18px; }
+  #ld-projs .ldp-tname:focus, #ld-projs .ldp-tname:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--focus-ring); }
+  .ldp-tname::placeholder { color: var(--fg-muted); opacity: 1; }
   .dcm .ov-item kbd { float: right; margin-left: var(--s-300); font: inherit; font-size: var(--fs-100); color: var(--fg-muted); }
   .cf-warn strong { font-weight: 600; }
   .cf-warn { margin: -8px 0 18px; padding: 6px 8px; border-radius: var(--r-200); background: var(--c-warning-bg); color: var(--c-warning-fg); font-size: var(--fs-200); line-height: 16px; }
@@ -20793,11 +20802,13 @@ function ldtMenu(dots, pid, tid, rect) {
     + it('open', 'Open')
     + it('tab', 'Open as a tab <kbd>Ctrl/⌘-click</kbd>')
     + '<div class="dcm-rule" role="separator"></div>'
+    + it('rename', 'Rename thread… <kbd>F2</kbd>', ' aria-keyshortcuts="F2"')
     + `<button type="button" role="menuitem" class="ov-item dcm-item danger" data-act="delete" aria-haspopup="dialog">Delete thread…</button>`,
   '[data-ldp-tmenu]', item => {
     const a = item.dataset.act;
     ldpMenuClose();
     if (a === 'delete') ldtDelete(pid, tid);
+    else if (a === 'rename') ldtRename(pid, tid);
     else ldtOpen(pid, tid, { tab: a === 'tab', title });
     return true;
   });
@@ -20861,6 +20872,77 @@ async function ldtDelete(pid, tid) {
     if (btn) btn.focus();
   }
   toast(`Deleted the thread “${title}”.`, 3000, 'ok');
+}
+// #472 (GitHub issue 88, as drawn): Rename thread… — the row's name becomes a field in
+// the row. Enter saves, Esc leaves it as it was, leaving the field saves (as the chat's
+// pencil); empty brings the automatic title back. The chat's one rename, no other path.
+function ldtLine(pid, tid) {
+  return document.querySelector(`#ld-projs [data-ldp-thr="${CSS.escape(pid)}"] > [data-ldp-tkey="${CSS.escape('t:' + tid)}"]`);
+}
+// The name a thread shows after a rename, here and in what was read (a read out meanwhile is read again).
+function ldtTitled(pid, tid, t, name, named) {
+  t.title = name; t.named = named;
+  LDT.gen.set(pid, (LDT.gen.get(pid) || 0) + 1);
+  const d = LDT.data.get(pid), r = d && d.list && d.list.find(x => x.id === tid);
+  if (r && r !== t) { r.title = name; r.named = named; }
+  ldtPaintAll();
+}
+function ldtRename(pid, tid) {
+  const room = ldtRoom(pid), t = ldtThread(pid, tid), line = ldtLine(pid, tid);
+  if (!room || !t || !line || tid === 'team:activity' || line.classList.contains('ldp-renaming')) return;
+  const was = t.title || '', wasNamed = t.named, auto = t.autoTitle || was;
+  const ed = document.createElement('div');
+  ed.className = 'ldp-tedit';
+  ed.innerHTML = '<span class="ldp-tdot" aria-hidden="true"></span>';
+  const inp = document.createElement('input');
+  inp.type = 'text'; inp.className = 'ldp-tname';
+  inp.value = was; inp.maxLength = 80; inp.placeholder = auto; inp.autocomplete = 'off'; inp.spellcheck = false;
+  inp.setAttribute('aria-label', 'Thread name. Enter saves, Esc cancels; empty: its first words');
+  ed.append(inp);
+  line.classList.add('ldp-renaming');
+  line.append(ed);
+  let over = false;
+  const end = async (save, back) => {
+    if (over) return;
+    over = true;
+    const v = inp.value.trim();
+    // The row comes back where the field was; the keyboard goes back to it after Enter or Esc.
+    const l = ldtLine(pid, tid) || line;
+    l.classList.remove('ldp-renaming');
+    ed.remove();
+    const row = () => ldtBtn(ldtLine(pid, tid));
+    if (back) row()?.focus();
+    if (!save || v === was) return;
+    ldtTitled(pid, tid, t, v || auto, !!v);
+    try {
+      const r = await fetch('/api/room/thread/name', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: room, thread: tid, name: v }) });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok || !out.ok) throw new Error(out.message || out.error || 'the hub did not answer');
+      ldtTitled(pid, tid, t, out.name || auto, !!out.name);
+    } catch (e) {
+      ldtTitled(pid, tid, t, was, wasNamed);
+      const m = (e && e.message) || 'the hub did not answer';
+      toast(m === 'no_such_thread' || m === 'no_such_room' ? 'Not renamed: that thread is gone.'
+        : 'Not renamed: ' + m + '. Try again.', 5000, 'err');
+      return;
+    }
+    // Its chat pages read it at once rather than at their next tick.
+    for (const f of document.querySelectorAll('iframe[data-room]')) {
+      try { if (f.dataset.room === room) f.contentWindow.refresh?.(); } catch (e) {}
+    }
+  };
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); end(true, true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false, true); }
+    else e.stopPropagation();
+  });
+  // A repaint of the panel moves the line and gives the field its focus back: no blur then.
+  inp.addEventListener('blur', () => setTimeout(() => {
+    if (!over && !(inp.isConnected && inp.ownerDocument.activeElement === inp)) end(true, false);
+  }, 0));
+  inp.focus();
+  inp.select();
 }
 // The phone's project switcher (#307): the current project's rows under its row there, 44px each.
 // Drawn at once from what was read (review 1: not at the next tick), and kept under
@@ -20926,6 +21008,7 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
   // #461: a right click, Shift+F10 or the menu key on a thread row opens its menu
   // (at the pointer, or under its ⋯ from the keyboard).
   box.addEventListener('contextmenu', (e) => {
+    if (e.target.closest && e.target.closest('.ldp-tedit')) return;   // #472: the name field's own menu
     const t = e.target.closest && e.target.closest('.ldp-tline');
     const m = t && box.contains(t) && t.querySelector('[data-ldp-tmenu]');
     if (!m) return;
@@ -20941,6 +21024,12 @@ document.getElementById('proj-menu').addEventListener('click', (ev) => {
     if (e.key === 'Delete' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && t.matches && t.matches('.ldp-tline > .ldp-trow')) {
       e.preventDefault();
       ldtDelete(t.getAttribute('data-ldp-tpid'), t.getAttribute('data-ldp-trow'));
+      return;
+    }
+    // #472: F2 on a focused thread row renames it in place.
+    if (e.key === 'F2' && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && t.matches && t.matches('.ldp-tline > .ldp-trow')) {
+      e.preventDefault();
+      ldtRename(t.getAttribute('data-ldp-tpid'), t.getAttribute('data-ldp-trow'));
       return;
     }
     if (e.altKey || e.shiftKey || !t.matches || !t.matches('.ldp-row, .ldp-trow, .ldp-more')) return;
