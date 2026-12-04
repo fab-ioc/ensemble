@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -311,6 +312,26 @@ def _image_only(item):
     return bool(item.get("files")) and not re.sub(r"<[@!#][^>]*>", "", str(item.get("text") or "")).strip()
 
 
+def _table_cells(line):
+    """A line as the "pasted table" rule reads it: without the quote marks
+    before it and without Slack's links, mentions and bare addresses (their
+    ``|`` and digits are markup, not table cells). A line that was only links
+    is empty, so it is not a line of the table at all."""
+    line = re.sub(r"^[ \t]*(?:>[ \t]?)+", "", str(line))
+    line = re.sub(r"<[^<>\n]*>", " ", line)
+    return re.sub(r"\bhttps?://\S+", " ", line)
+
+
+def _table_line(line):
+    """A line of a pasted table: cells split by ``|`` or a tab, or numbers that
+    carry the line (two or more, and at least half as many as its words). A
+    sentence that mentions two numbers is prose, not a table row."""
+    if "|" in line or "\t" in line:
+        return True
+    numbers = len(_NUMBER.findall(line))
+    return numbers >= 2 and numbers * 2 >= len(re.findall(r"[^\W\d_]{2,}", line))
+
+
 def _small_talk(text):
     """Why a message is plain small talk that never becomes a card, or "".
     Rules only: greetings, thanks, congratulations, a bare acknowledgement,
@@ -322,8 +343,8 @@ def _small_talk(text):
     if not tokens:
         return "emoji only" if raw.strip() else "empty"
     if "?" not in raw:
-        lines = [l for l in raw.splitlines() if l.strip()]
-        tabular = [l for l in lines if "|" in l or "\t" in l or len(_NUMBER.findall(l)) >= 2]
+        lines = [l for l in (_table_cells(l) for l in raw.splitlines()) if l.strip()]
+        tabular = [l for l in lines if _table_line(l)]
         if len(lines) >= 3 and len(tabular) >= 0.6 * len(lines):
             return "pasted table, no question"
         if re.search(r"\b(?:pnl|p&l|p ?& ?l|profit and loss)\b", raw, re.I) and len(_NUMBER.findall(raw)) >= 3:
@@ -367,36 +388,133 @@ def _message_url(channel, channel_id, ts, thread_ts=""):
     return f"https://slack.com/app_redirect?channel={channel_id}"
 
 
+def route_id(channel_id, ts):
+    """A message's route id: short, and the same every time for the same message
+    (from its conversation and time), so a hand-off, its route log lines and a
+    reroute all name it the same way."""
+    return "sr-" + hashlib.sha1(f"{channel_id}:{ts}".encode("utf-8")).hexdigest()[:8]
+
+
 def _save_state(path, state):
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
 
 
-def _log_routes(path, entries, keep=5000):
-    """Append this check's routing decisions; the file keeps the newest ``keep``."""
+class route_log_lock:
+    """The route log's lock, held while a line is appended or the file is cut,
+    by this check and by the hub's own lines (service_hub._route_event takes
+    the same lock file): a line written while the log is cut is never lost.
+    Where file locks do not exist, it does nothing."""
+
+    def __init__(self, path):
+        self.path = Path(str(path) + ".lock")
+        self.f = None
+
+    def __enter__(self):
+        try:
+            import fcntl                                    # noqa: PLC0415
+            self.f = open(self.path, "a", encoding="utf-8")
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            if self.f:
+                self.f.close()
+            self.f = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.f:
+            self.f.close()                                  # closing the file lets the lock go
+        return False
+
+
+def _log_routes(path, entries, keep=5000, strict=False):
+    """Append this check's routing decisions, one line a message (a message
+    already in the file is not written again). A line with an ``event`` field
+    is a later fact about a routed message (the hub posted its hand-off, the PO
+    was told, it was rerouted: see ``log_event``) and is always written. Lines
+    are appended under ``route_log_lock``, so a line the hub adds meanwhile is
+    not lost. When the file holds well over ``keep`` messages, it is cut to the
+    newest ``keep`` messages: their routing lines and the events of those
+    messages (events do not count toward ``keep``)."""
     try:
-        old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-        lines = list(old)
-        seen = set()
-        for line in old:
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(entry, dict) and entry.get("ts"):
-                seen.add((str(entry.get("channel") or ""), str(entry["ts"])))
-        for entry in entries:
-            key = (str(entry.get("channel") or ""), str(entry.get("ts") or ""))
-            if key[1] and key not in seen:
-                lines.append(json.dumps(entry, ensure_ascii=False))
-                seen.add(key)
-        lines = lines[-keep:]
-        temp = path.with_suffix(".jsonl.tmp")
-        temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.replace(temp, path)
+        with route_log_lock(path):
+            old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            seen = set()
+            for line in old:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("ts") and not entry.get("event"):
+                    seen.add((str(entry.get("channel") or ""), str(entry["ts"])))
+            new = []
+            for entry in entries:
+                key = (str(entry.get("channel") or ""), str(entry.get("ts") or ""))
+                if entry.get("event"):
+                    new.append(json.dumps(entry, ensure_ascii=False))
+                elif key[1] and key not in seen:
+                    new.append(json.dumps(entry, ensure_ascii=False))
+                    seen.add(key)
+            if len(seen) > keep + keep // 10:
+                lines = _newest_routes(old + new, keep)
+                temp = path.with_suffix(".jsonl.tmp")
+                temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                os.replace(temp, path)
+            elif new:
+                with path.open("a", encoding="utf-8") as f:
+                    f.write("".join(line + "\n" for line in new))
     except OSError:
-        pass
+        if strict:
+            raise
+
+
+def _newest_routes(lines, keep):
+    """The route log's lines for its newest ``keep`` messages: each routing line
+    and every event of the messages kept, in the order they were written."""
+    parsed = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            parsed.append((line, entry))
+    def rid(e):
+        if e.get("event"):
+            return e.get("routeId")
+        return e.get("routeId") or (route_id(e.get("channel") or "", e["ts"]) if e.get("ts") else None)
+
+    routing = [e for _, e in parsed if not e.get("event") and e.get("ts")]
+    kept = {rid(e) for e in routing[-keep:]}
+    return [line for line, e in parsed if rid(e) in kept]
+
+
+def log_event(path, entry):
+    """One later fact about a routed message, appended to the route log:
+    {"event": "posted" | "told" | "rerouted", "routeId", "at", ...}. Raises
+    OSError when the line could not be written (the caller says so)."""
+    _log_routes(Path(path), [entry], strict=True)
+
+
+def route_lines(path, rid):
+    """Every route log line for one route id, oldest first: the routing line
+    (no ``event``) and its later events."""
+    out = []
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and (entry.get("routeId") == rid or (
+                not entry.get("routeId") and entry.get("ts") and not entry.get("event")
+                and route_id(entry.get("channel") or "", entry["ts"]) == rid)):
+            out.append(entry)
+    return out
 
 
 def _timestamp(value):
@@ -509,7 +627,9 @@ def _search_args(form, terms, filters, since, extra=None):
     else:
         # Slack's after: takes a day, so ask from two days before and drop what is not new.
         day = time.strftime("%Y-%m-%d", time.gmtime(since - 2 * 86400))
-        args = {"query": " ".join(list(terms) + list(filters) + [f"after:{day}"])}
+        # No "Context before/after" block either: those are other people's messages,
+        # and they must never become part of this message's text or route it.
+        args = {"query": " ".join(list(terms) + list(filters) + [f"after:{day}"]), "include_context": False}
     args.update({"limit": 20, "sort": "timestamp", "sort_dir": "desc"})
     args.update(extra or {})
     return args
@@ -540,6 +660,17 @@ def _dm_wanted(watch, hit):
                           str(hit.get("author") or "").casefold()})
 
 
+def _group_dm_place(channel_id, name=""):
+    """Where a group DM message was said: "group DM", its name when the search
+    gives one (``mpdm-ana--bo--cy-1``) and its id, so a routing row can name one
+    group DM: ``group DM mpdm-ana--bo--cy-1 (C0GROUPDM1)``. A row that says
+    "group DM" still matches every one. The connector's plain "Group DM" (the
+    name it gives when it has none) is not a name."""
+    name = str(name or "").strip().lstrip("#")
+    shown = name if name and name != channel_id and name.casefold() not in ("group dm", "group dms") else ""
+    return "group DM " + (f"{shown} ({channel_id})" if shown else f"({channel_id})")
+
+
 def _clock(ts):
     return time.strftime("%H:%M", time.localtime(_timestamp(ts)))
 
@@ -564,7 +695,10 @@ def _group_handoffs(handoffs):
         if not parts or len(parts) == 1:
             continue
         people = list(dict.fromkeys(p["who"] for p in parts))
-        h["text"] = "\n".join((f"{p['who']}: " if len(people) > 1 else "") + p["text"] for p in parts)[:4000]
+        # Each message keeps its route id, so a PO can reroute one of them alone.
+        h["text"] = "\n".join((f"[{p['routeIds'][0]}] " if p.get("routeIds") else "")
+                              + (f"{p['who']}: " if len(people) > 1 else "") + p["text"] for p in parts)[:4000]
+        h["routeIds"] = [r for p in parts for r in p.get("routeIds") or ()]
         h["who"] = (", ".join(people) if len(people) <= 3 else f"{people[0]} and {len(people) - 1} others")[:80]
         h["kind"] = "question" if any(p.get("kind") == "question" for p in parts) else h.get("kind", "info")
         h["personIn"] = any(p.get("personIn") for p in parts)
@@ -604,6 +738,10 @@ def check(ctx):
         elif not isinstance(state[key], type(default)):
             ctx.log(f"state.json field {key} was invalid; resetting that field")
             state[key] = default
+    # The moment the Router was first switched on (its first check): what was said
+    # before it is never handed off (#9). A setup from before this field gets it now.
+    if not _timestamp(state.get("firstOn")):
+        state["firstOn"] = now
     slow = state["slowDown"]
 
     def waiting(label):
@@ -770,6 +908,8 @@ def check(ctx):
         _save_state(state_path, state)
         raise RuntimeError("Slack read incomplete: " + ", ".join(errors))
     if result:
+        if getattr(result, "retried", ""):
+            ctx.log("Haiku garbled the search for the person's own messages; the second try worked")
         ctx.log(f"Slack read usage: {result.tokens} tokens; ${result.cost:.6f}/check vs $0.0015 target")
     seen = state["seen"] if isinstance(state["seen"], dict) else {str(k): now for k in state["seen"]}
     asked = state["asked"] if isinstance(state["asked"], dict) else {str(k): now for k in state["asked"]}
@@ -803,8 +943,16 @@ def check(ctx):
         if route_key in routed_keys:
             return
         routed_keys.add(route_key)
-        routed.append({"ts": item["ts"], "channel": item["channel_id"], "who": item["author"], "where": item["where"],
-                       "text": item["text"], "at": now, "initiative": initiative, **more})
+        # #9 (P46): the route id ties this line to the hand-off a PO sees (it carries the
+        # id) and to the hub's later "posted" line (the PO chat and the message there).
+        # The link and the thread let a reroute hand the message on without Slack.
+        channel_id, ts = item["channel_id"], item["ts"]
+        url = _message_url(channel_entries.get(channel_id, {"workspace": item.get("workspace", "")}),
+                           channel_id, ts, item.get("root") or "")
+        routed.append({"routeId": route_id(channel_id, ts), "ts": ts, "channel": channel_id,
+                       "who": item["author"], "where": item["where"],
+                       "text": slack_reader.readable(item["text"]), "at": now, "initiative": initiative,
+                       "url": url, **({"thread": item["root"]} if item.get("root") else {}), **more})
 
     def thread_route(channel_id, root):
         entry = _thread_entry(watch, channel_id, root) or {}
@@ -852,23 +1000,25 @@ def check(ctx):
         if image:
             text = f"{text}\n{image}".strip()      # #465: what the image shows is what routes it
         title_row = None
-        if titles:
+        if titles and not earlier:
             # #465: a bare PR or ticket link: its title decides the route.
             title_row, _ = _match("\n".join(titles), "", rows, item["author"], author_id, only=("text",))
-        if title_row:
+        if earlier:
+            # A followed thread keeps its project (the watch list's, else the one its
+            # first routed message went to). Words in a reply, a link's title or an
+            # Author row do not move it: a reply naming another project's ticket is
+            # still part of this thread. Only a row whose Thread cell names this
+            # thread, or an ignore row, decides otherwise; the project's Only
+            # filters still apply below.
+            row, how = _match(text, where, rows, item["author"], author_id, only=("thread",))
+            if not row:
+                ignores = [r for r in rows if str(r.initiative).casefold() == "ignore"]
+                row, how = _match(text, where, ignores, item["author"], author_id)
+        elif title_row:
             row, how = title_row, "title"
         elif image_only and not image:
             # An image nobody could open: routed by its thread or conversation only, never blind.
             row, how = _match("", where, rows, item["author"], author_id, only=("thread", "location"))
-        elif earlier:
-            # A thread keeps the project its first routed message went to, unless a
-            # row names this reply itself (a Thread row or its own words).
-            # An Author-only row is about who, not this reply, so it does not move
-            # the thread, except an ignore row: an ignored author stays ignored.
-            row, how = _match(text, where, rows, item["author"], author_id, only=("thread", "text"))
-            if not row:
-                ignores = [r for r in rows if str(r.initiative).casefold() == "ignore"]
-                row, how = _match(text, where, ignores, item["author"], author_id, only=("author",))
         else:
             row, how = _match(text, where, rows, item["author"], author_id)
         initiative = row.initiative if row else None
@@ -897,17 +1047,20 @@ def check(ctx):
             shown = (f"(image, no text) It shows: {image}" if image else "image, no text") + (
                 f" [{names_of_files}]" if names_of_files else "")
         else:
-            shown = text
+            shown = slack_reader.readable(text)
+        rid = route_id(channel_id, ts)
         more = ({"title": " / ".join(titles)[:300]} if titles else {}) | (
             {"image": image[:300] or "not opened"} if image_only else {})
 
         def go():
-            log_route(item, tname, kind=kind, personIn=person_in, **more)
+            log_route(item, tname, kind=kind, personIn=person_in,
+                      **({"projectId": target.get("id")} if target else {}), **more)
             if target:
                 handoffs.append({
                     "to": target.get("id"), "who": item["author"], "where": where,
                     "url": url, "key": key, "text": shown[:4000], "kind": kind, "personIn": person_in,
                     **({"followUp": follow_up} if follow_up else {}), "thread": f"{channel_id}:{root or ts}",
+                    "routeIds": [rid],
                 })
                 seen[key] = now
                 remember_route(channel_id, root or ts, tname, ts)
@@ -918,6 +1071,7 @@ def check(ctx):
                     "key": key, "initiative": initiative, "who": item["author"],
                     "where": where, "text": shown[:4000], "channelId": channel_id,
                     "url": url, "attempts": 1, "at": now, "kind": kind, "personIn": person_in,
+                    "routeId": rid,
                 }
                 remember_route(channel_id, root or ts, initiative, ts)
             elif item["bot"]:
@@ -926,7 +1080,7 @@ def check(ctx):
                 if key not in asked and key not in pending_asks:
                     pending_asks[key] = {
                         "key": key, "who": item["author"], "where": where,
-                        "text": shown[:280], "url": url, "kind": kind,
+                        "text": shown[:280], "url": url, "kind": kind, "routeId": rid,
                     }
 
         def drop(why):
@@ -1166,9 +1320,18 @@ def check(ctx):
             text = slack_reader.words(hit.get("text"))
             author_id = str(hit.get("author_id") or "")
             if purpose == "own":
+                label = f"thread:{cid}:{root}"
+                new = _thread_entry(watch, cid, root) is None
                 if _follow(watch, state, cid, root, names.get(cid, cid), at + FOLLOW, "search",
                            str(hit.get("workspace") or ""), person_in=True):
                     watch_changed = True
+                if new and _thread_entry(watch, cid, root) is not None and label not in state["threadLast"]:
+                    # A thread found through the person's own message is read from that
+                    # message on, and never from before the Router was first switched on:
+                    # the 14 days of the first search only find threads, their old
+                    # messages are not handed off.
+                    start = max(at, _timestamp(state["firstOn"]))
+                    state["threadLast"][label] = f"{start:.6f}"
                 continue
             if author_id in ("USLACKBOT", "USLACK") and purpose == "group":
                 # Slackbot's "added to / removed from" a group: whether the person is in it.
@@ -1186,7 +1349,7 @@ def check(ctx):
                 ctx.log(f"{query.label}: a search hit without its text ({cid} {hit['ts']}); its thread is read instead")
             is_dm = purpose == "dm" or cid.startswith("D") or str(hit.get("channel") or "").startswith("mpdm-")
             channel_name = str(hit.get("channel") or "")
-            where = ("DM" if cid.startswith("D") else "group DM") if is_dm else (
+            where = ("DM" if cid.startswith("D") else _group_dm_place(cid, channel_name)) if is_dm else (
                 names.get(cid) or (channel_name if channel_name.startswith("#") or not channel_name else f"#{channel_name}")
                 or cid)
             person_in = is_dm or purpose == "mention" or (purpose == "group" and state["onCall"].get(ident, {}).get(
@@ -1337,6 +1500,7 @@ def check(ctx):
                 "key": item.get("key"),
                 "url": item.get("url") or "",
                 "kind": item.get("kind") or "info", "personIn": bool(item.get("personIn")),
+                **({"routeIds": [item["routeId"]]} if item.get("routeId") else {}),
             })
             seen[str(item.get("key"))] = now
         elif now - _timestamp(item.setdefault("at", now)) > FOLLOW:
@@ -1354,7 +1518,8 @@ def check(ctx):
     for key, item in to_ask:
         asks.append(f"Unmatched Slack message from {item['who']} in {item['where']}"
                     + (" (the person is in it)" if item.get("kind") == "question" else "")
-                    + f": {item['text']} {item['url']}")
+                    + f": {item['text']} {item['url']}"
+                    + (f" (route {item['routeId']})" if item.get("routeId") else ""))
         asked[key] = now
         pending_asks.pop(key, None)
     if pending_asks:

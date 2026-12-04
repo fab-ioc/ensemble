@@ -9,6 +9,7 @@ Text lines); all names and ids are made up."""
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -170,7 +171,10 @@ def test_dms_are_searched_and_routed_as_questions_the_persons_own_never(tmp_path
     [h] = out["handoffs"]
     assert (h["to"], h["where"], h["kind"], h["personIn"]) == ("initiative-one", "DM", "question", True)
     assert h["url"] == "https://acme.slack.com/archives/D0DIRECT01/p1799999000000100"
-    assert "Unmatched Slack message from Ann Example in group DM (the person is in it): can you look" in out["ask"]
+    # #9: a group DM is named by its name and id, so a row can match one of them.
+    assert ("Unmatched Slack message from Ann Example in group DM mpdm-avery--bob--me-1 (C0GROUPDM1) "
+            "(the person is in it): can you look") in out["ask"]
+    assert re.search(r"\(route sr-[0-9a-f]{8}\)$", out["ask"].splitlines()[0]), "the ask names its route id"
     assert "my own words" not in out["ask"] and all(r["text"] != "my own words" for r in routes(tmp_path))
 
 
@@ -220,8 +224,9 @@ def test_mentions_of_the_person_and_both_forms_of_a_group_are_found_routed_and_f
     assert ctx.args(f"discover:search:group:{GROUP}")["query"].startswith(f"{GROUP} -from:<@{ME}> after:")
     assert ctx.args(f"discover:search:mention:{ME}")["query"].startswith(f"{ME} -from:<@{ME}> after:")
     on_call = [h for h in out["handoffs"] if h["to"] == "on-call"]
-    assert sorted(h["text"] for h in on_call) == sorted([f"<@{GROUP}> disk full on db-1",
-                                                         f"<!subteam^{GROUP}> please look at the queue"])
+    # #9: a hand-off is readable: Slack's mention markup becomes @ and the id.
+    assert sorted(h["text"] for h in on_call) == sorted([f"@{GROUP} disk full on db-1",
+                                                         f"@{GROUP} please look at the queue"])
     assert all(h["kind"] == "question" for h in on_call), "the person is in the group (by default)"
     assert "can you review this?" in out["ask"] and "does not name" not in out["ask"]
     followed = {(t["channelId"], t["ts"]): t for t in watch_of(tmp_path)["threads"]}
@@ -305,7 +310,7 @@ def test_person_in_makes_a_question_and_a_kind_column_forces_one(tmp_path):
     out = router.check(ctx)
     kinds = {h["text"]: (h["kind"], h["personIn"]) for h in out["handoffs"]}
     assert kinds["release notes are out"] == ("info", False)
-    assert kinds[f"<@{ME}> release blocked?"] == ("question", True)
+    assert kinds[f"@{ME} release blocked?"] == ("question", True)
     assert kinds["forced kind here"] == ("question", False)
     assert kinds["release moved to friday"] == ("question", True), "a thread the person wrote in"
     logged = {r["text"]: r["kind"] for r in routes(tmp_path)}
@@ -314,7 +319,9 @@ def test_person_in_makes_a_question_and_a_kind_column_forces_one(tmp_path):
 
 # ---------- 5. a thread keeps its project ----------
 
-def test_a_routed_threads_replies_keep_its_project_unless_a_row_names_the_reply(tmp_path):
+def test_a_routed_threads_replies_keep_its_project_unless_a_thread_row_names_it(tmp_path):
+    # #9 fix 3: a followed thread keeps its project. A reply's own words ("hotfix",
+    # a ticket of another project) no longer move it; only a Thread row does.
     routing = ("| Match | Thread | Initiative |\n| --- | --- | --- |\n| deploy | | Initiative One |\n"
                "| #project-chat | | Initiative Two |\n| hotfix | | Initiative Two |\n")
     root = "1799999000.000001"
@@ -335,11 +342,10 @@ def test_a_routed_threads_replies_keep_its_project_unless_a_row_names_the_reply(
         {"ts": "1799999101.500001", "text": ":tada:"},
         {"ts": "1799999102.000001", "text": "this needs a hotfix first"})
     second = router.check(ctx)
-    to = {h["to"]: h for h in second["handoffs"]}
-    # "#project-chat" names only where it was said: the thread's project wins.
-    assert to["initiative-one"]["text"] == "merged, pricer is live"
-    assert to["initiative-one"]["followUp"] == router._clock(root)
-    assert to["initiative-two"]["text"] == "this needs a hotfix first", "a row naming the reply's own words"
+    [h] = second["handoffs"]
+    # "#project-chat" names only where it was said, "hotfix" is a reply's word: the thread's project wins.
+    assert h["to"] == "initiative-one" and h["followUp"] == router._clock(root)
+    assert "merged, pricer is live" in h["text"] and "this needs a hotfix first" in h["text"]
     sent = " ".join(h["text"] for h in second["handoffs"])
     for quiet in ("ok", "thanks", ":tada:"):
         assert quiet not in sent.split(" "), f"{quiet!r} follows the thread but makes no card"
@@ -347,6 +353,22 @@ def test_a_routed_threads_replies_keep_its_project_unless_a_row_names_the_reply(
     why = {r["text"]: r.get("why") for r in routes(tmp_path) if r.get("ignored")}
     assert why == {"ok": "small talk: acknowledgement", "thanks": "small talk: thanks",
                    ":tada:": "small talk: emoji only"}, "followed, but no card"
+
+
+def test_in_a_followed_thread_a_thread_row_still_decides(tmp_path):
+    # The Thread cell names this thread: that row wins over the thread's project.
+    routing = ("| Match | Thread | Initiative |\n| --- | --- | --- |\n"
+               "| | 1799999000.000001 | Initiative Two |\n")
+    root = "1799999000.000001"
+    ctx = Ctx(tmp_path, {"threads": [{"channelId": "C0CHANNEL1", "ts": root, "name": "#project-chat",
+                                      "expiresAt": NOW + 86400, "project": "Initiative One",
+                                      "projectTs": root}]}, routing)
+    ctx.answer[f"thread:C0CHANNEL1:{root}"] = thread(
+        {"ts": root, "text": "the plan"},
+        {"ts": "1799999100.000001", "text": "see thread 1799999000.000001 for the plan", "who": "Bob Example",
+         "uid": "U0BOB0001"})
+    out = router.check(ctx)
+    assert [h["to"] for h in out["handoffs"]] == ["initiative-two"]
 
 
 def test_in_a_routed_thread_an_author_row_moves_nothing_but_an_ignored_author_stays_ignored(tmp_path):
@@ -449,7 +471,11 @@ def test_replies_of_one_thread_in_one_check_are_one_hand_off(tmp_path):
     out = router.check(ctx)
     [h] = out["handoffs"]
     assert h["messages"] == 3 and h["who"] == "Ann Example, Bob Example"
-    assert h["text"] == "Ann Example: pricer is slow\nBob Example: p99 at 4s\nAnn Example: rolling back now"
+    # Each message keeps its own route id (#9), so one of them can be rerouted alone.
+    ids = [router.route_id("C0CHANNEL1", ts) for ts in (root, "1799999001.000001", "1799999002.000001")]
+    assert h["routeIds"] == ids
+    assert h["text"] == (f"[{ids[0]}] Ann Example: pricer is slow\n[{ids[1]}] Bob Example: p99 at 4s\n"
+                         f"[{ids[2]}] Ann Example: rolling back now")
 
 
 def test_a_search_form_the_connector_refuses_is_swapped_for_the_other(tmp_path):

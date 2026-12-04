@@ -213,6 +213,31 @@ class Scope(_World):
             refused = self.refused(self.opten, "ensemble_slack_router_import", operation="sources")
             self.assertIn("Experimental", refused)
 
+    def test_slack_router_reroute_tool_is_po_only_and_names_who_asked(self):
+        # #9 (P46): the reroute is a PO-only tool next to the import; it says which PO asked.
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=True):
+            self.assertIn("ensemble_slack_router_reroute", self.names(self.opten))
+            self.assertNotIn("ensemble_slack_router_reroute", self.names(self.task))
+            refused = self.refused(self.task, "ensemble_slack_router_reroute", routeId="sr-0123abcd", to="X")
+            self.assertIn("only for a project's PO", refused)
+            with mock.patch.object(dashboard.service_hub, "run_action", return_value={"handedOff": 1}) as run:
+                self.assertIn("to is required", self.refused(self.opten, "ensemble_slack_router_reroute",
+                                                             routeId="sr-0123abcd"))
+                self.assertEqual(self.ok(self.opten, "ensemble_slack_router_reroute", routeId="sr-0123abcd",
+                                         to="Initiative Two", by="Ann"), {"handedOff": 1})
+                self.ok(self.opten, "ensemble_slack_router_reroute", routeId="sr-0123abcd", operation="show")
+            (_, action, first), (_, read_action, second) = [c.args for c in run.call_args_list]
+            # show only reads: its own action, not gated by the Router being on or checking.
+            self.assertEqual((action, read_action), ("reroute", "route"))
+            self.assertEqual({k: first[k] for k in ("routeId", "operation", "to", "moveThread")},
+                             {"routeId": "sr-0123abcd", "operation": "reroute", "to": "Initiative Two", "moveThread": False})
+            self.assertRegex(first["by"], r"^Ann \(through the PO of .+\)$")
+            self.assertRegex(second["by"], r"^the PO of .+$")
+            self.assertEqual(second["operation"], "show")
+        with mock.patch.object(dashboard.experimental, "enabled", return_value=False):
+            self.assertIn("Experimental", self.refused(self.opten, "ensemble_slack_router_reroute",
+                                                       routeId="sr-0123abcd", to="X"))
+
     def test_slack_router_apply_requires_a_preview_token(self):
         with mock.patch.object(dashboard.experimental, "enabled", return_value=True), \
              mock.patch.object(dashboard.service_hub, "run_action") as run:

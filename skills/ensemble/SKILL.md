@@ -50,6 +50,7 @@ go). Then:
 | Read a project's roadmap | `ensemble_get_roadmap` |
 | Replace your project's roadmap | `ensemble_update_roadmap` |
 | Import an old Slack Router setup (project PO only; Experimental on) | `ensemble_slack_router_import` |
+| Reroute one Slack message by its route id (project PO only; Experimental on) | `ensemble_slack_router_reroute` |
 
 Task statuses: `draft` (created, never launched), `running`, `waiting_user`
 (its agents asked the product owner and are paused), `paused` (turn limit
