@@ -645,15 +645,47 @@ def run_action(name: str, action: str, args: dict | None = None):
             continue
         folders = _project_folders(project)
         projects.append({"id": project["id"], "name": project.get("name") or "",
-                         "folder": folders[0] if folders else "", "folders": folders})
+                         "folder": folders[0] if folders else "", "folders": folders,
+                         "po": _room_ok(project.get("poRoomId") or "")})
     exclusive = str(action) in (getattr(hit[1], "EXCLUSIVE", None) or ())
+    posts = str(action) in (getattr(hit[1], "POSTS", None) or ())
+    if posts and not live(name):
+        raise ActionError("Switch the Service on first: this action hands a message to a PO.")
     if exclusive:
         with _RUN_LOCK:
             if name in _RUNNING:
                 raise ActionError("A check of this Service is running now. Try again when it has finished.")
             _RUNNING.add(name)
     try:
-        return fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
+        out = fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
+        if posts and isinstance(out, dict):
+            # #9: the action says what to hand to which PO; the hub posts it, as a check's would be.
+            # Only once every hand-off is posted does the action record it (AFTER_POST) and the
+            # old PO hear of it: a hand-off that was not posted (the Service was switched off,
+            # the project lost its PO chat) leaves everything as it was, so it can be tried again.
+            now = time.time()
+            handoffs = [h for h in out.pop("handoffs", None) or [] if isinstance(h, dict)]
+            notices = out.pop("notices", None) or []
+            after = out.pop("afterPost", None)
+            out["handedOff"] = _hand_off(m, handoffs, now)
+            if out["handedOff"] < len(handoffs):
+                raise ActionError("The message was not handed to the new PO (the Service was switched off, "
+                                  "or that project has no PO chat now), so nothing changed. Try again.")
+            hook = (getattr(hit[1], "AFTER_POST", None) or {}).get(str(action))
+            if hook and after is not None:
+                try:
+                    note = hook(setup_dir(name), projects, after)
+                except Exception as e:  # noqa: BLE001 — the message was handed on; say what was not saved
+                    note = f"The hand-off was posted, but recording it failed: {e}"
+                if note:
+                    out["warning"] = str(note)
+            notices = [x for x in notices if isinstance(x, dict)]
+            out["told"] = sum(_notice(m, x, now) for x in notices)
+            if out["told"] < len(notices):
+                out["warning"] = " ".join(x for x in (out.get("warning"), (
+                    "The message reached the new PO, but the old PO was not told to drop it (the Service was "
+                    "switched off, or that project has no PO chat now): tell them yourself.")) if x)
+        return out
     except (ValueError, OSError) as exc:
         raise ActionError(str(exc)) from exc
     finally:
@@ -672,6 +704,32 @@ def _hhmm(ts: float) -> str:
 
 def _short(v, n: int) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip()[:n]
+
+
+def _cut(text: str, n: int) -> str:
+    """``text`` cut to ``n`` characters, with "…" when it was longer (#9: a cut
+    the reader can see)."""
+    return text if len(text) <= n else text[:max(n - 1, 0)].rstrip() + "…"
+
+
+def _route_event(name: str, entry: dict) -> None:
+    """#9: one later fact about a routed message (``posted``, ``told``,
+    ``rerouted``) appended to the Router's route log, the line format its
+    check.py writes. Never raises: the log is for finding a message again,
+    not part of the hand-off. It holds the log's lock file (the check's
+    route_log_lock), so a check that cuts the log meanwhile keeps this line."""
+    path = setup_dir(name) / "routes.jsonl"
+    try:
+        with open(str(path) + ".lock", "a", encoding="utf-8") as lock:
+            try:
+                import fcntl                                # noqa: PLC0415
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            except ImportError:
+                pass
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001
+        _log(f"{name}: route log line not written: {e!r}")
 
 
 def run_check(name: str, now: float | None = None, *, force: bool = False) -> dict | None:
@@ -884,12 +942,19 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
             continue
         url = str(h.get("url") or "").strip()
         url = url if re.match(r"^https://\S+$", url) and len(url) <= 2000 else ""
-        text = str(h["text"]).strip()[:TEXT_MAX]
+        rids = [str(r) for r in h.get("routeIds") or () if re.match(r"^sr-[0-9a-f]{8}$", str(r))][:50]
+        text = _cut(str(h["text"]).strip(), TEXT_MAX)
         # A Slack message is a question (the person is in that conversation) or info
         # (#464); a later reply in a routed thread says which message it follows.
         if follow:
-            text = f"Follow-up to the {follow} message: {text}"[:TEXT_MAX]
-        label = m["title"] + (f" · {where}" if where else "") + (f" · {kind}" if kind else "")
+            text = _cut(f"Follow-up to the {follow} message: {text}", TEXT_MAX)
+        rerouted = h.get("rerouted") if isinstance(h.get("rerouted"), dict) else None
+        if rerouted:
+            text = _cut(f"Rerouted to you from {_short(rerouted.get('from'), 80) or 'no project'} by "
+                        f"{_short(rerouted.get('by'), 80) or 'a PO'}: {text}", TEXT_MAX)
+        # #9: the route id (one a message) ties this row to the Router's route log.
+        ids = (" · route " + ", ".join(rids)) if rids else ""
+        label = m["title"] + (f" · {where}" if where else "") + (f" · {kind}" if kind else "") + ids
         with _LOCK:         # an off switch waits for this post, or this post sees it
             if not live(m["name"]):
                 break
@@ -899,20 +964,49 @@ def _hand_off(m: dict, handoffs, now: float) -> int:
                                            "slack": {"kind": "message", "author": who, "text": text,
                                                      "permalink": url, "service": m["title"],
                                                      "serviceName": m["name"], "where": where,
+                                                     **({"routeIds": rids} if rids else {}),
+                                                     **({"rerouted": rerouted} if rerouted else {}),
                                                      **({"messageKind": kind, "personIn": kind == "question"}
                                                         if kind else {})}})
             if not msg:
                 continue
             n += 1
-            routes.append({**route, "mid": msg.get("id") or ""})
-            part = f"{who} ({label}): {_short(text, 600)}" + (f" — {url}" if url else "")
+            mid = msg.get("id") or ""
+            routes.append({**route, "mid": mid})
+            # The message is cut to fit the PO's line, never its link or route id.
+            part = f"{who} ({label}): {_cut(_short(text, 100000), 600)}" + (f" — {url}" if url else "")
             _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": part,
-                               **({"messageKind": kind} if kind else {})})
+                               **({"messageKind": kind} if kind else {}), **({"routeIds": rids} if rids else {})})
+        for rid in rids:
+            _route_event(m["name"], {"event": "posted", "routeId": rid, "at": now, "project": p.get("name") or "",
+                                     "projectId": p.get("id") or "", "room": room, "mid": mid,
+                                     "link": msg_url(room, mid) if mid else "",
+                                     **({"rerouted": True} if rerouted else {})})
     try:
         _tell_routes(m, [r for r in routes if r.get("mid")])
     except Exception as e:  # noqa: BLE001 — the Service's own line must never fail the check's record
         _log(f"{m['name']}: the routing line was not posted: {e!r}")
     return n
+
+
+def _notice(m: dict, x: dict, now: float) -> int:
+    """#9: a line from the Service in a PO's chat that is not a Slack message
+    (the old PO of a rerouted message is told to drop it), and the queued line
+    that tells that PO. Returns 1 when posted."""
+    p = _target(x.get("to"))
+    room = (p or {}).get("poRoomId") or ""
+    text = _cut(str(x.get("text") or "").strip(), TEXT_MAX)
+    if not p or not _room_ok(room) or not text:
+        return 0
+    rids = [str(r) for r in x.get("routeIds") or () if re.match(r"^sr-[0-9a-f]{8}$", str(r))][:50]
+    with _LOCK:
+        if not live(m["name"]):
+            return 0
+        _d.chatroom.post_notice(room, SENDER, text,
+                                {"noticeKind": NOTICE, "slack": {"kind": "rerouted", "service": m["title"],
+                                                                 "serviceName": m["name"], "routeIds": rids}})
+        _queue(m["name"], {"room": room, "at": now, "kind": "handoff", "text": _cut(text, 600)})
+    return 1
 
 
 def _route_words(r: dict) -> str:
@@ -1024,6 +1118,9 @@ def deliver(name: str, now: float | None = None) -> int:
                 if ok:
                     typed += 1
                     sent.update(id(i) for i in these)
+                    for i in these:     # #9: the route log says when the PO was told
+                        for rid in i.get("routeIds") or ():
+                            _route_event(name, {"event": "told", "routeId": rid, "at": now, "room": room})
                     break           # one line a PO a delivery
         _write_json(_hub_dir(name) / "queue.json", [i for i in q if id(i) not in sent])
     return typed

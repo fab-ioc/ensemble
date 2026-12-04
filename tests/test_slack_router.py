@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -604,7 +605,8 @@ def test_full_thread_page_without_cursor_does_not_hide_the_unread_replies(tmp_pa
     ctx.window = slice(0, 60)
     ctx.now += 120
     second = router.check(ctx)
-    assert sorted(second["handoffs"][0]["text"].split("\n")) == sorted(f"release {i}" for i in range(40))
+    lines = [re.sub(r"^\[sr-[0-9a-f]{8}\] ", "", line) for line in second["handoffs"][0]["text"].split("\n")]
+    assert sorted(lines) == sorted(f"release {i}" for i in range(40))   # each with its route id (#9)
 
 
 def test_a_source_that_keeps_failing_alone_is_named_once_the_others_answer(tmp_path):

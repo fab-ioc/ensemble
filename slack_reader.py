@@ -28,6 +28,7 @@ arguments and answers in the same stream-json shape.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -142,6 +143,7 @@ class Result:
     errors: dict = field(default_factory=dict)     # label -> ReadError (slack_error | ratelimited | unreadable | no_tool)
     tokens: int = 0
     cost: float = 0.0
+    retried: str = ""      # why the run was made a second time (a garbled own-message search), else ""
 
 
 # ---------- read-only rules ----------
@@ -292,6 +294,16 @@ def check_init(init: dict, queries=(), used: str = DEFAULT_PREFIX) -> str:
     return used
 
 
+_OWN_SEARCH = re.compile(r"(?<![-\w])from:\s*<?@?[UW][A-Z0-9]{6,}>?")
+
+
+def _own_search(args) -> bool:
+    """A search for one person's own messages (``from:<@U…>`` in its filters or query)."""
+    if not isinstance(args, dict):
+        return False
+    return any(_OWN_SEARCH.search(str(args.get(k) or "")) for k in ("filters", "query"))
+
+
 def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
     """(what the planned calls found, the tool prefix the run had). Raises ReadError."""
     events = _events(lines)
@@ -315,6 +327,7 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
             res.errors[q.label] = ReadError(
                 f"Claude's Slack connector has no {TOOL_FOR[q.kind]} tool", "no_tool")
     calls, unplanned, left = {}, [], [q for q in queries if q.label not in res.errors]
+    garbled = []        # unplanned calls that are a search for the person's own messages
     for e in events:
         if e.get("type") != "assistant":
             continue
@@ -325,12 +338,17 @@ def read_stream(lines, queries, prefix: str) -> tuple[Result, str]:
                       and _same_args(q.args, c.get("input") or {})), None)
             if q is None:
                 unplanned.append(f"{c.get('name')} {json.dumps(c.get('input'))}")
+                if c.get("name") == found + TOOL_FOR["search"] and _own_search(c.get("input") or {}):
+                    garbled.append(c)
             else:
                 left.remove(q)
                 calls[c.get("id")] = q
     if unplanned:
-        raise ReadError("Haiku made calls it was not asked for: " + "; ".join(unplanned)[:400],
-                        "unplanned_call", tokens=tokens, cost=cost)
+        e = ReadError("Haiku made calls it was not asked for: " + "; ".join(unplanned)[:400],
+                      "unplanned_call", tokens=tokens, cost=cost)
+        e.garbled_own_search = bool(garbled) and len(garbled) == len(unplanned) and any(
+            q.kind == "search" and _own_search(q.args) for q in left)
+        raise e
     for e in events:
         content = (e.get("message") or {}).get("content") if e.get("type") == "user" else None
         for c in content if isinstance(content, list) else ():
@@ -394,16 +412,41 @@ def run(queries, prefix: str) -> tuple[Result, str]:
         # #445: Claude switched off in Settings: no Claude run, nothing changes.
         raise ReadError("Claude is off in Settings, so Slack is not read.", OFF, prefix=prefix)
     try:
-        return _run_once(queries, prefix or DEFAULT_PREFIX)
+        return _run_garbled_once_more(queries, prefix or DEFAULT_PREFIX)
     except ReadError as e:
         if e.code != "new_prefix":
             raise
         seen = e.prefix
     try:
-        return _run_once(queries, seen)
+        return _run_garbled_once_more(queries, seen)
     except ReadError as e:
         e.prefix = e.prefix or seen
         raise
+
+
+def _run_garbled_once_more(queries, prefix: str) -> tuple[Result, str]:
+    """One run; made once more when Haiku garbled the search for the person's own
+    messages (it called the search with other arguments than planned, and made
+    no other unplanned call), as Slack Man's watcher does for its thread
+    search (its #7). Haiku is never given the answers, so a second run is safe;
+    its cost is added to the first one's. A second failure fails the read as
+    before, its reason starting "second try failed too"."""
+    try:
+        return _run_once(queries, prefix)
+    except ReadError as e:
+        if e.code != "unplanned_call" or not getattr(e, "garbled_own_search", False):
+            raise
+        first = e
+    try:
+        res, found = _run_once(queries, prefix)
+    except ReadError as e:
+        e.args = (f"second try failed too: {e}",)
+        e.tokens, e.cost = e.tokens + first.tokens, e.cost + first.cost
+        raise
+    res.tokens += first.tokens
+    res.cost += first.cost
+    res.retried = str(first)[:300]
+    return res, found
 
 
 def _kill(p) -> None:
@@ -798,8 +841,9 @@ _CHANNEL_MSG = re.compile(
     r"^=== Message from (?P<name>.*?) \((?P<uid>[A-Z0-9]+)\) at (?P<time>.*?) ===[ \t]*\n"
     r"Message TS: (?P<ts>\d+\.\d+)[ \t]*\n", re.M)
 _CHANNEL_HEAD = re.compile(r"^Channel: (?P<name>.*?) \((?:ID: )?(?P<id>[A-Z0-9]+)\)[ \t]*$", re.M)
-# Lines Slack adds after a message's text: reactions, files, a thread's summary.
-_TRAILER = re.compile(r"(?:\n(?:Thread|Reactions|Files?|Replies|Reply count):[^\n]*)+\s*$")
+# Lines Slack adds after a message's text: reactions, files, a thread's summary
+# (with the "> " the connector puts before each line of a message, when it does).
+_TRAILER = re.compile(r"(?:\n(?:> ?)?(?:Thread|Reactions|Files?|Replies|Reply count):[^\n]*)+\s*$")
 _FILE_ID = re.compile(r"\b(F[A-Z0-9]{8,})\b")
 _FILE_NAME = re.compile(r"[^\s,;()\[\]:]+\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|pdf|mov|mp4)\b", re.I)
 
@@ -807,8 +851,55 @@ _FILE_NAME = re.compile(r"[^\s,;()\[\]:]+\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?|
 def words(text: str) -> str:
     """#465: a message's own words, without the lines Slack adds after them, even
     when there is nothing else (a body that is only "Files: x.png" has no words).
-    The parsers keep such a body as it is, for callers that show it."""
-    return _TRAILER.sub("", "\n" + str(text or "")).strip("\n")
+    The parsers keep such a body as it is, for callers that show it. A
+    "Context before:"/"Context after:" block (other messages) is cut off too."""
+    return _TRAILER.sub("", "\n" + _without_context(str(text or ""))).strip("\n")
+
+
+_MARK_USER = re.compile(r"<@([UWS][A-Z0-9]+)(?:\|([^>]*))?>")
+_MARK_CHANNEL = re.compile(r"<#([CGD][A-Z0-9]+)(?:\|([^>]*))?>")
+_MARK_GROUP = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|([^>]*))?>")
+_MARK_DATE = re.compile(r"<!date\^[^|>]*\|([^>]*)>")
+_MARK_SPECIAL = re.compile(r"<!(here|channel|everyone)(?:\|[^>]*)?>")
+_MARK_LINK = re.compile(r"<((?:https?://|mailto:|slack://|tel:)[^>|\s]*)(?:\|([^>]*))?>", re.I)
+_CONNECTOR_QUOTE = re.compile(r"^[ \t]*> ?")
+
+
+def _link_words(m) -> str:
+    url, label = m.group(1), (m.group(2) or "").strip()
+    if not label:
+        return url
+    if url.lower().startswith(("slack://", "mailto:", "tel:")):
+        return label            # a person's profile, an address: its words are enough
+    bare = re.sub(r"^https?://", "", url, flags=re.I).rstrip("/")
+    short = label.rstrip("/")
+    cut = short[:-1] if short.endswith("…") else short[:-3] if short.endswith("...") else ""
+    if short in (url.rstrip("/"), bare) or (cut and bare.startswith(re.sub(r"^https?://", "", cut))):
+        return url              # the label is the address itself (or its start): say it once
+    return f"{label} ({url})"
+
+
+def readable(text: str) -> str:
+    """A message as a person reads it, for a hand-off: the connector's "> " before
+    every line taken off (a quote inside the message keeps its own), the lines
+    Slack adds after it and any context block cut (:func:`words`), and Slack's
+    markup made plain: ``<@U1|ana>`` -> ``@ana`` (``<@U1>`` -> ``@U1``),
+    ``<url|label>`` -> ``label (url)``, ``<#C1|general>`` -> ``#general``,
+    ``<!subteam^S1|@oncall>`` -> ``@oncall``, ``<!here>`` -> ``@here``, and
+    ``&amp; &lt; &gt;`` decoded. Routing still reads the message as Slack wrote
+    it (ids included); this is only what a PO is shown."""
+    lines = _without_context(str(text or "").replace("\r\n", "\n")).split("\n")
+    body = [line for line in lines if line.strip()]
+    if body and all(_CONNECTOR_QUOTE.match(line) for line in body):
+        lines = [_CONNECTOR_QUOTE.sub("", line, count=1) for line in lines]
+    out = words("\n".join(lines))
+    out = _MARK_USER.sub(lambda m: "@" + ((m.group(2) or "").strip().lstrip("@") or m.group(1)), out)
+    out = _MARK_CHANNEL.sub(lambda m: "#" + ((m.group(2) or "").strip().lstrip("#") or m.group(1)), out)
+    out = _MARK_GROUP.sub(lambda m: "@" + ((m.group(2) or "").strip().lstrip("@") or m.group(1)), out)
+    out = _MARK_DATE.sub(lambda m: m.group(1), out)
+    out = _MARK_SPECIAL.sub(lambda m: "@" + m.group(1), out)
+    out = _MARK_LINK.sub(_link_words, out)
+    return html.unescape(out).strip()
 
 
 def files_in(body: str) -> tuple:
@@ -968,10 +1059,29 @@ _HIT_FROM = re.compile(
 _HIT_TS = re.compile(r"^Message[ _]?(?:TS|ts):[ \t]*(?P<ts>\d{9,11}\.\d{6})[ \t]*$", re.M)
 _HIT_TEXT = re.compile(r"^Text:[ \t]*", re.M)
 _HIT_END = re.compile(r"(?:\n[ \t]*-{3,}[ \t]*)+\s*$")
+# The search answer can add the messages around a hit after its text ("Context
+# before:" / "Context after:", one "- From: ..." item per message). They are other
+# messages, not this one: everything from the first such line on is cut off. Only
+# a line followed by a "- From:" item is the connector's: a person who writes
+# "Context before: ..." in their own message keeps their words.
+_HIT_CONTEXT = re.compile(r"^[ \t]*Context (?:before|after)[ \t]*:[ \t]*\n(?:[ \t]*\n)*[ \t]*- From:",
+                          re.M | re.I)
+
+
+def _without_context(text: str) -> str:
+    m = _HIT_CONTEXT.search(text)
+    return text[:m.start()].rstrip() if m else text
 
 
 def _hit_block(block: str) -> dict | None:
     """One "### Result" block of a search answer, or None when it names no message."""
+    # The messages around the hit are not the hit: drop a context block, wherever
+    # it stands (after the text, as seen, or before the Text line).
+    tm = _HIT_TEXT.search(block)
+    ctx = _HIT_CONTEXT.search(block)
+    if ctx and tm and ctx.start() < tm.start():
+        block = block[:ctx.start()] + block[tm.start():]
+    block = _without_context(block)
     link = _ANSWER_PERMALINK.search(block)
     chan, frm, tsm = _HIT_CHANNEL.search(block), _HIT_FROM.search(block), _HIT_TS.search(block)
     if link:

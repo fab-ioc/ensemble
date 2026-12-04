@@ -1,4 +1,5 @@
-"""Slack Router's migration actions, called by its PO-only Ensemble tool.
+"""Slack Router's PO-only actions: the migration (ensemble_slack_router_import)
+and the manual reroute of one routed message (ensemble_slack_router_reroute, #9).
 
 Each takes (its setup folder, the hub's initiatives as {"id", "name",
 "folder"}, the page's arguments) and returns what the page shows. The old
@@ -9,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -17,6 +19,10 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location("slack_router_migrate", Path(__file__).with_name("migrate.py"))
 migrate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(migrate)
+
+_check_spec = importlib.util.spec_from_file_location("slack_router_check", Path(__file__).with_name("check.py"))
+check = importlib.util.module_from_spec(_check_spec)
+_check_spec.loader.exec_module(check)
 
 _IMPORT_PREVIEWS = {}
 _IMPORT_PREVIEWS_LOCK = threading.Lock()
@@ -103,7 +109,152 @@ def export(setup, projects, args):
     return {"name": "routing.md", "text": migrate.export(setup)}
 
 
+def _project(projects, value):
+    value = str(value or "").strip()
+    return (next((p for p in projects if p["id"] == value), None)
+            or next((p for p in projects if value and p["name"].casefold() == value.casefold()), None))
+
+
+def _route(setup, rid):
+    """A routed message as the route log tells it: its routing line and the
+    project it now goes to (the last reroute, else where the hub posted it,
+    else the project its line names when the line was handed off before the
+    hub wrote "posted" lines)."""
+    lines = check.route_lines(Path(setup) / "routes.jsonl", rid)
+    line = next((x for x in reversed(lines) if not x.get("event")), None)
+    if line is None:
+        raise ValueError(f"No routed message has the route id {rid} in the route log.")
+    now_at = None
+    for x in lines:
+        if x.get("event") == "rerouted":
+            now_at = {"id": x.get("toId") or "", "name": x.get("to") or ""}
+        elif x.get("event") == "posted" and not x.get("rerouted"):
+            now_at = {"id": x.get("projectId") or "", "name": x.get("project") or ""}
+    if now_at is None and not line.get("ignored") and not line.get("filtered") and line.get("kind"):
+        now_at = {"id": line.get("projectId") or "", "name": line.get("initiative") or ""}
+    return line, lines, now_at
+
+
+def _text(line):
+    """The words a hand-off of this routing line shows: its text, else what the
+    check showed for an image with no text (its "image" and "title" fields)."""
+    text = str(line.get("text") or "").strip()
+    if text:
+        return text
+    image, title = str(line.get("image") or ""), str(line.get("title") or "")
+    if image:
+        text = f"(image, no text) It shows: {image}" if image != "not opened" else "image, no text"
+    return " ".join(x for x in (text, f"[{title}]" if title else "") if x)
+
+
+def reroute(setup, projects, args):
+    """#9 (P46): hand one routed message to another project's PO, by its route
+    id. ``operation`` show only reads (the ``route`` action). reroute (the
+    default) changes nothing itself: it returns the hand-off for the new PO,
+    the notice for the old one, and ``afterPost``. The hub posts the hand-off
+    and only when it was posted calls ``rerouted`` (AFTER_POST) to write the
+    "rerouted" line and, with ``moveThread``, make the message's followed
+    thread remember the new project, then tells the old PO (service_hub.run_action).
+    So a hand-off that is not posted leaves the route as it was. A dropped
+    message (small talk, an ignore row, an Only filter) can be rerouted too: it
+    has no old PO to tell. A reroute is never a routing row."""
+    rid = str(args.get("routeId") or "").strip()
+    if not re.match(r"^sr-[0-9a-f]{8}$", rid):
+        raise ValueError("routeId must be a route id such as sr-1a2b3c4d (hand-offs and the route log show it).")
+    line, lines, now_at = _route(setup, rid)
+    old = (_project(projects, now_at["id"]) or _project(projects, now_at["name"])) if now_at else None
+    shown = {"routeId": rid, "who": line.get("who"), "where": line.get("where"), "url": line.get("url") or "",
+             "text": line.get("text"), "routedTo": old["name"] if old else (now_at or {}).get("name") or None,
+             "dropped": line.get("why") if line.get("ignored") or line.get("filtered") else None,
+             "thread": line.get("thread") or None,
+             "events": [{k: v for k, v in x.items() if k != "routeId"} for x in lines if x.get("event")]}
+    if str(args.get("operation") or "reroute") == "show":
+        return shown
+    new = _project(projects, args.get("to"))
+    if new is None:
+        raise ValueError("Name the project to reroute to (its name or id).")
+    if not new.get("po", True):
+        raise ValueError(f"{new['name']} has no PO chat to hand the message to.")
+    if old and old["id"] == new["id"]:
+        raise ValueError(f"Route {rid} already goes to {new['name']}.")
+    text = _text(line)
+    if not text:
+        raise ValueError(f"Route {rid} has no text in the route log to hand on; nothing changed.")
+    move = args.get("moveThread") is True
+    if move and not line.get("thread"):
+        raise ValueError(f"Route {rid} is not in a thread, so there is no thread to move.")
+    state_path = Path(setup) / "state.json"
+    if move and state_path.exists() and not isinstance(check._load(state_path, None), dict):
+        raise ValueError("The Router's state.json could not be read, so the thread cannot be moved; nothing changed.")
+    by = str(args.get("by") or "").strip()[:120] or "a PO"
+    now = time.time()
+    channel, ts = line.get("channel") or "", line.get("ts") or ""
+    from_name = old["name"] if old else (now_at or {}).get("name") or ""
+    handoff = {"to": new["id"], "who": line.get("who") or "", "where": line.get("where") or "",
+               "url": line.get("url") or "", "key": f"slack:{channel}:{ts}:reroute:{int(now)}",
+               "text": text, "routeIds": [rid],
+               "rerouted": {"from": from_name or "no project", "by": by},
+               **({"kind": line["kind"], "personIn": line.get("kind") == "question"}
+                  if line.get("kind") in ("question", "info") else {})}
+    notices = []
+    if old:
+        link = f" ({line['url']})" if line.get("url") else ""
+        notices.append({"to": old["id"], "routeIds": [rid],
+                        "text": f"Drop the Slack message from {line.get('who') or 'someone'} (route {rid}){link} "
+                                f"that was handed to you earlier: it was sent to you by mistake. {by} rerouted "
+                                f"it to {new['name']}."})
+    after = {"event": {"event": "rerouted", "routeId": rid, "at": now, "from": from_name,
+                       "fromId": (old or {}).get("id") or "", "to": new["name"], "toId": new["id"], "by": by,
+                       "movedThread": move},
+             "thread": {"channel": channel, "root": line["thread"], "ts": ts, "project": new["name"], "at": now}
+             if move else None}
+    return {**shown, "routedTo": new["name"], "from": from_name or None, "movedThread": move,
+            "handoffs": [handoff], "notices": notices, "afterPost": after}
+
+
+def rerouted(setup, projects, after):
+    """After the hub posted a reroute's hand-off: the "rerouted" line in the
+    route log, then (``moveThread``) the thread's new project in state.json and
+    the watch list. Returns a note when either could not be saved (the
+    message did reach the new PO by then)."""
+    note = None
+    try:
+        check.log_event(Path(setup) / "routes.jsonl", after["event"])
+    except OSError as e:
+        note = (f"The rerouted line could not be written to the route log ({e}): the log still names the old "
+                "project, so rerouting it again would hand it to the new PO a second time.")
+    move = after.get("thread")
+    if not move:
+        return note
+    channel, root = move["channel"], move["root"]
+    state_path, watch_path = Path(setup) / "state.json", Path(setup) / "watchlist.json"
+    state = check._load(state_path, None)
+    if not isinstance(state, dict) and state_path.exists():
+        return " ".join(x for x in (note, "The Router's state.json could not be read, so the thread was not moved: "
+                                          "its later replies still go where they went.") if x)
+    state = state if isinstance(state, dict) else {}
+    state.setdefault("threadRoutes", {})[f"{channel}:{root}"] = {"initiative": move["project"], "ts": move["ts"],
+                                                                 "at": move["at"]}
+    check._save_state(state_path, state)
+    watch = check._load(watch_path, None)
+    entry = check._thread_entry(watch, channel, root) if isinstance(watch, dict) else None
+    if entry is not None:
+        entry["project"], entry["projectTs"] = move["project"], move["ts"]
+        check._save_state(watch_path, watch)
+    return note
+
+
+def route(setup, projects, args):
+    """Where one routed message went (reroute's show), without the gates of a
+    reroute: it reads only, so it works while the Router is off or checking."""
+    return reroute(setup, projects, {**args, "operation": "show"})
+
+
 ACTIONS = {"sources": sources, "preview": preview, "import": do_import, "undo": undo,
-           "export": export}
+           "export": export, "reroute": reroute, "route": route}
 # These write state.json: never while a check runs, and no check while they do (service_hub.run_action).
-EXCLUSIVE = frozenset({"import", "undo"})
+EXCLUSIVE = frozenset({"import", "undo", "reroute"})
+# These hand messages to POs: only while the Service is on (service_hub.run_action posts them).
+POSTS = frozenset({"reroute"})
+# Called by the hub with an action's ``afterPost`` once its hand-offs were all posted.
+AFTER_POST = {"reroute": rerouted}

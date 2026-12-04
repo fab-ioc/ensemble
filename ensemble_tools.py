@@ -896,6 +896,28 @@ SLACK_ROUTER_TOOLS = [
             "required": ["operation"],
         },
     },
+    {
+        "name": "ensemble_slack_router_reroute",
+        "description": (
+            "PO-only: hand one Slack message the Slack Router routed (or dropped) to another "
+            "project's PO, by the route id its hand-off and the route log show (sr-1a2b3c4d). "
+            "operation=show reads where it went; operation=reroute hands it to the project in `to`, "
+            "tells the PO it went to before to drop it, and logs the reroute. moveThread=true also "
+            "sends the thread's later replies to the new project. Use only when the person asks. "
+            "Requires Experimental to be on and the Slack Router to be on."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routeId": {"type": "string", "description": "The message's route id, e.g. sr-1a2b3c4d."},
+                "operation": {"type": "string", "enum": ["show", "reroute"], "description": "Default reroute."},
+                "to": {"type": "string", "description": "The project to hand it to: its name or id (for reroute)."},
+                "moveThread": {"type": "boolean", "description": "Also move the thread's remembered project (default false)."},
+                "by": {"type": "string", "description": "Who asked for it, if not you (e.g. the person's name)."},
+            },
+            "required": ["routeId"],
+        },
+    },
 ]
 SLACK_ROUTER_TOOL_NAMES = frozenset(t["name"] for t in SLACK_ROUTER_TOOLS)
 
@@ -2690,6 +2712,32 @@ def _slack_router_import(ctx, args, handler):
         raise ToolError(str(exc)) from exc
 
 
+def _slack_router_reroute(ctx, args, handler):
+    """#9 (P46): a PO reroutes one routed Slack message by its route id."""
+    if not _is_project_po(ctx["room"], ctx["identity"]):
+        raise ToolError("ensemble_slack_router_reroute is only for a project's PO")
+    if not _experimental_enabled():
+        raise ToolError("Turn on Experimental to use Slack Router tools.")
+    if not isinstance(args, dict) or not str(args.get("routeId") or "").strip():
+        raise ToolError("routeId is required")
+    operation = str(args.get("operation") or "reroute")
+    if operation not in ("show", "reroute"):
+        raise ToolError("operation must be show or reroute")
+    if operation == "reroute" and not str(args.get("to") or "").strip():
+        raise ToolError("to is required for reroute: the project to hand the message to")
+    po_of = (_projects().get(_project_of_room(ctx["room"])) or {}).get("name") or "a project"
+    asked = str(args.get("by") or "").strip()[:80]
+    by = f"{asked} (through the PO of {po_of})" if asked else f"the PO of {po_of}"
+    try:
+        # show only reads: its own action, so it works while the Router is off or checking.
+        return _d.service_hub.run_action("slack-router", "route" if operation == "show" else "reroute",
+                                         {"routeId": str(args["routeId"]).strip(), "operation": operation,
+                                          "to": str(args.get("to") or "").strip(),
+                                          "moveThread": args.get("moveThread") is True, "by": by})
+    except _d.service_hub.ActionError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 _IMPL = {
     "ensemble_whoami": _whoami,
     "ensemble_report": _report,
@@ -2716,6 +2764,7 @@ _IMPL = {
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
     "ensemble_slack_router_import": _slack_router_import,
+    "ensemble_slack_router_reroute": _slack_router_reroute,
     "ensemble_slack_post": _slack_post,
     "ensemble_check_links": _check_links,
 }
