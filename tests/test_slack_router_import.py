@@ -458,6 +458,25 @@ def test_comparison_without_a_log_says_so_and_compares_against_the_old_map(tmp_p
     assert migrate.compare(tmp_path / "never-imported")["basis"] == "none"
 
 
+def test_map_comparison_routes_the_text_the_router_read_not_the_readable_one(tmp_path):
+    # ED-473: the route log shows "@bob" but the Router routed "<@U0BOB0001|bob>": an old row
+    # matching the id routes the same message the same way, so it is not counted as different.
+    old, setup = old_setup(tmp_path), tmp_path / "setup"
+    migrate.apply(migrate.plan(old, setup, PROJECTS), now=1_800_000_000)
+    (old / "routing-map.md").write_text(OLD_MAP.replace("| partner | | |", "| U0BOB0001 | | Release |"))
+    with open(setup / "routes.jsonl", "a") as handle:
+        handle.write(json.dumps({"ts": "1800000001.000100", "channel": "C0OTHER001", "who": "Ann Example",
+                                 "where": "#elsewhere", "text": "@bob can you check",
+                                 "routedText": "<@U0BOB0001|bob> can you check",
+                                 "initiative": "Release", "at": 1_800_000_000}) + "\n")
+
+    result = migrate.compare(setup)
+
+    assert result["basis"] == "map"
+    assert result["counts"] == {"messages": 1, "same": 1, "differ": 0, "notCompared": 0}
+    assert result["rows"][0]["text"] == "@bob can you check"
+
+
 def test_map_comparison_uses_full_text_on_call_fallback_and_project_name_aliases(tmp_path):
     old, setup = old_setup(tmp_path), tmp_path / "setup"
     (old / "routing-map.md").write_text("| Topic | Initiative |\n| --- | --- |\n| needle-at-the-end | p1 |\n")

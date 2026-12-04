@@ -463,6 +463,68 @@ class SlackRouterRoutes(unittest.TestCase):
         assert [x["ts"] for x in kept if not x.get("event")] == [f"18000000{i:02d}.000100" for i in range(2, 6)]
         assert [x["at"] for x in kept if x.get("event")] == [2, 3, 4, 5]
 
+    # ---------- ED-473: a bot's hand-off has its route; a reroute empties the queues ----------
+    def test_a_bots_handed_off_message_has_a_logged_route_and_can_be_rerouted(self):
+        tmp_path = self.tmp_path
+        root = "1800000000.000100"
+        ctx = Ctx(tmp_path, {"threads": [{"channelId": "C0CHANNEL1", "ts": root, "name": "#project-chat",
+                                          "expiresAt": NOW + 86400}]}, ROUTING)
+        ctx.answer[f"thread:C0CHANNEL1:{root}"] = thread(
+            {"ts": root, "text": "released the pricer, <@U0BOB0001|bob> please check", "uid": "B0BOT0001",
+             "who": "Deploy Bot"})
+        out = router.check(ctx)
+        rid = router.route_id("C0CHANNEL1", root)
+        [h] = out["handoffs"]
+        assert h["routeIds"] == [rid]
+        [line] = [r for r in routes(tmp_path) if r.get("routeId") == rid]
+        assert line["initiative"] == "Initiative One" and line["text"] == "released the pricer, @bob please check"
+        # The text routing read is kept beside the readable one, for the old-router comparison.
+        assert line["routedText"] == "released the pricer, <@U0BOB0001|bob> please check"
+        hub, posted, _ = _hub(tmp_path)
+        with hub():
+            done = _service_hub.run_action("slack-router", "reroute", {"routeId": rid, "to": "Initiative Two"})
+        assert done["routedTo"] == "Initiative Two" and done["handedOff"] == 1
+
+    def test_a_bots_message_that_is_not_handed_on_is_still_not_logged(self):
+        tmp_path = self.tmp_path
+        ctx = Ctx(tmp_path, {}, ROUTING)
+        ctx.answer["discover:search:dms"] = results({"channel": "D0DIRECT01", "ts": "1800000000.000200",
+                                                     "uid": "B0BOT0001", "text": "nightly job finished"})
+        out = router.check(ctx)
+        assert out["handoffs"] == [] and routes(tmp_path) == []
+
+    def _reroute_queued(self, queue, routing, texts):
+        """``texts`` are read in one check; the last one stays in ``queue``."""
+        tmp_path = self.tmp_path
+        ctx = Ctx(tmp_path, {}, routing)
+        tss = [f"18000000{i:02d}.000200" for i in range(len(texts))]
+        ctx.answer["discover:search:dms"] = results(*({"channel": "D0DIRECT01", "ts": ts, "text": text}
+                                                      for ts, text in zip(tss, texts)))
+        out = router.check(ctx)
+        key, rid = f"slack:D0DIRECT01:{tss[-1]}", router.route_id("D0DIRECT01", tss[-1])
+        assert out["handoffs"] == [] and [x["key"] for x in state_of(tmp_path)[queue]] == [key]
+        hub, posted, _ = _hub(tmp_path)
+        with hub():
+            done = _service_hub.run_action("slack-router", "reroute", {"routeId": rid, "to": "Initiative Two"})
+        assert done["handedOff"] == 1
+        state = state_of(tmp_path)
+        assert state[queue] == [] and key in state["seen"]
+        # The next check neither hands it to the old project (now on the hub) nor asks about it again.
+        projects = ctx.projects()
+        ctx.projects = lambda: projects + [{"id": "initiative-nine", "name": "Initiative Nine"}]
+        out = router.check(ctx)
+        assert out["handoffs"] == [] and state_of(tmp_path)[queue] == []
+        assert not any(key in str(a) for a in out.get("asks") or [])
+
+    def test_a_reroute_takes_a_message_held_for_a_missing_project_out_of_the_hold(self):
+        self._reroute_queued("pending", ROUTING + "| invoices | Initiative Nine |\n",
+                             ["the invoices report is late, can someone look"])
+
+    def test_a_reroute_takes_a_message_out_of_the_queue_of_asks(self):
+        # Five unmatched messages are asked about per check: the sixth waits for the next one.
+        self._reroute_queued("pendingAsks", ROUTING,
+                             [f"report number {i} is late, can someone look into it" for i in range(6)])
+
 
 if __name__ == "__main__":
     unittest.main()

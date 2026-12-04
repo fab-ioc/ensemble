@@ -936,8 +936,10 @@ def check(ctx):
 
     names = {str(c.get("id")): str(c.get("name") or c.get("id")) for c in read_channels}
 
-    def log_route(item, initiative, **more):
-        if item["bot"] or item["author_id"] in person_ids:
+    def log_route(item, initiative, handed=False, **more):
+        # A bot's message is logged only when it is handed on (or held for its
+        # project): its hand-off carries the route id, so a reroute must find it.
+        if (item["bot"] and not handed) or item["author_id"] in person_ids:
             return
         route_key = (item["channel_id"], item["ts"])
         if route_key in routed_keys:
@@ -949,9 +951,13 @@ def check(ctx):
         channel_id, ts = item["channel_id"], item["ts"]
         url = _message_url(channel_entries.get(channel_id, {"workspace": item.get("workspace", "")}),
                            channel_id, ts, item.get("root") or "")
+        text = slack_reader.readable(item["text"])
         routed.append({"routeId": route_id(channel_id, ts), "ts": ts, "channel": channel_id,
                        "who": item["author"], "where": item["where"],
-                       "text": slack_reader.readable(item["text"]), "at": now, "initiative": initiative,
+                       "text": text, "at": now, "initiative": initiative,
+                       # The text routing read, when the readable one differs (ids, links):
+                       # the comparison with the old router routes the same form (migrate.compare).
+                       **({"routedText": item["text"]} if item["text"] != text else {}),
                        "url": url, **({"thread": item["root"]} if item.get("root") else {}), **more})
 
     def thread_route(channel_id, root):
@@ -1053,7 +1059,7 @@ def check(ctx):
             {"image": image[:300] or "not opened"} if image_only else {})
 
         def go():
-            log_route(item, tname, kind=kind, personIn=person_in,
+            log_route(item, tname, handed=bool(target or initiative), kind=kind, personIn=person_in,
                       **({"projectId": target.get("id")} if target else {}), **more)
             if target:
                 handoffs.append({
