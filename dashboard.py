@@ -23460,9 +23460,9 @@ class Handler(BaseHTTPRequestHandler):
         # As at its launch: a resumed conversation carries on on the model
         # Settings names now. A past session brought in from the history is
         # left alone until the hub starts a session of its own in its place.
+        own = human or _conversation_as_found(room_full, part)
         model, effort = (((part.get("model") or "").strip(), "")
-                         if human or _conversation_as_found(room_full, part)
-                         else hub_launch_model(agent_key, part.get("model")))
+                         if own else hub_launch_model(agent_key, part.get("model")))
         token = seat_token(room_full, ident)
         default, scratch = self._seat_folder(room_full, ident)
         recorded_cwd = (part.get("cwd") or "").strip()
@@ -23487,6 +23487,8 @@ class Handler(BaseHTTPRequestHandler):
             codex=agent_key == "codex")
         rtk_args, rtk_env, _ = _rtk_task_wiring(room_full, agent_key, part.get("role", ""))
         env.update(rtk_env)
+        if own:     # its subagents' model is left alone too (P504)
+            env.pop(SUBAGENT_MODEL_ENV, None)
         if agent_key != "codex":
             env.update(_agent_hook_env(self.server.server_address[1], room_full["id"], ident))
         check_signed_in(agent_key, env)

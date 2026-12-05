@@ -10,7 +10,8 @@ that variable in every Claude seat's environment, from one place
 * every launch path (owner, reviewer, PO, resume, owner handover, PO switch)
   of a Claude seat carries ``CLAUDE_CODE_SUBAGENT_MODEL=sonnet`` by default,
   with the seat's own ``--model`` beside it, untouched;
-* no Codex seat carries it;
+* no Codex seat carries it, nor a resumed session the person drives or a past
+  one brought in from the history (their own --model is left alone too);
 * ``subagentModel`` in the settings file picks Haiku or the agent's own model
   ("inherit", passed as such so the hub's own environment never decides); a
   hand-edited value outside the choices reads as Sonnet, and is not saved.
@@ -99,6 +100,25 @@ class SubagentModel(_LaunchSeats):
             for seat, (_argv, env) in self.launches("claude").items():
                 with self.subTest(choice=choice, seat=seat):
                     self.assertEqual(env.get(ENV), choice)
+
+    def test_a_session_the_person_drives_or_brought_in_is_left_alone(self):
+        """Like its own --model: a human-driven seat and a past session
+        adopted from the history keep whatever their environment says."""
+        for name, room_extra, human in (("human", {}, True),
+                                        ("adopted", {"adopted": True}, False)):
+            with self.subTest(seat=name):
+                self.envs.clear()
+                room, part = self.room("claude", **room_extra)
+                part["sessionId"] = "0199-sid"
+                self.handler._resume_room_agent_pty(room, part, collab=True, human=human)
+                self.assertEqual(len(self.envs), 1)
+                self.assertNotIn(ENV, self.envs[0])
+        # The hub's own session in an adopted room (after a handover) is the hub's.
+        self.envs.clear()
+        room, part = self.room("claude", adopted=True)
+        part.update(sessionId="0199-sid", rotations=[{"at": "x"}])
+        self.handler._resume_room_agent_pty(room, part, collab=True)
+        self.assertEqual(self.envs[0].get(ENV), "sonnet")
 
     def test_a_value_outside_the_choices_is_sonnet_and_not_saved(self):
         self.assertEqual(dashboard.save_settings({"subagentModel": "opus"})["subagentModel"],
