@@ -93,6 +93,7 @@ class Reader(unittest.TestCase):
         self.assertIn("\ntools: Read, Grep, Glob\n", agent)
         self.assertNotIn("Bash", agent.split("---")[1])   # no shell: read-only by its tools
         self.assertNotIn("Edit", agent.split("---")[1])
+        env.pop(dashboard.SUBAGENT_MODEL_ENV)    # every Claude's (P504), not the reader's
         self.assertEqual(env, {dashboard.READER_NUDGE_ENV: "1"})   # #457: the sweep reminder
         self.assertEqual(brief, dashboard.READER_BRIEF["claude"])
         self.assertIn(f"subagent_type `{dashboard.READER_AGENT}`", brief)

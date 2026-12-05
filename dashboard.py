@@ -2326,6 +2326,14 @@ PREFER_SPENT_PERCENT = 100
 TASK_AGENT_TOOLS_ENSEMBLE = "ensemble"
 TASK_AGENT_TOOLS_OWN = "own"
 TASK_AGENT_TOOLS_VALUES = {TASK_AGENT_TOOLS_ENSEMBLE, TASK_AGENT_TOOLS_OWN}
+# The model a hub-launched Claude runs a subagent on when neither the Agent
+# call (its ``model`` parameter) nor the agent type's definition names one
+# (P504): Claude Code's CLAUDE_CODE_SUBAGENT_MODEL, which is only that
+# fallback (the reader keeps Haiku, an agent can still ask for Opus).
+# "inherit" = the agent's own model, Claude Code's default.
+SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL"
+SUBAGENT_MODEL_DEFAULT = "sonnet"
+SUBAGENT_MODEL_CHOICES = ("sonnet", "haiku", "inherit")
 
 _SETTINGS_DEFAULTS = {
     "feedbackRepo": feedback.DEFAULT_REPO,
@@ -2347,6 +2355,9 @@ _SETTINGS_DEFAULTS = {
     # project.json can override this. POs and human-adopted sessions always
     # keep the person's own tools.
     "taskAgentTools": TASK_AGENT_TOOLS_ENSEMBLE,
+    # What a hub-launched Claude's subagents run on when nothing names a
+    # model (SUBAGENT_MODEL_CHOICES). No control yet: set in the file.
+    "subagentModel": SUBAGENT_MODEL_DEFAULT,
     # The older name of agentModels.claude.model, kept in step with it: a
     # value saved before is read from here, and an older page still writes it.
     "defaultModel": "",
@@ -2573,6 +2584,7 @@ _SETTINGS_ALLOWED_VALUES = {
     "sendBox": {"workspace", "pane"},
     "theme": {"", "light", "dark", "dim", "paper", "contrast", "fjord", "intellij-dark", "system"},
     "taskAgentTools": TASK_AGENT_TOOLS_VALUES,
+    "subagentModel": set(SUBAGENT_MODEL_CHOICES),
     "editor": {""} | {eid for eid, _label in EDITORS} | {EDITOR_CUSTOM},
     "poTeamActivity": {"shown", "hidden"},
 }
@@ -2605,6 +2617,8 @@ def load_settings() -> dict:
     out["taskAgentTools"] = (TASK_AGENT_TOOLS_OWN
                              if saved.get("taskAgentTools") == TASK_AGENT_TOOLS_OWN
                              else TASK_AGENT_TOOLS_ENSEMBLE)
+    if out["subagentModel"] not in SUBAGENT_MODEL_CHOICES:
+        out["subagentModel"] = SUBAGENT_MODEL_DEFAULT
     out["agentModels"] = agent_models.normalise(saved.get("agentModels"),
                                                 legacy_claude=saved.get("defaultModel"))
     out["defaultModel"] = out["agentModels"]["claude"]["model"]
@@ -4204,7 +4218,9 @@ def _rtk_task_wiring(room: dict, agent_key: str,
     default), every launch also gets the cheap reader (P505): Claude the plugin
     that defines it, Explore redefined on Haiku and the reminder hook's switch;
     both the rule that reading goes through it, and a reviewer (``role``) the
-    rule's second exception, the diff it reads itself.
+    rule's second exception, the diff it reads itself. Every Claude's
+    environment also names its subagents' fallback model (``subagentModel``,
+    P504); Codex's never does.
     """
     rtk = _rtk_task_room(room)
     task = rtk or _hub_task_room(room)
@@ -4233,6 +4249,10 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         settings = (_task_claude_settings(rtk) if task
                     else _usage_claude_settings(guard=_po_room(room)))
         args = ["--settings", str(settings)]
+        # Always set, "inherit" too, so a value in the hub's own environment
+        # never decides it.
+        env = {**env, SUBAGENT_MODEL_ENV: load_settings().get("subagentModel",
+                                                            SUBAGENT_MODEL_DEFAULT)}
         if reader:
             args += ["--plugin-dir", str(_reader_plugin())]
             if os.name != "nt":
@@ -23441,9 +23461,9 @@ class Handler(BaseHTTPRequestHandler):
         # As at its launch: a resumed conversation carries on on the model
         # Settings names now. A past session brought in from the history is
         # left alone until the hub starts a session of its own in its place.
+        own = human or _conversation_as_found(room_full, part)
         model, effort = (((part.get("model") or "").strip(), "")
-                         if human or _conversation_as_found(room_full, part)
-                         else hub_launch_model(agent_key, part.get("model")))
+                         if own else hub_launch_model(agent_key, part.get("model")))
         token = seat_token(room_full, ident)
         default, scratch = self._seat_folder(room_full, ident)
         recorded_cwd = (part.get("cwd") or "").strip()
@@ -23468,6 +23488,8 @@ class Handler(BaseHTTPRequestHandler):
             codex=agent_key == "codex")
         rtk_args, rtk_env, _ = _rtk_task_wiring(room_full, agent_key, part.get("role", ""))
         env.update(rtk_env)
+        if own:     # its subagents' model is left alone too (P504)
+            env.pop(SUBAGENT_MODEL_ENV, None)
         if agent_key != "codex":
             env.update(_agent_hook_env(self.server.server_address[1], room_full["id"], ident))
         check_signed_in(agent_key, env)
