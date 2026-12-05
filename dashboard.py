@@ -4251,7 +4251,8 @@ def _rtk_task_wiring(room: dict, agent_key: str,
         args = ["--settings", str(settings)]
         # Always set, "inherit" too, so a value in the hub's own environment
         # never decides it.
-        env = {**env, SUBAGENT_MODEL_ENV: load_settings()["subagentModel"]}
+        env = {**env, SUBAGENT_MODEL_ENV: load_settings().get("subagentModel",
+                                                            SUBAGENT_MODEL_DEFAULT)}
         if reader:
             args += ["--plugin-dir", str(_reader_plugin())]
             if os.name != "nt":
