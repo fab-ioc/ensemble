@@ -29,7 +29,7 @@ def main():
         if probe.connect_ex(("127.0.0.1", PORT)) == 0:
             raise RuntimeError("benchmark port is occupied")
     with tempfile.TemporaryDirectory(prefix="ensemble-pty-30-") as td:
-        env = dict(os.environ, USERPROFILE=td, ENSEMBLE_BIND="127.0.0.1")
+        env = dict(os.environ, HOME=td, USERPROFILE=td, ENSEMBLE_BIND="127.0.0.1")   # P531: HOME too
         hub = subprocess.Popen([sys.executable, str(ROOT / "dashboard.py"),
                                 "--port", str(PORT), "--log", str(Path(td) / "hub.log")],
                                cwd=ROOT, env=env, stdin=subprocess.DEVNULL,

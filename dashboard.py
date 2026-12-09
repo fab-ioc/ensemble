@@ -99,6 +99,7 @@ import permission_mode
 import attention
 # A seat stopped on its CLI's first-run screen, answered or reported (ED-340).
 import first_run
+import temp_folders
 # What the task list read from each transcript, kept across hub starts (ED-200).
 import filefacts
 import readable_names
@@ -2722,9 +2723,16 @@ def clean_pinned_projects(v) -> list:
 
 # The projects folder is read from the same settings file before any project
 # scan. A change on a fresh hub is also applied to this process after save.
+# One in a temp folder (a test's leftover, P531) or one that is not there is
+# ignored with one line in the log, and the default is used.
 _saved_projects_root = load_settings().get("projectsRoot")
 if isinstance(_saved_projects_root, str) and os.path.isabs(_saved_projects_root):
-    PROJECTS_ROOT = Path(_saved_projects_root)
+    _projects_root_problem = temp_folders.projects_root_problem(_saved_projects_root, home=str(HOME))
+    if _projects_root_problem:
+        print(f"[settings] projectsRoot {_saved_projects_root} ignored ({_projects_root_problem}); "
+              f"using {PROJECTS_ROOT}", flush=True)
+    else:
+        PROJECTS_ROOT = Path(_saved_projects_root)
 # The projects folder is the hub's backup repo, not a code checkout (#447):
 # readable names stay on under it. A lambda, so a moved folder follows.
 readable_names.not_checkouts = lambda: (str(PROJECTS_ROOT),)
@@ -3433,6 +3441,8 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = os.path.abspath(os.path.expanduser(v.strip())) if v.strip() else ""
             if not projects_root_change_allowed(v):
                 continue
+            if temp_folders.temp_folder_of(v, home=str(HOME)):
+                continue        # P531: never a temp folder, however it is saved
             projects_root_changed = True
         if k == "preferAgent" and v not in PREFER_CHOICES:
             continue
@@ -22375,6 +22385,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 root = os.path.expanduser(root.strip())
                 root = os.path.abspath(root if os.path.isabs(root) else HOME / root) if root else ""
+                temp = temp_folders.temp_folder_of(root, home=str(HOME)) if root else ""
+                if temp:        # P531: a test's leftover, or a folder the system empties
+                    self._send_json(400, {"error": "projects_root_temp", "message":
+                                          temp_folders.TEMP_REFUSAL.format(temp=temp)})
+                    return
                 if not projects_root_change_allowed(root):
                     self._send_json(400, {"error": "projects_root_not_empty", "message":
                                           "Choose an empty folder before making a project."})
