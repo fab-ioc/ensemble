@@ -51,7 +51,7 @@ class WhatIsATempFolder(unittest.TestCase):
     def test_macos(self):
         mac_t = "/var/folders/xy/abc123/T"
         roots = temp_folders.temp_roots({"TMPDIR": mac_t + "/"}, posixpath)
-        home = "/Users/sam"
+        home = "/Users/sam/"
         for leftover in (mac_t + "/tmpk2/EnsembleProjects", "/private/var/folders/xy/abc123/T/tmpk2",
                          "/private/tmp/x"):
             self.assertTrue(temp_folders.temp_folder_of(leftover, home=home, roots=roots), leftover)
@@ -61,7 +61,7 @@ class WhatIsATempFolder(unittest.TestCase):
     def test_windows_temp_is_inside_the_home_and_still_refused(self):
         env = {"LOCALAPPDATA": r"C:\Users\Sam\AppData\Local", "TEMP": r"C:\Users\Sam\AppData\Local\Temp",
                "SystemRoot": r"C:\Windows"}
-        home = r"C:\Users\Sam"
+        home = "C:\\Users\\Sam\\"
 
         def temp(path):
             return temp_folders.temp_folder_of(path, home=home, environ=env, pathmod=ntpath)
@@ -199,8 +199,10 @@ class TheRunHasItsOwnHome(unittest.TestCase):
 
     def test_this_run(self):
         import conftest
-        self.assertNotEqual(Path.home(), conftest.REAL_HOME)
-        self.assertEqual(Path.home(), conftest.TEST_HOME)
+        self.assertNotEqual(conftest.TEST_HOME, conftest.REAL_HOME)
+        self.assertTrue(temp_folders.temp_folder_of(str(conftest.TEST_HOME), home=""))
+        # A test before this one may have moved HOME again, never out of the run's.
+        self.assertTrue(Path.home().is_relative_to(conftest.TEST_HOME), Path.home())
         self.assertTrue(str(dashboard.SETTINGS_FILE).startswith(str(conftest.TEST_HOME)))
         self.assertTrue(str(dashboard.DASHBOARD_DIR).startswith(str(conftest.TEST_HOME)))
         self.assertTrue(tempfile.gettempdir().startswith(str(conftest.TEST_HOME)))

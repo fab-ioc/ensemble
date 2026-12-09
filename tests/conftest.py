@@ -84,6 +84,10 @@ _SEEN = {root: _entries(root) for root in _ROOTS}
 # temp folder is a folder of the hub's (throwaway) home.
 TEST_HOME = Path(tempfile.mkdtemp(prefix="ens-home-")).resolve()
 (TEST_HOME / "tmp").mkdir()
+# A hub that has a settings file, as the person's has: with none the hub is new
+# (dashboard._SETUP_FRESH_AT_BOOT) and its setup wizard covers every page.
+(TEST_HOME / ".ensemble").mkdir()
+(TEST_HOME / ".ensemble" / "settings.json").write_text("{}", encoding="utf-8")
 for _key in ("HOME", "USERPROFILE"):
     os.environ[_key] = str(TEST_HOME)
 for _key in ("TMPDIR", "TEMP", "TMP"):
