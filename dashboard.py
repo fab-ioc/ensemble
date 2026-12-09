@@ -2639,6 +2639,8 @@ def settings_for_page() -> dict:
         out.pop(experimental.SETTING, None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
+    if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
+        out["projectsRoot"] = ""    # P531: a test's leftover is not the folder in use
     return out
 
 
@@ -2724,11 +2726,17 @@ def clean_pinned_projects(v) -> list:
 # The projects folder is read from the same settings file before any project
 # scan. A change on a fresh hub is also applied to this process after save.
 # One in a temp folder (a test's leftover, P531) or one that is not there is
-# ignored with one line in the log, and the default is used.
+# ignored with one line in the log, and the default is used. What was ignored
+# and why ("temp" or "missing") stays known: the Settings page does not show a
+# temp one, and the move check repairs nothing while the saved one is missing.
+PROJECTS_ROOT_IGNORED: dict = {}
 _saved_projects_root = load_settings().get("projectsRoot")
 if isinstance(_saved_projects_root, str) and os.path.isabs(_saved_projects_root):
     _projects_root_problem = temp_folders.projects_root_problem(_saved_projects_root, home=str(HOME))
     if _projects_root_problem:
+        PROJECTS_ROOT_IGNORED = {
+            "value": _saved_projects_root,
+            "why": "temp" if temp_folders.temp_folder_of(_saved_projects_root, home=str(HOME)) else "missing"}
         print(f"[settings] projectsRoot {_saved_projects_root} ignored ({_projects_root_problem}); "
               f"using {PROJECTS_ROOT}", flush=True)
     else:
@@ -3322,7 +3330,7 @@ def save_settings(settings: dict) -> dict:
 
 
 def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
-    global PROJECTS_ROOT
+    global PROJECTS_ROOT, PROJECTS_ROOT_IGNORED
     current = load_settings()
     projects_root_changed = agents_switched = False
     if pins is not None:
@@ -3517,6 +3525,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         usage.wake()            # a kind switched on or off: the bar follows at once (#445)
     if projects_root_changed:
         PROJECTS_ROOT = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
+        PROJECTS_ROOT_IGNORED = {}
     return current
 
 

@@ -16,8 +16,8 @@ import ntpath
 import os
 import tempfile
 
-_POSIX_PLACES = ("/tmp", "/var/tmp", "/var/folders", "/private/tmp",
-                 "/private/var/tmp", "/private/var/folders")
+POSIX_PLACES = ("/tmp", "/var/tmp", "/var/folders", "/private/tmp",
+                "/private/var/tmp", "/private/var/folders")
 
 
 def temp_roots(environ=None, pathmod=None) -> list:
@@ -35,7 +35,7 @@ def temp_roots(environ=None, pathmod=None) -> list:
             if env.get(key):
                 roots.append(ntpath.join(env[key], "Temp"))
     else:
-        roots.extend(_POSIX_PLACES)
+        roots.extend(POSIX_PLACES)
     return roots
 
 

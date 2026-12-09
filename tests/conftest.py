@@ -82,7 +82,17 @@ _SEEN = {root: _entries(root) for root in _ROOTS}
 # P531: the run's own home, set before any test module imports the hub (the
 # hub reads Path.home() at import). The temp folder is inside it, so a test's
 # temp folder is a folder of the hub's (throwaway) home.
-TEST_HOME = Path(tempfile.mkdtemp(prefix="ens-home-")).resolve()
+# The run's home is in a temp folder the hub knows as one (its folders are then
+# a throwaway home's own): a TMPDIR elsewhere (a CI scratch folder) on POSIX
+# gives way to /tmp.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import temp_folders  # noqa: E402
+
+_BASE = tempfile.gettempdir()
+if os.name != "nt" and os.path.isdir("/tmp") and not temp_folders.temp_folder_of(
+        _BASE, home="", roots=temp_folders.POSIX_PLACES):
+    _BASE = "/tmp"
+TEST_HOME = Path(tempfile.mkdtemp(prefix="ens-home-", dir=_BASE)).resolve()
 (TEST_HOME / "tmp").mkdir()
 # A hub that has a settings file, as the person's has: with none the hub is new
 # (dashboard._SETUP_FRESH_AT_BOOT) and its setup wizard covers every page.

@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import dashboard  # noqa: E402
+import move_check  # noqa: E402
 import temp_folders  # noqa: E402
 import test_folder_picker  # noqa: E402
 from test_make_po import Hub  # noqa: E402
@@ -112,12 +113,14 @@ class TheHubReadsIt(unittest.TestCase):
             (home / ".ensemble" / "settings.json").write_text(json.dumps({"projectsRoot": value}))
             env = {k: v for k, v in os.environ.items() if not k.startswith("ENSEMBLE_")}
             env.update(HOME=str(home), USERPROFILE=str(home))
-            code = "import dashboard; print('ROOT=' + str(dashboard.PROJECTS_ROOT))"
+            code = ("import dashboard; print('ROOT=' + str(dashboard.PROJECTS_ROOT)); "
+                    "print('WHY=' + dashboard.PROJECTS_ROOT_IGNORED.get('why', ''))")
             out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True,
                                  text=True, timeout=120)
             self.assertEqual(out.returncode, 0, out.stderr)
             root = [ln[5:] for ln in out.stdout.splitlines() if ln.startswith("ROOT=")][-1]
             warned = [ln for ln in out.stdout.splitlines() if ln.startswith("[settings] projectsRoot")]
+            self.why = [ln[4:] for ln in out.stdout.splitlines() if ln.startswith("WHY=")][-1]
             return root, warned, str(home), value
 
     def test_a_leftover_temp_folder_is_ignored(self):
@@ -126,16 +129,18 @@ class TheHubReadsIt(unittest.TestCase):
         self.assertEqual(len(warned), 1, warned)
         self.assertIn(value, warned[0])
         self.assertIn("temporary folder", warned[0])
+        self.assertEqual(self.why, "temp")
 
     def test_a_missing_folder_is_ignored(self):
         root, warned, home, value = self.hub_root("missing")
         self.assertEqual(root, str(Path(home) / "EnsembleProjects"))
         self.assertEqual(len(warned), 1, warned)
         self.assertIn("does not exist", warned[0])
+        self.assertEqual(self.why, "missing")
 
     def test_a_real_folder_is_used(self):
         root, warned, home, value = self.hub_root("real")
-        self.assertEqual((root, warned), (value, []))
+        self.assertEqual((root, warned, self.why), (value, [], ""))
 
     def test_the_default_says_nothing(self):
         root, warned, home, _ = self.hub_root("")
@@ -179,10 +184,14 @@ class TheHubRefusesIt(Hub):
     def test_put_takes_a_real_folder(self):
         mine = self.home / "MyProjects"
         mine.mkdir()
+        p = mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", {"value": "/mnt/gone", "why": "missing"})
+        p.start()
+        self.addCleanup(p.stop)
         status, out = self.request("PUT", "/api/settings", {"projectsRoot": str(mine)})
         self.assertEqual(status, 200, out)
         self.assertEqual(out["projectsRoot"], str(mine))
         self.assertEqual(dashboard.PROJECTS_ROOT, mine)
+        self.assertEqual(dashboard.PROJECTS_ROOT_IGNORED, {})     # chosen again: nothing ignored now
 
     def test_save_settings_drops_a_temp_folder_however_it_comes(self):
         leftover = self.base / "systemp" / "x"
@@ -190,6 +199,48 @@ class TheHubRefusesIt(Hub):
         dashboard.save_settings({"projectsRoot": str(leftover)})
         self.assertEqual(dashboard.load_settings().get("projectsRoot"), "")
         self.assertEqual(dashboard.PROJECTS_ROOT, self.root)
+
+    def test_settings_do_not_show_an_ignored_temp_folder(self):
+        dashboard.SETTINGS_FILE.write_text(json.dumps({"projectsRoot": LEFTOVER}), encoding="utf-8")
+        with mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", {"value": LEFTOVER, "why": "temp"}):
+            self.assertEqual(dashboard.settings_for_page()["projectsRoot"], "")
+            self.assertEqual(self.request("GET", "/api/settings")[1]["projectsRoot"], "")
+        # A missing one is still the person's choice: it stays shown.
+        with mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", {"value": LEFTOVER, "why": "missing"}):
+            self.assertEqual(dashboard.settings_for_page()["projectsRoot"], LEFTOVER)
+        self.assertEqual(dashboard.settings_for_page()["projectsRoot"], LEFTOVER)
+
+
+class TheMoveCheckWhileTheSavedFolderIsMissing(unittest.TestCase):
+    """A drive not mounted at boot: the hub runs on the default folder, and the
+    move check only looks (a repair would re-point rooms at old copies there)."""
+
+    def repair_asked(self, ignored, repair=True):
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def run(r):
+            seen.append(r)
+            raise Stop
+
+        with mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", ignored), \
+             mock.patch.object(move_check, "_Run", run), \
+             mock.patch.object(move_check, "log", lambda msg: seen.append(msg)):
+            with self.assertRaises(Stop):
+                move_check.run_check(repair=repair)
+        return seen
+
+    def test_missing_only_looks(self):
+        seen = self.repair_asked({"value": "/mnt/work/Projects", "why": "missing"})
+        self.assertEqual(seen[-1], False)
+        self.assertIn("not repaired: the saved projects folder /mnt/work/Projects is not there", seen[0])
+
+    def test_otherwise_it_repairs(self):
+        self.assertEqual(self.repair_asked({}), [True])
+        self.assertEqual(self.repair_asked({"value": LEFTOVER, "why": "temp"}), [True])
+        self.assertEqual(self.repair_asked({"value": "/mnt/x", "why": "missing"}, repair=False), [False])
 
 
 class TheRunHasItsOwnHome(unittest.TestCase):
@@ -237,7 +288,7 @@ class TheRunHasItsOwnHome(unittest.TestCase):
                     pass
             """), encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("ENSEMBLE_", "PYTEST_"))}
-            env.update(HOME=str(home), USERPROFILE=str(home))
+            env.update(HOME=str(home), USERPROFILE=str(home), PYTHONPATH=str(ROOT))
             out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                   "-rA", str(run)], cwd=run, env=env, capture_output=True, text=True,
                                  timeout=300)
@@ -265,7 +316,7 @@ class TheRunHasItsOwnHome(unittest.TestCase):
                 (run / name).write_bytes((ROOT / "tests" / name).read_bytes())
             (run / "test_inner.py").write_text("def test_nothing():\n    pass\n", encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("ENSEMBLE_", "PYTEST_"))}
-            env.update(HOME=str(home), USERPROFILE=str(home))
+            env.update(HOME=str(home), USERPROFILE=str(home), PYTHONPATH=str(ROOT))
             out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(run)],
                                  cwd=run, env=env, capture_output=True, text=True, timeout=300)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
