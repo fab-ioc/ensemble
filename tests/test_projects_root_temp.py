@@ -225,7 +225,10 @@ class TheMoveCheckWhileTheSavedFolderIsMissing(unittest.TestCase):
             seen.append(r)
             raise Stop
 
-        with mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", ignored), \
+        # move_check reads the hub it was bound to; another test may have
+        # bound it to a different hub module, so bind it to this one here.
+        with mock.patch.object(move_check, "_d", dashboard), \
+             mock.patch.object(dashboard, "PROJECTS_ROOT_IGNORED", ignored), \
              mock.patch.object(move_check, "_Run", run), \
              mock.patch.object(move_check, "log", lambda msg: seen.append(msg)):
             with self.assertRaises(Stop):
