@@ -1,14 +1,19 @@
-"""A test never writes the person's own hub (#450).
+"""A test never writes the person's own hub (#450, P531).
 
-A test that patched PROJECTS_ROOT but not SETTINGS_FILE once saved a temp
-folder as the live hub's projects folder, and every project file link then
-failed with a 403; another drew plan pictures into ~/EnsembleProjects/Project-N.
-After each test this compares the person's settings.json projects folder and the
-top of their projects folder with how they were when the run began: a change
-fails the test that made it (or the first test of a class whose setUpClass made
-it), puts the projects folder setting back, and names the new folders. Folders
-are never deleted here: a real project made during the run has a project.json
-and is not counted.
+The run has a home of its own: before any test module imports the hub, HOME
+(and USERPROFILE, and the temp folder) point at a throwaway folder, so the
+hub's ~/.ensemble, settings.json and ~/EnsembleProjects are that folder's, and
+a hub a test starts as a subprocess inherits it. Nothing here writes the
+person's own settings.json or projects folder, not even to put a value back:
+a test once saved a temp folder as the live hub's projects folder, and the old
+put-back restored that wrong value on every run after (P531).
+
+What stays is the check: after each test, and once more at the end of the run,
+the person's settings.json is compared with how it was when the run began (by
+checksum) and their projects folder by listing; a change fails the test that
+made it (or the first test of a class whose setUpClass made it), or the run,
+and names it. Folders are never deleted here: a real project made during the
+run has a project.json and is not counted.
 
 Nor the project repo's git config (#455): git_env.isolate() strips the GIT_DIR
 and other GIT_* a `git bisect run`, `git rebase -x` or a hook hands the run, and
@@ -16,10 +21,13 @@ gives git a global config of its own; the guard below fails a test that still
 changed the repo's shared .git/config (core.bare, [user], ...) and puts it back
 (or says it could not, and fails every test after it until it can).
 """
-import contextlib
+import atexit
+import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,64 +42,96 @@ _GIT_GUARD = git_env.ConfigGuard([
     *os.environ.get("ENSEMBLE_TEST_GUARD_GIT_CONFIG", "").split(os.pathsep),
 ])
 
-SETTINGS = Path.home() / ".ensemble" / "settings.json"
-_UNSET = object()
+REAL_HOME = Path.home()
+SETTINGS = REAL_HOME / ".ensemble" / "settings.json"
 
 
-def _settings() -> dict:
+def _checksum(path: Path):
     try:
-        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"unreadable: {e}"
 
 
-def _root(saved) -> Path:
-    if isinstance(saved, str) and os.path.isabs(saved):
-        return Path(saved)
-    return Path.home() / "EnsembleProjects"
-
-
-def _folders(root: Path) -> set:
+def _real_roots() -> list:
+    """The person's projects folders: the default one and the one their
+    settings name (read only, never written)."""
+    roots = [REAL_HOME / "EnsembleProjects"]
     try:
-        return {e.name for e in os.scandir(root) if e.is_dir()}
+        saved = json.loads(SETTINGS.read_text(encoding="utf-8")).get("projectsRoot")
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    if isinstance(saved, str) and os.path.isabs(saved) and Path(saved) not in roots:
+        roots.append(Path(saved))
+    return roots
+
+
+def _entries(root: Path) -> set:
+    try:
+        return {e.name for e in os.scandir(root)}
     except OSError:
         return set()
 
 
-_SAVED = _settings().get("projectsRoot", _UNSET)
-_ROOT = _root(None if _SAVED is _UNSET else _SAVED)
-_SEEN = _folders(_ROOT)
+_SUM = _checksum(SETTINGS)
+_ROOTS = _real_roots()
+_SEEN = {root: _entries(root) for root in _ROOTS}
+
+# P531: the run's own home, set before any test module imports the hub (the
+# hub reads Path.home() at import). The temp folder is inside it, so a test's
+# temp folder is a folder of the hub's (throwaway) home.
+# The run's home is in a temp folder the hub knows as one (its folders are then
+# a throwaway home's own): a TMPDIR elsewhere (a CI scratch folder) on POSIX
+# gives way to /tmp.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import temp_folders  # noqa: E402
+
+_BASE = tempfile.gettempdir()
+if os.name != "nt" and os.path.isdir("/tmp") and not temp_folders.temp_folder_of(
+        _BASE, home="", roots=temp_folders.POSIX_PLACES):
+    _BASE = "/tmp"
+TEST_HOME = Path(tempfile.mkdtemp(prefix="ens-home-", dir=_BASE)).resolve()
+(TEST_HOME / "tmp").mkdir()
+# A hub that has a settings file, as the person's has: with none the hub is new
+# (dashboard._SETUP_FRESH_AT_BOOT) and its setup wizard covers every page.
+(TEST_HOME / ".ensemble").mkdir()
+(TEST_HOME / ".ensemble" / "settings.json").write_text("{}", encoding="utf-8")
+for _key in ("HOME", "USERPROFILE"):
+    os.environ[_key] = str(TEST_HOME)
+for _key in ("TMPDIR", "TEMP", "TMP"):
+    os.environ[_key] = str(TEST_HOME / "tmp")
+tempfile.tempdir = None
+atexit.register(shutil.rmtree, TEST_HOME, True)
+assert Path.home() == TEST_HOME, "the run's home did not take"
+assert "dashboard" not in sys.modules, "the hub was imported before the run had its own home"
 
 
-def _put_back() -> None:
-    data = _settings()
-    if _SAVED is _UNSET:
-        data.pop("projectsRoot", None)
-    else:
-        data["projectsRoot"] = _SAVED
-    tmp = SETTINGS.with_name(f"{SETTINGS.name}.{os.getpid()}.guard.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, SETTINGS)
+def _wrote_the_persons_hub() -> list:
+    wrong = []
+    global _SUM
+    now = _checksum(SETTINGS)
+    if now != _SUM:
+        wrong.append(f"changed {SETTINGS} (checksum {_SUM} -> {now}; not put back)")
+        _SUM = now
+    for root, seen in _SEEN.items():
+        made = sorted(n for n in _entries(root) - seen
+                      if not (root / n / "project.json").exists())
+        seen.update(made)
+        if made:
+            wrong.append(f"made {', '.join(made)} in {root}")
+    return wrong
 
 
 @pytest.fixture(autouse=True)
 def _never_writes_the_persons_hub(request):
     yield
-    wrong = []
-    now = _settings().get("projectsRoot", _UNSET)
-    if now != _SAVED:
-        wrong.append(f"saved projectsRoot={now if now is not _UNSET else None!r} in {SETTINGS}"
-                     " (put back): patch dashboard.SETTINGS_FILE")
-        with contextlib.suppress(OSError):
-            _put_back()
-    made = sorted(n for n in _folders(_ROOT) - _SEEN
-                  if not (_ROOT / n / "project.json").exists())
-    _SEEN.update(made)
-    if made:
-        wrong.append(f"made {', '.join(made)} in {_ROOT}: patch dashboard.PROJECTS_ROOT")
+    wrong = _wrote_the_persons_hub()
     if wrong:
-        pytest.fail(f"{request.node.nodeid} wrote the person's own hub: " + "; ".join(wrong),
+        pytest.fail(f"{request.node.nodeid} wrote the person's own hub: " + "; ".join(wrong)
+                    + f". A test's home is {TEST_HOME}: use Path.home(), never a path to the"
+                    " person's own, and start a hub of its own (never the one on 8765)",
                     pytrace=False)
 
 
@@ -107,6 +147,11 @@ def _never_writes_the_repos_git_config(request):
 
 def pytest_sessionfinish(session, exitstatus):
     """A write after the last test's check (a tearDownClass, a module's cleanup)."""
+    wrong = _wrote_the_persons_hub()
+    if wrong:
+        sys.stderr.write("\nERROR: the test run wrote the person's own hub: "
+                         + "; ".join(wrong) + "\n")
+        session.exitstatus = 1
     wrong = _GIT_GUARD.check()
     if wrong:
         sys.stderr.write("\nERROR: the test run wrote the project repo's git config: "

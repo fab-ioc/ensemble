@@ -56,7 +56,7 @@ def main():
         if check.connect_ex(("127.0.0.1", PORT)) == 0:
             raise RuntimeError("port 8798 is occupied; leave the other test hub untouched")
     with tempfile.TemporaryDirectory(prefix="ensemble-8798-") as td:
-        env = dict(os.environ, USERPROFILE=td, ENSEMBLE_RESTART_NO_TASK="1",
+        env = dict(os.environ, HOME=td, USERPROFILE=td, ENSEMBLE_RESTART_NO_TASK="1",   # P531: HOME too
                    ENSEMBLE_RESTART_GRACE="0", ENSEMBLE_BIND="127.0.0.1")
         log_path = Path(td) / "hub.log"
         hub = None
@@ -89,7 +89,7 @@ def main():
                             break
             # The test driver asks for an actual restart while the fake agent
             # is mid-command. It constructs the plan for the 8798 process only.
-            os.environ.update({k: env[k] for k in ("USERPROFILE", "ENSEMBLE_RESTART_NO_TASK",
+            os.environ.update({k: env[k] for k in ("HOME", "USERPROFILE", "ENSEMBLE_RESTART_NO_TASK",
                                                    "ENSEMBLE_RESTART_GRACE", "ENSEMBLE_BIND")})
             import dashboard
             dashboard.HUB_PORT = PORT

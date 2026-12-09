@@ -831,6 +831,14 @@ def _codex_seat(run: _Run, sid: str, cwd: str) -> None:
 def run_check(repair: bool = True, notify: bool = True) -> dict:
     """Look, repair what is safe (``repair``), keep and return the result:
     {at, found: {kind: n}, repaired: [...], open: [...]}."""
+    ignored = getattr(_d, "PROJECTS_ROOT_IGNORED", None) or {}
+    if repair and ignored.get("why") == "missing":
+        # P531: the hub runs on the default folder while the saved one is not
+        # there (a drive not mounted): a repair would re-point rooms and
+        # projects at copies under the default, and nothing would point them
+        # back once the drive is there again.
+        log(f"not repaired: the saved projects folder {ignored.get('value')} is not there")
+        repair = False
     with _LOCK:
         run = _Run(repair)
         try:

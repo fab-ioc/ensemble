@@ -227,7 +227,9 @@ class HelperUnderSystemd(TestCase):
                 if sig == 0:
                     raise ProcessLookupError()
 
-            with mock.patch.object(restart_helper.subprocess, "Popen", return_value=pf) as spawn, \
+            # The helper takes the plan's env (HOME) into its own: never the run's (P531).
+            with mock.patch.dict(os.environ), \
+                 mock.patch.object(restart_helper.subprocess, "Popen", return_value=pf) as spawn, \
                  mock.patch.object(restart_helper.subprocess, "run", side_effect=run), \
                  mock.patch.object(restart_helper.urllib.request, "urlopen",
                                    side_effect=lambda *a, **kw: io.BytesIO(b'{"ok":true}')), \

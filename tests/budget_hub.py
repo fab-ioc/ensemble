@@ -64,9 +64,19 @@ def fixture(home: Path, scale: int) -> None:
         os.utime(p, (t0 + i, t0 + i))
 
 
+def _throwaway_home() -> Path:
+    """P531: this writes a hub's state into the home, so never the person's."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import temp_folders
+    home = Path.home()
+    if not temp_folders.temp_folder_of(str(home), home=""):
+        sys.exit(f"{home} is not a throwaway home: run with HOME and USERPROFILE set to a temp folder")
+    return home
+
+
 def main() -> None:
     scale = int(sys.argv[1])
-    home = Path.home()
+    home = _throwaway_home()
     fixture(home, scale)
     import dashboard
     server = dashboard.HubServer(("127.0.0.1", 0), dashboard.Handler)

@@ -107,11 +107,21 @@ def fixture(home: Path) -> None:
                                              t0 + i * 60) for i in range(PO_BALLOONS)])
 
 
+def _throwaway_home() -> Path:
+    """P531: this writes a hub's state into the home, so never the person's."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import temp_folders
+    home = Path.home()
+    if not temp_folders.temp_folder_of(str(home), home=""):
+        sys.exit(f"{home} is not a throwaway home: run with HOME and USERPROFILE set to a temp folder")
+    return home
+
+
 def main() -> None:
     mode = sys.argv[1]
     now = mode.endswith("-now")
     mode = mode.removesuffix("-now")
-    home = Path.home()
+    home = _throwaway_home()
     if mode == "fill":
         fixture(home)
     import dashboard
