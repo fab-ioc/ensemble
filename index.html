@@ -12657,7 +12657,7 @@ function wsOpenTabAt(v, path, line, hit) {
   t.openGen = WS_DIR_GEN;
   if (stale) {
     const dir = wsParentOf(t.path);
-    wsFetchDir(v, dir).then(() => { wsPaintTree(v); if (wsTabsCheck(v, v.dirs)) wsPaintView(v); });
+    wsFetchDir(v, dir).then(() => { wsPaintTree(v); if (wsTabsCheck(v, v.dirs)) wsPaintView(v); }).catch(e => console.warn('workspace re-read', e));
   }
   if (line > 0) {
     t.st = wsTabState({ view: 'source', wrap: t.st.wrap, marks: { ...t.st.marks, source: line }, hit: hit ? { line, ...hit } : null });
