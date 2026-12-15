@@ -168,6 +168,21 @@ sread(same); ss.push(schk()); sread(same); ss.push(schk()); // no second chance 
 sread([]); ss.push(schk());                                 // seen absent
 sread(same); ss.push(schk());                               // and back
 log.sameSig = ss;
+// #476: opened on the hub's word after its folder was read: that older reading,
+// without the file, cannot say it is gone; the next reading can.
+const o = { tabs: [wsNewTab('C:\\o\\new.md')], sel: '' };
+const od = new Map([['C:\\o', { entries: [{ name: 'old.md', type: 'file', mtime: 1, size: 1 }], error: '', gen: 7 }]]);
+const ochk = () => [wsTabsCheck(o, od), o.tabs[0].missing];
+const os = [];
+os.push(ochk());                                            // opened from the tree before: the listing says gone
+o.tabs[0].seen = null; o.tabs[0].openGen = 7; os.push(ochk());   // opened again on the hub's word: not gone
+od.set('C:\\o', { entries: [{ name: 'new.md', type: 'file', mtime: 2, size: 1 }], error: '', gen: 8 }); os.push(ochk());
+od.set('C:\\o', { entries: [], error: '', gen: 9 }); os.push(ochk());   // a later reading without it: gone
+const n = { tabs: [wsNewTab('C:\\n\\sub\\f.md')], sel: '' };
+const nd = new Map([['C:\\n\\sub', { entries: [], error: '404 not_found', gen: 3 }]]);
+n.tabs[0].openGen = 3;
+os.push([wsTabsCheck(n, nd), n.tabs[0].missing]);           // its folder was not there when read
+log.openedAfter = os;
 
 // The tree's saved folders and scroll.
 log.tree = [null, 'x', { open: [1, '', 'C:\\a', 'C:\\a', 'x'.repeat(5000), {}, ['C:\\n'], 'C:\\b'], scroll: 'x' },
@@ -294,6 +309,10 @@ class WorkspaceTabs(unittest.TestCase):
             [False, True],                  # absent: still gone
             [True, False],                  # back
         ])
+
+    def test_a_tab_opened_after_its_folder_was_read(self):
+        # #476: a file written after the listing, opened from a chat's link.
+        self.assertEqual(self.r["openedAfter"], [[True, True], [True, False], [False, False], [True, True], [False, False]])
 
     def test_malformed_tree_storage_is_dropped(self):
         empty = {"open": [], "scroll": 0}

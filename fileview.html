@@ -3646,7 +3646,17 @@ const fvChg = window.fvChg = (() => {
       }
     } finally { S.checking = false; }
   }
-  return Object.assign(S, { version, start, reload, maybe, tick, show, watchFrame, frameHolds, frameState, frameRestore, keepTyped, putTyped });
+  // The host opened this file again (#476: a chat's link to it, the tree):
+  // asked now, not at the next check, and a newer version is drawn at once
+  // unless something typed is held, a dialog is open or a page update is
+  // about to reload (then the line says it changed). Asked for by a click, it
+  // does not wait for the quiet maybe() waits for.
+  async function now() {
+    if (S.reloading || !S.seen) return;
+    if (!S.pending) { S.checkedAt = 0; await tick(); }
+    if (S.pending && !frameHolds() && !ensUpd.holdingText() && !ensUpd.pending && !document.querySelector('dialog[open]')) reload();
+  }
+  return Object.assign(S, { version, start, reload, maybe, tick, now, show, watchFrame, frameHolds, frameState, frameRestore, keepTyped, putTyped });
 })();
 document.getElementById('fv-reload').addEventListener('click', () => fvChg.reload());
 document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload());   // the whole line; the button is where the keyboard lands

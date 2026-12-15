@@ -11508,7 +11508,7 @@ function wsTabState(o) {
       && h.len > 0 && h.col + h.len <= 1e6) out.hit = { line: h.line, col: h.col, len: h.len };
   return out;
 }
-const wsNewTab =(path, st) => ({ path, st: wsTabState(st), missing: false, gone404: false, goneSig: null, goneGen: -1, retrySig: null, seen: null });
+const wsNewTab =(path, st) => ({ path, st: wsTabState(st), missing: false, gone404: false, goneSig: null, goneGen: -1, retrySig: null, seen: null, openGen: -1 });
 // The tree part of what is saved: the folders opened and how far it was
 // scrolled. Only bounded paths get through; one bad entry drops that entry.
 const WS_OPEN_MAX = 500;
@@ -11619,11 +11619,15 @@ function wsTabGone(t, dirs) {
 // file: the listing's times are whole seconds, so a file written again within
 // the second looks the same. That second chance is given once per version,
 // so a file the listing shows but the reader cannot find does not flap. True
-// when any tab changed.
+// when any tab changed. A tab opened (a link, the tree) after its folder was
+// last read is opened on the hub's word: that older reading cannot say the
+// file is not there (#476: a file just written, its folder read before).
 function wsTabsCheck(t, dirs) {
   let changed = false;
   for (const x of t.tabs) {
-    const e = wsFileEntry(dirs, x.path), p = e === null ? null : !!e;
+    let e = wsFileEntry(dirs, x.path);
+    if (e === false && wsListingGen(dirs, x.path) <= x.openGen) e = null;
+    const p = e === null ? null : !!e;
     if (p === false) x.retrySig = null;
     if (x.gone404) {
       const sig = wsEntrySig(e), fresh = wsListingGen(dirs, x.path) > x.goneGen;
@@ -12646,6 +12650,15 @@ function wsOpenTabAt(v, path, line, hit) {
   const t = wsTabOpen(v, path);
   // Picked from the tree or a diff, so it is there now, whatever was said before.
   t.gone404 = false; t.goneSig = null; t.retrySig = null; t.seen = null;
+  // #476: nor what its folder's listing, read before, says: a file written
+  // since (a chat's link to it) is not in it. The folder is read again, and
+  // only that new reading can say the file is not there.
+  const stale = wsFileEntry(v.dirs, t.path) === false;
+  t.openGen = WS_DIR_GEN;
+  if (stale) {
+    const dir = wsParentOf(t.path);
+    wsFetchDir(v, dir).then(() => { wsPaintTree(v); if (wsTabsCheck(v, v.dirs)) wsPaintView(v); }).catch(e => console.warn('workspace re-read', e));
+  }
   if (line > 0) {
     t.st = wsTabState({ view: 'source', wrap: t.st.wrap, marks: { ...t.st.marks, source: line }, hit: hit ? { line, ...hit } : null });
     const k = wsNorm(t.path), f = v.frames.get(k);
@@ -12655,6 +12668,10 @@ function wsOpenTabAt(v, path, line, hit) {
     }
   }
   wsTabsCheck(v, v.dirs);
+  // Its viewer, open already, asks the hub now whether the file was written
+  // again since (not at its next check, up to 45s away), and draws it anew.
+  const fr = v.frames.get(wsNorm(t.path));
+  if (fr) try { fr.contentWindow.fvChg.now(); } catch (e) {}
   if (wsPanelsMode() && !wsIsRoadmap(v, t.path)) { wsPanelShow(v, t); return; }
   wsShowTab(v, t.path);
 }
