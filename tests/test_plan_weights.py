@@ -77,7 +77,15 @@ class PlanDetection(unittest.TestCase):
         self.assertEqual(cfg["sources"]["codex"], "equal fallback")
         with mock.patch.object(dashboard, "load_settings", return_value={}):
             cfg = dashboard.pace_settings({"plans": {"claude": plans["claude"]}})
+        # Codex switched off (no plan in the snapshot): Claude keeps its detected weight.
+        self.assertEqual(cfg["weights"], {"claude": 20.0, "codex": 1.0})
+        self.assertEqual(cfg["sources"], {"claude": "detected", "codex": "equal fallback"})
+        self.assertEqual(cfg["labels"]["claude"], "Claude Max 20x")
+        with mock.patch.object(dashboard, "load_settings", return_value={}):
+            cfg = dashboard.pace_settings({"plans": {"claude": plans["claude"],
+                                                     "codex": {"weight": None}}})
         self.assertEqual(cfg["weights"], {"claude": 1.0, "codex": 1.0})
+        self.assertEqual(cfg["labels"]["claude"], "Claude plan weight unavailable")
 
 
 class WeightedDecision(unittest.TestCase):

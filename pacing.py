@@ -5,8 +5,12 @@ restart) and works out points per hour and the percent projected at the
 kind's reset. Seat choice reads the projection; the brake holds new work of
 medium or lower priority while every usable kind is projected past its week.
 
-Unknown is never a guess and never a brake: any failure here leaves a start
-free. The figures below come from replaying 14 days of stored readings.
+The rate is the week's average so far, never a short burst (ED-478): a Claude
+reading refreshes only when a Claude agent takes a turn, and a session idle
+for days first writes the figure it last saw, so a rate over a few hours of
+readings jumped to five or ten times the real one after each gap. Unknown is
+never a guess: it never engages the brake, and it never releases it either;
+the brake keeps the state of the last trusted reading until the week resets.
 """
 import json
 import math
@@ -19,19 +23,18 @@ _d = None
 _LOCK = threading.RLock()
 _CACHE = {"path": None, "data": None}
 
-WINDOW_H = 24               # a whole day and night: a quiet night cannot swing it
-RECENT_SHARE = 0.75         # the rest is the week's average so far
+WINDOW_H = 24               # a whole day and night: the average is never over less
 KEEP_H = 36
-MIN_SAMPLES = 3
+MIN_SAMPLES = 3             # a figure seen this often over MIN_SPAN_H is a week's figure
 MIN_SPAN_H = 3
 SAMPLE_EVERY_S = 900
 FALL_POINTS = 1             # a reading rounded one point lower is not a fall
+FALL_HOLD_S = 2 * 3600      # a lower reading is a new figure only once it has held this long
 RESET_MOVE_S = 2 * 3600     # a reset at 0% drifts by minutes; more is a new week
 WEEK_H = 7 * 24
-PROJECTED_LIMIT = 110       # 100 plus what a projection is off by a day ahead
 RELEASE_POINTS = 5          # the brake lets go this far under the limit
 DWELL_S = 6 * 3600          # and not sooner than this after it engaged
-OUTAGE_S = 6 * 3600         # readings gone this long end the brake
+TELL_GAP_S = 3 * 3600       # a PO hears of the brake at most this often
 TICK_EVERY_S = 60
 USE_EVERY_S = 3600
 HELD_FROM_PRIORITY = 3      # medium; high and highest always start
@@ -66,8 +69,7 @@ def _path():
 
 
 def _blank():
-    return {"series": {}, "brake": {"on": False, "episode": 0, "since": 0, "unknownSince": 0,
-                                    "ended": "", "why": "", "until": ""},
+    return {"series": {}, "brake": {"on": False, "episode": 0, "since": 0, "resetAt": 0, "ended": "", "why": "", "until": ""},
             "told": {}, "use": []}
 
 
@@ -90,6 +92,8 @@ def _clean(saved):
         samples = [s for s in samples if _pair(s)] if isinstance(samples, list) else []
         if samples and _number(rec.get("reset")):
             data["series"][key] = {"reset": rec["reset"], "samples": samples}
+            if _number(rec.get("fall")):
+                data["series"][key]["fall"] = rec["fall"]
     brake = saved.get("brake")
     for key, blank in data["brake"].items():
         value = brake.get(key) if isinstance(brake, dict) else None
@@ -99,6 +103,8 @@ def _clean(saved):
     for pid, rec in (told.items() if isinstance(told, dict) else ()):
         if isinstance(rec, dict) and all(_number(rec.get(k)) for k in ("engage", "release")):
             data["told"][pid] = {k: rec[k] for k in ("engage", "release")}
+            if _number(rec.get("at")):
+                data["told"][pid]["at"] = rec["at"]
     use = saved.get("use")
     for entry in (use if isinstance(use, list) else ()):
         if (isinstance(entry, list) and len(entry) == 2 and _number(entry[0])
@@ -138,16 +144,30 @@ def series_key(kind, pool=""):
 
 def note(key, at, percent, end):
     """One reading into ``key``'s history. True when the history changed. A
-    fall, or a reset that moved, is a new week: the history restarts there."""
+    reset that moved on is a new week: the history restarts there. A reading
+    of an older week is dropped. A fall within the week is a stale figure (a
+    Claude session idle for days first writes the one it last saw) until it
+    has held FALL_HOLD_S: then it is the new figure (a larger plan)."""
     with _LOCK:
         series = _state()["series"]
         rec = series.get(key)
+        cleared = False
         if rec and rec.get("samples"):
             last_at, last_pct = rec["samples"][-1]
-            if at <= last_at:
+            if at <= last_at or end < rec["reset"] - RESET_MOVE_S:
                 return False
-            if percent < last_pct - FALL_POINTS or abs(end - rec["reset"]) > RESET_MOVE_S:
+            if abs(end - rec["reset"]) > RESET_MOVE_S:
+                rec = None          # a new week (a reset moved earlier waits for the old one)
+            elif percent < last_pct - FALL_POINTS:
+                fall = rec.get("fall")
+                if fall is None:
+                    rec["fall"] = at
+                    return True
+                if at - fall < FALL_HOLD_S:
+                    return False
                 rec = None
+            else:                   # the figure is back: a fall was stale
+                cleared = rec.pop("fall", None) is not None
         else:
             rec = None
         if rec is None:
@@ -155,7 +175,7 @@ def note(key, at, percent, end):
             return True
         rec["reset"] = end
         if percent == last_pct and at - last_at < SAMPLE_EVERY_S:
-            return False
+            return cleared
         samples = rec["samples"]
         samples.append([at, percent])
         cut = at - KEEP_H * 3600
@@ -166,31 +186,32 @@ def note(key, at, percent, end):
 
 def burn(key, percent, end, now, at_least=False):
     """Points per hour and the percent projected at ``end``, or state
-    "unknown" with why. The reading is a step: its last value runs flat to
-    now, so idle time counts as no use."""
+    "unknown" with why. The rate is the week's average so far: the percent
+    over the hours since the week began, counted as a whole day at least, so
+    a gap in the readings or a busy hour cannot make it jump. A reading under
+    the last trusted one of the same week is a stale figure: the trusted one
+    counts."""
     def unknown(why):
         return {"state": "unknown", "why": why}
     try:
         if at_least:
             return unknown("the reading is only a floor")
         # A copy, no lock: this runs on every usage read and seat choice.
-        samples = list((_state()["series"].get(key) or {}).get("samples") or [])
-        if len(samples) < MIN_SAMPLES:
-            return unknown("too few samples")
-        span = (now - samples[0][0]) / 3600
-        if span < MIN_SPAN_H:
-            return unknown("too little history")
-        then = samples[0][1]
-        for at, pct in samples:
-            if at > now - WINDOW_H * 3600:
-                break
-            then = pct
-        recent = max(0.0, percent - then) / min(WINDOW_H, span)
+        rec = _state()["series"].get(key) or {}
+        samples = list(rec.get("samples") or [])
+        if samples and abs(end - float(rec.get("reset") or 0)) <= RESET_MOVE_S:
+            percent = max(percent, samples[-1][1])
         hours_left = max(0.0, (end - now) / 3600)
-        average = percent / max(1.0, WEEK_H - hours_left)
-        rate = RECENT_SHARE * recent + (1 - RECENT_SHARE) * average
-        return {"state": "known", "ratePerHour": round(rate, 2),
+        rate = percent / max(float(WINDOW_H), WEEK_H - hours_left)
+        seen = {"state": "known", "percent": percent, "ratePerHour": round(rate, 2),
                 "projected": round(percent + rate * hours_left, 1), "samples": len(samples)}
+        # Seat choice waits for a few samples; the brake does not (see _judge):
+        # the average needs no history, and a trusted reading is a fresh one.
+        if len(samples) < MIN_SAMPLES:
+            return {**unknown("too few samples"), "average": seen}
+        if (now - samples[0][0]) / 3600 < MIN_SPAN_H:
+            return {**unknown("too little history"), "average": seen}
+        return seen
     except Exception:                                       # noqa: BLE001
         return unknown("the history could not be read")
 
@@ -222,10 +243,10 @@ def sample(snapshot):
                     or (kind == "claude" and w.get("model"))):
                 continue
             end, how = _d.usage._reset_epoch(w.get("resetsAt"))
-            if how != "ok" or end is None:
-                continue
-            seen.add(pool)
             at = checked - float(w.get("ageSeconds") or 0)
+            if how != "ok" or end is None or end <= at:
+                continue            # a week already over: a stale session's figure
+            seen.add(pool)
             changed = note(series_key(kind, pool), at, float(w["percent"]), end) or changed
     return changed
 
@@ -255,7 +276,11 @@ def _judge(snapshot, now):
         figures = _d._kind_usage(snapshot, kind, "")
         if not _d._spent_why(kind, figures, installed, blocked,
                              _d._reading_at(snapshot, kind, figures)):
-            kinds[kind] = _d._kind_pace(snapshot, kind, "", cfg["margin"], now)
+            paced = _d._kind_pace(snapshot, kind, "", cfg["margin"], now)
+            average = (paced.get("burn") or {}).get("average")
+            # A trusted reading with little history still says where the week
+            # is heading: an unknown here would keep the brake on to the reset.
+            kinds[kind] = {**paced, "burn": average} if average else paced
     if not kinds or not all(known(r) for r in kinds.values()):
         return {"kinds": kinds, "lowest": None}
     lowest = min(0.0 if r.get("nearReset") else r["burn"]["projected"] for r in kinds.values())
@@ -266,7 +291,8 @@ def _why(kinds, now):
     parts = []
     for kind, r in kinds.items():
         rate = r["burn"]["ratePerHour"]
-        parts.append(f"{_d._agent_kind_name(kind)} at {float(r['percent']):g}%, "
+        percent = r["burn"].get("percent", r["percent"])   # the trusted one, not a stale dip
+        parts.append(f"{_d._agent_kind_name(kind)} at {float(percent):g}%, "
                      f"{rate:g} {'point' if rate == 1 else 'points'} an hour, heading for "
                      f"{r['burn']['projected']:g}% by {_d._reset_clock(r.get('resetsAt'), now)}")
     return "; ".join(parts)
@@ -280,10 +306,10 @@ def _until(kinds, now):
 
 
 def _step(how, judged, now):
-    """Move the brake one tick. An outage keeps the state and tells nobody: the
-    same episode carries on when readings return. Past OUTAGE_S it ends the
-    brake, with the release tell, so nothing is held for good. New work starts
-    all through it (``hold``)."""
+    """Move the brake one tick. A reading that is unknown (stale, missing)
+    keeps the state of the last trusted one and tells nobody: only a fresh
+    reading crossing the limit, the week's reset or the setting moves it. New
+    work starts all through it (``hold``) when it is off."""
     brake = _state()["brake"]
     before = dict(brake)
     lowest = judged["lowest"]
@@ -292,33 +318,33 @@ def _step(how, judged, now):
         if brake["on"]:
             brake.update(on=False, ended="off")
     elif lowest is None:
-        if brake["on"]:
-            brake["unknownSince"] = brake["unknownSince"] or now
-            if now - brake["unknownSince"] >= OUTAGE_S:
-                brake.update(on=False, ended="unknown")
+        if brake["on"] and now >= (brake["resetAt"] or brake["since"] + WEEK_H * 3600):
+            brake.update(on=False, ended="reset")
     else:
-        brake["unknownSince"] = 0
         if lowest >= limit and not brake["on"]:
             brake.update(on=True, since=now, episode=brake["episode"] + 1, ended="")
         elif (brake["on"] and lowest < limit - RELEASE_POINTS
                 and now - brake["since"] >= DWELL_S):
             brake.update(on=False, ended="recovered")
         if brake["on"]:
-            brake.update(why=_why(judged["kinds"], now), until=_until(judged["kinds"], now))
+            soonest = min(r.get("hoursToReset") or 0 for r in judged["kinds"].values())
+            brake.update(why=_why(judged["kinds"], now), until=_until(judged["kinds"], now),
+                         resetAt=now + soonest * 3600)
     return brake != before
 
 
 def hold(room, by, now=None):
     """Whether a start of ``room`` waits: the hold mark, written on the room,
     or None. A start waits while the brake is on, the same test the release
-    goes by; a reading that is unknown or fails starts it."""
+    goes by: an unknown reading keeps it as it was (ED-478); a failure here
+    starts it."""
     now = time.time() if now is None else now
     try:
         if (mode() != "hold" or _d.priority_of(room) < HELD_FROM_PRIORITY
                 or any(p.get("poRoomId") == room["id"] for p in _d.load_projects())):
             return None
         brake = dict(_state()["brake"])
-        if not brake["on"] or _judge(_d.usage.snapshot(), now)["lowest"] is None:
+        if not brake["on"]:
             return None
         # The board re-checks a held task's gate: an agent's start stays one,
         # and one asked for on a task its gate held becomes one.
@@ -418,9 +444,11 @@ def _start_held(first):
     return False
 
 
-def _tell(how):
+def _tell(how, now):
     """Each project's PO hears once that the brake engaged and once that it
-    released; a delivery that fails is tried again on the next tick."""
+    released, never twice within TELL_GAP_S: a tell that must wait, or a
+    delivery that fails, is tried again on a later tick. A release whose
+    engage was never told is not told either."""
     data = _state()
     brake = data["brake"]
     episode = brake["episode"]
@@ -431,20 +459,22 @@ def _tell(how):
         if not project.get("poRoomId"):
             continue
         told = data["told"].setdefault(project["id"], {"engage": 0, "release": 0})
+        if now - told.get("at", 0) < TELL_GAP_S:
+            continue
         if brake["on"] and how != "off" and told["engage"] < episode:
             what = ("New work of medium or lower priority waits; high and highest still start."
                     if how == "hold" else "Nothing is held: the setting is Tell only.")
             if _d.board.deliver(project, f"Pacing brake on: {brake['why']}. {what} "
                                          f"Until {brake['until']}."):
-                told["engage"] = episode
+                told.update(engage=episode, at=now)
                 changed = True
         elif not brake["on"] and told["engage"] == episode and told["release"] < episode:
-            ended = {"unknown": "the usage readings have been unavailable for 6 hours",
+            ended = {"reset": "the week reset",
                      "off": "it was turned off in Settings"}.get(brake["ended"],
                                                                  "the projection recovered")
             if _d.board.deliver(project, f"Pacing brake off: {ended}. Waiting tasks start by "
                                          "themselves, highest priority first."):
-                told["release"] = episode
+                told.update(release=episode, at=now)
                 changed = True
     return changed
 
@@ -553,7 +583,7 @@ def tick(now=None):
     judged = (_stage("the reading", _judge, snapshot, now, default=unknown)
               if snapshot else unknown)
     changed = _stage("the brake", _step_locked, how, judged, now) or changed
-    changed = _stage("the tell", _tell, how) or changed
+    changed = _stage("the tell", _tell, how, now) or changed
     changed = _stage("project use", _note_use, now) or changed
     if changed:
         _stage("saving", _save_locked)

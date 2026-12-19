@@ -1835,7 +1835,7 @@ def _plan_usage(ctx, args, handler):
         # Each kind's weekly pace mark: past it, new seats go to the other kind.
         "pace": _d.pace_view(snap),
         "note": ("`pace.kinds.*.burn`: points an hour and the percent projected at the "
-                 "reset; \"unknown\" means too little history. `pace.brake`: on while every "
+                 "reset at the week's average so far; \"unknown\" means too little history. `pace.brake`: on while every "
                  "usable kind is projected past its week, and new work of medium or lower "
                  "priority then waits. `pace`: the hub spreads each kind's 7-day allowance over the "
                  "week. A kind whose 7-day percent is above its pace mark "

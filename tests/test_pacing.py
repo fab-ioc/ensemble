@@ -69,13 +69,33 @@ class History(Base):
         self.history("claude", 1)
         self.assertEqual(pacing.burn("claude", 60, END, NOW, True)["state"], "unknown")
 
-    def test_rate_blends_the_day_with_the_week(self):
-        self.history("claude", 1.0)     # 30 -> 60 over 30 h: 24 points in the last day
+    def test_rate_is_the_weeks_average(self):
+        self.history("claude", 1.0)     # 30 -> 60 over 30 h: a busy day does not count more
         seen = pacing.burn("claude", 60.0, END, NOW)
-        average = 60.0 / (168 - 100)
-        rate = 0.75 * 1.0 + 0.25 * average
+        rate = 60.0 / (168 - 100)
         self.assertAlmostEqual(seen["ratePerHour"], rate, places=2)
         self.assertAlmostEqual(seen["projected"], 60 + rate * 100, places=0)
+
+    def test_the_average_counts_a_whole_day_at_least(self):
+        end = NOW + 165 * H             # three hours into the week
+        self.history("claude", 1.0, start=0, hours=3, end=end)
+        seen = pacing.burn("claude", 3.0, end, NOW)
+        self.assertAlmostEqual(seen["ratePerHour"], 3.0 / 24, delta=0.01)
+        self.assertLess(seen["projected"], 30)
+
+    def test_a_jump_after_a_gap_moves_the_projection_only_by_the_jump(self):
+        self.history("claude", 0.0, start=22, hours=6)
+        before = pacing.burn("claude", 22.0, END, NOW)["projected"]
+        pacing.note("claude", NOW + 10 * H, 27.0, END)      # ten hours of no readings
+        after = pacing.burn("claude", 27.0, END, NOW + 10 * H)["projected"]
+        self.assertAlmostEqual(after, 27.0 * 168 / 78, places=0)
+        self.assertLess(after - before, 5 * 168 / 68)
+
+    def test_a_stale_lower_reading_counts_the_last_trusted_one(self):
+        self.history("claude", 0.0, start=27, hours=4)
+        self.assertTrue(pacing.note("claude", NOW + 60, 6.0, END))     # a stale session
+        self.assertEqual(pacing.burn("claude", 6.0, END, NOW + 60)["projected"],
+                         pacing.burn("claude", 27.0, END, NOW + 60)["projected"])
 
     def test_a_quiet_night_does_not_swing_it(self):
         self.history("claude", 1.0, hours=24)
@@ -84,12 +104,28 @@ class History(Base):
         self.assertLess(quiet, busy)
         self.assertGreater(quiet, busy * 0.7)
 
-    def test_a_falling_reading_restarts_the_history(self):
+    def test_a_fall_restarts_the_history_only_once_it_holds(self):
         self.history("codex:codex", 1.0, start=60)
         self.assertEqual(pacing.burn("codex:codex", 90, END, NOW)["state"], "known")
         self.assertTrue(pacing.note("codex:codex", NOW + 60, 48.0, END))
+        self.assertFalse(pacing.note("codex:codex", NOW + 2 * H, 48.0, END))
+        self.assertEqual(len(pacing._state()["series"]["codex:codex"]["samples"]), 31)
+        self.assertTrue(pacing.note("codex:codex", NOW + 60 + 2 * H, 48.0, END))
         self.assertEqual(len(pacing._state()["series"]["codex:codex"]["samples"]), 1)
-        self.assertEqual(pacing.burn("codex:codex", 48, END, NOW + 60)["state"], "unknown")
+        self.assertEqual(pacing.burn("codex:codex", 48, END, NOW + 3 * H)["state"], "unknown")
+
+    def test_a_fall_that_does_not_hold_is_forgotten(self):
+        self.history("claude", 0.0, start=27, hours=4)
+        pacing.note("claude", NOW + 60, 6.0, END)
+        self.assertTrue(pacing.note("claude", NOW + 120, 27.0, END))
+        self.assertNotIn("fall", pacing._state()["series"]["claude"])
+        pacing.note("claude", NOW + 3 * H, 6.0, END)
+        self.assertEqual(len(pacing._state()["series"]["claude"]["samples"]), 5)
+
+    def test_a_reading_of_an_older_week_is_dropped(self):
+        self.history("claude", 0.0, start=3, hours=4)
+        self.assertFalse(pacing.note("claude", NOW + 60, 73.0, END - 7 * 24 * H))
+        self.assertEqual(pacing._state()["series"]["claude"]["reset"], END)
 
     def test_a_one_point_dip_and_reset_drift_do_not_restart(self):
         self.history("claude", 0.0, hours=4)
@@ -140,7 +176,7 @@ class History(Base):
 
 
 class SeatChoice(Base):
-    def decide(self, preferred, claude=50, codex=50, margin=10):
+    def decide(self, preferred, claude=30, codex=30, margin=10):
         pace = {"enabled": True, "prefer": "", "margin": margin, "hysteresis": 25,
                 "weights": {"claude": 20, "codex": 5}, "labels": {}, "sources": {}}
         return dashboard.choose_agent_kind_for_seat(
@@ -148,22 +184,22 @@ class SeatChoice(Base):
 
     def test_a_kind_past_its_week_gives_the_seat_to_the_other(self):
         self.history("claude", 1.0, start=20)      # 50 now, heading well past 110
-        self.history("codex:codex", 0.0, start=50)
+        self.history("codex:codex", 0.0, start=30)
         d = self.decide("claude")
         self.assertEqual((d["chosenKind"], d["decision"]), ("codex", "switch_projection"))
         self.assertIn("heading for", dashboard._projection_reason(d))
 
     def test_raised_margin_reaches_projection_seat_choice_limit(self):
-        self.history("claude", 0.65, start=30)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("claude", 0.5, start=30)
+        self.history("codex:codex", 0.0, start=30)
         self.assertEqual(self.decide("claude", margin=10)["decision"], "switch_projection")
         self.assertNotEqual(self.decide("claude", margin=20)["decision"], "switch_projection")
 
     def test_saved_margin_reaches_seat_choice_without_restart(self):
         (self.dir / "settings.json").write_text(
             json.dumps({"paceMarginPoints": 20}), encoding="utf-8")
-        self.history("claude", 0.65, start=30)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("claude", 0.5, start=30)
+        self.history("codex:codex", 0.0, start=30)
         d = dashboard.choose_agent_kind_for_seat(
             "claude", snapshot(), installed=lambda k: True, now=NOW)
         self.assertEqual(d["pace"]["marginPoints"], 20)
@@ -182,11 +218,11 @@ class SeatChoice(Base):
         self.assertEqual((view["marginPoints"], view["naturalMarginPoints"]), (20, 10))
 
     def test_balance_cannot_move_a_seat_onto_the_kind_running_out(self):
-        self.history("claude", 0.0, start=50)
+        self.history("claude", 0.0, start=30)
         self.history("codex:codex", 1.0, start=20)
-        d = self.decide("codex", claude=50, codex=50)
+        d = self.decide("codex", claude=30, codex=30)
         self.assertEqual(d["decision"], "switch_projection")
-        d = self.decide("claude", claude=50, codex=50)
+        d = self.decide("claude", claude=30, codex=30)
         self.assertEqual((d["chosenKind"], d["decision"]), ("claude", "preferred_projection"))
 
     def test_unknown_leaves_the_old_rule(self):
@@ -195,12 +231,12 @@ class SeatChoice(Base):
 
     def test_the_warning_guard_stays_first(self):
         self.history("claude", 1.0, start=55)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("codex:codex", 0.0, start=30)
         self.assertEqual(self.decide("claude", claude=85)["decision"], "switch_warning")
 
     def test_prefer_is_untouched(self):
         self.history("claude", 1.0, start=20)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("codex:codex", 0.0, start=30)
         pace = {"enabled": True, "prefer": "claude", "margin": 10, "hysteresis": 25,
                 "weights": {}, "labels": {}, "sources": {}}
         d = dashboard.choose_agent_kind_for_seat("claude", snapshot(), installed=lambda k: True,
@@ -208,10 +244,10 @@ class SeatChoice(Base):
         self.assertEqual((d["chosenKind"], d["decision"]), ("claude", "prefer_setting"))
 
 
-class Brake(Base):
+class BrakeBase(Base):
     def setUp(self):
         super().setUp()
-        self.snap = snapshot(50, 50)
+        self.snap = snapshot(30, 30)
         for target, value in ((dashboard.usage, self.snap),):
             p = mock.patch.object(target, "snapshot", return_value=value)
             p.start()
@@ -274,6 +310,8 @@ class Brake(Base):
         self.history("claude", 1.0, start=20)
         self.history("codex:codex", 1.0, start=20)
 
+
+class Brake(BrakeBase):
     def test_raised_margin_raises_brake_limit(self):
         (self.dir / "settings.json").write_text(
             json.dumps({"paceBrake": "hold", "paceMarginPoints": 20}), encoding="utf-8")
@@ -281,14 +319,24 @@ class Brake(Base):
         self.assertFalse(pacing._state()["brake"]["on"])
         self.assertEqual(pacing.view()["limit"], 120)
 
+    def both_over_again(self, now):
+        pacing._state()["series"].clear()
+        self.history("claude", 1.0, start=40, now=now)
+        self.history("codex:codex", 1.0, start=40, now=now)
+
+    def outage(self, stale=True):
+        """Every reading goes stale: trusted no more, as after hours with no turn."""
+        for src in self.snap["sources"]:
+            src["windows"][0]["trusted"] = not stale
+
     def calm(self):
         pacing._state()["series"].clear()
-        self.history("claude", 0.0, start=50)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("claude", 0.0, start=30)
+        self.history("codex:codex", 0.0, start=30)
 
     def test_engages_only_when_every_usable_kind_is_over(self):
         self.history("claude", 1.0, start=20)
-        self.history("codex:codex", 0.0, start=50)
+        self.history("codex:codex", 0.0, start=30)
         pacing.tick(NOW)
         self.assertFalse(pacing._state()["brake"]["on"])
         pacing._state()["series"].clear()
@@ -332,13 +380,15 @@ class Brake(Base):
         self.assertIsNone(pacing.hold(self.room("po", 3), "agent", NOW))
         self.assertIn("heading for", self.rooms["m"]["paceHold"]["why"])
 
-    def test_a_failed_read_never_blocks(self):
+    def test_a_failed_read_keeps_the_brake_as_it_was(self):
+        with mock.patch.object(dashboard.usage, "snapshot", side_effect=OSError("no")):
+            pacing.tick(NOW)
+            self.assertIsNone(pacing.hold(self.room("m", 3), "agent", NOW))
         self.both_over()
         pacing.tick(NOW)
         with mock.patch.object(dashboard.usage, "snapshot", side_effect=OSError("no")):
-            self.assertIsNone(pacing.hold(self.room("m", 3), "agent", NOW))
-        with mock.patch.object(pacing, "_judge", return_value={"kinds": {}, "lowest": None}):
-            self.assertIsNone(pacing.hold(self.room("m", 3), "agent", NOW))
+            pacing.tick(NOW + 60)
+            self.assertIsNotNone(pacing.hold(self.room("m", 3), "agent", NOW + 60))
 
     def test_tick_survives_unreadable_settings_by_starting(self):
         with mock.patch.object(dashboard, "load_settings", side_effect=ValueError("bad")):
@@ -393,54 +443,52 @@ class Brake(Base):
         pacing.hold(self.room("m", 3), "agent", NOW)
         self.delivered.clear()
         episode = pacing._state()["brake"]["episode"]
-        pacing._state()["series"].clear()
+        self.outage()
         for later in (60, H, 5 * H):
             pacing.tick(NOW + later)
         self.assertEqual(self.started, [])
         self.assertTrue(pacing._state()["brake"]["on"])
         self.assertEqual(self.delivered, [])
-        self.both_over()
+        self.outage(False)
         pacing.tick(NOW + 5 * H + 60)
         self.assertEqual(pacing._state()["brake"]["episode"], episode)
         self.assertEqual(self.delivered, [])
 
-    def test_an_outage_never_holds_a_new_start(self):
+    def test_an_outage_keeps_holding_new_starts(self):
         self.both_over()
         pacing.tick(NOW)
-        pacing._state()["series"].clear()
+        self.outage()
         pacing.tick(NOW + 60)
-        self.assertIsNone(pacing.hold(self.room("m", 3), "agent", NOW + 120))
+        self.assertIsNotNone(pacing.hold(self.room("m", 3), "agent", NOW + 120))
 
-    def test_an_outage_past_six_hours_releases_once_and_says_why(self):
+    def test_an_outage_lasts_until_the_week_resets_and_says_only_that(self):
         self.both_over()
         pacing.tick(NOW)
         pacing.hold(self.room("m", 3), "agent", NOW)
         self.delivered.clear()
-        pacing._state()["series"].clear()
-        pacing.tick(NOW + 60)
-        pacing.tick(NOW + 60 + 6 * H - 1)
+        self.outage()
+        for later in (60, 6 * H, 24 * H, 100 * H - 1):
+            pacing.tick(NOW + later)
         self.assertEqual(self.started, [])
         self.assertTrue(pacing._state()["brake"]["on"])
         self.assertEqual(self.delivered, [])
-        pacing.tick(NOW + 60 + 6 * H)
-        pacing.tick(NOW + 120 + 6 * H)
+        pacing.tick(END)
+        pacing.tick(END + 60)
         self.assertEqual(self.started, ["m"])
         self.assertEqual(len(self.delivered), 1)
-        self.assertTrue(self.delivered[0].startswith("Pacing brake off"))
-        self.assertIn("unavailable for 6 hours", self.delivered[0])
+        self.assertTrue(self.delivered[0].startswith("Pacing brake off: the week reset"))
 
-    def test_a_reading_that_returns_restarts_the_outage_clock(self):
+    def test_a_kind_with_room_and_little_history_releases_after_the_dwell(self):
         self.both_over()
         pacing.tick(NOW)
-        pacing.hold(self.room("m", 3), "agent", NOW)
-        pacing._state()["brake"]["unknownSince"] = NOW - 5 * H
-        pacing.tick(NOW + 60)
-        self.assertEqual(pacing._state()["brake"]["unknownSince"], 0)
-        pacing._state()["series"].clear()
-        pacing.tick(NOW + 2 * H)
-        pacing.tick(NOW + 7 * H)
+        pacing._state()["series"].pop("codex:codex")    # one trusted reading, no history
+        pacing.note("codex:codex", NOW, 5.0, END)
+        self.snap["sources"][1]["windows"][0]["percent"] = 5
+        pacing.tick(NOW + H)
         self.assertTrue(pacing._state()["brake"]["on"])
-        self.assertEqual(self.started, [])
+        pacing.tick(NOW + 7 * H)
+        self.assertFalse(pacing._state()["brake"]["on"])
+        self.assertEqual(pacing._state()["brake"]["ended"], "recovered")
 
     def test_turning_it_off_releases_and_says_so_once(self):
         self.both_over()
@@ -451,8 +499,26 @@ class Brake(Base):
         pacing.tick(NOW + 60)
         pacing.tick(NOW + 120)
         self.assertEqual(self.started, ["m"])
+        self.assertEqual(self.delivered, [])        # three hours after the engage at the soonest
+        pacing.tick(NOW + 3 * H)
+        pacing.tick(NOW + 3 * H + 60)
         self.assertEqual(len(self.delivered), 1)
         self.assertIn("turned off in Settings", self.delivered[0])
+
+    def test_a_po_hears_of_the_brake_at_most_every_three_hours(self):
+        self.both_over()
+        pacing.tick(NOW)
+        self.calm()
+        pacing.tick(NOW + 7 * H)                    # released and told
+        self.both_over_again(NOW + 8 * H)
+        pacing.tick(NOW + 8 * H)
+        self.assertTrue(pacing._state()["brake"]["on"])
+        self.assertEqual(len(self.delivered), 2)
+        pacing.tick(NOW + 10 * H - 1)
+        self.assertEqual(len(self.delivered), 2)
+        pacing.tick(NOW + 10 * H)
+        self.assertEqual(len(self.delivered), 3)
+        self.assertTrue(self.delivered[2].startswith("Pacing brake on"))
 
     def test_new_work_stays_held_through_the_dwell(self):
         self.both_over()
@@ -872,6 +938,48 @@ class Brake(Base):
     def test_pacing_off_turns_the_brake_off(self):
         (self.dir / "settings.json").write_text('{"paceWeek": false}', encoding="utf-8")
         self.assertEqual(pacing.mode(), "off")
+
+
+class Replay(BrakeBase):
+    """The Claude readings of 12-16 13:00 .. 12-19 (ED-478), rebuilt from the
+    PO's board lines and the hub's history: the statusline refreshes only on a
+    Claude turn, so it goes quiet for 6 h and more, and a session idle since
+    the first evening writes its old 6% once before its fresh 27%. Margin 35,
+    as on the hub (on at 135%). Codex is switched off."""
+    WEEK_START = 1_797_422_400.0                # Wed 12-16 13:00
+    READINGS = [(1.0, 1), (2.0, 2), (3.15, 3), (4.0, 4), (5.0, 6),
+                (19.0, 10), (21.0, 13), (23.0, 16), (25.0, 18), (27.0, 20), (29.5, 22),
+                (44.0, 24), (46.0, 25.5), (48.77, 27),
+                (60.75, 6), (60.9, 27), (61.25, 27), (61.7, 27), (62.2, 29)]
+
+    def run_replay(self, step_s=300):
+        (self.dir / "settings.json").write_text(
+            json.dumps({"paceBrake": "hold", "paceMarginPoints": 35}), encoding="utf-8")
+        end = self.WEEK_START + 7 * 24 * H
+        switches, highest, was = 0, 0.0, False
+        with mock.patch.object(dashboard.agent_switch, "is_on", side_effect=lambda k, *a: k == "claude"):
+            t = self.WEEK_START + H
+            while t <= self.WEEK_START + 72 * H:
+                seen = [r for r in self.READINGS if self.WEEK_START + r[0] * H <= t]
+                at, pct = self.WEEK_START + seen[-1][0] * H, seen[-1][1]
+                self.snap.clear()
+                self.snap.update(checkedAt=t, warnPercent=80, alarmPercent=95, plans={},
+                                 sources=[source("claude", pct, end, ageSeconds=t - at,
+                                                 trusted=t - at < 6 * H)])
+                pacing.tick(t)
+                burn = dashboard._kind_pace(self.snap, "claude", now=t).get("burn") or {}
+                highest = max(highest, burn.get("projected") or 0.0)
+                on = pacing._state()["brake"]["on"]
+                switches += on != was
+                was = on
+                t += step_s
+        return {"switches": switches, "highest": highest, "told": list(self.delivered)}
+
+    def test_the_week_of_12_16_never_brakes(self):
+        seen = self.run_replay()
+        self.assertLessEqual(seen["switches"], 1)
+        self.assertLess(seen["highest"], 150)
+        self.assertEqual(seen["told"], [])
 
 
 class DamagedFile(Base):
