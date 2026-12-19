@@ -18839,8 +18839,12 @@ def pace_settings(snapshot: dict | None = None) -> dict:
                         if sources[kind] == "detected" else
                         _agent_kind_name(kind) + (" manual plan weight" if value is not None
                                                    else " plan unknown"))
-    if None in weights.values():
-        for kind in weights:
+    # The snapshot names only the kinds switched on: one switched off has no
+    # plan to weigh and must not cost the other its detected weight (ED-478).
+    on = [kind for kind in weights if kind in plans or sources[kind] == "manual override"]
+    equal = any(weights[kind] is None for kind in on)
+    for kind in weights:
+        if equal or weights[kind] is None:
             if sources[kind] != "manual override":
                 weights[kind] = 1.0
                 sources[kind] = "equal fallback"
