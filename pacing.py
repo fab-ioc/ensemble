@@ -69,8 +69,7 @@ def _path():
 
 
 def _blank():
-    return {"series": {}, "brake": {"on": False, "episode": 0, "since": 0, "unknownSince": 0,
-                                    "resetAt": 0, "ended": "", "why": "", "until": ""},
+    return {"series": {}, "brake": {"on": False, "episode": 0, "since": 0, "resetAt": 0, "ended": "", "why": "", "until": ""},
             "told": {}, "use": []}
 
 
@@ -158,7 +157,7 @@ def note(key, at, percent, end):
             if at <= last_at or end < rec["reset"] - RESET_MOVE_S:
                 return False
             if abs(end - rec["reset"]) > RESET_MOVE_S:
-                rec = None
+                rec = None          # a new week (a reset moved earlier waits for the old one)
             elif percent < last_pct - FALL_POINTS:
                 fall = rec.get("fall")
                 if fall is None:
@@ -200,16 +199,19 @@ def burn(key, percent, end, now, at_least=False):
         # A copy, no lock: this runs on every usage read and seat choice.
         rec = _state()["series"].get(key) or {}
         samples = list(rec.get("samples") or [])
-        if len(samples) < MIN_SAMPLES:
-            return unknown("too few samples")
-        if (now - samples[0][0]) / 3600 < MIN_SPAN_H:
-            return unknown("too little history")
-        if abs(end - float(rec.get("reset") or 0)) <= RESET_MOVE_S:
+        if samples and abs(end - float(rec.get("reset") or 0)) <= RESET_MOVE_S:
             percent = max(percent, samples[-1][1])
         hours_left = max(0.0, (end - now) / 3600)
         rate = percent / max(float(WINDOW_H), WEEK_H - hours_left)
-        return {"state": "known", "percent": percent, "ratePerHour": round(rate, 2),
+        seen = {"state": "known", "percent": percent, "ratePerHour": round(rate, 2),
                 "projected": round(percent + rate * hours_left, 1), "samples": len(samples)}
+        # Seat choice waits for a few samples; the brake does not (see _judge):
+        # the average needs no history, and a trusted reading is a fresh one.
+        if len(samples) < MIN_SAMPLES:
+            return {**unknown("too few samples"), "average": seen}
+        if (now - samples[0][0]) / 3600 < MIN_SPAN_H:
+            return {**unknown("too little history"), "average": seen}
+        return seen
     except Exception:                                       # noqa: BLE001
         return unknown("the history could not be read")
 
@@ -274,7 +276,11 @@ def _judge(snapshot, now):
         figures = _d._kind_usage(snapshot, kind, "")
         if not _d._spent_why(kind, figures, installed, blocked,
                              _d._reading_at(snapshot, kind, figures)):
-            kinds[kind] = _d._kind_pace(snapshot, kind, "", cfg["margin"], now)
+            paced = _d._kind_pace(snapshot, kind, "", cfg["margin"], now)
+            average = (paced.get("burn") or {}).get("average")
+            # A trusted reading with little history still says where the week
+            # is heading: an unknown here would keep the brake on to the reset.
+            kinds[kind] = {**paced, "burn": average} if average else paced
     if not kinds or not all(known(r) for r in kinds.values()):
         return {"kinds": kinds, "lowest": None}
     lowest = min(0.0 if r.get("nearReset") else r["burn"]["projected"] for r in kinds.values())
@@ -312,12 +318,9 @@ def _step(how, judged, now):
         if brake["on"]:
             brake.update(on=False, ended="off")
     elif lowest is None:
-        if brake["on"]:
-            brake["unknownSince"] = brake["unknownSince"] or now
-            if now >= (brake["resetAt"] or brake["since"] + WEEK_H * 3600):
-                brake.update(on=False, ended="reset")
+        if brake["on"] and now >= (brake["resetAt"] or brake["since"] + WEEK_H * 3600):
+            brake.update(on=False, ended="reset")
     else:
-        brake["unknownSince"] = 0
         if lowest >= limit and not brake["on"]:
             brake.update(on=True, since=now, episode=brake["episode"] + 1, ended="")
         elif (brake["on"] and lowest < limit - RELEASE_POINTS

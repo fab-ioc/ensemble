@@ -324,6 +324,11 @@ class Brake(BrakeBase):
         self.history("claude", 1.0, start=40, now=now)
         self.history("codex:codex", 1.0, start=40, now=now)
 
+    def outage(self, stale=True):
+        """Every reading goes stale: trusted no more, as after hours with no turn."""
+        for src in self.snap["sources"]:
+            src["windows"][0]["trusted"] = not stale
+
     def calm(self):
         pacing._state()["series"].clear()
         self.history("claude", 0.0, start=30)
@@ -438,13 +443,13 @@ class Brake(BrakeBase):
         pacing.hold(self.room("m", 3), "agent", NOW)
         self.delivered.clear()
         episode = pacing._state()["brake"]["episode"]
-        pacing._state()["series"].clear()
+        self.outage()
         for later in (60, H, 5 * H):
             pacing.tick(NOW + later)
         self.assertEqual(self.started, [])
         self.assertTrue(pacing._state()["brake"]["on"])
         self.assertEqual(self.delivered, [])
-        self.both_over()
+        self.outage(False)
         pacing.tick(NOW + 5 * H + 60)
         self.assertEqual(pacing._state()["brake"]["episode"], episode)
         self.assertEqual(self.delivered, [])
@@ -452,7 +457,7 @@ class Brake(BrakeBase):
     def test_an_outage_keeps_holding_new_starts(self):
         self.both_over()
         pacing.tick(NOW)
-        pacing._state()["series"].clear()
+        self.outage()
         pacing.tick(NOW + 60)
         self.assertIsNotNone(pacing.hold(self.room("m", 3), "agent", NOW + 120))
 
@@ -461,7 +466,7 @@ class Brake(BrakeBase):
         pacing.tick(NOW)
         pacing.hold(self.room("m", 3), "agent", NOW)
         self.delivered.clear()
-        pacing._state()["series"].clear()
+        self.outage()
         for later in (60, 6 * H, 24 * H, 100 * H - 1):
             pacing.tick(NOW + later)
         self.assertEqual(self.started, [])
@@ -473,18 +478,17 @@ class Brake(BrakeBase):
         self.assertEqual(len(self.delivered), 1)
         self.assertTrue(self.delivered[0].startswith("Pacing brake off: the week reset"))
 
-    def test_a_reading_that_returns_restarts_the_outage_clock(self):
+    def test_a_kind_with_room_and_little_history_releases_after_the_dwell(self):
         self.both_over()
         pacing.tick(NOW)
-        pacing.hold(self.room("m", 3), "agent", NOW)
-        pacing._state()["brake"]["unknownSince"] = NOW - 5 * H
-        pacing.tick(NOW + 60)
-        self.assertEqual(pacing._state()["brake"]["unknownSince"], 0)
-        pacing._state()["series"].clear()
-        pacing.tick(NOW + 2 * H)
-        pacing.tick(NOW + 7 * H)
+        pacing._state()["series"].pop("codex:codex")    # one trusted reading, no history
+        pacing.note("codex:codex", NOW, 5.0, END)
+        self.snap["sources"][1]["windows"][0]["percent"] = 5
+        pacing.tick(NOW + H)
         self.assertTrue(pacing._state()["brake"]["on"])
-        self.assertEqual(self.started, [])
+        pacing.tick(NOW + 7 * H)
+        self.assertFalse(pacing._state()["brake"]["on"])
+        self.assertEqual(pacing._state()["brake"]["ended"], "recovered")
 
     def test_turning_it_off_releases_and_says_so_once(self):
         self.both_over()
