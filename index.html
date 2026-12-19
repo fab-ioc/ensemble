@@ -27390,7 +27390,7 @@ function usageBurnLine(pace) {
     return `<div class="usage-pace">Burn rate not known yet (${esc(b.why || 'no history')})</div>`;
   }
   const end = `heading for ${Math.round(b.projected)}% at its reset`;
-  return `<div class="usage-pace" title="Points an hour over the last day, blended with the week so far. At ${esc(String(limit))}% or more the kind counts as running out.">${esc(`${b.ratePerHour} points an hour · `)}${
+  return `<div class="usage-pace" title="Points an hour, the average of the week so far (counted over at least a day). At ${esc(String(limit))}% or more the kind counts as running out.">${esc(`${b.ratePerHour} points an hour · `)}${
     b.projected >= limit ? `<span class="ahead">${esc(end)}</span>` : esc(end)}</div>`;
 }
 function usageBrakeHtml() {
