@@ -16,11 +16,12 @@ The helper (``apply``):
   1. preflight: the new version must start and serve its version on a spare
      port, or the hub is not touched;
   2. asks the hub to note who is running (``/api/restart/snapshot``) and stops it;
-  3. swaps the app's entries (``Ensemble.exe`` and ``_internal``, or the
-     ``Ensemble.app`` bundle) for the new ones, keeping the old ones in
-     ``<install>/.previous`` (``swap_in``);
-  4. starts the hub the way it ran, on the same port, and waits for it to serve
-     the new version;
+  3. swaps the app's entries (``Ensemble.exe`` or ``Ensemble`` on Linux, and
+     ``_internal``; or the ``Ensemble.app`` bundle) for the new ones, keeping
+     the old ones in ``<install>/.previous`` (``swap_in``);
+  4. starts the hub the way it ran (through its LaunchAgent or systemd user
+     unit when one ran it), on the same port, and waits for it to serve the
+     new version;
   5. rolls back (``swap_back``, start the old one) when it does not
      (``decide``); either way it brings the rooms back (``/api/restart/restore``)
      and writes ``~/.ensemble/update/last.json``.
@@ -37,6 +38,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -70,19 +72,29 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def platform_key(platform: str = sys.platform, machine: str | None = None) -> str | None:
     """The release asset family this machine runs: ``windows-x64`` (Windows on
-    Arm runs it too, emulated), ``macos-universal``; None elsewhere (Linux runs
-    from source)."""
+    Arm runs it too, emulated), ``macos-universal``, ``linux-x64``; None
+    elsewhere (Linux on another processor runs from source)."""
     machine = (machine if machine is not None else _platform.machine()).lower()
     if platform == "win32":
         return "windows-x64" if machine in ("amd64", "x86_64", "x64", "arm64", "aarch64") else None
     if platform == "darwin":
         return "macos-universal"
+    if platform.startswith("linux"):
+        return "linux-x64" if machine in ("x86_64", "amd64") else None
     return None
 
 
 def update_asset_name(version: str, key: str) -> str:
-    """The zip an update downloads (the installer and the .dmg are for people)."""
+    """The archive an update downloads (the installer and the .dmg are for
+    people): a zip, or on Linux the tarball, which keeps the program's
+    executable bit."""
+    if key.startswith("linux"):
+        return f"Ensemble-{version}-{key}.tar.gz"
     return f"Ensemble-{version}-{key}.zip"
+
+
+def is_linux(platform: str) -> bool:
+    return platform.startswith("linux")
 
 
 def pick_release(releases: list, current: str, key: str | None) -> dict | None:
@@ -239,13 +251,21 @@ def download(url: str, dest: Path, timeout: float = 60) -> Path:
 
 
 def unpack(zip_path: Path, dest: Path, platform: str = sys.platform) -> Path:
-    """Unpack an update zip into ``dest`` (emptied first); returns the app
+    """Unpack an update archive into ``dest`` (emptied first); returns the app
     inside it (the ``Ensemble`` folder, or ``Ensemble.app``). A Mac bundle
-    holds symlinks and executable bits zipfile drops, so ``ditto`` unpacks it."""
+    holds symlinks and executable bits zipfile drops, so ``ditto`` unpacks it;
+    a Linux tarball keeps them, and its ``data`` filter refuses any entry that
+    would land outside ``dest`` (or a device, or a link out of it)."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    if platform == "darwin":
+    if zip_path.name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(zip_path, "r:gz") as t:
+            try:
+                t.extractall(dest, filter="data")
+            except tarfile.FilterError as e:
+                raise ValueError(f"unsafe entry in the update: {e}") from e
+    elif platform == "darwin":
         subprocess.run(["ditto", "-x", "-k", str(zip_path), str(dest)], check=True,
                        capture_output=True, timeout=300)
     else:
@@ -283,14 +303,30 @@ def find_app(folder: Path, platform: str = sys.platform) -> Path:
             if (p / "Contents" / "MacOS").is_dir():
                 return p
     else:
+        program = program_name(platform)
         for p in [folder / "Ensemble", folder]:
-            if (p / "Ensemble.exe").is_file():
+            if (p / program).is_file():
                 return p
     raise FileNotFoundError(f"no Ensemble app in {folder}")
 
 
 # What a Windows build puts next to nothing else: the program and its folder.
 WINDOWS_APP_NAMES = ("Ensemble.exe", "_internal")
+# The same for the Linux build, whose program has no extension.
+LINUX_APP_NAMES = ("Ensemble", "_internal")
+
+
+def program_name(platform: str = sys.platform) -> str:
+    """The program in a one-folder (Windows or Linux) build."""
+    return "Ensemble" if is_linux(platform) else "Ensemble.exe"
+
+
+def own_names(platform: str = sys.platform) -> tuple[str, ...]:
+    """A one-folder build's own entries, moved out even when a new build has
+    dropped one; none for a Mac bundle (it is one entry)."""
+    if platform == "darwin":
+        return ()
+    return LINUX_APP_NAMES if is_linux(platform) else WINDOWS_APP_NAMES
 
 
 def app_entries(app: Path, platform: str = sys.platform) -> tuple[Path, list[str]]:
@@ -309,14 +345,14 @@ def app_entries(app: Path, platform: str = sys.platform) -> tuple[Path, list[str
 def old_names(folder: Path, new_names: list[str], platform: str = sys.platform) -> list[str]:
     """What the swap moves out of ``folder``: what the new app replaces, and
     the app's own entries even when a new build has dropped one."""
-    keep = set(new_names) | (set() if platform == "darwin" else set(WINDOWS_APP_NAMES))
+    keep = set(new_names) | set(own_names(platform))
     return sorted(n for n in keep if (folder / n).exists())
 
 
 def exe_in(app: Path, platform: str = sys.platform) -> Path:
     if platform == "darwin":
         return app / "Contents" / "MacOS" / "Ensemble"
-    return app / "Ensemble.exe"
+    return app / program_name(platform)
 
 
 def stage(rel: dict, update_dir: Path, platform: str = sys.platform, get=_get,
@@ -707,9 +743,21 @@ class Helper:
         return result
 
     # The hub's service, if one runs it: launchd on a Mac (the LaunchAgent
-    # would start the old app again the moment it stops). On Windows the app
-    # starts at sign-in from the Run key, which supervises nothing.
+    # would start the old app again the moment it stops), the systemd user
+    # unit on Linux (the installer's ensemble.service: stopping it is the
+    # only stop that does not count as a failure it restarts). On Windows the
+    # app starts at sign-in from the Run key, which supervises nothing.
+    def _unit(self) -> dict | None:
+        unit = self.plan.get("systemd")
+        return unit if isinstance(unit, dict) and unit.get("unit") else None
+
     def stop_service(self) -> bool:
+        unit = self._unit()
+        if unit:
+            import restart_helper
+            r = restart_helper.systemctl("stop", unit["unit"], log=self.log)
+            self.log(f"systemctl --user stop {unit['unit']}: {r.returncode}")
+            return True
         svc = self.plan.get("launchd")
         if not svc:
             return False
@@ -717,7 +765,25 @@ class Helper:
         self.log(f"launchctl bootout {svc['target']}: {r.returncode}")
         return True
 
+    def start_unit(self, unit: dict) -> bool:
+        """Start the hub's (installed, not transient) unit again: its
+        ExecStart is the program in place, the new one after a swap."""
+        import restart_helper
+        for attempt in range(2):
+            r = restart_helper.systemctl("start", unit["unit"], log=self.log)
+            self.log(f"systemctl --user start {unit['unit']}"
+                     f"{' (after reset-failed)' if attempt else ''}: {r.returncode}")
+            if r.returncode == 0:
+                return True
+            # A unit left failed (a crash on the way down) starts once that is cleared.
+            restart_helper.systemctl("reset-failed", unit["unit"], log=self.log)
+        return False
+
     def start_hub(self, exe: Path, via_service: bool) -> None:
+        unit = self._unit()
+        if via_service and unit and not unit.get("transient"):
+            if self.start_unit(unit):
+                return
         svc = self.plan.get("launchd")
         if via_service and svc and svc.get("plistIsApp", True):
             r = subprocess.run(["launchctl", "bootstrap", svc["domain"], svc["plist"]],
@@ -736,7 +802,16 @@ class Helper:
 
     def stop_hub(self) -> tuple[bool, bool]:
         """(via launchd, stopped): stopped only when the old hub's process is
-        gone and its port free, so nothing of the old app is still open."""
+        gone and its port free, so nothing of the old app is still open.
+        Under a systemd unit, a project's long-running process in its cgroup
+        is moved out first, as a restart does (restart_helper.guard); one that
+        cannot be leaves the hub running."""
+        if self._unit():
+            import restart_helper
+            if not restart_helper.guard(self.plan, self.log):
+                self.log("a project's long-running process could not be moved out of the "
+                         "hub's unit; the hub is left running")
+                return False, False
         via_service = self.stop_service()
         pid = int(self.plan.get("hubPid") or 0)
         for attempt in range(2):

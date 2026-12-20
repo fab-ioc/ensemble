@@ -16706,6 +16706,9 @@ def update_plan(rel: dict, new_app: Path, lease: str) -> dict:
         # The hub that comes back opens no browser: the page reloads itself.
         "args": [*args, "--background"],
         "launchd": _launchd_service(),
+        # The systemd user unit running this hub (a Linux install's
+        # ensemble.service): the helper stops and starts it, not the process.
+        "systemd": BACKEND.systemd_service(),
         "leaseId": lease, "leasePath": str(_restart_lease_path()),
         "ptyHostVersion": (ptyhost.connect(DASHBOARD_DIR, start=False).version
                            if ptyhost.connect(DASHBOARD_DIR, start=False) else ""),
