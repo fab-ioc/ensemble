@@ -198,6 +198,36 @@ def fetch_releases(repo: str = app_version.REPO, timeout: float = 15,
     return out
 
 
+def rate_limited(e: urllib.error.HTTPError, now: float | None = None) -> str | None:
+    """GitHub's limit on anonymous API calls (60 an hour from one address), as
+    the words the update check says; None for any other HTTP error. The app
+    asks anonymously on purpose: a user's machine has no token to send."""
+    if e.code not in (403, 429):
+        return None
+    headers = e.headers or {}
+    remaining = str(headers.get("X-RateLimit-Remaining") or "").strip()
+    try:
+        body = e.read(2048).decode("utf-8", "replace").lower()
+    except (OSError, ValueError, AttributeError, TypeError):
+        body = ""
+    if not (e.code == 429 or remaining == "0" or "rate limit" in body):
+        return None
+    words = "GitHub is limiting update checks from this network for now"
+    now = time.time() if now is None else now
+    wait = None
+    try:
+        wait = int(str(headers.get("X-RateLimit-Reset") or "").strip()) - now
+    except ValueError:
+        try:
+            wait = int(str(headers.get("Retry-After") or "").strip())
+        except ValueError:
+            pass
+    if wait is not None:
+        minutes = max(1, -(-int(wait) // 60))
+        return f"{words}; try again in {minutes} minute{'s' if minutes != 1 else ''}."
+    return f"{words}; try again later."
+
+
 class Releases(list):
     """The fetched list; ``capped`` when the page cap cut it short."""
     capped = False
@@ -213,6 +243,13 @@ def check(current: str = app_version.VERSION, key: str | None = None, fetch=fetc
     try:
         releases = fetch()
         rel = pick_release(releases, current, key)
+    except urllib.error.HTTPError as e:
+        limited = rate_limited(e)
+        if limited is not None:
+            return {"available": False, "reason": "rate_limited", "kind": "release",
+                    "currentVersion": current, "message": limited}
+        return {"available": False, "reason": f"error: {e.__class__.__name__}", "kind": "release",
+                "currentVersion": current}
     except (OSError, ValueError, urllib.error.URLError) as e:
         return {"available": False, "reason": f"error: {e.__class__.__name__}", "kind": "release",
                 "currentVersion": current}
@@ -683,6 +720,7 @@ class Helper:
         self.log_path = Path(plan["log"])
         self.platform = plan.get("platform", sys.platform)
         self.started: subprocess.Popen | None = None    # the hub this helper last started
+        self.unmanaged = ""     # why the last start was outside the hub's systemd unit
         self.ready_mac_app = ready_mac_app
         self.new_host_version = ""
         self.keep_agents = False
@@ -731,6 +769,11 @@ class Helper:
             beat[1].join(10)
 
     def record(self, **result) -> dict:
+        # A start outside the hub's systemd unit (start_hub's fallback) is
+        # said in the result the page shows, after any reason of its own.
+        if getattr(self, "unmanaged", ""):
+            first = str(result.get("reason") or "").rstrip(" .")
+            result["reason"] = f"{first}. {self.unmanaged}" if first else self.unmanaged
         result = {"at": time.time(), "from": self.plan.get("fromVersion"),
                   "to": self.plan.get("toVersion"), "log": str(self.log_path), **result}
         try:
@@ -780,10 +823,23 @@ class Helper:
         return False
 
     def start_hub(self, exe: Path, via_service: bool) -> None:
+        self.unmanaged = ""     # this start's own: a rollback's start after a failed one says its own
         unit = self._unit()
         if via_service and unit and not unit.get("transient"):
             if self.start_unit(unit):
                 return
+            self.unmanaged = (f"Its systemd service ({unit['unit']}) did not start, so Ensemble was "
+                              "started without it and will not restart by itself if it stops.")
+        elif via_service and unit:
+            # A transient unit (systemd-run) is gone once stopped: made again
+            # under its name, running this program, as restart_helper does.
+            import restart_helper
+            env = {k: v for k, v in os.environ.items() if k != "XPC_SERVICE_NAME"}
+            if restart_helper.systemd_run(unit["unit"], exe.parent, env,
+                                          [str(exe), *(self.plan.get("args") or [])], self.log):
+                return
+            self.unmanaged = (f"Its systemd unit ({unit['unit']}) could not be made again, so Ensemble "
+                              "was started without it and will not restart by itself if it stops.")
         svc = self.plan.get("launchd")
         if via_service and svc and svc.get("plistIsApp", True):
             r = subprocess.run(["launchctl", "bootstrap", svc["domain"], svc["plist"]],

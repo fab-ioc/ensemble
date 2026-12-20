@@ -78,12 +78,19 @@ def systemd_start(plan: dict, unit: dict, log) -> bool:
         log(f"systemctl --user start {unit['unit']} (after reset-failed): {res.returncode}"
             + (f" ({res.stderr.strip()[:200]})" if res.returncode else ""))
         return res.returncode == 0
-    systemctl("reset-failed", unit["unit"], log=log)
-    argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit['unit']}",
-            f"--working-directory={plan['repo']}"]
-    argv += [f"--setenv={k}={v}" for k, v in plan["env"].items()
+    return systemd_run(unit["unit"], plan["repo"], plan["env"], hub_args(plan, plan["port"]), log)
+
+
+def systemd_run(name: str, cwd, env: dict, command: list, log) -> bool:
+    """Make a transient unit again under its name (it is gone once stopped),
+    running ``command`` with ``env`` (less what systemd sets for each run):
+    systemd_start's, and the app updater's (app_update.Helper.start_hub)."""
+    systemctl("reset-failed", name, log=log)
+    argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={name}",
+            f"--working-directory={cwd}"]
+    argv += [f"--setenv={k}={v}" for k, v in env.items()
              if k not in UNIT_OWN_ENV and "\n" not in v]
-    argv += ["--", *hub_args(plan, plan["port"])]
+    argv += ["--", *command]
     for _ in range(10):         # the old unit's name can take a moment to free
         try:
             res = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
@@ -93,7 +100,7 @@ def systemd_start(plan: dict, unit: dict, log) -> bool:
         if res.returncode == 0:
             break
         time.sleep(0.5)
-    log(f"systemd-run --user --unit={unit['unit']}: {res.returncode}"
+    log(f"systemd-run --user --unit={name}: {res.returncode}"
         + (f" ({res.stderr.strip()[:200]})" if res.returncode else ""))
     return res.returncode == 0
 

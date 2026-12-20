@@ -10526,7 +10526,9 @@ async function noteLastUpdate() {
   if (!last || !last.at || Date.now() / 1000 - last.at > 900) return;
   const key = 'ens-update-seen-' + last.at;
   try { if (localStorage.getItem(key)) return; localStorage.setItem(key, '1'); } catch {}
-  if (last.ok) toast(`Updated to Ensemble ${last.to}`, 5000, 'ok');
+  // A reason on a done update: started outside its systemd service (#480).
+  if (last.ok) toast(`Updated to Ensemble ${last.to}` + (last.reason ? `. ${last.reason}` : ''),
+                     last.reason ? 10000 : 5000, 'ok');
   else if (last.rolledBack) toast(`Ensemble ${last.to} did not start, so ${last.from} was put back`, 10000, 'err');
 }
 // First run: claude and codex installed and signed in? One is enough.

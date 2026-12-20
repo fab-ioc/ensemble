@@ -4,7 +4,9 @@
   signed in as their own CLIs report it (``claude auth status``, ``codex login
   status``). Ensemble never reads their sign-in files or tokens.
 * Start Ensemble when I sign in: the Run key on Windows (no admin needed), a
-  LaunchAgent on a Mac (what ``install-launchd.sh`` writes for a checkout).
+  LaunchAgent on a Mac (what ``install-launchd.sh`` writes for a checkout), and
+  on Linux the systemd user service ``install-linux.sh`` writes for the app
+  (enabled or disabled, never written here).
 
 Standard library only.
 """
@@ -138,6 +140,81 @@ def move_launch_agent_aside(plist: Path, home: Path | None = None) -> Path:
     return aside
 
 
+LINUX_UNIT = "ensemble.service"
+
+
+def linux_unit_file() -> Path:
+    """Where install-linux.sh writes the app's systemd user service."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "systemd" / "user" / LINUX_UNIT
+
+
+def linux_unit_program(unit: Path) -> str | None:
+    """The program a unit file's ExecStart runs; "" when it names none, None
+    when there is no readable file."""
+    import shlex
+    try:
+        text = unit.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("ExecStart="):
+            try:
+                words = shlex.split(line[len("ExecStart="):])
+            except ValueError:
+                return ""
+            return words[0].lstrip("-@:+!") if words else ""
+    return ""
+
+
+def _same_file(a: str, b: Path) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _user_systemctl(*args: str) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True,
+                              timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _linux_status(exe: Path) -> dict:
+    """The app's unit enabled at sign-in or not. Only the installed app's own
+    unit (ExecStart is this program): a checkout's service under the same name
+    (install-systemd.sh) is not this app's to turn on or off, and a source
+    checkout never gets here."""
+    import app_version
+    unit = linux_unit_file()
+    program = linux_unit_program(unit)
+    if not app_version.packaged() or not program or not _same_file(program, exe):
+        return {"enabled": False, "supported": False}
+    got = _user_systemctl("is-enabled", LINUX_UNIT)
+    state = (got.stdout or "").strip() if got else ""
+    if state not in ("enabled", "enabled-runtime", "disabled"):
+        # No systemd user session (no bus), or a unit masked or broken.
+        return {"enabled": False, "supported": False}
+    return {"enabled": state != "disabled", "supported": True, "command": program,
+            "thisApp": True, "unit": str(unit)}
+
+
+def _linux_set(enabled: bool, exe: Path) -> dict:
+    status = _linux_status(exe)
+    if not status.get("supported") or status.get("enabled") == enabled:
+        return status
+    # Enabled or disabled for the next sign-in only: the hub that is running
+    # is this unit's, and stays.
+    got = _user_systemctl("enable" if enabled else "disable", LINUX_UNIT)
+    if got is None or got.returncode != 0:
+        why = ((got.stderr or got.stdout or "").strip() if got else "") or "systemctl did not answer"
+        raise OSError(f"could not {'enable' if enabled else 'disable'} {LINUX_UNIT}: {why}")
+    return _linux_status(exe)
+
+
 def autostart_command(exe: Path, port: int) -> list[str]:
     return [str(exe), "--port", str(port), "--background"]
 
@@ -200,6 +277,8 @@ def autostart_status(exe: Path, platform: str = sys.platform) -> dict:
         args = data.get("ProgramArguments") or []
         return {"enabled": True, "supported": True, "command": " ".join(map(str, args)),
                 "thisApp": bool(args) and str(args[0]) == str(exe)}
+    if platform.startswith("linux"):
+        return _linux_status(exe)
     return {"enabled": False, "supported": False}
 
 
@@ -241,4 +320,6 @@ def set_autostart(enabled: bool, exe: Path, port: int, log: Path,
         if moved:
             res["movedAside"] = str(moved)
         return res
+    if platform.startswith("linux"):
+        return _linux_set(enabled, exe)
     return {"enabled": False, "supported": False}

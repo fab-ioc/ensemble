@@ -664,15 +664,79 @@ class LinuxUpdateTest(unittest.TestCase):
                 h.start_hub(Path(d) / "Ensemble", True)
                 start.assert_called_once()
 
-    def test_a_transient_unit_is_not_started_again(self):
+    def test_a_transient_unit_is_made_again_under_its_name_running_the_new_program(self):
+        # #480: a hub run by systemd-run is started again the same way, not
+        # outside systemd.
         import restart_helper
         with tempfile.TemporaryDirectory() as d:
             h = self._helper(Path(d), {"unit": "run-u1.service", "transient": True})
+            exe = Path(d) / "Ensemble"
+            runs = []
+
+            def run(argv, **kw):
+                runs.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "", "")
             with mock.patch.object(restart_helper, "systemctl") as systemctl, \
+                    mock.patch.object(restart_helper.subprocess, "run", run), \
+                    mock.patch.dict(os.environ, {"INVOCATION_ID": "x", "XPC_SERVICE_NAME": "y",
+                                                 "ENSEMBLE_KEEP": "1"}), \
+                    mock.patch.object(app_update, "_start") as start:
+                h.start_hub(exe, True)
+            start.assert_not_called()
+            systemctl.assert_called_once_with("reset-failed", "run-u1.service", log=h.log)
+            self.assertEqual(len(runs), 1)
+            argv = runs[0]
+            self.assertEqual(argv[:6], ["systemd-run", "--user", "--quiet", "--collect",
+                                        "--unit=run-u1.service", f"--working-directory={Path(d)}"])
+            self.assertEqual(argv[argv.index("--") + 1:], [str(exe), "--background"])
+            self.assertIn("--setenv=ENSEMBLE_KEEP=1", argv)
+            self.assertFalse(any(a.startswith(("--setenv=INVOCATION_ID=", "--setenv=XPC_SERVICE_NAME="))
+                                 for a in argv))
+            self.assertEqual(h.unmanaged, "")
+            self.assertNotIn("reason", h.record(ok=True, stage="done"))
+
+    def test_a_transient_unit_that_cannot_be_made_again_falls_back_and_says_so(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "run-u1.service", "transient": True})
+            with mock.patch.object(restart_helper, "systemctl"), \
+                    mock.patch.object(restart_helper.time, "sleep"), \
+                    mock.patch.object(restart_helper.subprocess, "run",
+                                      lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "busy")), \
                     mock.patch.object(app_update, "_start", return_value=mock.Mock(pid=42)) as start:
                 h.start_hub(Path(d) / "Ensemble", True)
-            systemctl.assert_not_called()
             start.assert_called_once()
+            got = h.record(ok=True, stage="done")
+            self.assertIn("run-u1.service", got["reason"])
+            self.assertIn("started without it", got["reason"])
+            self.assertEqual(json.loads((Path(d) / "last.json").read_text())["reason"], got["reason"])
+
+    def test_a_unit_that_does_not_start_twice_falls_back_and_the_result_says_so(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "ensemble.service", "transient": False})
+
+            def systemctl(*args, log=None):
+                return subprocess.CompletedProcess(args, 0 if args[0] == "reset-failed" else 1)
+            with mock.patch.object(restart_helper, "systemctl", systemctl), \
+                    mock.patch.object(app_update, "_start", return_value=mock.Mock(pid=42)) as start:
+                h.start_hub(Path(d) / "Ensemble", True)
+                start.assert_called_once()
+                got = h.record(ok=True, stage="done")
+                self.assertEqual(got["reason"], "Its systemd service (ensemble.service) did not start, so "
+                                 "Ensemble was started without it and will not restart by itself if it stops.")
+                # A failure's own reason comes first.
+                got = h.record(ok=False, stage="rollback", reason="the new version did not start")
+                self.assertTrue(got["reason"].startswith("the new version did not start. Its systemd service"))
+                # A later start through the unit (a rollback's) says nothing of the earlier one.
+                with mock.patch.object(restart_helper, "systemctl",
+                                       lambda *a, log=None: subprocess.CompletedProcess(a, 0)):
+                    h.start_hub(Path(d) / "Ensemble", True)
+                self.assertNotIn("reason", h.record(ok=True, stage="done"))
+
+    def test_the_page_says_the_reason_of_a_done_update(self):
+        html = (Path(__file__).resolve().parent.parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn("toast(`Updated to Ensemble ${last.to}` + (last.reason ? `. ${last.reason}` : '')", html)
 
     def test_a_process_that_cannot_be_moved_out_of_the_unit_leaves_the_hub_running(self):
         import restart_helper
