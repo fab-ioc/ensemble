@@ -16486,7 +16486,11 @@ def check_for_update(force: bool = False) -> dict:
                                 result["keepsHost"] = False
             except (subprocess.SubprocessError, OSError, ValueError) as e:
                 result = {"available": False, "reason": f"error: {e.__class__.__name__}"}
-        _UPDATE_CHECK_CACHE = (now, result)
+        stamp = now
+        if result.get("reason") == "rate_limited" and result.get("retryAt"):
+            # GitHub's limit (#480): asked again once it lifts, not 30 minutes on.
+            stamp = min(now, float(result["retryAt"]) - _UPDATE_CHECK_TTL)
+        _UPDATE_CHECK_CACHE = (stamp, result)
         return result
     finally:
         _UPDATE_CHECK_LOCK = False
@@ -16511,6 +16515,9 @@ def update_check_view(info: dict, wait: bool = False) -> dict:
     # No task number or hash in what the page shows, even in the fallback line.
     if out.get("latestMessage"):
         out["latestMessage"] = update_notes.plain_title(str(out["latestMessage"]))
+    if out.get("reason") == "rate_limited":
+        # Counted from now: the cached answer can be minutes old.
+        out["message"] = app_update.rate_limit_words(out.get("retryAt"))
     if wait and out.get("available"):
         out["wait"] = update_wait()
     return out

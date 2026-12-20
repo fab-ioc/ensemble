@@ -453,10 +453,8 @@ jobs:
           systemctl --user show-environment > /dev/null
           bash packaging/test-install-linux.sh release
       - name: Update now on Linux, and rollback (from a build of this commit labelled 0.0.1)
-        # update-check proves the published release before this one updates;
-        # there is none for Linux yet, so this proves the update with this
-        # commit's own updater. Add linux-x64 to update-check once a Linux
-        # release is published.
+        # update-check proves the published release before this one updates
+        # (its updater); this proves the update with this commit's own updater.
         run: |
           sed -i 's/^VERSION = .*/VERSION = "0.0.1"/' app_version.py
           pyinstaller --noconfirm --distpath old-dist --workpath old-build packaging/ensemble.spec
@@ -471,7 +469,7 @@ jobs:
           if-no-files-found: error
 
   update-check:
-    needs: [version, windows, macos]
+    needs: [version, windows, macos, linux]
     strategy:
       fail-fast: false
       matrix:
@@ -482,6 +480,9 @@ jobs:
           - os: macos-15
             artifact: macos
             platform: macos-universal
+          - os: ubuntu-22.04
+            artifact: linux
+            platform: linux-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 18
     steps:

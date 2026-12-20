@@ -135,8 +135,10 @@
       say('Already up to date, nothing to install.');
     } else {
       el('wn-install').hidden = false;   // try again
-      say(r === 'fetch_failed' ? 'The hub could not reach GitHub to check for the update, try again.'
-                               : 'The hub could not check for the update, try again.', true);
+      // GitHub's limit on update checks says itself, with when to try (rate_limited).
+      say(r === 'rate_limited' && got.message ? String(got.message)
+          : r === 'fetch_failed' ? 'The hub could not reach GitHub to check for the update, try again.'
+          : 'The hub could not check for the update, try again.', true);
     }
     el(el('wn-install').hidden ? 'wn-later' : 'wn-install').focus();
   }

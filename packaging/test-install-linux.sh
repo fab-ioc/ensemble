@@ -1,8 +1,8 @@
 #!/bin/bash
 # The one-line Linux install, tested end to end from release files served
-# locally: a first install, an update in place, a refused checksum, a new
-# version that does not start (the old one comes back), another program on the
-# port, the uninstall, a first install that fails (no service left enabled),
+# locally: a first install, an update in place, Start at sign-in kept off by a
+# re-install, a refused checksum, a new version that does not start (the old one
+# comes back), another program on the port, the uninstall, a first install that fails (no service left enabled),
 # another hub's ensemble.service (refused without consent, replaced with it),
 # and the same without a systemd service (ENSEMBLE_NO_SERVICE=1). The release workflow runs it on the Linux build;
 # run it by hand the same way:
@@ -78,12 +78,21 @@ after=$(mainpid)
 ! leftovers || fail "the swap left a folder behind"
 echo "ok: updated in place ($before -> $after)"
 
+# 2b. Start at sign-in turned off (the unit disabled): a re-install keeps it off.
+systemctl --user disable ensemble.service
+install || fail "the install over a disabled service failed"
+answers || fail "the reinstalled app did not answer"
+! systemctl --user is-enabled --quiet ensemble.service || fail "the re-install turned Start at sign-in back on"
+systemctl --user enable ensemble.service
+echo "ok: a re-install keeps Start at sign-in off"
+
 # 3. A tarball that does not match SHA256SUMS.txt is not installed; the hub runs on.
+running=$(mainpid)
 bad="$work/bad"; mkdir -p "$bad"
 cp "$served/$tarball" "$bad/"
 echo "0000000000000000000000000000000000000000000000000000000000000000  $tarball" > "$bad/SHA256SUMS.txt"
 if ENSEMBLE_RELEASE_URL="file://$bad" sh "$served/install-linux.sh"; then fail "a bad checksum was installed"; fi
-[ "$(mainpid)" = "$after" ] || fail "a refused install stopped the running hub"
+[ "$(mainpid)" = "$running" ] || fail "a refused install stopped the running hub"
 echo "ok: a bad checksum is refused, the hub runs on"
 
 # 4. A new version that does not serve: the old one is put back and started.
