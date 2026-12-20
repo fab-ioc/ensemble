@@ -53,7 +53,7 @@ class Packaging(unittest.TestCase):
         self.assertIn("sh packaging/mac-universal2-wheels.sh venv/bin/python", mac)
         self.assertLess(mac.index("-r requirements.txt"), mac.index("mac-universal2-wheels.sh"))
         self.assertLess(mac.index("mac-universal2-wheels.sh"), mac.index("pyinstaller --noconfirm"))
-        self.assertEqual(wf.count("/api/notify"), 3, "both smoke tests ask the built hub whether it can notify")
+        self.assertEqual(wf.count("/api/notify"), 5, "every smoke test (Windows, macOS, Linux) asks the built hub whether it can notify")
         script = text("packaging/mac-universal2-wheels.sh")
         for need in ("macosx_10_9_universal2", "macosx_11_0_arm64", "macosx_10_13_x86_64",
                      "delocate-merge", 'CFFI="', 'CRYPTOGRAPHY="', "lipo -archs"):
