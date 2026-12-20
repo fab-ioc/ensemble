@@ -800,18 +800,23 @@ class Helper:
     def _gone(self, pid: int) -> bool:
         return not _pid_alive(pid) and _port_free(self.port)
 
+    def guard_unit(self) -> bool:
+        """Under a systemd unit, a project's long-running process in its
+        cgroup is moved out before anything is drained or stopped, as a
+        restart does (restart_helper.guard). False: one could not be, so the
+        update must leave the hub running untouched."""
+        if not self._unit():
+            return True
+        import restart_helper
+        if restart_helper.guard(self.plan, self.log):
+            return True
+        self.log("a project's long-running process could not be moved out of the "
+                 "hub's unit; the hub is left running")
+        return False
+
     def stop_hub(self) -> tuple[bool, bool]:
         """(via launchd, stopped): stopped only when the old hub's process is
-        gone and its port free, so nothing of the old app is still open.
-        Under a systemd unit, a project's long-running process in its cgroup
-        is moved out first, as a restart does (restart_helper.guard); one that
-        cannot be leaves the hub running."""
-        if self._unit():
-            import restart_helper
-            if not restart_helper.guard(self.plan, self.log):
-                self.log("a project's long-running process could not be moved out of the "
-                         "hub's unit; the hub is left running")
-                return False, False
+        gone and its port free, so nothing of the old app is still open."""
         via_service = self.stop_service()
         pid = int(self.plan.get("hubPid") or 0)
         for attempt in range(2):
@@ -911,6 +916,13 @@ class Helper:
 
     def _swap_and_start(self, cur_app: Path, folder: Path, names: list[str], new_from: Path,
                         new_names: list[str], prev: Path, failed: Path) -> dict:
+        if not self.guard_unit():
+            # Before the drain: no agent is paused for an update that cannot happen.
+            self.drop_lease()
+            return self.record(ok=False, stage="guard",
+                               reason="a project's long-running process could not be moved out of "
+                                      "the hub's systemd unit, so stopping the hub would kill it; "
+                                      "the hub is left running and nothing was changed")
         self.keep_agents = bool(self.plan.get("ptyHostVersion") and
                                 self.plan["ptyHostVersion"] == self.new_host_version)
         self.log("mode: " + ("hub only; agents keep running" if self.keep_agents

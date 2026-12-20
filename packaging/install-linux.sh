@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs (or updates) Ensemble on Linux (x86_64) from a GitHub release:
 #
-#   curl -fsSL https://github.com/fab-ioc/ensemble/releases/latest/download/install-linux.sh | bash
+#   curl -fsSL https://github.com/fab-ioc/ensemble/releases/latest/download/install-linux.sh | sh
 #
 # No sudo, no git, no Python: it downloads the release tarball over https,
 # checks it against the release's SHA256SUMS.txt, puts the app in
@@ -27,6 +27,10 @@
 #                         checkout's install-systemd.sh, say) is stopped and
 #                         its service replaced without asking
 #   ENSEMBLE_WAIT_SECONDS how long to wait for the hub to answer (default 60)
+#
+# Everything runs inside main, called on the last line: a download cut short
+# defines at most part of a function and runs nothing.
+main() {
 set -eu
 
 VERSION="@VERSION@"
@@ -79,7 +83,11 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/ensemble-install.XXXXXX")
 NEW="$PREFIX/.app.new.$$"
 OLD="$PREFIX/.app.old.$$"
 UNIT_OLD="$TMP/unit.old"
-moved_old= placed= unit_written= launcher_new= was_running= finished=
+moved_old= placed= unit_written= unit_was_enabled= launcher_new= new_pid= finished=
+# How the hub that was running is started again if the install fails: unit
+# (its systemd service), program (this app, run by the launcher), other (a hub
+# stopped through its own API, which only its owner can start again).
+was_running=
 
 # The service, started (or restarted) the way the install leaves it.
 start_service() {
@@ -97,6 +105,13 @@ on_exit() {
     if [ -n "$use_systemd" ] && [ -n "$placed" ]; then
       systemctl --user stop "$UNIT" >/dev/null 2>&1 || true
     fi
+    # The new app started without the service: stopped before its folder goes.
+    if [ -n "$new_pid" ]; then
+      kill "$new_pid" 2>/dev/null || true
+      i=0
+      while kill -0 "$new_pid" 2>/dev/null && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+      kill -9 "$new_pid" 2>/dev/null || true
+    fi
     if [ -n "$placed" ] && [ -e "$APPDIR" ]; then
       rm -rf "$APPDIR"
     fi
@@ -105,16 +120,30 @@ on_exit() {
     fi
     if [ -n "$launcher_new" ]; then rm -f "$LAUNCHER"; fi
     if [ -n "$unit_written" ]; then
+      # The enable link a first install made goes too (while the unit file
+      # that names it is still there).
+      if [ -z "$unit_was_enabled" ]; then systemctl --user disable "$UNIT" >/dev/null 2>&1 || true; fi
       if [ -f "$UNIT_OLD" ]; then cp "$UNIT_OLD" "$UNIT_FILE"; else rm -f "$UNIT_FILE"; fi
       systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
-    if [ -n "$was_running" ] && [ -n "$use_systemd" ] && [ -f "$UNIT_FILE" ]; then
-      if systemctl --user start "$UNIT" >/dev/null 2>&1; then
-        echo "Ensemble install: the previous Ensemble was started again" >&2
-      else
-        echo "Ensemble install: could not start the previous Ensemble: systemctl --user start $UNIT" >&2
-      fi
-    fi
+    case "$was_running" in
+      unit)
+        if [ -f "$UNIT_FILE" ] && systemctl --user start "$UNIT" >/dev/null 2>&1; then
+          echo "Ensemble install: the previous Ensemble was started again" >&2
+        else
+          echo "Ensemble install: could not start the previous Ensemble: systemctl --user start $UNIT" >&2
+        fi ;;
+      program)
+        if [ -x "$EXE" ]; then
+          mkdir -p "$(dirname "$LOG")"
+          nohup "$EXE" --port "$PORT" --background >/dev/null 2>&1 &
+          echo "Ensemble install: the previous Ensemble was started again" >&2
+        else
+          echo "Ensemble install: could not start the previous Ensemble: $EXE is missing" >&2
+        fi ;;
+      other)
+        echo "Ensemble install: the Ensemble hub that was running was stopped; start it again the way you started it" >&2 ;;
+    esac
   fi
   rm -rf "$NEW" "$TMP"
   if [ -n "$finished" ] && [ -e "$OLD" ]; then rm -rf "$OLD"; fi
@@ -166,7 +195,7 @@ ask_replace() {
     y|Y|yes|YES|Yes) return 0 ;;
   esac
   die "nothing was changed. To let the install stop it, run:
-  curl -fsSL https://github.com/$REPO/releases/latest/download/install-linux.sh | ENSEMBLE_REPLACE_OLD_HUB=1 bash"
+  curl -fsSL https://github.com/$REPO/releases/latest/download/install-linux.sh | ENSEMBLE_REPLACE_OLD_HUB=1 sh"
 }
 
 if [ -n "$use_systemd" ] && [ -f "$UNIT_FILE" ] && ! unit_is_ours; then
@@ -175,7 +204,7 @@ if [ -n "$use_systemd" ] && [ -f "$UNIT_FILE" ] && ! unit_is_ours; then
   if unit_active; then
     say "Stopping it ..."
     systemctl --user stop "$UNIT" || die "could not stop $UNIT; nothing was changed"
-    was_running=1
+    was_running=unit
   fi
 fi
 
@@ -189,7 +218,7 @@ if unit_active && unit_is_ours; then
     die "a project's long-running process above would stop with Ensemble; stop it first. Nothing was changed"
   fi
   systemctl --user stop "$UNIT" || die "could not stop $UNIT; nothing was changed"
-  was_running=1
+  was_running=unit
 fi
 
 # A hub this app runs without the service (started by the launcher), or any
@@ -206,15 +235,18 @@ case "$(field state "$st")" in
       # This app, started by the launcher without the service.
       say "Stopping the running Ensemble ..."
       kill "$pid" 2>/dev/null || true
+      stopped=program
     else
       say "$(field message "$st")"
       ask_replace "Stop that hub and start Ensemble $VERSION in its place?"
       "$NEW_EXE" --stop-old-hub --port "$PORT" 2>&1 | sed 's/^/  /' || true
+      stopped=other
     fi
     i=0
     while [ "$(field state "$(port_status)")" != free ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
     [ "$(field state "$(port_status)")" = free ] || die "the running Ensemble hub did not stop; nothing was changed"
-    was_running=1
+    # A hub stopped above under the unit stays one to start through the unit.
+    [ -n "$was_running" ] || was_running=$stopped
     ;;
 esac
 
@@ -282,7 +314,7 @@ case "\${1:-open}" in
   status)  if has_unit; then systemctl --user --no-pager status "\$UNIT" || true; fi
            if serving; then echo "Ensemble answers on \$URL"; else echo "Ensemble is not running"; fi ;;
   logs)    tail -n 100 -F "\$LOG" ;;
-  update)  curl -fsSL "https://github.com/\$REPO/releases/latest/download/install-linux.sh" | bash ;;
+  update)  curl -fsSL "https://github.com/\$REPO/releases/latest/download/install-linux.sh" | sh ;;
   version) curl -fs --max-time 2 "\${URL}api/version" 2>/dev/null | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ;;
   uninstall)
     if has_unit; then
@@ -309,6 +341,7 @@ if [ -n "$use_systemd" ]; then
   # claude and codex where your shell does.
   mkdir -p "$UNIT_DIR"
   [ -f "$UNIT_FILE" ] && cp "$UNIT_FILE" "$UNIT_OLD"
+  if systemctl --user is-enabled --quiet "$UNIT" 2>/dev/null; then unit_was_enabled=1; fi
   unit_written=1
   cat >"$UNIT_FILE" <<UNITFILE
 # Written by Ensemble's install-linux.sh; \`ensemble uninstall\` removes it.
@@ -333,6 +366,7 @@ else
   say "Starting Ensemble ..."
   mkdir -p "$(dirname "$LOG")"
   nohup "$EXE" --port "$PORT" --background >/dev/null 2>&1 &
+  new_pid=$!
 fi
 
 i=0
@@ -370,3 +404,6 @@ if [ "${ENSEMBLE_NO_OPEN:-}" != 1 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAN
 else
   say "Ensemble $VERSION is running: open $URL in your browser."
 fi
+}
+
+main "$@"

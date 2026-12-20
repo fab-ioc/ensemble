@@ -637,7 +637,6 @@ class LinuxUpdateTest(unittest.TestCase):
                 calls.append(args)
                 return subprocess.CompletedProcess(args, 0)
             with mock.patch.object(restart_helper, "systemctl", systemctl), \
-                    mock.patch.object(restart_helper, "guard", lambda plan, log: True), \
                     mock.patch.object(app_update, "_start") as start:
                 self.assertEqual(h.stop_hub(), (True, True))
                 h.start_hub(Path(d) / "Ensemble", True)
@@ -680,8 +679,16 @@ class LinuxUpdateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             h = self._helper(Path(d), {"unit": "ensemble.service", "transient": False})
             with mock.patch.object(restart_helper, "guard", lambda plan, log: False), \
-                    mock.patch.object(restart_helper, "systemctl") as systemctl:
-                self.assertEqual(h.stop_hub(), (False, False))
+                    mock.patch.object(restart_helper, "systemctl") as systemctl, \
+                    mock.patch.object(app_update, "_post") as post, \
+                    mock.patch.object(h, "stop_hub") as stop_hub:
+                got = h._swap_and_start(Path(d), Path(d), [], Path(d), [], Path(d) / "prev", Path(d) / "failed")
+            # Refused before the drain: no agent was paused, nothing stopped.
+            self.assertFalse(got["ok"])
+            self.assertEqual(got["stage"], "guard")
+            self.assertIn("long-running process", got["reason"])
+            post.assert_not_called()
+            stop_hub.assert_not_called()
             systemctl.assert_not_called()
 
 
