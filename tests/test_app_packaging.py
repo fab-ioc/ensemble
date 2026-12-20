@@ -742,6 +742,9 @@ class LinuxUpdateTest(unittest.TestCase):
         self.assertIn("const also = last.unmanaged ? `. ${last.unmanaged}` : '';", html)
         self.assertIn("toast(`Updated to Ensemble ${last.to}${also}`", html)
         self.assertIn("toast(`Ensemble ${last.to} did not start, so ${last.from} was put back${also}`", html)
+        # The live update dialog's rollback line carries it too.
+        self.assertIn("const also = last && last.unmanaged ? `. ${last.unmanaged}` : '';", html)
+        self.assertIn("was put back`) + also);", html)
 
     def test_a_process_that_cannot_be_moved_out_of_the_unit_leaves_the_hub_running(self):
         import restart_helper

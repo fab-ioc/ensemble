@@ -87,11 +87,12 @@ systemctl --user enable ensemble.service
 echo "ok: a re-install keeps Start at sign-in off"
 
 # 3. A tarball that does not match SHA256SUMS.txt is not installed; the hub runs on.
+running=$(mainpid)
 bad="$work/bad"; mkdir -p "$bad"
 cp "$served/$tarball" "$bad/"
 echo "0000000000000000000000000000000000000000000000000000000000000000  $tarball" > "$bad/SHA256SUMS.txt"
 if ENSEMBLE_RELEASE_URL="file://$bad" sh "$served/install-linux.sh"; then fail "a bad checksum was installed"; fi
-[ "$(mainpid)" = "$after" ] || fail "a refused install stopped the running hub"
+[ "$(mainpid)" = "$running" ] || fail "a refused install stopped the running hub"
 echo "ok: a bad checksum is refused, the hub runs on"
 
 # 4. A new version that does not serve: the old one is put back and started.

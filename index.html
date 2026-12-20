@@ -10966,9 +10966,10 @@ async function runUpdate() {
         const st = await updJson('/api/update-status');
         if (!mine()) return;
         const last = st && st.last;
-        fail(last && last.rolledBack && last.from
+        const also = last && last.unmanaged ? `. ${last.unmanaged}` : '';
+        fail((last && last.rolledBack && last.from
           ? `Ensemble ${target} did not start, so ${last.from} was put back`
-          : `Ensemble ${target} did not start, so ${cfg.version} was put back`);
+          : `Ensemble ${target} did not start, so ${cfg.version} was put back`) + also);
         return;
       }
       document.getElementById('update-overlay').hidden = true;
