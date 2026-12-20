@@ -81,8 +81,15 @@ jobs:
           foreach ($page in "/", "/session", "/fileview", "/static/vendor/xterm/xterm.min.js") {
             if ($ok) { Invoke-WebRequest "http://127.0.0.1:8790$page" -UseBasicParsing | Out-Null }
           }
-          # The built app can notify (cryptography and cffi are inside it).
-          $noNotify = $ok -and -not (Invoke-RestMethod http://127.0.0.1:8790/api/notify -TimeoutSec 5).available
+          # The built app can notify (cryptography and cffi are inside it). It
+          # answers /api/version while it starts, the rest (503) only once started.
+          $notify = $null
+          if ($ok) {
+            foreach ($i in 1..60) {
+              try { $notify = Invoke-RestMethod http://127.0.0.1:8790/api/notify -TimeoutSec 5; break } catch { Start-Sleep 1 }
+            }
+          }
+          $noNotify = $ok -and -not ($notify -and $notify.available)
           '{"root":".","q":"VERSION"}' | dist\Ensemble\Ensemble.exe --run workspace_search | Out-Null
           Get-Process Ensemble -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content (Join-Path $home_ ".ensemble\logs\ensemble.log") -ErrorAction SilentlyContinue | Select-Object -Last 40
@@ -103,7 +110,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # A universal2 build needs a universal2 Python: the python.org installer.
@@ -148,8 +155,11 @@ jobs:
             for page in / /session /fileview /static/vendor/xterm/xterm.min.js; do
               curl -fs -o /dev/null "http://127.0.0.1:8790$page"
             done
-            # The built app can notify (cryptography and cffi are inside it).
-            curl -fs http://127.0.0.1:8790/api/notify | grep -Eq '"available": ?true' \
+            # The built app can notify (cryptography and cffi are inside it). It
+            # answers /api/version while it starts, the rest (503) only once started.
+            notify=
+            for i in $(seq 60); do notify=$(curl -fs http://127.0.0.1:8790/api/notify) && break; sleep 1; done
+            printf '%s' "$notify" | grep -Eq '"available": ?true' \
               || { echo "::error::the built hub cannot send notifications"; curl -s http://127.0.0.1:8790/api/notify; no_notify=1; }
           fi
           echo '{"root":".","q":"VERSION"}' | dist/Ensemble.app/Contents/MacOS/Ensemble --run workspace_search > /dev/null
@@ -416,7 +426,10 @@ jobs:
             for page in / /session /fileview /static/vendor/xterm/xterm.min.js; do
               curl -fs -o /dev/null "http://127.0.0.1:8790$page"
             done
-            curl -fs http://127.0.0.1:8790/api/notify | grep -Eq '"available": ?true' \
+            # It answers /api/version while it starts, the rest (503) only once started.
+            notify=
+            for i in $(seq 60); do notify=$(curl -fs http://127.0.0.1:8790/api/notify) && break; sleep 1; done
+            printf '%s' "$notify" | grep -Eq '"available": ?true' \
               || { echo "::error::the built hub cannot send notifications"; curl -s http://127.0.0.1:8790/api/notify; no_notify=1; }
           fi
           echo '{"root":".","q":"VERSION"}' | dist/Ensemble/Ensemble --run workspace_search > /dev/null
@@ -466,7 +479,7 @@ jobs:
           - os: windows-latest
             artifact: windows
             platform: windows-x64
-          - os: macos-14
+          - os: macos-15
             artifact: macos
             platform: macos-universal
     runs-on: ${{ matrix.os }}
