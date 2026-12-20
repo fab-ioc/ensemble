@@ -151,7 +151,10 @@ class PickReleaseTest(unittest.TestCase):
         self.assertEqual(app_update.platform_key("win32", "AMD64"), "windows-x64")
         self.assertEqual(app_update.platform_key("win32", "ARM64"), "windows-x64")
         self.assertEqual(app_update.platform_key("darwin", "arm64"), "macos-universal")
-        self.assertIsNone(app_update.platform_key("linux", "x86_64"))
+        self.assertEqual(app_update.platform_key("linux", "x86_64"), "linux-x64")
+        self.assertEqual(app_update.platform_key("linux", "AMD64"), "linux-x64")
+        self.assertIsNone(app_update.platform_key("linux", "aarch64"))
+        self.assertIsNone(app_update.platform_key("freebsd14", "amd64"))
 
 
 class ChecksumTest(unittest.TestCase):
@@ -551,6 +554,142 @@ class MacUpdateReadyTest(unittest.TestCase):
             self.assertIn("does not verify", got["reason"])
             h.stop_hub.assert_not_called()
             self.assertEqual((cur / "Contents" / "MacOS" / "Ensemble").read_text(), "old")
+
+
+class LinuxUpdateTest(unittest.TestCase):
+    """ED-479: the Linux build updates from its tarball, under its systemd unit."""
+
+    def _tarball(self, path: Path, members: dict, mode: int = 0o755) -> bytes:
+        import io
+        import tarfile
+        with tarfile.open(path, "w:gz") as t:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                raw = data.encode()
+                info.size, info.mode = len(raw), mode
+                t.addfile(info, io.BytesIO(raw))
+        return path.read_bytes()
+
+    def test_asset_name_and_pick_release(self):
+        self.assertEqual(app_update.update_asset_name("1.2.0", "linux-x64"),
+                         "Ensemble-1.2.0-linux-x64.tar.gz")
+        rels = [_release("v1.2.0", ["Ensemble-1.2.0-linux-x64.tar.gz", "Ensemble-linux-x64.tar.gz",
+                                    "SHA256SUMS.txt"]),
+                _release("v1.3.0", _assets("1.3.0"))]                    # Windows only
+        rel = app_update.pick_release(rels, "1.0.0", "linux-x64")
+        self.assertEqual(rel["version"], "1.2.0")
+        self.assertEqual(rel["assetName"], "Ensemble-1.2.0-linux-x64.tar.gz")
+
+    def test_stage_unpacks_the_tarball_and_keeps_the_executable_bit(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = self._tarball(d / "src.tar.gz", {"Ensemble/Ensemble": "new",
+                                                    "Ensemble/_internal/lib.txt": "new"})
+            rel = {"version": "2.0.0", "assetName": "Ensemble-2.0.0-linux-x64.tar.gz",
+                   "assetUrl": "u", "sumsUrl": "s"}
+            sums = f"{hashlib.sha256(data).hexdigest()}  {rel['assetName']}\n".encode()
+
+            def fetch(url, dest):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                return dest
+            app = app_update.stage(rel, d / "update", "linux", get=lambda u: sums, fetch=fetch)
+            exe = app_update.exe_in(app, "linux")
+            self.assertEqual(exe, app / "Ensemble")
+            self.assertEqual(exe.read_text(), "new")
+            self.assertTrue(os.access(exe, os.X_OK))
+
+    def test_unpack_refuses_entries_outside(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self._tarball(d / "evil.tar.gz", {"../evil.txt": "x", "Ensemble/Ensemble": "x"})
+            with self.assertRaises(ValueError):
+                app_update.unpack(d / "evil.tar.gz", d / "out", "linux")
+            self.assertFalse((d / "evil.txt").exists())
+
+    def test_program_and_own_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "Ensemble").mkdir()
+            (d / "Ensemble" / "Ensemble").write_text("x")
+            self.assertEqual(app_update.find_app(d, "linux"), d / "Ensemble")
+            with self.assertRaises(FileNotFoundError):
+                app_update.find_app(d, "win32")
+            (d / "_internal").mkdir()
+            (d / "Ensemble.exe").write_text("not ours on Linux")
+            self.assertEqual(app_update.old_names(d, [], "linux"), ["Ensemble", "_internal"])
+            self.assertEqual(app_update.old_names(d, [], "win32"), ["Ensemble.exe", "_internal"])
+
+    def _helper(self, d: Path, unit):
+        plan = {"platform": "linux", "fromVersion": "1.0.0", "toVersion": "2.0.0",
+                "app": str(d), "newApp": str(d / "new"), "port": 1, "hubPid": 0, "args": ["--background"],
+                "launchd": None, "systemd": unit, "leaseId": "L", "leasePath": str(d / "restart.lease"),
+                "log": str(d / "update.log"), "resultPath": str(d / "last.json")}
+        return app_update.Helper(plan)
+
+    def test_under_its_unit_the_hub_is_stopped_and_started_through_systemctl(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "ensemble.service", "transient": False})
+            calls = []
+
+            def systemctl(*args, log=None):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0)
+            with mock.patch.object(restart_helper, "systemctl", systemctl), \
+                    mock.patch.object(app_update, "_start") as start:
+                self.assertEqual(h.stop_hub(), (True, True))
+                h.start_hub(Path(d) / "Ensemble", True)
+            self.assertEqual(calls, [("stop", "ensemble.service"), ("start", "ensemble.service")])
+            start.assert_not_called()
+
+    def test_a_failed_unit_is_reset_then_started_and_a_dead_one_falls_back_to_the_program(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "ensemble.service", "transient": False})
+            calls = []
+            codes = iter([1, 0, 0])
+
+            def systemctl(*args, log=None):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0 if args[0] == "reset-failed" else next(codes))
+            with mock.patch.object(restart_helper, "systemctl", systemctl), \
+                    mock.patch.object(app_update, "_start") as start:
+                h.start_hub(Path(d) / "Ensemble", True)
+                start.assert_not_called()
+                self.assertEqual(calls, [("start", "ensemble.service"), ("reset-failed", "ensemble.service"),
+                                         ("start", "ensemble.service")])
+                codes = iter([1, 1])
+                start.return_value = mock.Mock(pid=42)
+                h.start_hub(Path(d) / "Ensemble", True)
+                start.assert_called_once()
+
+    def test_a_transient_unit_is_not_started_again(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "run-u1.service", "transient": True})
+            with mock.patch.object(restart_helper, "systemctl") as systemctl, \
+                    mock.patch.object(app_update, "_start", return_value=mock.Mock(pid=42)) as start:
+                h.start_hub(Path(d) / "Ensemble", True)
+            systemctl.assert_not_called()
+            start.assert_called_once()
+
+    def test_a_process_that_cannot_be_moved_out_of_the_unit_leaves_the_hub_running(self):
+        import restart_helper
+        with tempfile.TemporaryDirectory() as d:
+            h = self._helper(Path(d), {"unit": "ensemble.service", "transient": False})
+            with mock.patch.object(restart_helper, "guard", lambda plan, log: False), \
+                    mock.patch.object(restart_helper, "systemctl") as systemctl, \
+                    mock.patch.object(app_update, "_post") as post, \
+                    mock.patch.object(h, "stop_hub") as stop_hub:
+                got = h._swap_and_start(Path(d), Path(d), [], Path(d), [], Path(d) / "prev", Path(d) / "failed")
+            # Refused before the drain: no agent was paused, nothing stopped.
+            self.assertFalse(got["ok"])
+            self.assertEqual(got["stage"], "guard")
+            self.assertIn("long-running process", got["reason"])
+            post.assert_not_called()
+            stop_hub.assert_not_called()
+            systemctl.assert_not_called()
 
 
 class AgentCheckTest(unittest.TestCase):

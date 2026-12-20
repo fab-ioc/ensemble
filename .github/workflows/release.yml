@@ -1,14 +1,20 @@
-# Builds the Ensemble app for Windows and macOS and, for a version tag,
+# Builds the Ensemble app for Windows, macOS and Linux and, for a version tag,
 # publishes a GitHub Release with it. The installed app updates itself from
 # these releases (app_update.py), so the asset names below are its contract:
 #   Ensemble-<version>-windows-x64.zip      (update; the Ensemble folder)
 #   Ensemble-<version>-windows-x64-setup.exe (installer, for people)
 #   Ensemble-<version>-macos-universal.zip  (update; Ensemble.app)
 #   Ensemble-<version>-macos-universal.dmg  (for people)
+#   Ensemble-<version>-linux-x64.tar.gz     (update and install; the Ensemble folder)
 #   SHA256SUMS.txt                          (updates refuse an asset without it)
-#   install-mac.sh                          (the one-line Mac install, of this version)
+#   install-mac.sh, install-linux.sh        (the one-line installs, of this version)
+# and, for the README's download links (releases/latest/download/<name>), the
+# same files under a name without the version:
+#   Ensemble-windows-x64-setup.exe, Ensemble-macos-universal.dmg,
+#   Ensemble-linux-x64.tar.gz
 #
-# Release: set app_version.VERSION, merge, then push the tag "v" + VERSION.
+# Release: set app_version.VERSION, merge, then push the tag "v" + VERSION
+# (docs/contributing.md).
 # Run by hand (workflow_dispatch), it only builds: the files are the run's
 # artifacts, and nothing is published.
 name: release
@@ -75,8 +81,15 @@ jobs:
           foreach ($page in "/", "/session", "/fileview", "/static/vendor/xterm/xterm.min.js") {
             if ($ok) { Invoke-WebRequest "http://127.0.0.1:8790$page" -UseBasicParsing | Out-Null }
           }
-          # The built app can notify (cryptography and cffi are inside it).
-          $noNotify = $ok -and -not (Invoke-RestMethod http://127.0.0.1:8790/api/notify -TimeoutSec 5).available
+          # The built app can notify (cryptography and cffi are inside it). It
+          # answers /api/version while it starts, the rest (503) only once started.
+          $notify = $null
+          if ($ok) {
+            foreach ($i in 1..60) {
+              try { $notify = Invoke-RestMethod http://127.0.0.1:8790/api/notify -TimeoutSec 5; break } catch { Start-Sleep 1 }
+            }
+          }
+          $noNotify = $ok -and -not ($notify -and $notify.available)
           '{"root":".","q":"VERSION"}' | dist\Ensemble\Ensemble.exe --run workspace_search | Out-Null
           Get-Process Ensemble -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content (Join-Path $home_ ".ensemble\logs\ensemble.log") -ErrorAction SilentlyContinue | Select-Object -Last 40
@@ -97,7 +110,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # A universal2 build needs a universal2 Python: the python.org installer.
@@ -142,8 +155,11 @@ jobs:
             for page in / /session /fileview /static/vendor/xterm/xterm.min.js; do
               curl -fs -o /dev/null "http://127.0.0.1:8790$page"
             done
-            # The built app can notify (cryptography and cffi are inside it).
-            curl -fs http://127.0.0.1:8790/api/notify | grep -Eq '"available": ?true' \
+            # The built app can notify (cryptography and cffi are inside it). It
+            # answers /api/version while it starts, the rest (503) only once started.
+            notify=
+            for i in $(seq 60); do notify=$(curl -fs http://127.0.0.1:8790/api/notify) && break; sleep 1; done
+            printf '%s' "$notify" | grep -Eq '"available": ?true' \
               || { echo "::error::the built hub cannot send notifications"; curl -s http://127.0.0.1:8790/api/notify; no_notify=1; }
           fi
           echo '{"root":".","q":"VERSION"}' | dist/Ensemble.app/Contents/MacOS/Ensemble --run workspace_search > /dev/null
@@ -380,6 +396,80 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  linux:
+    needs: version
+    # The oldest supported runner: the build needs the glibc it was built
+    # against, or newer, so an older one runs on more distributions.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the build tools
+        run: python -m pip install pyinstaller==6.22.3 -r requirements.txt
+      - name: Build Ensemble
+        run: pyinstaller --noconfirm packaging/ensemble.spec
+      - name: Smoke test (the hub starts and serves its pages)
+        run: |
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          dist/Ensemble/Ensemble --background --port 8790 &
+          pid=$!
+          ok=
+          for i in $(seq 60); do
+            if curl -fs http://127.0.0.1:8790/api/version | grep -q "\"$VERSION\""; then ok=1; break; fi
+            sleep 1
+          done
+          if [ -n "$ok" ]; then
+            for page in / /session /fileview /static/vendor/xterm/xterm.min.js; do
+              curl -fs -o /dev/null "http://127.0.0.1:8790$page"
+            done
+            # It answers /api/version while it starts, the rest (503) only once started.
+            notify=
+            for i in $(seq 60); do notify=$(curl -fs http://127.0.0.1:8790/api/notify) && break; sleep 1; done
+            printf '%s' "$notify" | grep -Eq '"available": ?true' \
+              || { echo "::error::the built hub cannot send notifications"; curl -s http://127.0.0.1:8790/api/notify; no_notify=1; }
+          fi
+          echo '{"root":".","q":"VERSION"}' | dist/Ensemble/Ensemble --run workspace_search > /dev/null
+          kill "$pid" || true
+          tail -40 "$HOME/.ensemble/logs/ensemble.log" || true
+          [ -n "$ok" ] || { echo "::error::the built hub did not answer /api/version with $VERSION"; exit 1; }
+          [ -z "${no_notify:-}" ] || exit 1
+      - name: Tarball (update and install) and the one-line install
+        run: |
+          mkdir -p release
+          tar -C dist -czf "release/Ensemble-$VERSION-linux-x64.tar.gz" Ensemble
+          sed "s/@VERSION@/$VERSION/g" packaging/install-linux.sh > release/install-linux.sh
+          chmod +x release/install-linux.sh
+      - name: The one-line install, end to end (install, update, refused checksum, rollback, uninstall)
+        run: |
+          # A systemd user session for the runner's account, as on a desktop.
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for i in $(seq 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          systemctl --user show-environment > /dev/null
+          bash packaging/test-install-linux.sh release
+      - name: Update now on Linux, and rollback (from a build of this commit labelled 0.0.1)
+        # update-check proves the published release before this one updates;
+        # there is none for Linux yet, so this proves the update with this
+        # commit's own updater. Add linux-x64 to update-check once a Linux
+        # release is published.
+        run: |
+          sed -i 's/^VERSION = .*/VERSION = "0.0.1"/' app_version.py
+          pyinstaller --noconfirm --distpath old-dist --workpath old-build packaging/ensemble.spec
+          git checkout app_version.py
+          mkdir -p old
+          tar -C old-dist -czf old/Ensemble-0.0.1-linux-x64.tar.gz Ensemble
+          python tests/release_update_e2e.py --new-dir release --platform linux-x64 --old-dir old
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: release/*
+          if-no-files-found: error
+
   update-check:
     needs: [version, windows, macos]
     strategy:
@@ -389,7 +479,7 @@ jobs:
           - os: windows-latest
             artifact: windows
             platform: windows-x64
-          - os: macos-14
+          - os: macos-15
             artifact: macos
             platform: macos-universal
     runs-on: ${{ matrix.os }}
@@ -408,7 +498,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, windows, macos, update-check]
+    needs: [version, windows, macos, linux, update-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -423,6 +513,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release
+          v="${{ needs.version.outputs.version }}"
+          # The README links releases/latest/download/<name>: names without the version.
+          cp "Ensemble-$v-windows-x64-setup.exe" Ensemble-windows-x64-setup.exe
+          cp "Ensemble-$v-macos-universal.dmg" Ensemble-macos-universal.dmg
+          cp "Ensemble-$v-linux-x64.tar.gz" Ensemble-linux-x64.tar.gz
           sha256sum Ensemble-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sed "s/@VERSION@/${{ needs.version.outputs.version }}/g" ../packaging/release-notes.md > ../notes.md

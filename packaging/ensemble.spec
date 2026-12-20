@@ -52,7 +52,10 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["tkinter", "test", "unittest.test"],
+    # PIL: the Mac build has Pillow only to turn icon-512.png into the app's
+    # icon; its wheels are one architecture each, so bundled it breaks the
+    # universal2 app. The hub runs without it (icon_colour reads PNGs itself).
+    excludes=["tkinter", "test", "unittest.test", "PIL"],
     optimize=0,
 )
 pyz = PYZ(a.pure)

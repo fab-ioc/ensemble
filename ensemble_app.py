@@ -82,10 +82,17 @@ def _restart_helper(argv: list[str]) -> None:
     sys.exit(restart_helper.run(argv[1]))
 
 
+def _restart_guard(argv: list[str]) -> None:
+    # The Linux launcher's stop and the installer's update ask it first.
+    import restart_guard
+    sys.exit(restart_guard.main(argv[1:]))
+
+
 SCRIPTS = {
     "app_update": _app_update,
     "pty_host": _pty_host,
     "restart_helper": _restart_helper,
+    "restart_guard": _restart_guard,
     "agent_hook": _agent_hook,
     "task_tool_hook": _task_tool_hook,
     "artifact_guard": _artifact_guard,

@@ -127,7 +127,11 @@ class LinuxBackend(Backend):
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(plan, f)
-        argv = [sys.executable, str(Path(plan["repo"]) / "restart_helper.py"), str(path)]
+        import app_version
+        if app_version.packaged():
+            argv = [sys.executable, "--run", "restart_helper", str(path)]
+        else:
+            argv = [sys.executable, str(Path(plan["repo"]) / "restart_helper.py"), str(path)]
         result = self.start_detached(argv, Path(plan["log"]))
         if not result.get("started"):
             path.unlink(missing_ok=True)

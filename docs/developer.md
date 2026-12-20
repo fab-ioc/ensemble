@@ -91,4 +91,4 @@ This creates a fresh fictional hub under `/tmp`, on port 8791, with stand-ins fo
 
 ## Releasing
 
-Set `VERSION` in `app_version.py`, merge it into main, then push a matching `v<version>` tag. `.github/workflows/release.yml` builds the app artifacts and publishes a release with checksums. To build locally, install `pyinstaller` and `requirements.txt`, then run `pyinstaller --noconfirm packaging/ensemble.spec`. Consult the release workflow before changing an installer or a platform script.
+[Developing Ensemble](contributing.md#cut-a-release) has the steps: set `VERSION` in `app_version.py`, merge it into main, then push a matching `v<version>` tag; `.github/workflows/release.yml` builds Windows, macOS and Linux, tests them and publishes the release with checksums and fixed-name copies of the downloads. [Build the app](contributing.md#build-the-app) covers a local build. Consult the release workflow before changing an installer or a platform script.
