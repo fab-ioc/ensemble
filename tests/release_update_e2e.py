@@ -77,8 +77,12 @@ def asset(folder: Path, platform: str) -> tuple[str, Path]:
 
 def published_previous(dest: Path, platform: str, target: str) -> tuple[str, Path]:
     api = f"https://api.github.com/repos/{app_version.REPO}/releases?per_page=100"
-    request = urllib.request.Request(api, headers={"Accept": "application/vnd.github+json",
-                                                   "User-Agent": "Ensemble-release-test"})
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Ensemble-release-test"}
+    # Shared CI runners exhaust GitHub's anonymous API limit (403 on the v0.9.5 tag run).
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(api, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         releases = json.load(response)
     candidates = []
