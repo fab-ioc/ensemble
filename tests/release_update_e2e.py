@@ -3,7 +3,7 @@
 Locally on Windows:
     python tests/release_update_e2e.py --old-dir C:\\old-release --new-dir C:\\new-release
 
-The folders contain the platform's Ensemble-<version>-<platform>.zip. CI can
+The folders contain the platform's Ensemble-<version>-<platform>.zip (.tar.gz on Linux). CI can
 download the newest published predecessor with --download-previous. No app in
 this test ever sees the real user's home, port, or release feed.
 """
@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -53,8 +54,20 @@ def spare_port() -> int:
     return port
 
 
+def suffix(platform: str) -> str:
+    """The update archive's extension: a zip, on Linux a tarball (it keeps the
+    program's executable bit)."""
+    return ".tar.gz" if platform.startswith("linux") else ".zip"
+
+
+def runner_platform() -> str:
+    if os.name == "nt":
+        return "windows-x64"
+    return "linux-x64" if sys.platform.startswith("linux") else "macos-universal"
+
+
 def asset(folder: Path, platform: str) -> tuple[str, Path]:
-    pattern = re.compile(rf"Ensemble-(.+)-{re.escape(platform)}\.zip")
+    pattern = re.compile(rf"Ensemble-(.+)-{re.escape(platform)}{re.escape(suffix(platform))}")
     matches = [(m.group(1), p) for p in folder.iterdir()
                if p.is_file() and (m := pattern.fullmatch(p.name))]
     if len(matches) != 1:
@@ -77,7 +90,7 @@ def published_previous(dest: Path, platform: str, target: str) -> tuple[str, Pat
         if not app_version.is_newer(target, tag):
             continue
         version = tag.removeprefix("v")
-        name = f"Ensemble-{version}-{platform}.zip"
+        name = f"Ensemble-{version}-{platform}{suffix(platform)}"
         match = next((a for a in rel.get("assets", []) if a.get("name") == name), None)
         if match:
             candidates.append((parsed, version, match["browser_download_url"]))
@@ -85,7 +98,7 @@ def published_previous(dest: Path, platform: str, target: str) -> tuple[str, Pat
         raise RuntimeError(f"no published {platform} release older than {target}")
     _, version, url = max(candidates)
     dest.mkdir(parents=True, exist_ok=True)
-    output = dest / f"Ensemble-{version}-{platform}.zip"
+    output = dest / f"Ensemble-{version}-{platform}{suffix(platform)}"
     print(f"previous published release: {version}", flush=True)
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Ensemble-release-test"}),
                                 timeout=120) as response, output.open("wb") as file:
@@ -151,6 +164,10 @@ def install_old(old_zip: Path, install: Path, platform: str) -> Path:
     if platform == "macos-universal":
         subprocess.run(["ditto", "-x", "-k", str(old_zip), str(install)], check=True, timeout=180)
         exe = install / "Ensemble.app" / "Contents" / "MacOS" / "Ensemble"
+    elif platform.startswith("linux"):
+        with tarfile.open(old_zip) as archive:
+            archive.extractall(install, filter="data")
+        exe = install / "Ensemble" / "Ensemble"
     else:
         with zipfile.ZipFile(old_zip) as archive:
             archive.extractall(install)
@@ -313,11 +330,11 @@ def main():
     parser.add_argument("--old-dir", type=Path)
     parser.add_argument("--new-dir", type=Path, required=True)
     parser.add_argument("--download-previous", action="store_true")
-    parser.add_argument("--platform", choices=["windows-x64", "macos-universal"],
-                        default="windows-x64" if os.name == "nt" else "macos-universal")
+    parser.add_argument("--platform", choices=["windows-x64", "macos-universal", "linux-x64"],
+                        default=runner_platform())
     parser.add_argument("--keep", action="store_true", help="keep scratch files after success")
     args = parser.parse_args()
-    if args.platform != ("windows-x64" if os.name == "nt" else "macos-universal"):
+    if args.platform != runner_platform():
         parser.error("platform does not match this runner")
     if args.download_previous == bool(args.old_dir):
         parser.error("choose exactly one of --old-dir or --download-previous")

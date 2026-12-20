@@ -146,6 +146,20 @@ class SelfRestart(TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(log, Path(plan["log"]))
 
+    def test_the_built_app_runs_the_helper_from_itself(self):
+        # ED-479: a Linux build has no restart_helper.py next to it.
+        import app_version
+        be = linux.LinuxBackend()
+        with tempfile.TemporaryDirectory() as td:
+            plan = {"repo": str(ROOT), "log": str(Path(td) / "logs" / "restart.log"), "env": {}}
+            with mock.patch.object(app_version, "packaged", return_value=True), \
+                    mock.patch.object(be, "start_detached",
+                                      return_value={"started": True, "helperPid": 7}) as start:
+                be.self_restart(plan)
+            argv = start.call_args[0][0]
+            self.assertEqual(argv[:3], [sys.executable, "--run", "restart_helper"])
+            self.assertEqual(Path(argv[3]).parent, Path(td) / "_launch")
+
     def test_a_helper_that_did_not_start_leaves_no_plan(self):
         be = linux.LinuxBackend()
         with tempfile.TemporaryDirectory() as td:
