@@ -4,6 +4,32 @@ Ensemble is a local dashboard for projects worked on by coding agents. A project
 
 ![Paper-theme view of a fictional Recipe Box project](docs/images/overview.png)
 
+## Install
+
+Download the app for your computer; each link is always the newest release.
+
+- **Windows 10 or 11:** [Ensemble-windows-x64-setup.exe](https://github.com/fab-ioc/ensemble/releases/latest/download/Ensemble-windows-x64-setup.exe). Run it; it installs for you only, without administrator rights.
+- **macOS 11 or newer** (Apple silicon and Intel): paste this in Terminal, or use the disk image, [Ensemble-macos-universal.dmg](https://github.com/fab-ioc/ensemble/releases/latest/download/Ensemble-macos-universal.dmg).
+
+  ```sh
+  curl -fsSL https://github.com/fab-ioc/ensemble/releases/latest/download/install-mac.sh | sh
+  ```
+
+- **Linux** (x86_64, with systemd): paste this in a terminal, or unpack [Ensemble-linux-x64.tar.gz](https://github.com/fab-ioc/ensemble/releases/latest/download/Ensemble-linux-x64.tar.gz) and run `Ensemble/Ensemble`.
+
+  ```sh
+  curl -fsSL https://github.com/fab-ioc/ensemble/releases/latest/download/install-linux.sh | sh
+  ```
+
+The Terminal installs check the download against the release's checksums, install without administrator rights, start Ensemble and open the dashboard at `http://127.0.0.1:8765`. Run the same line again to update in place. On Linux it installs into your home folder, starts Ensemble as a user service at sign-in, and adds an `ensemble` command (`ensemble help` lists what it does). Once installed, Ensemble offers **Update now** in the dashboard when a new release is out.
+
+**The first open of a download.** Ensemble has no paid Apple or Microsoft signature, so the system asks once:
+
+- **Windows:** "Windows protected your PC": click **More info**, then **Run anyway**.
+- **Mac disk image:** open Ensemble once and close the message ("Apple could not verify…"); then System Settings › **Privacy & Security** › **Open Anyway**, enter your password, and confirm with **Open** (macOS 15 and later: **Open Anyway**). (The Terminal install does not need this.)
+
+**First run.** On a new hub the setup wizard opens and checks the coding agents: at least one of [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) and [Codex](https://developers.openai.com/codex/cli) must be installed and signed in on the same computer. To sign in, run `claude` in a terminal and follow its login, or run `codex login`; then click **Check again** in the wizard (later: Settings › Coding agents). See [Getting started](docs/getting-started.md) for your first project.
+
 ## Why Ensemble
 
 - **You act as the CEO.** Give a project a PO agent and it plans the work, writes task specs, starts tasks, reads the owners' reports and merges finished branches. You set direction in the [PO chat](docs/po-chat.md); decisions come to you as [Inbox cards](docs/inbox.md) with choices or Yes/No.
@@ -24,18 +50,6 @@ Ensemble is a local dashboard for projects worked on by coding agents. A project
 - [Set up a new hub with the first-run wizard](docs/setup-wizard.md), and revisit its choices in Settings.
 - [Use it remotely](docs/remote-security.md), [watch plan usage](docs/usage.md), and [choose a theme](docs/settings.md).
 
-## Quick start
+[User guide](docs/README.md) · [MIT license](LICENSE)
 
-Get a build from [Releases](https://github.com/fab-ioc/ensemble/releases), or clone the repository and run the platform installer:
-
-```sh
-git clone https://github.com/fab-ioc/ensemble.git
-cd ensemble
-./install-systemd.sh              # Linux: starts a user service
-# ./ensemble start                 # macOS: starts the hub in the background
-# .\ensemble.ps1 start            # Windows PowerShell
-```
-
-Open `http://127.0.0.1:8765` on the hub machine. On a new hub with no projects, the setup wizard opens. Install and sign in to Claude Code or Codex before starting agent work. See [Getting started](docs/getting-started.md) for platform details and your first project.
-
-[User guide](docs/README.md) · [Contributor guide](docs/developer.md) · [MIT license](LICENSE)
+**Developing Ensemble:** run it from source, test it and cut a release in [docs/contributing.md](docs/contributing.md); the code is explained in the [developer guide](docs/developer.md).

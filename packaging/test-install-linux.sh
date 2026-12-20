@@ -33,7 +33,7 @@ cleanup() {
 trap cleanup EXIT
 for i in $(seq 20); do curl -fs -o /dev/null http://127.0.0.1:8777/SHA256SUMS.txt && break; sleep 1; done
 export ENSEMBLE_RELEASE_URL=http://127.0.0.1:8777 ENSEMBLE_NO_OPEN=1
-install() { curl -fsSL http://127.0.0.1:8777/install-linux.sh | bash; }
+install() { curl -fsSL http://127.0.0.1:8777/install-linux.sh | sh; }
 
 systemctl --user show-environment > /dev/null || { echo "no systemd user session"; exit 1; }
 fail() {
@@ -80,7 +80,7 @@ echo "ok: updated in place ($before -> $after)"
 bad="$work/bad"; mkdir -p "$bad"
 cp "$served/$tarball" "$bad/"
 echo "0000000000000000000000000000000000000000000000000000000000000000  $tarball" > "$bad/SHA256SUMS.txt"
-if ENSEMBLE_RELEASE_URL="file://$bad" bash "$served/install-linux.sh"; then fail "a bad checksum was installed"; fi
+if ENSEMBLE_RELEASE_URL="file://$bad" sh "$served/install-linux.sh"; then fail "a bad checksum was installed"; fi
 [ "$(mainpid)" = "$after" ] || fail "a refused install stopped the running hub"
 echo "ok: a bad checksum is refused, the hub runs on"
 
@@ -97,7 +97,7 @@ SH
 chmod +x "$broken/x/Ensemble/Ensemble"
 tar -czf "$broken/$tarball" -C "$broken/x" Ensemble
 (cd "$broken" && sha256sum "$tarball" > SHA256SUMS.txt)
-if ENSEMBLE_RELEASE_URL="file://$broken" ENSEMBLE_WAIT_SECONDS=15 bash "$served/install-linux.sh"; then
+if ENSEMBLE_RELEASE_URL="file://$broken" ENSEMBLE_WAIT_SECONDS=15 sh "$served/install-linux.sh"; then
   fail "an install whose app does not serve reported success"
 fi
 [ ! -e "$APPDIR/Ensemble.real" ] || fail "the broken app stayed in place"
@@ -113,7 +113,9 @@ other=$!; others+=("$other")
 for i in $(seq 20); do curl -fs -o /dev/null http://127.0.0.1:8765/ && break; sleep 1; done
 if out=$(install 2>&1); then echo "$out"; fail "an install with another program on the port reported success"; fi
 echo "$out"
-echo "$out" | grep -q "in use by another program (process $other" || fail "the install did not name the program on the port"
+# The app names it from lsof; without lsof it says it cannot name it.
+if command -v lsof > /dev/null; then named="in use by another program (process $other"; else named="in use by another program"; fi
+echo "$out" | grep -q "$named" || fail "the install did not name the program on the port"
 kill -0 "$other" || fail "the install stopped another program"
 [ -x "$APPDIR/Ensemble" ] || fail "a refused install lost the app"
 kill "$other"

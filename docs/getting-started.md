@@ -8,9 +8,12 @@ The hub is one program on your computer. It keeps its settings in `~/.ensemble`,
 
 ## How to install and open it
 
-1. Install Python, Git, and at least one agent CLI (`claude` or `codex`); sign in with that CLI.
-2. Clone this repository. On Linux run `./install-systemd.sh`; on macOS run `./ensemble start`; in Windows PowerShell run `.\ensemble.ps1 start`.
-3. Open `http://127.0.0.1:8765` on the hub computer. On Linux, `./install-systemd.sh status` checks the service; macOS uses `./ensemble status`; Windows uses `.\ensemble.ps1 status`.
+1. Download and install the app for your system from the [README's Install section](../README.md#install): the Windows installer, the one-line Terminal install on macOS or Linux, or the macOS disk image. You need no Git or Python.
+2. The install opens `http://127.0.0.1:8765` in your browser; open it yourself on the hub computer at any time. On Linux, `ensemble status` checks the service and `ensemble open` opens the dashboard.
+3. Install at least one agent CLI, [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) or [Codex](https://developers.openai.com/codex/cli), and sign in: run `claude` in a terminal and follow its login, or run `codex login`.
+4. When a new release is out, the dashboard offers **Update now**.
+
+To run Ensemble from a clone of this repository instead, see [Developing Ensemble](contributing.md).
 
 ## First run and your first project
 
