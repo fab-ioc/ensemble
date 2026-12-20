@@ -1,8 +1,8 @@
 #!/bin/bash
 # The one-line Linux install, tested end to end from release files served
-# locally: a first install, an update in place, a refused checksum, a new
-# version that does not start (the old one comes back), another program on the
-# port, the uninstall, a first install that fails (no service left enabled),
+# locally: a first install, an update in place, Start at sign-in kept off by a
+# re-install, a refused checksum, a new version that does not start (the old one
+# comes back), another program on the port, the uninstall, a first install that fails (no service left enabled),
 # another hub's ensemble.service (refused without consent, replaced with it),
 # and the same without a systemd service (ENSEMBLE_NO_SERVICE=1). The release workflow runs it on the Linux build;
 # run it by hand the same way:
@@ -77,6 +77,14 @@ after=$(mainpid)
 [ -n "$after" ] && [ "$after" != 0 ] && [ "$before" != "$after" ] || fail "the service was not started again ($before -> $after)"
 ! leftovers || fail "the swap left a folder behind"
 echo "ok: updated in place ($before -> $after)"
+
+# 2b. Start at sign-in turned off (the unit disabled): a re-install keeps it off.
+systemctl --user disable ensemble.service
+install || fail "the install over a disabled service failed"
+answers || fail "the reinstalled app did not answer"
+! systemctl --user is-enabled --quiet ensemble.service || fail "the re-install turned Start at sign-in back on"
+systemctl --user enable ensemble.service
+echo "ok: a re-install keeps Start at sign-in off"
 
 # 3. A tarball that does not match SHA256SUMS.txt is not installed; the hub runs on.
 bad="$work/bad"; mkdir -p "$bad"

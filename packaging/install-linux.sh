@@ -89,11 +89,15 @@ moved_old= placed= unit_written= unit_was_enabled= launcher_new= new_pid= finish
 # stopped through its own API, which only its owner can start again).
 was_running=
 
-# The service, started (or restarted) the way the install leaves it.
+# The service, started (or restarted) the way the install leaves it. A first
+# install starts at sign-in; an install over a unit keeps its choice (Settings'
+# Start at sign-in disables the unit, and a re-install does not undo that).
 start_service() {
-  systemctl --user daemon-reload &&
-    systemctl --user enable "$UNIT" >/dev/null 2>&1 &&
-    systemctl --user restart "$UNIT"
+  systemctl --user daemon-reload || return 1
+  if [ ! -f "$UNIT_OLD" ] || [ -n "$unit_was_enabled" ]; then
+    systemctl --user enable "$UNIT" >/dev/null 2>&1 || return 1
+  fi
+  systemctl --user restart "$UNIT"
 }
 
 # On any failure before the install is finished, whatever it had changed is put

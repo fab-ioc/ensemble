@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import app_update  # noqa: E402
+import dashboard  # noqa: E402
 
 
 class _Feed(http.server.BaseHTTPRequestHandler):
@@ -52,8 +53,8 @@ class RateLimitTest(unittest.TestCase):
         return app_update.check("1.0.0", "linux-x64")
 
     def test_a_403_rate_limit_says_so_with_when_to_try_again(self):
-        got = self.answer(403, {"X-RateLimit-Remaining": "0",
-                                "X-RateLimit-Reset": str(int(time.time()) + 17 * 60 - 5)},
+        reset = int(time.time()) + 17 * 60 - 5
+        got = self.answer(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)},
                           b'{"message": "API rate limit exceeded for 203.0.113.9."}')
         self.assertFalse(got["available"])
         self.assertEqual(got["reason"], "rate_limited")
@@ -62,11 +63,13 @@ class RateLimitTest(unittest.TestCase):
         self.assertEqual(got["message"],
                          "GitHub is limiting update checks from this network for now; "
                          "try again in 17 minutes.")
+        self.assertEqual(got["retryAt"], reset)
 
     def test_the_body_alone_is_enough_and_no_reset_says_later(self):
         got = self.answer(403, {}, b'{"message": "API rate limit exceeded"}')
         self.assertEqual(got["reason"], "rate_limited")
         self.assertTrue(got["message"].endswith("try again later."))
+        self.assertIsNone(got["retryAt"])
 
     def test_a_429_with_retry_after(self):
         got = self.answer(429, {"Retry-After": "30"})
@@ -81,6 +84,39 @@ class RateLimitTest(unittest.TestCase):
 
     def test_a_404_is_an_error(self):
         self.assertEqual(self.answer(404, {})["reason"], "error: HTTPError")
+
+    def test_the_page_reads_the_wait_from_now_not_from_the_check(self):
+        cached = {"available": False, "reason": "rate_limited", "kind": "release",
+                  "message": "... try again in 17 minutes.", "retryAt": int(time.time()) + 5 * 60 - 5}
+        with mock.patch.object(dashboard, "load_settings", lambda: {}):
+            got = dashboard.update_check_view(cached)
+        self.assertTrue(got["message"].endswith("try again in 5 minutes."), got["message"])
+        self.assertEqual(cached["message"], "... try again in 17 minutes.")   # the cache is not changed
+
+    def test_a_rate_limited_check_is_cached_until_the_limit_lifts(self):
+        retry = time.time() + 120
+        limited = {"available": False, "reason": "rate_limited", "kind": "release", "retryAt": retry,
+                   "message": "m"}
+        calls = []
+
+        def check():
+            calls.append(1)
+            return limited
+        with mock.patch.object(dashboard.app_version, "packaged", lambda: True), \
+                mock.patch.object(dashboard.app_update, "check", check), \
+                mock.patch.object(dashboard, "_UPDATE_CHECK_CACHE", None):
+            dashboard.check_for_update(force=True)
+            dashboard.check_for_update()
+            self.assertEqual(len(calls), 1)             # cached while the limit holds
+            stamp = dashboard._UPDATE_CHECK_CACHE[0]
+            self.assertAlmostEqual(stamp + dashboard._UPDATE_CHECK_TTL, retry, delta=1)
+            with mock.patch.object(dashboard.time, "time", lambda: retry + 1):
+                dashboard.check_for_update()
+            self.assertEqual(len(calls), 2)             # asked again once it lifts
+            # Another failure keeps the usual 30 minutes.
+            limited = {"available": False, "reason": "error: HTTPError"}
+            dashboard.check_for_update(force=True)
+            self.assertAlmostEqual(dashboard._UPDATE_CHECK_CACHE[0], time.time(), delta=5)
 
     def test_the_page_shows_the_words(self):
         js = (ROOT / "static" / "whatsnew.js").read_text(encoding="utf-8")

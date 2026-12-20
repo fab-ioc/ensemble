@@ -198,10 +198,24 @@ def fetch_releases(repo: str = app_version.REPO, timeout: float = 15,
     return out
 
 
-def rate_limited(e: urllib.error.HTTPError, now: float | None = None) -> str | None:
-    """GitHub's limit on anonymous API calls (60 an hour from one address), as
-    the words the update check says; None for any other HTTP error. The app
-    asks anonymously on purpose: a user's machine has no token to send."""
+RATE_LIMIT_WORDS = "GitHub is limiting update checks from this network for now"
+
+
+def rate_limit_words(retry_at: float | None, now: float | None = None) -> str:
+    """What a rate-limited check says, counted from now: the page may draw
+    the hub's cached answer minutes later."""
+    if not retry_at:
+        return f"{RATE_LIMIT_WORDS}; try again later."
+    now = time.time() if now is None else now
+    minutes = max(1, -(-int(retry_at - now) // 60))
+    return f"{RATE_LIMIT_WORDS}; try again in {minutes} minute{'s' if minutes != 1 else ''}."
+
+
+def rate_limited(e: urllib.error.HTTPError, now: float | None = None) -> dict | None:
+    """GitHub's limit on anonymous API calls (60 an hour from one address):
+    {message, retryAt} (retryAt None when GitHub did not say); None for any
+    other HTTP error. The app asks anonymously on purpose: a user's machine
+    has no token to send."""
     if e.code not in (403, 429):
         return None
     headers = e.headers or {}
@@ -212,20 +226,16 @@ def rate_limited(e: urllib.error.HTTPError, now: float | None = None) -> str | N
         body = ""
     if not (e.code == 429 or remaining == "0" or "rate limit" in body):
         return None
-    words = "GitHub is limiting update checks from this network for now"
     now = time.time() if now is None else now
-    wait = None
+    retry_at = None
     try:
-        wait = int(str(headers.get("X-RateLimit-Reset") or "").strip()) - now
+        retry_at = int(str(headers.get("X-RateLimit-Reset") or "").strip())
     except ValueError:
         try:
-            wait = int(str(headers.get("Retry-After") or "").strip())
+            retry_at = int(now) + int(str(headers.get("Retry-After") or "").strip())
         except ValueError:
             pass
-    if wait is not None:
-        minutes = max(1, -(-int(wait) // 60))
-        return f"{words}; try again in {minutes} minute{'s' if minutes != 1 else ''}."
-    return f"{words}; try again later."
+    return {"message": rate_limit_words(retry_at, now), "retryAt": retry_at}
 
 
 class Releases(list):
@@ -247,7 +257,7 @@ def check(current: str = app_version.VERSION, key: str | None = None, fetch=fetc
         limited = rate_limited(e)
         if limited is not None:
             return {"available": False, "reason": "rate_limited", "kind": "release",
-                    "currentVersion": current, "message": limited}
+                    "currentVersion": current, **limited}
         return {"available": False, "reason": f"error: {e.__class__.__name__}", "kind": "release",
                 "currentVersion": current}
     except (OSError, ValueError, urllib.error.URLError) as e:
@@ -770,10 +780,13 @@ class Helper:
 
     def record(self, **result) -> dict:
         # A start outside the hub's systemd unit (start_hub's fallback) is
-        # said in the result the page shows, after any reason of its own.
+        # said in the result the page shows: on its own (the toast after a
+        # done or rolled-back update) and after any reason of its own (the
+        # dialog's failure line).
         if getattr(self, "unmanaged", ""):
             first = str(result.get("reason") or "").rstrip(" .")
             result["reason"] = f"{first}. {self.unmanaged}" if first else self.unmanaged
+            result["unmanaged"] = self.unmanaged
         result = {"at": time.time(), "from": self.plan.get("fromVersion"),
                   "to": self.plan.get("toVersion"), "log": str(self.log_path), **result}
         try:

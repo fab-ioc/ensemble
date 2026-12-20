@@ -694,6 +694,7 @@ class LinuxUpdateTest(unittest.TestCase):
                                  for a in argv))
             self.assertEqual(h.unmanaged, "")
             self.assertNotIn("reason", h.record(ok=True, stage="done"))
+            self.assertNotIn("unmanaged", h.record(ok=True, stage="done"))
 
     def test_a_transient_unit_that_cannot_be_made_again_falls_back_and_says_so(self):
         import restart_helper
@@ -723,20 +724,24 @@ class LinuxUpdateTest(unittest.TestCase):
                 h.start_hub(Path(d) / "Ensemble", True)
                 start.assert_called_once()
                 got = h.record(ok=True, stage="done")
+                self.assertEqual(got["unmanaged"], got["reason"])
                 self.assertEqual(got["reason"], "Its systemd service (ensemble.service) did not start, so "
                                  "Ensemble was started without it and will not restart by itself if it stops.")
                 # A failure's own reason comes first.
-                got = h.record(ok=False, stage="rollback", reason="the new version did not start")
+                got = h.record(ok=False, stage="rollback", rolledBack=True, reason="the new version did not start")
                 self.assertTrue(got["reason"].startswith("the new version did not start. Its systemd service"))
+                self.assertTrue(got["unmanaged"].startswith("Its systemd service (ensemble.service)"))
                 # A later start through the unit (a rollback's) says nothing of the earlier one.
                 with mock.patch.object(restart_helper, "systemctl",
                                        lambda *a, log=None: subprocess.CompletedProcess(a, 0)):
                     h.start_hub(Path(d) / "Ensemble", True)
                 self.assertNotIn("reason", h.record(ok=True, stage="done"))
 
-    def test_the_page_says_the_reason_of_a_done_update(self):
+    def test_the_page_says_a_start_outside_systemd_after_a_done_or_rolled_back_update(self):
         html = (Path(__file__).resolve().parent.parent / "index.html").read_text(encoding="utf-8")
-        self.assertIn("toast(`Updated to Ensemble ${last.to}` + (last.reason ? `. ${last.reason}` : '')", html)
+        self.assertIn("const also = last.unmanaged ? `. ${last.unmanaged}` : '';", html)
+        self.assertIn("toast(`Updated to Ensemble ${last.to}${also}`", html)
+        self.assertIn("toast(`Ensemble ${last.to} did not start, so ${last.from} was put back${also}`", html)
 
     def test_a_process_that_cannot_be_moved_out_of_the_unit_leaves_the_hub_running(self):
         import restart_helper
