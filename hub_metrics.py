@@ -256,7 +256,7 @@ def rss_peak_bytes() -> int | None:
 # to 8 per core. A hub answers each request on a short-lived thread, so on a
 # many-core box freed memory stays spread over dozens of arenas and resident
 # memory climbs for hours while the caches stay flat (#485: +750 MB in an hour
-# at 64 cores; with 2 arenas it stayed within 60 MB after minute 10, answer
+# at 64 cores after minute 10; with 2 arenas +53 and +127 MB in two runs, answer
 # times mixed, no consistent slowdown). MALLOC_ARENA_MAX set by the caller wins.
 ARENAS = 2
 MALLOC_ARENA_MAX: int | None = None     # what limit_malloc_arenas() set, None where it did not
