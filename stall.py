@@ -844,6 +844,10 @@ def tick(now: float | None = None) -> dict[str, str]:
             if dids:
                 out[rid] = "; ".join(dids)
                 _log(f"{rid}: {out[rid]}")
+        try:
+            _d.threads.retry_notices(now)   # #482: a placement notice the PO was too busy for
+        except Exception as e:
+            _log(f"thread notices: {str(e)[:200]}")
         for rid in [r for r in state if r not in ids]:
             state.pop(rid, None)
         if json.dumps(state, sort_keys=True) != before:

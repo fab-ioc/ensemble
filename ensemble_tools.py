@@ -2797,6 +2797,12 @@ def _move_message(ctx, args, handler):
         names = ", ".join(f'"{t["name"]}"' for t in _d.threads.thread_list(rid, idx)[:12]) or "none"
         raise ToolError(f'no thread of your chat is called "{want.strip()}" (or two are). Threads: {names}; '
                         'or "main" for the main chat. Nothing was moved.')
+    side = _d.threads.load_side(rid)
+    if any(mid in (v.get("mids") or ()) or mid in (v.get("cards") or ()) or mid in (v.get("stay") or {})
+           for v in (side.get("made") or {}).values() if isinstance(v, dict)):
+        # #452: the person put it where it is with Make thread: their choice wins.
+        raise ToolError("the person placed that message themselves (Make thread): it stays where they put it. "
+                        "Nothing was moved.")
     _d.threads.move_message(rid, mid, tid)
     return {"ok": True, "messageRef": mid, "now": _d.threads.place_words(idx, tid)}
 

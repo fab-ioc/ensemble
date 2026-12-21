@@ -147,6 +147,7 @@ _LOCK = threading.RLock()
 _BAL: dict[str, tuple] = {}         # session id -> (stat, its balloons)
 _BAL_MAX = 1500                 # sessions; a long-lived PO chat has a few hundred
 _INDEX: dict[str, tuple] = {}       # room id -> (signature, index)
+_NOT_TYPED: set[tuple[str, str]] = set()    # #482: notices refused once (logged once)
 _BUILDING: set = set()
 
 
@@ -529,6 +530,9 @@ def _quiet_items(body: str) -> list[str]:
     return out
 
 
+_THREAD_WORDS = re.compile(r'\bthread "[^"\n]*"')
+
+
 def _hub_task_refs(kind: str, text: str) -> list[str]:
     """The tasks a hub line is about (#411): a quiet reports line's items by
     their heads (what they quote may name others), another line's task
@@ -543,7 +547,8 @@ def _hub_task_refs(kind: str, text: str) -> list[str]:
     if kind == "quiet":
         refs = _quiet_items(own.split(":", 1)[1] if ":" in own else own)
     else:
-        refs = points.task_refs(own)
+        # A thread's name in the line (#482: `(thread "Fix #21")`) names no task.
+        refs = points.task_refs(_THREAD_WORDS.sub("", own))
     return list(dict.fromkeys(refs + rider_refs(text)))
 
 
@@ -876,6 +881,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     # #482: the PO's own messages and cards it put in a thread or the main
     # chat itself (ensemble_move_message): there, whatever they say.
     moved = {m: t for m, t in (side.get("moved") or {}).items() if isinstance(m, str) and isinstance(t, str)}
+    late_moves: dict[str, str] = {}         # #482: moved into a thread that starts after it
     checks: dict[str, dict] = {}            # #482: the PO balloons the placement check decided on
     seen_refs: set[str] = set()             # #482: the tasks this chat's traffic names
     card_named: set[str] = set()            # a card placed by its points: a balloon linking it does not move it
@@ -1015,6 +1021,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     batch_other = False             # … and whether one was the person's, or about no one task
     cur_refs: set[str] = set()
     cur_other = True
+    person_last = False             # #482 review 1: the last input is the person's own words
     last_input_work = False
     last_via = False                # … placed there by a #411 rule (a task's title, its PO, a hub line)
     via: set[str] = set()           # the balloons a #411 rule put in a thread (Team activity before)
@@ -1226,6 +1233,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         done[mid] = r
         if r["role"] == "user":
             k = r.get("kind")
+            person_last = k in (None, "", "human")
             if k == "report":
                 batch_refs.add(r.get("task") or "")
             elif k in TASK_LINE_KINDS:
@@ -1467,6 +1475,8 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         # #482: the PO moved it itself (ensemble_move_message): there.
         forced = moved.get(mid)
         if forced and forced not in chosen:
+            if forced not in threads:
+                late_moves[mid] = forced    # a thread the person starts later: there after the walk
             forced = None       # its thread is gone: placed as any other
         # #482: the tasks it names (else the one task the inputs before it
         # are about: a report, an idle line) and the cards it links that are
@@ -1486,6 +1496,12 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             kept = kept_placed.get(mid)
             if kept in chosen and kept != activity:
                 ev_at = kept        # placed so once: it stays (as a report, #411)
+            elif len(evid) == 1 and person_last and last in chosen and last != activity \
+                    and next(iter(evid)) != last:
+                # #482 review 1: the person wrote in a thread and the PO
+                # answers there, naming a task of another thread: it stays
+                # where the person asked; the check tells the PO.
+                pass
             elif len(evid) == 1:
                 ev_at = next(iter(evid))
                 if ev_at in chosen and ev_at != last:
@@ -1532,6 +1548,8 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             tids = [t for t in card_home.get(named_card) or [] if t in chosen][-1:]
         elif joined and not any(t in chosen for t in tids):
             tids = []       # to the person, as its card: never Team activity's
+        if placed.get(mid) is not None and placed[mid] not in tids:
+            del placed[mid]     # a card it joins took it elsewhere: not kept where its tasks are
         if forced is not None:
             tids = [forced] if forced else []
             split.pop(mid, None)
@@ -1578,6 +1596,34 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         # them. Keep the same place until the next human or hub input.
         last = next((t for t in reversed(tids) if t in chosen or t == activity), "")
     place_cards(None)
+    # #482 review 1: moved (ensemble_move_message) into a thread the person
+    # started after it: that thread did not exist at its turn. In it now,
+    # unless other balloons hang on it (a thread it started that others
+    # joined): then where the walk put it.
+    for mid, t in late_moves.items():
+        r = done.get(mid)
+        if r is None or t not in chosen:
+            continue
+        own = [h for h in parent.get(mid) or [] if h in threads]
+        if any(len(threads[h]["members"]) > 1 or h in chosen for h in own):
+            continue
+        for h in own:
+            del threads[h]
+            order.remove(h)
+        parent.pop(mid, None)
+        for h in of.pop(mid, None) or []:
+            if h in threads and mid in threads[h]["members"]:
+                threads[h]["members"].remove(mid)
+        for k in (also, split, checks):
+            k.pop(mid, None)
+        work.discard(mid)
+        via.discard(mid)
+        join(t, r)
+        root = threads[t]["root"]
+        threads[t]["members"].sort(key=lambda m: (m != root, _num((done.get(m) or {}).get("ts"))))
+    for cid, t in moved.items():
+        if t in chosen and cid not in made_card and cid not in stay and any(c["id"] == cid for c in card_list):
+            card_home[cid] = [t]        # a card moved into a thread started after it, too
     # Sends paired by what they hold: their balloon, kept (build), so their
     # place outlives their record (#237 review 1).
     paired = {a["key"]: (m, _num(a.get("at"))) for m, a in sent_of.items() if a.get("key") and a.get("mid") != m}
@@ -2130,8 +2176,18 @@ def place_words(idx: dict | None, tid: str | None) -> str:
     th = (idx or {}).get("threads", {}).get(tid or "") if tid else None
     if not th or tid == "team:activity" or not th.get("chosen"):
         return "main chat"
-    name = " ".join(str(th.get("title") or "Thread").replace('"', "'").replace("]", ")").split())
-    return f'thread "{name}"'
+    return f'thread "{wake_name(th.get("title") or "Thread")}"'
+
+
+_WAKE_DROP = str.maketrans({'"': "'", "(": " ", ")": " ", "[": " ", "]": " "})
+
+
+def wake_name(title) -> str:
+    """A thread's name as a wake writes it (#482): no brackets or double
+    quotes, which would end the ``[point P1 · thread "…"]`` line or the
+    report head's ``(#18, sam, thread "…")`` early. find_thread takes it
+    back as well as the name itself."""
+    return " ".join(str(title or "").translate(_WAKE_DROP).split())
 
 
 def _refs_words(refs) -> str:
@@ -2188,9 +2244,15 @@ def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
         if key not in logged:
             logged.add(key)
             print(check_log(room_id, idx, mid, c), flush=True)
-        if c["do"] == "mixed" and mid not in warned and _type_notice(room_id, notice_line(idx, mid, c)):
+        if c["do"] != "mixed" or mid in warned:
+            continue
+        if _type_notice(room_id, notice_line(idx, mid, c)):
             print(f"[threads] {room_id}: PO told about message {mid}", flush=True)
             told.append(mid)
+        elif (room_id, mid) not in _NOT_TYPED:
+            # Busy or stopped: tried again by the next build or stall sweep.
+            _NOT_TYPED.add((room_id, mid))
+            print(f"[threads] {room_id}: PO not told about message {mid} yet (not idle); will try again", flush=True)
     if told:
         with _LOCK:
             side = load_side(room_id)
@@ -2201,16 +2263,32 @@ def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
             _save_side(room_id, side)
 
 
-def wake_index(room_id: str) -> dict | None:
+def retry_notices(now: float | None = None) -> None:
+    """The placement notices not typed yet (the PO was busy at the build
+    after its message): tried again on each stall sweep, from the index
+    kept, while the message is recent (#482 review 1)."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        kept = [(rid, hit[1]) for rid, hit in _INDEX.items()]
+    for rid, idx in kept:
+        if any(c.get("do") == "mixed" for c in (idx.get("checks") or {}).values()):
+            try:
+                _act_on_checks(rid, idx, now)
+            except Exception as e:      # noqa: BLE001 — one chat must not stop the others
+                _log(f"{rid}: notice retry failed: {e!r}")
+
+
+def wake_index(room_id: str, read_now: bool = True) -> dict | None:
     """The chat's threads as a wake names them: its index now, else the last
-    one (a build started), else one read now without keeping it."""
+    one (a build started), else one read now without keeping it (not with
+    ``read_now`` False: None then)."""
     if not is_threaded(room_id):
         return None
     room = _d.chatroom.get_room(room_id)
     if room is None:
         return None
     idx = ready(room_id, room)
-    if idx is None:
+    if idx is None and read_now:
         try:
             idx = build(room_id, room, show_progress=False, keep=False)
         except Exception as e:      # noqa: BLE001 — the wake goes without its thread
@@ -2257,11 +2335,12 @@ def send_place(room_id: str, thread: str = "", new: bool = False, name: str = ""
         return ""
     if new:
         title = clean_name(name) or _words(points.strip_point_lines(text or ""))
-        title = " ".join(str(title or "Thread").replace('"', "'").replace("]", ")").split())
-        return f'thread "{title}"'
+        return f'thread "{wake_name(title or "Thread")}"'
     if not thread:
         return "main chat"
-    idx = wake_index(room_id)
+    # Never a read of the whole chat here (a send waits on it): before its
+    # first read the point lines stay bare.
+    idx = wake_index(room_id, read_now=False)
     if not idx:
         return ""
     ths = idx.get("threads") or {}
@@ -2290,15 +2369,19 @@ def find_thread(idx: dict | None, words: str) -> str | None:
     for the main chat (``main``), None when no thread of the person's is
     called so, or two are."""
     w = " ".join(str(words or "").split())
-    if w.lower() in ("main", "main chat", '"main chat"', "chat"):
-        return ""
     ths = {t: th for t, th in ((idx or {}).get("threads") or {}).items()
            if th.get("chosen") and t != "team:activity"}
     if w in ths:
         return w
-    w = w.strip('"').strip().casefold()
-    hits = [t for t, th in ths.items() if " ".join(str(th.get("title") or "").split()).casefold() == w]
-    return hits[0] if len(hits) == 1 else None
+    w = w.strip('"').strip()
+    # The name as given, else as a wake writes it (brackets dropped).
+    for key in (lambda x: " ".join(str(x or "").split()).casefold(), lambda x: wake_name(x).casefold()):
+        hits = [t for t, th in ths.items() if key(th.get("title")) == key(w)]
+        if hits:
+            return hits[0] if len(hits) == 1 else None
+    if w.casefold() in ("main", "main chat", "chat"):
+        return ""
+    return None
 
 
 def thread_list(room_id: str, idx: dict | None = None) -> list[dict]:
@@ -2333,6 +2416,8 @@ def po_messages(room_id: str, idx: dict | None = None, n: int = 8) -> list[dict]
     for r in reversed(idx.get("recs") or []):
         if r.get("role") == "user" or (r["mid"] in (idx.get("stepOf") or {})):
             continue
+        if r["mid"] == idx.get("openMid"):
+            continue        # #482 review 1: the reply being written, not one to move ("last")
         tids = [t for t in (idx.get("of") or {}).get(r["mid"]) or [] if t != "team:activity"
                 and (idx["threads"].get(t) or {}).get("chosen")]
         out.append({"messageRef": r["mid"], "where": place_words(idx, tids[-1] if tids else ""),

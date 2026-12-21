@@ -6405,7 +6405,8 @@ HUB_INPUT_KINDS = (
 # name varies, so it is matched here rather than listed above.
 _PO_MESSAGE_HEAD = re.compile(r"\[from the (?P<fromProject>.+?) PO\] (?P<poKind>bug|question|answer|info): ")
 _REPORT_HEAD = re.compile(r"\[report\] (?P<reportKind>.+?) from task '(?P<taskTitle>.*?)' "
-                          r"\((?P<taskId>[^\s,()]+), (?P<reporter>[^()]*?)\): ")
+                          r"\((?P<taskId>[^\s,()]+), (?P<reporter>[^()]*?)"
+                          r"(?:, (?:thread \"[^\"()]*\"|main chat))?\): ")
 
 
 def hub_input_kind(text: str) -> dict:

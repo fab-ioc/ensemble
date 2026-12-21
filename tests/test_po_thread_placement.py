@@ -105,7 +105,41 @@ class TaskTalkFollowsItsTaskTest(unittest.TestCase):
         self.assertNotIn("s:6", out["placed"])
 
 
+    def test_an_answer_where_the_person_asked_stays_there_and_the_po_is_told(self):
+        # Review 1: the person asks in P2; the PO answers naming #20 (P1's
+        # task): it stays in P2, where the question is, and the check says so.
+        recs, pts, sd = two_threads()
+        recs += [human("s:5", 30, "when do the colours start?"), po("s:6", 31, "After #20 lands, tomorrow.")]
+        sd["sent"].append({"thread": "P2", "key": "k3", "mid": "s:5", "at": T0 + 30, "also": False, "pids": []})
+        out = run(recs, pts, sd)
+        self.assertEqual(where(out, "s:6"), ["P2"])
+        self.assertNotIn("s:6", out["placed"])
+        self.assertEqual(out["checks"]["s:6"]["do"], "mixed")
+        self.assertEqual(out["checks"]["s:6"]["tasks"], {"#20": "P1"})
+
+    def test_after_a_report_the_task_rule_still_moves_it(self):
+        # Not the person's words before it: a report of #21 in the main chat
+        # flow, then the PO names #20 alone: to #20's thread.
+        recs, pts, sd = two_threads()
+        recs += [report("s:5", 30, "#21", "Colours (P2)"), po("s:6", 31, "Next #20 gets the review.")]
+        out = run(recs, pts, sd)
+        self.assertEqual(where(out, "s:6"), ["P1"])
+
+
 class MovedTest(unittest.TestCase):
+    def test_moved_into_a_thread_started_after_it(self):
+        # Review 1: the PO said it in the main chat, the person then started a
+        # thread about it, and the PO moves its message there.
+        recs = [human("s:0", 0, "hello"), po("s:1", 5, "#20 will start tomorrow."),
+                human("s:2", 10, "the start of #20"), po("s:3", 15, "Re P1: yes, tomorrow", re_=["P1"])]
+        pts = [point("P0", "s:0", "hello"), point("P1", "s:2", "the start of #20", 10)]
+        sd = side(sent=[new_row("s:2", at=10)])
+        sd["moved"] = {"s:1": "P1"}
+        out = run(recs, pts, sd)
+        self.assertEqual(where(out, "s:1"), ["P1"])
+        self.assertEqual(out["threads"]["P1"]["members"], ["s:2", "s:1", "s:3"], "in time order, after its root")
+        self.assertNotIn("m:s:1", out["threads"], "the thread of its own it had is gone")
+
     def test_a_moved_message_stays_where_the_po_put_it(self):
         recs, pts, sd = two_threads()
         recs.append(po("s:5", 25, "#20 is merged."))
@@ -166,10 +200,12 @@ class PointLinesTest(unittest.TestCase):
         recs, pts, sd = two_threads()
         idx = run(recs, pts, sd)
         with mock.patch.object(threads, "is_threaded", lambda rid: True), \
-                mock.patch.object(threads, "wake_index", lambda rid: idx):
+                mock.patch.object(threads, "wake_index", lambda rid, read_now=True: idx):
             self.assertEqual(threads.send_place("room-1", "P2"), 'thread "and the colours"')
             self.assertEqual(threads.send_place("room-1", ""), "main chat")
             self.assertEqual(threads.send_place("room-1", "", new=True, name="Phone \"x\""), "thread \"Phone 'x'\"")
+            self.assertEqual(threads.send_place("room-1", "", new=True, name="Tables (P1) [v2]"),
+                             'thread "Tables P1 v2"', "no brackets: they would end the line early")
             self.assertEqual(threads.send_place("room-1", "", new=True, text="fix the tables now\n[point P9]"),
                              'thread "fix the tables now"')
             self.assertEqual(threads.send_place("room-1", "m:unknown"), "", "not known: bare lines")
@@ -213,11 +249,56 @@ class NoticeTest(unittest.TestCase):
             self.assertEqual(len(tries), 2)
             self.assertEqual(threads.load_side(rid)["warned"], {})
 
+    def test_a_notice_refused_is_tried_again_by_the_sweep(self):
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 and #21 are both merged."))
+        idx = run(recs, pts, sd)
+        idx["by_mid"] = {r["mid"]: r for r in recs}
+        answers = [False, True]
+        tries = []
+        rid = "room-0123abce"
+
+        def typing(room, line):
+            tries.append(room)
+            return answers.pop(0)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threads, "_dir", lambda: Path(d)), \
+                mock.patch.object(threads, "_type_notice", typing), \
+                mock.patch.dict(threads._INDEX, {rid: (("sig",), idx)}, clear=True):
+            threads._act_on_checks(rid, idx, now=T0 + 30)       # the build: the PO is busy
+            self.assertEqual(threads.load_side(rid)["warned"], {})
+            threads.retry_notices(now=T0 + 90)                  # the stall sweep: typed now
+            threads.retry_notices(now=T0 + 150)                 # and never again
+            self.assertEqual(tries, [rid, rid])
+            self.assertIn("s:5", threads.load_side(rid)["warned"])
+
     def test_the_hub_input_kind_is_known(self):
         self.assertIn(("[threads] ", "threads"), dashboard.HUB_INPUT_KINDS)
 
 
 class WakeLinesTest(unittest.TestCase):
+    def test_a_thread_name_with_brackets_and_task_numbers_keeps_the_lines_readable(self):
+        # Review 1: a report head with its place still reads as a report, the
+        # reporter clean; a task number in a thread's name names no task.
+        recs, pts, sd = two_threads()
+        idx = run(recs, pts, sd)
+        idx["threads"]["P1"]["title"] = 'Fix #21 tables (P1) [phone]'
+        at = threads.place_words(idx, "P1")
+        self.assertEqual(at, 'thread "Fix #21 tables P1 phone"')
+        for place in (at, "main chat"):
+            got = dashboard.hub_input_kind(f"[report] completed from task 'Tables (v2)' (#20, claude, {place}): done")
+            self.assertEqual((got["kind"], got["taskId"], got["reporter"], got["taskTitle"]),
+                             ("report", "#20", "claude", "Tables (v2)"), place)
+        self.assertEqual(threads._hub_task_refs("idle", f"[idle] #20 ({at}) idle since 10:00"), ["#20"])
+        self.assertEqual(threads._hub_task_refs("digest", f"[digest] - #20 Tables ({at}): merged"), ["#20"])
+        # The name as the wake wrote it finds the thread, as its own name does.
+        self.assertEqual(threads.find_thread(idx, "Fix #21 tables P1 phone"), "P1")
+        self.assertEqual(threads.find_thread(idx, 'Fix #21 tables (P1) [phone]'), "P1")
+        # A thread called "Chat" is that thread; "chat" alone the main chat.
+        idx["threads"]["P2"]["title"] = "Chat"
+        self.assertEqual(threads.find_thread(idx, "chat"), "P2")
+        idx["threads"]["P2"]["title"] = "Colours"
+        self.assertEqual(threads.find_thread(idx, "chat"), "")
+
     def test_idle_and_digest_name_a_tasks_thread(self):
         import digest
         import idle
@@ -265,7 +346,9 @@ class ToolsTest(unittest.TestCase):
             mock.patch.object(threads, "wake_index", lambda rid: self.idx),
             mock.patch.object(threads, "move_message", lambda rid, mid, tid: self.moved.append((mid, tid))),
             mock.patch.object(dashboard.chatroom, "get_room", lambda rid, public=True: self.room),
+            mock.patch.object(threads, "load_side", lambda rid: self.side),
         ]
+        self.side = {"made": {}}
         for p in self.patches:
             p.start()
 
@@ -296,6 +379,19 @@ class ToolsTest(unittest.TestCase):
                 with self.assertRaises(ensemble_tools.ToolError) as e:
                     self.move(ref, thread, ident)
                 self.assertIn(words, str(e.exception))
+        self.assertEqual(self.moved, [])
+
+    def test_last_is_not_the_reply_being_written(self):
+        self.idx["openMid"] = "s:5"
+        self.move("last", "P1")
+        self.assertEqual(self.moved, [("s:3", "P1")])
+
+    def test_a_message_the_person_placed_with_make_thread_is_not_moved(self):
+        self.side = {"made": {"m:s:5": {"mids": ["s:5"], "cards": ["c0ffee000001"], "stay": {"s:3": ""}}}}
+        for ref in ("s:5", "c0ffee000001", "s:3"):
+            with self.subTest(ref=ref), self.assertRaises(ensemble_tools.ToolError) as e:
+                self.move(ref, "P2")
+            self.assertIn("Make thread", str(e.exception))
         self.assertEqual(self.moved, [])
 
     def test_list_threads(self):
