@@ -10704,7 +10704,8 @@ async function drainPoll() {
   if (v && v.pid) DRAIN.pid = v.pid;
   drainPaint(v);
   clearTimeout(DRAIN.timer);
-  DRAIN.timer = setTimeout(drainPoll, DRAIN.wasHolding ? 3000 : 20000);
+  // A hidden tab asks once a minute; it asks at once when it is shown (#485).
+  DRAIN.timer = setTimeout(drainPoll, document.hidden ? 60000 : DRAIN.wasHolding ? 3000 : 20000);
 }
 function drainPaint(v) {
   const banner = document.getElementById('drain-banner');
@@ -25498,6 +25499,7 @@ let _refreshInFlight = false, _projInFlight = false;
 // waits out a poll in flight (whose answer may predate the change) and ignores
 // the reasons a poll holds off. `until` (a Date.now() time) bounds both the
 // wait and the request, so a request that never answers cannot keep the lock.
+let _refreshHiddenAt = 0;   // when a hidden tab with no rows last asked (#485)
 async function refresh({ now = false, until = 0 } = {}) {
   if (now) {
     while (_refreshInFlight) {
@@ -25506,8 +25508,12 @@ async function refresh({ now = false, until = 0 } = {}) {
     }
   }
   // A hidden tab skips repeat polls, never the first load: a dashboard opened
-  // in a background tab must not sit empty until someone looks at it.
-  else if (selectInteracting() || _refreshInFlight || (document.hidden && ALL_ROWS.length)) return;
+  // in a background tab must not sit empty until someone looks at it. One
+  // with nothing listed yet (a hub with no tasks, a first load that failed)
+  // asks again at most once a minute (#485).
+  else if (selectInteracting() || _refreshInFlight
+           || (document.hidden && (ALL_ROWS.length || Date.now() - _refreshHiddenAt < 60000))) return;
+  if (document.hidden) _refreshHiddenAt = Date.now();
   _refreshInFlight = true;
   const showListProgress = !ALL_ROWS.length || now;
   if (showListProgress) globalThis.EnsembleProgress?.set('task-list', {phase: 'Loading task list'});
@@ -25579,7 +25585,7 @@ async function refresh({ now = false, until = 0 } = {}) {
   }
 }
 // A hidden tab stops polling; bring it up to date the moment it is looked at.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); drainPoll(); } });
 window.addEventListener('hub:online', () => { refresh(); drainPoll(); });
 // A chat read to its end, in its panel or its own window, clears its unread
 // dot now rather than at the next poll.
@@ -31392,7 +31398,8 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
   async function poll() {
     if (S.reloading || !PAGE) return;
     if (S.pending) { maybe(); return; }
-    if (S.checking || Date.now() - S.checkedAt < CHECK_MS) return;
+    // A hidden tab asks at most once a minute, and again when it is shown (#485).
+    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return;
     S.checking = true; S.checkedAt = Date.now();
     try {
       const r = await fetch('/api/config', { cache: 'no-store' });
@@ -31406,7 +31413,7 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
     } catch (e) {}
     finally { S.checking = false; }
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); else poll(); });
   return Object.assign(S, { deps, changed, holdingText, busy, idleFor, savePlace, reload, restore, poll, maybe, showLine });
 })();
 // ---- Page update: end shared block ------------------------------------------
