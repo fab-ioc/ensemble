@@ -47,6 +47,11 @@ def two_threads():
     return recs, pts, sd
 
 
+# A report from a task with no thread, in the main chat: the last input
+# before the PO's message is the hub's, not the person's words.
+OTHER_REPORT = report("s:4r", 22, "#99", "Other work")
+
+
 def where(out, mid):
     return [t for t in out["of"][mid] if (out["threads"].get(t) or {}).get("chosen")]
 
@@ -54,6 +59,7 @@ def where(out, mid):
 class TaskTalkFollowsItsTaskTest(unittest.TestCase):
     def test_a_message_naming_a_task_goes_to_its_thread_not_the_main_chat(self):
         recs, pts, sd = two_threads()
+        recs.append(OTHER_REPORT)   # the last input is not the person's words
         recs.append(po("s:5", 25, "#20 is merged; the tables fit the phone now."))
         out = run(recs, pts, sd)
         self.assertEqual(where(out, "s:5"), ["P1"])
@@ -92,6 +98,7 @@ class TaskTalkFollowsItsTaskTest(unittest.TestCase):
 
     def test_a_task_with_no_thread_is_neutral(self):
         recs, pts, sd = two_threads()
+        recs.append(OTHER_REPORT)   # the last input is not the person's words
         recs.append(po("s:5", 25, "#20 is merged, and #99 is drafted."))
         out = run(recs, pts, sd)
         self.assertEqual(where(out, "s:5"), ["P1"])
@@ -105,17 +112,48 @@ class TaskTalkFollowsItsTaskTest(unittest.TestCase):
         self.assertNotIn("s:6", out["placed"])
 
 
-    def test_an_answer_where_the_person_asked_stays_there_and_the_po_is_told(self):
-        # Review 1: the person asks in P2; the PO answers naming #20 (P1's
-        # task): it stays in P2, where the question is, and the check says so.
+    def test_an_answer_where_the_person_asked_stays_there_and_is_kept(self):
+        # Review 1, PO review: the person asks in P2; the PO answers naming
+        # #20 (P1's task): it stays in P2, where the question is, and the
+        # check logs it "kept" (no notice).
         recs, pts, sd = two_threads()
         recs += [human("s:5", 30, "when do the colours start?"), po("s:6", 31, "After #20 lands, tomorrow.")]
         sd["sent"].append({"thread": "P2", "key": "k3", "mid": "s:5", "at": T0 + 30, "also": False, "pids": []})
         out = run(recs, pts, sd)
         self.assertEqual(where(out, "s:6"), ["P2"])
         self.assertNotIn("s:6", out["placed"])
-        self.assertEqual(out["checks"]["s:6"]["do"], "mixed")
+        self.assertEqual(out["checks"]["s:6"]["do"], "kept")
         self.assertEqual(out["checks"]["s:6"]["tasks"], {"#20": "P1"})
+
+    def test_an_answer_to_a_main_chat_question_stays_in_the_main_chat(self):
+        # PO review: the person asks in the main chat (P3); the PO answers
+        # naming #20 alone: not moved into #20's thread, logged "kept", and
+        # the PO is not told.
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 is merged; the tables fit the phone now."))
+        out = run(recs, pts, sd)
+        self.assertEqual(where(out, "s:5"), [])
+        self.assertNotIn("s:5", out["placed"])
+        self.assertEqual(out["checks"]["s:5"]["do"], "kept")
+        out["by_mid"] = {r["mid"]: r for r in recs}
+        typed = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threads, "_dir", lambda: Path(d)), \
+                mock.patch.object(threads, "_type_notice", lambda rid, line: typed.append(line) or True):
+            threads._act_on_checks("room-0123abd1", out, now=T0 + 30)
+        self.assertEqual(typed, [])
+
+    def test_a_reply_to_a_notice_is_not_checked_again(self):
+        # PO review: the [threads] notice is a task line; the PO's reply to it
+        # is never checked into a new notice.
+        recs, pts, sd = two_threads()
+        recs += [po("s:5", 25, "#20 and #21 are both merged."),
+                 hub("s:6", 30, "threads", '[threads] your message about #20 and #21 went to the main chat; '
+                                            '#20 is in thread "phone tables"; #21 is in thread "and the colours".'),
+                 po("s:7", 31, "Right: #20 and #21 each in their own thread now.")]
+        out = run(recs, pts, sd)
+        self.assertEqual(out["checks"]["s:5"]["do"], "mixed")
+        self.assertNotIn("s:7", out["checks"])
+        self.assertIn("threads", threads.TASK_LINE_KINDS)
 
     def test_after_a_report_the_task_rule_still_moves_it(self):
         # Not the person's words before it: a report of #21 in the main chat
@@ -177,6 +215,7 @@ class MovedTest(unittest.TestCase):
 
     def test_moved_to_a_thread_gone_is_placed_as_any_other(self):
         recs, pts, sd = two_threads()
+        recs.append(OTHER_REPORT)   # the last input is not the person's words
         recs.append(po("s:5", 25, "#20 is merged."))
         sd["moved"] = {"s:5": "m:nope"}
         out = run(recs, pts, sd)
@@ -387,6 +426,7 @@ class ToolsTest(unittest.TestCase):
 
     def setUp(self):
         recs, pts, sd = two_threads()
+        recs.append(OTHER_REPORT)   # the last input is not the person's words
         recs.append(po("s:5", 25, "#20 is merged."))
         self.idx = run(recs, pts, sd)
         self.idx["by_mid"] = {r["mid"]: r for r in recs}
@@ -478,3 +518,112 @@ class ToolsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PoReviewTest(unittest.TestCase):
+    """#482: the PO's pre-merge read."""
+    RID = "room-0123abd2"
+
+    def test_1_a_wake_never_builds_the_index_itself(self):
+        def no_build(*a, **kw):
+            raise AssertionError("a synchronous build on the wake path")
+        with mock.patch.object(threads, "is_threaded", lambda rid: True), \
+                mock.patch.object(dashboard.chatroom, "get_room", lambda rid, public=True: {"id": rid}), \
+                mock.patch.object(threads, "ready", lambda rid, room: None), \
+                mock.patch.object(threads, "build", no_build):
+            self.assertIsNone(threads.wake_index(self.RID))
+            self.assertEqual(threads.task_place_words(self.RID, "#20"), "", "no index yet: no place")
+            self.assertEqual(threads.card_place_note(self.RID, "c0ffee000001"), "")
+            # The report wake goes without its place.
+            typed = []
+            h = dashboard.Handler.__new__(dashboard.Handler)
+            h._ring = lambda room, idents, wake: typed.append(wake) or idents
+            with mock.patch.object(dashboard, "task_label", lambda room: "#2"):
+                h._ring_report(self.RID, {"recipients": ["claude"]}, "room-0123abd3", "Beta", "codex",
+                               "completed", "done")
+            self.assertTrue(typed[0].startswith("[report] completed from task 'Beta' (#2, codex): done"), typed[0])
+
+    def test_2_the_idle_line_reads_one_index_for_all_its_tasks(self):
+        import idle
+        recs, pts, sd = two_threads()
+        idx = run(recs, pts, sd)
+        reads, typed = [], []
+        rooms = {"room-0000aa20": {"no": 20}, "room-0000aa21": {"no": 21}}
+        state = {"tasks": {r: {"current": True, "since": T0, "why": "merged"} for r in rooms},
+                 "resolved": {}, "projects": {}}
+        with mock.patch.object(dashboard, "room_po_id", lambda room: "room-po000001"), \
+                mock.patch.object(dashboard, "task_label", lambda room: f"#{room['no']}"), \
+                mock.patch.object(threads, "is_threaded", lambda rid: True), \
+                mock.patch.object(threads, "wake_index", lambda rid: reads.append(rid) or idx), \
+                mock.patch.object(points, "task_lookup", lambda rid: lambda ref: None), \
+                mock.patch.object(dashboard.stall, "_type_po", lambda room, line: typed.append(line) or True), \
+                mock.patch.object(idle, "_save", lambda st: None):
+            idle._wake(state, T0 + 10, rooms)
+        self.assertEqual(reads, ["room-po000001"], "one index for the whole line")
+        self.assertIn('#20 (thread "phone tables")', typed[0])
+        self.assertIn('#21 (thread "and the colours")', typed[0])
+
+    def test_4_a_thread_name_in_a_point_line_is_no_task(self):
+        import made_threads
+        text = 'and the tables\n[point P3 · thread "Fix #21"]'
+        got = made_threads._facts([{"id": "a", "kind": "human", "rec": human("s:0", 0, text)},
+                                   {"id": "b", "kind": "human", "rec": human("s:1", 1, "and #20\n[point P4 · main chat]")}],
+                                  {"points": []})
+        self.assertEqual([f["tasks"] for f in got.values()], [set(), {"#20"}])
+
+    def test_5_a_late_move_with_a_missing_id_does_not_stop_the_build(self):
+        # The thread it started is listed twice: the second removal finds
+        # nothing in threads nor order, and must not raise.
+        recs = [human("s:0", 0, "hello"), po("s:1", 5, "#20 will start tomorrow."),
+                human("s:2", 10, "the start of #20"), po("s:3", 15, "Re P1: yes, tomorrow", re_=["P1"])]
+        pts = [point("P0", "s:0", "hello"), point("P1", "s:2", "the start of #20", 10)]
+        sd = side(sent=[new_row("s:2", at=10)])
+        sd["moved"] = {"s:1": "P1"}
+
+        def twice(ths, parent, mid, chosen):
+            parent[mid] = list(parent.get(mid) or []) * 2
+            return False
+        with mock.patch.object(threads, "_late_blocked", twice):
+            out = run(recs, pts, sd)
+        self.assertEqual(where(out, "s:1"), ["P1"])
+        self.assertNotIn("m:s:1", out["threads"])
+        self.assertNotIn("m:s:1", out["order"])
+
+    def test_6_a_thread_that_is_not_the_persons_is_refused_and_not_stored(self):
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 is merged."))
+        idx = run(recs, pts, sd)
+        idx["by_mid"] = {r["mid"]: r for r in recs}
+        unchosen = next(t for t, th in idx["threads"].items() if not th.get("chosen") and t != "team:activity")
+        idx["threads"][unchosen]["title"] = "loose talk"
+        moved = []
+        room = {"id": self.RID, "messages": []}
+        with mock.patch.object(ensemble_tools, "_is_project_po", lambda r, i: True), \
+                mock.patch.object(threads, "is_threaded", lambda rid: True), \
+                mock.patch.object(threads, "wake_index", lambda rid: idx), \
+                mock.patch.object(threads, "find_thread", lambda i, w: unchosen), \
+                mock.patch.object(threads, "move_message", lambda *a: moved.append(a)), \
+                mock.patch.object(threads, "load_side", lambda rid: {"made": {}}), \
+                mock.patch.object(dashboard.chatroom, "get_room", lambda rid, public=True: room):
+            with self.assertRaises(ensemble_tools.ToolError) as e:
+                ensemble_tools._move_message({"room": room, "identity": "claude"},
+                                             {"messageRef": "s:5", "thread": "loose talk"}, None)
+        self.assertIn("Nothing was moved", str(e.exception))
+        self.assertEqual(moved, [])
+
+    def test_7_the_logged_and_refused_records_are_capped(self):
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 and #21 are both merged."))
+        idx = run(recs, pts, sd)
+        idx["by_mid"] = {r["mid"]: r for r in recs}
+        rid = "room-0123abd4"
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threads, "_dir", lambda: Path(d)), \
+                mock.patch.object(threads, "_type_notice", lambda r, line: False), \
+                mock.patch.object(threads, "WARNED_KEEP", 3), \
+                mock.patch.dict(threads._CHECKED, {rid: {(f"x{i}", "kept", ""): None for i in range(10)}}), \
+                mock.patch.dict(threads._NOT_TYPED, {(rid, f"y{i}"): None for i in range(10)}, clear=True):
+            threads._act_on_checks(rid, idx, now=T0 + 30)
+            self.assertEqual(len(threads._CHECKED[rid]), 3)
+            self.assertEqual(len(threads._NOT_TYPED), 3)
+            self.assertIn(("s:5", "mixed", ""), threads._CHECKED[rid], "the newest kept")
+            self.assertIn((rid, "s:5"), threads._NOT_TYPED)

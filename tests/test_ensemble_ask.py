@@ -228,9 +228,18 @@ class StructuredRoundTrip(_World):
                 one = ensemble_tools._ask(ctx, {**q, "thread": "phone  TABLES"}, self._handler())
                 two = ensemble_tools._ask(ctx, {**q, "questions": [{"question": "Taller?", "yesno": True}],
                                                 "thread": "main"}, self._handler())
+            # #482 PO review: no index yet (never built on the call): a name
+            # waits for it, "main" does not.
+            with mock.patch.object(dashboard.threads, "is_threaded", lambda r: True), \
+                    mock.patch.object(dashboard.threads, "wake_index", lambda r: None):
+                with self.assertRaisesRegex(ensemble_tools.ToolError, "could not be read just now"):
+                    ensemble_tools._ask(ctx, {**q, "thread": "Phone tables"}, self._handler())
+                three = ensemble_tools._ask(ctx, {**q, "questions": [{"question": "Rounder?", "yesno": True}],
+                                                  "thread": "main"}, self._handler())
         msgs = {m["id"]: m for m in chatroom.get_room(rid, public=False)["messages"]}
         self.assertEqual(msgs[one["messageId"]]["thread"], "P1")
         self.assertEqual(msgs[two["messageId"]]["thread"], "")
+        self.assertEqual(msgs[three["messageId"]]["thread"], "")
 
     def test_report_cannot_store_agent_supplied_structured_asks(self):
         rid = self.team_room()

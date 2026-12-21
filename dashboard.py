@@ -23197,7 +23197,8 @@ class Handler(BaseHTTPRequestHandler):
         where = ""
         try:
             if threads.is_threaded(po_room_id):
-                where = ", " + threads.task_place_words(po_room_id, name)
+                where = threads.task_place_words(po_room_id, name)
+                where = ", " + where if where else ""
         except Exception as e:      # noqa: BLE001 — the wake goes without it
             print(f"[threads] {po_room_id}: report wake without its thread: {e!r}", flush=True)
         wake = (f"[report] {kind} from task '{task_title}' ({name}, {reporter}{where}): "

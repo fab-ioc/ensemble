@@ -1601,6 +1601,9 @@ def _ask_once(ctx, args, handler):
         if po is not None or not _d.threads.is_threaded(room["id"]):
             raise ToolError("thread is for a PO's cards in its own chat with threads. Nothing was posted.")
         idx = _d.threads.wake_index(room["id"])
+        if not idx and " ".join(want.split()).casefold() not in ("main", "main chat", "chat"):
+            raise ToolError("your chat's threads could not be read just now; try again in a moment. "
+                            "Nothing was posted.")
         in_thread = _d.threads.find_thread(idx, want)
         if in_thread is None:
             names = ", ".join(f'"{t["name"]}"' for t in _d.threads.thread_list(room["id"], idx)[:12]) or "none"
@@ -2802,6 +2805,11 @@ def _move_message(ctx, args, handler):
            for v in (side.get("made") or {}).values() if isinstance(v, dict)):
         # #452: the person put it where it is with Make thread: their choice wins.
         raise ToolError("the person placed that message themselves (Make thread): it stays where they put it. "
+                        "Nothing was moved.")
+    if tid and not ((idx.get("threads") or {}).get(tid) or {}).get("chosen"):
+        # #482 PO review: the build places a message only in a thread the
+        # person has (a chosen one); never an ok, nor a record, for another.
+        raise ToolError(f'"{want.strip()}" is not one of your chat\'s threads (the person has not made it one). '
                         "Nothing was moved.")
     if _d.threads.move_blocked(idx, mid, tid):
         # #482 review 2: the build would skip it; never an ok for that.

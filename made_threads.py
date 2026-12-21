@@ -140,7 +140,8 @@ def _facts(items: list[dict], led: dict) -> dict[str, dict]:
                 f["made"] = set(own)
                 f["points"] = set(own) | set(answers.get(mid, [])) | {
                     i for i in (r.get("re") or []) + threads._point_mentions(text) if i in pts}
-                f["tasks"] = set(points.task_refs(text))
+                # #482: a thread name in a point line ("Fix #21") is no task.
+                f["tasks"] = set(points.task_refs(points.strip_point_lines(text)))
                 f["links"] = _links(text)
                 f["cards"] = card_of.get(mid, set())
                 if e["kind"] == "human":
