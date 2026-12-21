@@ -6,9 +6,17 @@ paths, sessions, rooms, message texts) and nothing ever let an entry go.
 
 ``BoundedDict`` is a dict that keeps at most ``max_entries`` entries, and
 optionally at most ``max_weight`` (the sum of ``weigh(value)``: characters,
-balloons) and entries no older than ``max_age_s``. The entry written longest
-ago goes first: writes keep the order, reads do not touch it, so a reader
-never changes a dict another thread is iterating (a plain dict's rule too).
+balloons) and entries no older than ``max_age_s`` (since last written). The
+entry written longest ago goes first; that order is kept beside the dict, so a
+rewrite replaces the value in place, as a plain dict does, and a reader
+without the lock never sees a key that is being rewritten missing. Reads do
+not touch the order.
+
+Lock-free readers: ``d.get(k)`` and ``d[k]`` are as safe as on a plain dict,
+except that a key the limit or the age sweep let go is gone (``d[k]`` raises
+KeyError, as for any key another thread deletes). The sweep thread deletes
+without the owner's lock, so a reader that iterates an aged dict (one with
+``max_age_s``) iterates ``list(d)``, not ``d``.
 
 ``text_memo`` memoises a function of one text by a 16-byte digest of it, so
 the memo does not keep the texts alive: an ``lru_cache`` keyed by whole
@@ -25,6 +33,7 @@ the next write, or within ``SWEEP_S`` when nothing writes.
 """
 from __future__ import annotations
 
+import collections
 import copy as _copy
 import functools
 import hashlib
@@ -74,7 +83,8 @@ _SWEEP_LOCK = threading.Lock()
 
 def register(name: str, reading) -> None:
     """A cache made elsewhere (an ``lru_cache``, a module's own dict) listed
-    in /api/metrics: ``reading()`` answers {"entries": n, "limit": n|None}."""
+    in /api/metrics: ``reading()`` answers {"entries": n, "limit": n|None}; a None field is left out
+    of the answer (no limit: no "limit" key)."""
     _EXTRA[name] = reading
 
 
@@ -90,12 +100,12 @@ def readings() -> dict[str, dict]:
     out: dict[str, dict] = {}
     for name, cache in sorted(list(REGISTRY.items())):
         try:
-            out[name] = cache.reading()
+            out[name] = {k: v for k, v in cache.reading().items() if v is not None}
         except Exception:  # noqa: BLE001 - a reading never breaks /api/metrics
             continue
     for name, reading in sorted(list(_EXTRA.items())):
         try:
-            out[name] = dict(reading())
+            out[name] = {k: v for k, v in reading().items() if v is not None}
         except Exception:  # noqa: BLE001
             continue
     return out
@@ -121,6 +131,7 @@ class BoundedDict(dict):
         self._w: dict = {}          # key -> its weight (only with max_weight)
         self.weight = 0
         self.evicted = 0
+        self._order: collections.OrderedDict = collections.OrderedDict()  # keys, last written last
         self.name = name
         if name:
             REGISTRY[name] = self
@@ -134,8 +145,8 @@ class BoundedDict(dict):
         with self._lock:
             if dict.__contains__(self, key):
                 self._forget(key)
-                dict.__delitem__(self, key)     # rewritten: it is the newest now
-            dict.__setitem__(self, key, value)
+            dict.__setitem__(self, key, value)  # in place: the key is never missing
+            self._order[key] = None             # last: a rewritten key is the newest now
             if self.max_age_s is not None:
                 self._at[key] = time.monotonic()
             if self.max_weight is not None:
@@ -188,6 +199,7 @@ class BoundedDict(dict):
     def clear(self):
         with self._lock:
             dict.clear(self)
+            self._order.clear()
             self._at.clear()
             self._w.clear()
             self.weight = 0
@@ -204,19 +216,20 @@ class BoundedDict(dict):
             return 1
 
     def _forget(self, key) -> None:
+        self._order.pop(key, None)
         self._at.pop(key, None)
         w = self._w.pop(key, None)
         if w:
             self.weight -= w
 
     def _oldest(self):
-        for k in dict.__iter__(self):
+        for k in self._order:
             return k
         raise KeyError("empty")
 
     def _drop_oldest(self) -> None:
         k = self._oldest()
-        dict.__delitem__(self, k)
+        dict.pop(self, k, None)
         self._forget(k)
         self.evicted += 1
 
@@ -233,13 +246,13 @@ class BoundedDict(dict):
             self.expire()
 
     def expire(self) -> int:
-        """Let the entries older than max_age_s go; how many went."""
+        """Let the entries not written for max_age_s go; how many went."""
         if self.max_age_s is None:
             return 0
         gone = 0
         with self._lock:
             limit = time.monotonic() - self.max_age_s
-            while dict.__len__(self):
+            while self._order:
                 k = self._oldest()
                 if self._at.get(k, limit) > limit:
                     break

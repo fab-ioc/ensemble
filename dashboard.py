@@ -879,7 +879,7 @@ def unrecorded_room_ptys(room: dict) -> list[str]:
     return [x["id"] for x in room_ptys(room.get("id", "")) if x["id"] not in known]
 
 
-_LAST_OPEN_CARDS: dict[str, list[dict]] = {}
+_LAST_OPEN_CARDS: dict[str, list[dict]] = bounded.BoundedDict(20_000, name="dashboard.lastOpenCards")
 
 
 def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool = False) -> dict:
@@ -1382,9 +1382,10 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         "tokens": total_tokens,
         "byModel": breakdown,
     }
+    said_at = _turn_epoch(said) if said else 0.0
     _COST_CACHE[jsonl_path] = (mtime, result)
-    _SAID_AT[jsonl_path] = _turn_epoch(said) if said else 0.0
-    filefacts.put("cost", jsonl_path, sig, {"r": result, "s": _SAID_AT[jsonl_path]})
+    _SAID_AT[jsonl_path] = said_at
+    filefacts.put("cost", jsonl_path, sig, {"r": result, "s": said_at})
     return result
 
 
@@ -1636,7 +1637,8 @@ def find_transcript(session_id: str, *, immediate: bool = True, cwd: str = "") -
     return None
 
 
-_CODEX_ROLLOUT_PATHS: dict[str, tuple[float, list[Path]]] = {}
+_CODEX_ROLLOUT_PATHS: dict[str, tuple[float, list[Path]]] = bounded.BoundedDict(
+    _PER_FILE_MAX, name="dashboard.codexRolloutPaths")
 _CODEX_ROLLOUT_TTL_S = 30
 _CODEX_COST_CACHE: dict[str, tuple[tuple, dict]] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.codexCost")
 
@@ -1836,7 +1838,7 @@ def compute_room_cost(room: dict, *, immediate: bool = False, files: dict | None
             path = _TRANSCRIPT_PATHS.get(sid) if files is not None else None
             listed = files.get(str(path)) if path is not None else None
             cached = _COST_CACHE.get(path) if listed else None
-            if cached and cached[0] == listed[0]:
+            if cached and cached[0] == listed[0] and path in _SAID_AT:   # #485: reused only with its said-at
                 costs.append(cached[1])
             else:
                 costs.append(compute_session_cost(find_transcript(sid, immediate=immediate)))

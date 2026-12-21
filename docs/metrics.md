@@ -62,7 +62,18 @@ applies.
 A cache is listed while it exists; the bounded ones register themselves
 (`bounded.py`), and the rest (the turn and room-status caches, cold rows,
 file facts, the `lru_cache` memos) are added in `dashboard.py`
-`_register_cache_readings()`.
+`_register_cache_readings()`. A field that does not apply is left out, never
+sent as `null` (cold rows and file facts have no `limit`).
+
+#### Left without a limit, on purpose
+
+| Cache | Why |
+|---|---|
+| `points._ADOPT_SEEN` | Dropping a room would let its last unanswered message be adopted as a point again; one room id per room, a few bytes each. |
+| `dashboard._GIT_STAT_FIRST`, `project_docs._LIST_BUILDS` | Locks: dropping one that is held lets two builds run at once. One per git root / document list. |
+| `filefacts._FACTS` (`filefacts.facts`) | Mirrors the facts file on disk; pruned of files that are gone only once per process (at its first compaction), so it grows only with files seen since the start. About 8 MB. |
+| `dashboard._COLD_ROWS` (`dashboard.coldRows`) | Pruned to the rooms that still exist on every build. |
+| `dashboard._TURNS_CACHE`, `dashboard._ROOM_STATUS` | Already capped by their own code (`dashboard.turns`, `dashboard.roomStatus` show the cap). |
 
 ## `GET /api/debug/stacks`
 

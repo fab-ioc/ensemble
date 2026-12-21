@@ -7,6 +7,7 @@ import gc
 import json
 import pickle
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,9 +24,37 @@ def test_oldest_goes_first_and_a_rewrite_is_newest():
         d[k] = k
     d["a"] = "A"            # rewritten: now the newest
     d["d"] = "d"            # over the limit: b, the oldest, goes
-    assert list(d) == ["c", "a", "d"]
+    assert list(d) == ["a", "c", "d"]   # the value was replaced in place
+    d["e"] = "e"            # then c
+    assert list(d) == ["a", "d", "e"]
     assert d["a"] == "A"
-    assert d.reading() == {"entries": 3, "limit": 3, "evicted": 1}
+    assert d.reading() == {"entries": 3, "limit": 3, "evicted": 2}
+
+
+def test_a_rewritten_key_is_never_missing_for_a_reader_without_the_lock():
+    d = bounded.BoundedDict(10)
+    d["k"] = 0
+    stop, misses = threading.Event(), []
+
+    def rewrite():
+        i = 0
+        while not stop.is_set():
+            i += 1
+            d["k"] = i
+
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)     # switch threads often (the old remove-then-add missed ~10%)
+    t = threading.Thread(target=rewrite)
+    t.start()
+    try:
+        for _ in range(300_000):
+            if d.get("k") is None:
+                misses.append(1)
+    finally:
+        stop.set()
+        t.join()
+        sys.setswitchinterval(old)
+    assert not misses
 
 
 def test_setdefault_and_update_respect_the_limit():

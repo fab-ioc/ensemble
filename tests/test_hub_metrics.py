@@ -57,9 +57,17 @@ class Readings(unittest.TestCase):
             e = hub_metrics.snapshot()["endpoints"]["GET /api/t"]
             self.assertEqual(e["count"], 100)
             self.assertEqual(e["gone"], 1)
-            self.assertAlmostEqual(e["p50Ms"], 50, delta=1.5)
-            self.assertAlmostEqual(e["p95Ms"], 95, delta=1.5)
+            self.assertEqual(e["p50Ms"], 50)
+            self.assertEqual(e["p95Ms"], 95)
             self.assertEqual(e["maxMs"], 100)
+
+    def test_nearest_rank_on_small_and_round_counts(self):
+        # nearest rank: the ceil(q/100 * n)-th smallest value
+        for n, p50, p95 in ((1, 1, 1), (2, 1, 2), (6, 3, 6), (10, 5, 10), (20, 10, 19), (60, 30, 57), (100, 50, 95)):
+            vals = [float(v) for v in range(1, n + 1)]
+            self.assertEqual(hub_metrics._pct(vals, 50), p50, n)
+            self.assertEqual(hub_metrics._pct(vals, 95), p95, n)
+        self.assertEqual(hub_metrics._pct([], 95), 0.0)
 
     def test_shared_work_is_never_cut_short(self):
         hub_metrics._REQ.sock, hub_metrics._REQ.gone, hub_metrics._REQ.shared = object(), True, 0

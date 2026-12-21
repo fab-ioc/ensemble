@@ -234,7 +234,7 @@ def _room_entries(rooms_dir: Path, extra, read=None) -> list[dict]:
             _ROOM_CACHE[key] = hit
         if hit[1] is not None:
             out.append(hit[1])
-    for k in [k for k in _ROOM_CACHE if k not in live]:
+    for k in [k for k in list(_ROOM_CACHE) if k not in live]:   # list(): the age sweep may let one go meanwhile
         del _ROOM_CACHE[k]
     return out
 

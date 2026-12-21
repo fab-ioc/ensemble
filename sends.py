@@ -67,8 +67,8 @@ SYNC_EVERY_S = 2.0              # a room's conversation is looked at at most thi
 _NEEDLE = 400                   # the first words of a send that must be in its turn
 
 _LOCK = threading.RLock()
-_SYNCED: dict[str, float] = {}
-_SCANNED: dict[tuple, tuple] = {}   # (room, session) -> (its stat, since, its user turns, when read)
+_SYNCED: dict[str, float] = bounded.BoundedDict(20_000, name="sends.synced")
+_SCANNED: dict[tuple, tuple] = bounded.BoundedDict(20_000, name="sends.scanned")   # #485; (room, session) -> (its stat, since, its user turns, when read)
 
 
 def _log(msg: str) -> None:

@@ -52,6 +52,8 @@ def main() -> int:
     ap.add_argument("--secs", type=int, default=3600)
     ap.add_argument("--warm", type=int, default=40)
     ap.add_argument("--memory-every", type=int, default=600)
+    ap.add_argument("--walk", choices=("each", "end"), default="each",
+                    help="walk the caches at each memory reading, or only at the last (RSS and threads alone before it)")
     ap.add_argument("--port", type=int, default=8796)
     ap.add_argument("--out", default="")
     ap.add_argument("--keep", action="store_true", help="keep the run's state copy")
@@ -184,12 +186,12 @@ def _load(base: str, pid: int, pos: list[str], rooms: list[str], a, out: Path) -
         t.start()
         time.sleep(0.13)
     time.sleep(max(0.0, start[0] - time.time()))
-    memory = [_memory(base, pid, 0)]
+    memory = [_memory(base, pid, 0, walk=a.walk == "each")]
     c0, w0 = perf_chat_polls._cpu(pid), time.time()
     end = start[0] + a.secs
     while time.time() < end:
         time.sleep(min(a.memory_every, max(0.0, end - time.time())))
-        memory.append(_memory(base, pid, round(time.time() - start[0])))
+        memory.append(_memory(base, pid, round(time.time() - start[0]), walk=a.walk == "each" or time.time() >= end))
         (out / "memory.jsonl").write_text("\n".join(json.dumps(m) for m in memory), encoding="utf-8")
     c1, w1 = perf_chat_polls._cpu(pid), time.time()
     stop.set()
@@ -233,8 +235,10 @@ def _threads(pid: int) -> int | None:
     return None
 
 
-def _memory(base: str, pid: int, t: int) -> dict:
+def _memory(base: str, pid: int, t: int, walk: bool = True) -> dict:
     m = {"t": t, "rssMb": perf_chat_polls._rss_mb(pid), "threads": _threads(pid)}
+    if not walk:
+        return m
     try:
         j = json.loads(urllib.request.urlopen(base + "/__replay/memory", timeout=300).read())
         m["cachesMb"] = round(j["cachesBytes"] / 2**20, 1)

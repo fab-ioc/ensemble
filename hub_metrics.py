@@ -21,6 +21,7 @@ short where a caller would take the cut for an empty answer and keep it.
 from __future__ import annotations
 
 import collections
+import math
 import os
 import re
 import select
@@ -255,7 +256,7 @@ def _pct(sorted_vals: list[float], q: float) -> float:
     """The q-th percentile, nearest rank."""
     if not sorted_vals:
         return 0.0
-    k = max(0, min(len(sorted_vals) - 1, int(round(q / 100.0 * len(sorted_vals) + 0.5)) - 1))
+    k = max(0, min(len(sorted_vals) - 1, math.ceil(q / 100.0 * len(sorted_vals) - 1e-9) - 1))
     return sorted_vals[k]
 
 

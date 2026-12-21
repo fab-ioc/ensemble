@@ -2309,7 +2309,7 @@ def _needs_view(room_id: str, room: dict | None, led: dict) -> dict:
             "closed": [dict(c) for c in parts["closed"]], "closedCount": parts["closedCount"]}
 
 
-_LAST_DECISIONS: dict[str, list] = {}   # room id → the last Decisions worked out
+_LAST_DECISIONS: dict[str, list] = bounded.BoundedDict(20_000, name="points.lastDecisions")   # room id → the last Decisions worked out
 
 
 def open_points(room_id: str, identity: str = "", skip=()) -> list[dict]:
