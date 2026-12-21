@@ -333,7 +333,8 @@ def gate(a) -> int:
                     "\ncheck 2 (branch then main), judged with check 1:"), flush=True)
         if v["pass"] or a.no_rerun:
             break
-        print("failed once: running it again before it blocks", flush=True)
+        if i == 0:
+            print("failed once: running it again before it blocks", flush=True)
     ok = checks[-1]["pass"]
     (out / "gate.json").write_text(json.dumps(
         {"main": [a.main, main_sha], "branch": [a.branch, branch_sha], "pass": ok, "checks": checks,
