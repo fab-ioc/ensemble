@@ -130,7 +130,9 @@ class PoThreadMove(unittest.TestCase):
         for text, offset in ((FIRST, 1), (SECOND, 20)):
             threads.note_send(cls.po, '', '', [], False, text, now=at + offset, new=True)
 
-        idx = threads.wake_index(cls.po)
+        # A wake never builds the index (#482 PO review): build it, kept, as
+        # the page's first load does.
+        idx = threads.build(cls.po, show_progress=False)
         assert idx, 'no index'
         listed = json.loads(ensemble_tools.call('ensemble_list_threads', {}, cls.po, 'claude', None)[0])
         by_name = {t['name']: t['id'] for t in listed['threads']}

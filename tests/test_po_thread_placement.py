@@ -564,8 +564,11 @@ class PoReviewTest(unittest.TestCase):
         self.assertIn('#21 (thread "and the colours")', typed[0])
 
     def test_4_a_thread_name_in_a_point_line_is_no_task(self):
+        # made_threads reads tasks with points.task_refs, which strips the
+        # point lines itself: read raw, this line would name #21.
         import made_threads
         text = 'and the tables\n[point P3 · thread "Fix #21"]'
+        self.assertEqual([m.group(0) for m in points._TASK_IN.finditer(text)], ["#21"])
         got = made_threads._facts([{"id": "a", "kind": "human", "rec": human("s:0", 0, text)},
                                    {"id": "b", "kind": "human", "rec": human("s:1", 1, "and #20\n[point P4 · main chat]")}],
                                   {"points": []})
