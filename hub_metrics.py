@@ -257,7 +257,7 @@ def rss_peak_bytes() -> int | None:
 # many-core box freed memory stays spread over dozens of arenas and resident
 # memory climbs for hours while the caches stay flat (#485: +750 MB in an hour
 # at 64 cores; with 2 arenas it stayed within 60 MB after minute 10, answer
-# times within about 10%). MALLOC_ARENA_MAX set by the caller wins.
+# times mixed, no consistent slowdown). MALLOC_ARENA_MAX set by the caller wins.
 ARENAS = 2
 MALLOC_ARENA_MAX: int | None = None     # what limit_malloc_arenas() set, None where it did not
 
