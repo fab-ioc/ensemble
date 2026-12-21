@@ -9,7 +9,6 @@ test; every fetch is counted by its path.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import unittest
@@ -19,9 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from tests import chrome_profile  # noqa: E402
-from tests.test_hidden_chat_polling import page_hub  # noqa: E402
+from tests.test_hidden_chat_polling import NODE, page_hub  # noqa: E402
 
-NODE = shutil.which("node")
 FAST = 10          # the pages' clocks run this many times fast
 HIDDEN_S = 15      # real seconds hidden: 150 s of the pages' time
 

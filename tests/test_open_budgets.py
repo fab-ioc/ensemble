@@ -38,7 +38,10 @@ def measure() -> dict:
                                errors="replace", timeout=900)
             if r.returncode != 0:
                 raise AssertionError(f"{mode}: {r.stderr[-3000:]}")
-            out[mode] = json.loads(r.stdout.strip().splitlines()[-1])
+            # the hub's daemon threads may log a "[hh:mm:ss] ..." line after the result
+            # (server.shutdown() runs between the print and the exit): take the result line
+            line = [ln for ln in r.stdout.splitlines() if ln.startswith('{"mode"')][-1]
+            out[mode] = json.loads(line)
         return out
 
 

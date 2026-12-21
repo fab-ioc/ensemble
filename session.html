@@ -9975,7 +9975,6 @@ function roomWatch(mid) {
   }, 3200);
 }
 setInterval(() => { if (ROOM_LATEST_MID && !document.hidden) roomWatch(ROOM_LATEST_MID); }, 2000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && ROOM_LATEST_MID) roomWatch(ROOM_LATEST_MID); });
 async function refresh() {
   if (REFRESH_BUSY) { REFRESH_AGAIN = true; return; }
   REFRESH_BUSY = true;
@@ -14114,6 +14113,8 @@ function chatResumed() {
   if (THREAD_MODE && THR_LATEST_MID) thrWatch(THR_LATEST_MID);
   else if (THR_ANY) thrAnyWatch({latestAnyMid: THR_ANY.mid,
     latestAnyThread: THR_ANY.thread, latestAnyRole: THR_ANY.role});
+  // A repair a hidden tab put off is looked at again now (#485).
+  if (ROOM_LATEST_MID) roomWatch(ROOM_LATEST_MID);
 }
 window.addEventListener('focus', chatResumed);
 window.addEventListener('pageshow', e => { if (e.persisted) chatResumed(); });
