@@ -59,6 +59,39 @@ class FileTable:
         with self._lock:
             self._full_at = self._at = 0.0
 
+    def changed(self, path) -> None:
+        """This process wrote or removed ``path``: put right in the table at
+        once, so a look within a caller's ``fresh_s`` has it, and its folder's
+        listing too, so the next look does not list it again for this write
+        (#484: a busy hub writes a room a second, and each look listed and
+        stated all ~600 rooms). The folder's listing is taken as current, so
+        what another process did in it since the last look (a room it made,
+        or one older than HOT_S it replaced) waits for the next full walk,
+        FULL_S: no other process writes rooms."""
+        p = str(path)
+        d, name = os.path.split(p)
+        with self._lock:
+            if not self._root or not p.startswith(self._root + os.sep) or not self._match(name):
+                return
+            try:
+                st = os.stat(p)
+            except OSError:
+                st = None
+            if st is None:
+                self._files.pop(p, None)
+            else:
+                self._files[p] = (st.st_mtime, st.st_size, st.st_mtime_ns)
+            seen = self._dirs.get(d)
+            if seen is None or not seen[3]:
+                return
+            try:
+                dm = os.stat(d).st_mtime_ns
+            except OSError:
+                return
+            names = [n for n in seen[2] if n != name] + ([name] if st is not None else [])
+            self._dirs[d] = (dm, seen[1], names, True,
+                             max(seen[4], st.st_mtime if st is not None else 0.0, dm / 1e9))
+
     def files(self, hot_names=(), fresh_s: float = 0.0) -> dict[str, tuple[float, int, int]]:
         """``fresh_s``: the last look, if younger than that (a lookup per row
         of one refresh)."""

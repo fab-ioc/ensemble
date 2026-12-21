@@ -1,0 +1,261 @@
+"""A big PO chat open while its PO works (#484): the hub's polls stay quick.
+
+* after a build of S seconds the chat's next build waits S more (at most
+  REBUILD_GAP_MAX_S); meanwhile a poll is served the last index; a small
+  chat's builds (under REBUILD_GAP_FROM_S) are not held back;
+* a session with no transcript is looked for again only after MISSING_S, and
+  at once when its transcript turns up;
+* a room the hub writes or deletes is right in the room-file table at once,
+  so _task_index may take a look a second old;
+* the per-message regex helpers are memoised and hand out fresh lists.
+"""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import chatroom  # noqa: E402
+import dashboard  # noqa: E402
+import filetable  # noqa: E402
+import points  # noqa: E402
+import threads  # noqa: E402
+from tests import test_points as tp  # noqa: E402
+
+
+class RebuildGap(unittest.TestCase):
+    def test_the_gap_follows_the_build(self):
+        self.assertEqual(threads._rebuild_gap(0.1), 0.0)
+        self.assertEqual(threads._rebuild_gap(2.0), 2.0 * threads.REBUILD_GAP)
+        self.assertEqual(threads._rebuild_gap(1000.0), threads.REBUILD_GAP_MAX_S)
+
+
+class BusyChat(tp._World):
+    def setUp(self):
+        super().setUp()
+        threads.forget()
+        self.addCleanup(threads.forget)
+        self.rid = self.solo_room()
+        p = mock.patch.object(threads, "is_threaded", lambda rid, projects=None: rid == self.rid)
+        p.start()
+        self.addCleanup(p.stop)
+        self.add("sid-1", tp.turn("user", "Make the chart wider", self.t0 + 1),
+                 tp.turn("assistant", "Done, it is wider.", self.t0 + 2))
+        points.sync(self.rid, force=True)
+        threads.build(self.rid)
+
+    def settle(self):
+        for _ in range(500):
+            with threads._LOCK:
+                if self.rid not in threads._BUILDING:
+                    return
+            time.sleep(0.01)
+        self.fail("the build did not end")
+
+    def test_a_slow_chat_is_built_again_only_after_its_gap(self):
+        room = chatroom.get_room(self.rid)
+        first = threads.ready(self.rid, room)
+        self.assertIsNotNone(first)
+        # It took 2 s a moment ago: the next change waits.
+        threads._BUILT[self.rid] = (time.time(), 2.0)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        held = threads.ready(self.rid, room)
+        self.assertIs(held, first, "within the gap the last index is served")
+        with threads._LOCK:
+            self.assertNotIn(self.rid, threads._BUILDING, "and no build is started")
+        # The gap is over: the next poll builds.
+        threads._BUILT[self.rid] = (time.time() - 3.0, 2.0)
+        threads.ready(self.rid, room)
+        self.settle()
+        fresh = threads.ready(self.rid, room)
+        self.assertIsNot(fresh, first)
+        self.assertIn("sid-1:2", fresh["by_mid"])
+
+    def test_a_quick_chat_is_built_again_at_once(self):
+        room = chatroom.get_room(self.rid)
+        first = threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 0.05)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        threads.ready(self.rid, room)
+        self.settle()
+        fresh = threads.ready(self.rid, room)
+        self.assertIsNot(fresh, first)
+        self.assertIn("sid-1:2", fresh["by_mid"])
+        took = threads._BUILT[self.rid]
+        self.assertLess(abs(took[0] - time.time()), 5)
+
+    def test_a_tool_is_not_held_by_the_gap_and_a_send_is(self):
+        room = chatroom.get_room(self.rid)
+        first = threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 10.0)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        self.assertIs(threads.wake_index(self.rid), first, "a send's or a wake's look keeps the gap")
+        with threads._LOCK:
+            self.assertNotIn(self.rid, threads._BUILDING)
+        threads.wake_index(self.rid, hold=False)
+        self.settle()
+        fresh = threads.ready(self.rid, room)
+        self.assertIsNot(fresh, first, "the wake started a build within the gap")
+        self.assertIn("sid-1:2", fresh["by_mid"])
+
+    def test_last_is_never_an_older_message(self):
+        # review 1: within a gap the index served is from before the PO's
+        # latest message; "last" waits for a read begun after the ask.
+        room = chatroom.get_room(self.rid)
+        threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 10.0)
+        asked = time.time()
+        self.add("sid-1", tp.turn("assistant", "Move this one.", asked),
+                 tp.turn("user", "ok", asked + 1))
+        held = threads.ready(self.rid, room)
+        self.assertNotIn("sid-1:2", held["by_mid"], "the served index is the older one")
+        idx = threads.index_after(self.rid, asked)
+        self.assertIsNotNone(idx)
+        self.assertEqual(threads.po_messages(self.rid, idx, n=1)[0]["messageRef"], "sid-1:2")
+
+    def test_last_gives_up_rather_than_act_on_an_old_index(self):
+        room = chatroom.get_room(self.rid)
+        threads.ready(self.rid, room)
+        asked = time.time()
+        self.add("sid-1", tp.turn("assistant", "Move this one.", asked))
+        with mock.patch.object(threads, "ready", return_value=None):
+            self.assertIsNone(threads.index_after(self.rid, asked, wait_s=0.3))
+
+
+class MissingSessions(unittest.TestCase):
+    def setUp(self):
+        threads.forget()
+        self.addCleanup(threads.forget)
+        self.stat = None
+        self.reads = 0
+        self.asked = []
+
+        def stat(sid, **kw):
+            self.asked.append(kw.get("ended", False))
+            return self.stat
+
+        def read(sid):
+            self.reads += 1
+            return []
+        for p in (mock.patch.object(points, "_session_stat", side_effect=stat),
+                  mock.patch.object(dashboard, "read_session_turns", side_effect=read)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_session_with_no_transcript_is_looked_for_once_a_minute(self):
+        self.assertEqual(threads._session_balloons("sid-gone", ended=True), [])
+        self.assertEqual(threads._session_balloons("sid-gone", ended=True), [])
+        self.assertEqual(self.reads, 1)
+        self.assertEqual(self.asked, [True, True], "an old session's Codex rollout is not looked for as new")
+        with threads._LOCK:
+            st, recs, _at = threads._BAL["sid-gone"]
+            threads._BAL["sid-gone"] = (st, recs, time.time() - threads.MISSING_S - 1)
+        threads._session_balloons("sid-gone")
+        self.assertEqual(self.reads, 2)
+
+    def test_a_transcript_that_turns_up_is_read_at_once(self):
+        threads._session_balloons("sid-late")
+        self.stat = [10, 123.0]
+        threads._session_balloons("sid-late")
+        self.assertEqual(self.reads, 2)
+        threads._session_balloons("sid-late")
+        self.assertEqual(self.reads, 2, "then kept while it does not change")
+
+
+class QuickChannel(unittest.TestCase):
+    """The first page of a chat not read yet, asked on each poll (#484)."""
+
+    def setUp(self):
+        threads.forget()
+        self.addCleanup(threads.forget)
+
+    def test_it_is_made_again_only_when_a_live_session_changed(self):
+        turns = {s: [{"role": "assistant", "text": f"{s} turn {i}", "timestamp": f"2026-0{d}-01T00:{i:02d}:00Z"}
+                     for i in range(5)] for d, s in ((1, "old"), (2, "now"))}
+        stat = {"old": [1, 1.0], "now": [1, 2.0]}
+        reads, ended = [], {}
+
+        def session_stat(sid, **kw):
+            ended[sid] = kw.get("ended", False)
+            return stat[sid]
+        room = {"participants": [{"identity": "claude", "sessionId": "now"}]}
+        with mock.patch.object(threads, "ready", return_value=None), \
+                mock.patch.object(threads, "_sessions", return_value=["old", "now"]), \
+                mock.patch.object(threads.points, "load", return_value={}), \
+                mock.patch.object(threads.points, "_session_stat", side_effect=session_stat), \
+                mock.patch.object(dashboard, "read_session_turns",
+                                  side_effect=lambda sid: reads.append(sid) or list(turns[sid])):
+            first = threads.channel_view("r", room, 40)
+            self.assertEqual(len(first["items"]), 10)
+            self.assertEqual(ended, {"old": True, "now": False}, "a session its agent left is an ended one")
+            self.assertEqual(threads.channel_view("r", room, 40)["items"], first["items"])
+            self.assertEqual(sorted(reads), ["now", "old"], "the same page while nothing changed")
+            turns["now"].append({"role": "assistant", "text": "now turn 9", "timestamp": "2026-02-01T00:09:00Z"})
+            stat["now"] = [2, 3.0]
+            again = threads.channel_view("r", room, 40)
+        self.assertEqual(again["items"][-1]["text"], "now turn 9")
+
+
+class RoomFileTable(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.table = filetable.FileTable(lambda: self.root, 0, lambda n: n.endswith(".json"))
+
+    def write(self, name):
+        p = os.path.join(self.root, name)
+        with open(p, "w") as f:
+            f.write("{}")
+        return p
+
+    def test_a_write_is_in_the_table_at_once(self):
+        a = self.write("room-a.json")
+        self.assertEqual(set(self.table.files()), {a})
+        b = self.write("room-b.json")
+        self.assertEqual(set(self.table.files(fresh_s=60)), {a}, "a look a moment old")
+        self.table.changed(b)
+        self.assertEqual(set(self.table.files(fresh_s=60)), {a, b})
+        os.remove(a)
+        self.table.changed(a)
+        self.assertEqual(set(self.table.files(fresh_s=60)), {b})
+        self.assertEqual(set(self.table.files()), {b})
+
+    def test_a_file_it_does_not_list_is_left_out(self):
+        self.table.files()
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        outside = os.path.join(other.name, "room-x.json")
+        Path(outside).write_text("{}")
+        self.table.changed(outside)
+        self.table.changed(self.write("notes.txt"))
+        self.assertEqual(self.table.files(fresh_s=60), {})
+
+
+class TaskIndexAfterWrites(tp._World):
+    def test_a_room_the_hub_makes_is_in_the_task_index_at_once(self):
+        first = self.solo_room()
+        self.assertIn(first, [e["id"] for e in dashboard._task_index()])
+        second = self.team_room()
+        self.assertIn(second, [e["id"] for e in dashboard._task_index()])
+        chatroom.delete_room(second)
+        self.assertNotIn(second, [e["id"] for e in dashboard._task_index()])
+
+
+class Memos(unittest.TestCase):
+    def test_a_memo_hands_out_a_new_list(self):
+        refs = points.task_refs("See #12 and ED-7.")
+        self.assertEqual(refs, ["#12", "ED-7"])
+        refs.append("#99")
+        self.assertEqual(points.task_refs("See #12 and ED-7."), ["#12", "ED-7"])
+        found = threads._point_mentions("About P3–P5 and P9.")
+        found.clear()
+        self.assertEqual(threads._point_mentions("About P3–P5 and P9."), ["P3", "P5", "P9", "P4"])
+
+
+if __name__ == "__main__":
+    unittest.main()

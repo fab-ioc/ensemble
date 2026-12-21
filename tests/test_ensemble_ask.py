@@ -220,7 +220,7 @@ class StructuredRoundTrip(_World):
             with self.assertRaisesRegex(ensemble_tools.ToolError, "chat with threads"):
                 ensemble_tools._ask(ctx, {**q, "thread": "Phone tables"}, self._handler())
             with mock.patch.object(dashboard.threads, "is_threaded", lambda r: True), \
-                    mock.patch.object(dashboard.threads, "wake_index", lambda r: idx):
+                    mock.patch.object(dashboard.threads, "wake_index", lambda r, **kw: idx):
                 for bad, words in (("Nope", 'called "Nope"'), ("", "thread must be"), (3, "thread must be")):
                     with self.subTest(bad=bad), self.assertRaisesRegex(ensemble_tools.ToolError, words):
                         ensemble_tools._ask(ctx, {**q, "thread": bad}, self._handler())
@@ -231,7 +231,7 @@ class StructuredRoundTrip(_World):
             # #482 PO review: no index yet (never built on the call): a name
             # waits for it, "main" does not.
             with mock.patch.object(dashboard.threads, "is_threaded", lambda r: True), \
-                    mock.patch.object(dashboard.threads, "wake_index", lambda r: None):
+                    mock.patch.object(dashboard.threads, "wake_index", lambda r, **kw: None):
                 with self.assertRaisesRegex(ensemble_tools.ToolError, "could not be read just now"):
                     ensemble_tools._ask(ctx, {**q, "thread": "Phone tables"}, self._handler())
                 three = ensemble_tools._ask(ctx, {**q, "questions": [{"question": "Rounder?", "yesno": True}],

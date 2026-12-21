@@ -438,7 +438,8 @@ class ToolsTest(unittest.TestCase):
         self.patches = [
             mock.patch.object(ensemble_tools, "_is_project_po", lambda room, ident: ident == self.PO),
             mock.patch.object(threads, "is_threaded", lambda rid: True),
-            mock.patch.object(threads, "wake_index", lambda rid: self.idx),
+            mock.patch.object(threads, "wake_index", lambda rid, **kw: self.idx),
+            mock.patch.object(threads, "index_after", lambda rid, since, **kw: self.idx),
             mock.patch.object(threads, "move_message", lambda rid, mid, tid: self.moved.append((mid, tid))),
             mock.patch.object(dashboard.chatroom, "get_room", lambda rid, public=True: self.room),
             mock.patch.object(threads, "load_side", lambda rid: self.side),
@@ -480,6 +481,14 @@ class ToolsTest(unittest.TestCase):
         self.idx["openMid"] = "s:5"
         self.move("last", "P1")
         self.assertEqual(self.moved, [("s:3", "P1")])
+
+    def test_last_is_refused_when_no_fresh_read_came(self):
+        # #484 review 3: an index from before the ask is never acted on.
+        with mock.patch.object(threads, "index_after", lambda rid, since, **kw: None), \
+                self.assertRaises(ensemble_tools.ToolError) as e:
+            self.move("last", "P1")
+        self.assertIn("try again", str(e.exception))
+        self.assertEqual(self.moved, [])
 
     def test_a_message_the_person_placed_with_make_thread_is_not_moved(self):
         self.side = {"made": {"m:s:5": {"mids": ["s:5"], "cards": ["c0ffee000001"], "stay": {"s:3": ""}}}}
@@ -529,7 +538,7 @@ class PoReviewTest(unittest.TestCase):
             raise AssertionError("a synchronous build on the wake path")
         with mock.patch.object(threads, "is_threaded", lambda rid: True), \
                 mock.patch.object(dashboard.chatroom, "get_room", lambda rid, public=True: {"id": rid}), \
-                mock.patch.object(threads, "ready", lambda rid, room: None), \
+                mock.patch.object(threads, "ready", lambda rid, room, **kw: None), \
                 mock.patch.object(threads, "build", no_build):
             self.assertIsNone(threads.wake_index(self.RID))
             self.assertEqual(threads.task_place_words(self.RID, "#20"), "", "no index yet: no place")
@@ -603,7 +612,7 @@ class PoReviewTest(unittest.TestCase):
         room = {"id": self.RID, "messages": []}
         with mock.patch.object(ensemble_tools, "_is_project_po", lambda r, i: True), \
                 mock.patch.object(threads, "is_threaded", lambda rid: True), \
-                mock.patch.object(threads, "wake_index", lambda rid: idx), \
+                mock.patch.object(threads, "wake_index", lambda rid, **kw: idx), \
                 mock.patch.object(threads, "find_thread", lambda i, w: unchosen), \
                 mock.patch.object(threads, "move_message", lambda *a: moved.append(a)), \
                 mock.patch.object(threads, "load_side", lambda rid: {"made": {}}), \

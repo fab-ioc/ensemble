@@ -725,6 +725,7 @@ def _write(room: dict, *, removed: int = 0) -> None:
         except BaseException:
             undo()
             raise
+        ROOM_FILES.changed(p)       # #484: a look within its fresh_s sees it
         _LOGGED.add(room["id"])
         st = p.stat()
         new_sig = _entry(room, st)["signature"]
@@ -1284,6 +1285,7 @@ def delete_room(room_id: str) -> bool:
             _room_path(room_id).unlink()
         except (FileNotFoundError, OSError):
             return False
+        ROOM_FILES.changed(_room_path(room_id))
         _LOGGED.discard(room_id)
         _DAMAGED.pop(room_id, None)
         with _INDEX_LOCK:

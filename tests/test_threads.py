@@ -782,7 +782,7 @@ class AssignTest(unittest.TestCase):
         with mock.patch.object(threads, "ready", return_value=None), \
                 mock.patch.object(threads, "_sessions", return_value=["s1", "s3", "s2", "s4"]), \
                 mock.patch.object(threads.points, "load", return_value={}), \
-                mock.patch.object(threads.points, "_session_stat", side_effect=stat.get), \
+                mock.patch.object(threads.points, "_session_stat", side_effect=lambda sid, **_kw: stat.get(sid)), \
                 mock.patch.object(dashboard, "read_session_turns",
                                   side_effect=lambda sid: reads.append(sid) or turns[sid]):
             first = threads.channel_view("r", {}, 40)
