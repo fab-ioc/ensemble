@@ -3010,6 +3010,7 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
     for sid in sorted(sids, key=lambda s: -(stat[s] or [0, 0.0])[1]):
         if held >= n and per and stat[sid] and stat[sid][1] < min((f for f, _s, _e in per if f), default=0.0):
             break
+        _d.hub_metrics.checkpoint()     # #485: a page that left stops this read
         entries = [(mid, t) for mid, t in _d.page_turn_ids(sid, _d.read_session_turns(sid) or [])]
         if entries:
             per.append((next((_d._turn_epoch(t.get("timestamp")) for _m, t in entries

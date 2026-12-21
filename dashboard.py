@@ -70,6 +70,8 @@ from backends.shared import (
 )
 # Images pasted into a chat box, kept for the agent.
 import attachments
+import bounded
+import hub_metrics
 import project_icon
 # An initiative's icon drawn by an AI model (#335).
 import icon_gen
@@ -12023,6 +12025,7 @@ def build_projects() -> dict:
     needs_you = 0
     agents_live = 0
     for s in rows:
+        hub_metrics.checkpoint()        # #485: a page that left stops this build
         sid = s.get("roomId") or s.get("sessionId") or ""
         pid = links.get(sid) or _project_for_cwd(s.get("cwd", ""), projects_reg)
         if pid in hidden or s.get("roomId") in hidden_po:
@@ -12062,6 +12065,7 @@ def build_projects() -> dict:
     total_changed = 0
     counted: set[str] = set()       # a code folder several projects share counts once
     for gid, g in groups.items():
+        hub_metrics.checkpoint()
         g["changed"] = git_changed_count(g["path"]) if (g.get("isGit") and g.get("path")) else 0
         if g["changed"] and _norm_folder(g["path"]) not in counted:
             counted.add(_norm_folder(g["path"]))
@@ -15571,7 +15575,7 @@ def load_sessions(n: int = 200) -> list[dict]:
         hit = _SESS_CACHE.get(n)
         if hit and hit[1] == _SESS_GEN:
             return [dict(r) for r in hit[2]]
-        lock.acquire()
+        hub_metrics.acquire(lock)       # #485: a page that left stops waiting
     handed = False
     try:
         hit = _SESS_CACHE.get(n)
@@ -15585,7 +15589,8 @@ def load_sessions(n: int = 200) -> list[dict]:
                                  name=f"sessions-{n}", daemon=True).start()
                 handed = True
         else:
-            rows = _refresh_sessions_locked(n, hit)
+            with hub_metrics.shared():      # kept for every reader: never cut short
+                rows = _refresh_sessions_locked(n, hit)
     finally:
         if not handed:
             lock.release()
@@ -20431,12 +20436,16 @@ def holding(lock):
     nothing under it yields to pages: the page waiting on the lock counts as
     being answered, so the yield would wait up to its ``most_s`` for a request
     that is waiting on it (#247, every 50 messages of a chat's asks)."""
-    with lock:
+    # #485: a page's request whose client goes while it waits stops waiting.
+    hub_metrics.acquire(lock)
+    try:
         _HOLDING.n = getattr(_HOLDING, "n", 0) + 1
         try:
             yield
         finally:
             _HOLDING.n -= 1
+    finally:
+        lock.release()
 
 
 def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0) -> None:
@@ -20539,16 +20548,25 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(KEEPALIVE_IDLE_S)
         except OSError:
             pass
+        gone = False
         try:
             super().handle_one_request()
-        except OSError:
-            # The browser dropped a connection it kept: nothing was asked.
-            if not self._waiting:
+        except Exception as e:      # noqa: BLE001 — re-raised unless the client went
+            if hub_metrics.is_gone_error(e):
+                # #485: the client went (a page gave up, a tab closed): the
+                # work stopped at a check point, or its answer found no one.
+                # Nothing to tell, so no traceback; /api/metrics counts it.
+                gone = not self._waiting
+                self.close_connection = True
+            elif isinstance(e, OSError) and self._waiting:
+                # The browser dropped a connection it kept: nothing was asked.
+                self.close_connection = True
+            else:
                 raise
-            self.close_connection = True
         finally:
             self._waiting = False
             began = _ANSWERING.pop(threading.get_ident(), None)
+            hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
             if began is not None:
                 _ANSWERED[0] = time.monotonic()
                 # A slow answer, in the log (#251: a page gives a send up
@@ -20580,6 +20598,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if not super().parse_request():
             return False
+        hub_metrics.begin(self.command, self.path, self.connection)
         raw = self.headers.get("Content-Length")
         try:
             length = int(raw) if raw is not None else 0
@@ -21105,6 +21124,7 @@ class Handler(BaseHTTPRequestHandler):
         return not any(q.get(k) for k in DELTA_PARAMS)
 
     def _send_json(self, code: int, payload):
+        hub_metrics.checkpoint()        # #485: nobody to send it to: not encoded
         body = json.dumps(payload).encode()
         etag = weak_etag(body) if self._revalidates(code) else ""
         if etag and etag_matches(self.headers.get("If-None-Match"), etag):
@@ -21259,6 +21279,23 @@ class Handler(BaseHTTPRequestHandler):
                 "/", "/startup", "/api/health", "/api/platform", "/api/version",
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
+            return
+        if p == "/api/metrics":
+            # #485: the hub's own readings (docs/metrics.md); cheap at any time.
+            self._send_json(200, hub_metrics.snapshot())
+            return
+        if p == "/api/debug/stacks":
+            # #485: every thread's stack, for a hub that froze. This machine only.
+            if not self._is_local():
+                self._send_json(403, {"error": "loopback_only"})
+                return
+            body = hub_metrics.stacks_text().encode("utf-8", "replace")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if p == "/api/health":
             # Where a starting hub is (startup.py); cheap at any time.
@@ -21791,7 +21828,10 @@ class Handler(BaseHTTPRequestHandler):
             self._history_get(p, parse_qs(u.query))
             return
         if p == "/api/rooms":
-            rooms = [_annotate_room_liveness(r) for r in chatroom.list_rooms()]
+            rooms = []
+            for r in chatroom.list_rooms():
+                hub_metrics.checkpoint()        # #485: a page that left stops here
+                rooms.append(_annotate_room_liveness(r))
             self._send_json(200, rooms)
             return
         if p == "/api/room":
@@ -22094,6 +22134,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     out = threads.thread_view(rid, room, arg("t"), arg("mid"), n, before,
                                               arg("from"), arg("upto"), arg("after"), arg("to"))
+            except hub_metrics.ClientGone:
+                raise
             except Exception as e:      # noqa: BLE001 — the page shows the whole chat
                 print(f"[threads] {rid}: {p} failed: {e!r}", flush=True)
                 self._send_json(500, {"error": "not_read"})
@@ -27711,6 +27753,12 @@ class HubServer(ThreadingHTTPServer):
         self.stopping = True
         super().shutdown()
         self.close_idle()
+
+    def handle_error(self, request, client_address):
+        # #485: a client that left is not an error (the BrokenPipe tracebacks).
+        if hub_metrics.is_gone_error(sys.exc_info()[1]):
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self):
         self.stopping = True

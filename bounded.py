@@ -1,0 +1,275 @@
+"""Caches with a limit (#485, P547 phase 0).
+
+A hub that ran 2.5 days held 4.7 GB; a restart brought it to 1.4 GB. Its
+in-process memos were plain dicts keyed by things that only grow (transcript
+paths, sessions, rooms, message texts) and nothing ever let an entry go.
+
+``BoundedDict`` is a dict that keeps at most ``max_entries`` entries, and
+optionally at most ``max_weight`` (the sum of ``weigh(value)``: characters,
+balloons) and entries no older than ``max_age_s``. The entry written longest
+ago goes first: writes keep the order, reads do not touch it, so a reader
+never changes a dict another thread is iterating (a plain dict's rule too).
+
+``text_memo`` memoises a function of one text by a 16-byte digest of it, so
+the memo does not keep the texts alive: an ``lru_cache`` keyed by whole
+message texts kept one copy of every text it ever saw (#484's two memos).
+
+Every cache made here is named and listed in ``REGISTRY``, which
+``/api/metrics`` reads (entries, limit, weight, hits and misses).
+"""
+from __future__ import annotations
+
+import functools
+import hashlib
+import threading
+import time
+import weakref
+
+REGISTRY: "weakref.WeakValueDictionary[str, object]" = weakref.WeakValueDictionary()
+_EXTRA: dict[str, object] = {}      # name -> a function answering a reading dict
+
+
+def register(name: str, reading) -> None:
+    """A cache made elsewhere (an ``lru_cache``, a module's own dict) listed
+    in /api/metrics: ``reading()`` answers {"entries": n, "limit": n|None}."""
+    _EXTRA[name] = reading
+
+
+def lru_reading(fn):
+    """The reading of a ``functools.lru_cache`` function."""
+    def reading() -> dict:
+        info = fn.cache_info()
+        return {"entries": info.currsize, "limit": info.maxsize, "hits": info.hits, "misses": info.misses}
+    return reading
+
+
+def readings() -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for name, cache in sorted(list(REGISTRY.items())):
+        try:
+            out[name] = cache.reading()
+        except Exception:  # noqa: BLE001 - a reading never breaks /api/metrics
+            continue
+    for name, reading in sorted(list(_EXTRA.items())):
+        try:
+            out[name] = dict(reading())
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+class BoundedDict(dict):
+    """A dict with a limit; see the module's docstring. Only ``d[k] = v``,
+    ``setdefault`` and ``update`` add entries, and each may let the oldest go.
+    """
+
+    def __init__(self, max_entries: int, *, name: str = "", max_age_s: float | None = None,
+                 max_weight: int | None = None, weigh=None):
+        super().__init__()
+        self.max_entries = max(1, int(max_entries))
+        self.max_age_s = max_age_s
+        self.max_weight = max_weight
+        self._weigh = weigh
+        self._lock = threading.RLock()
+        self._at: dict = {}         # key -> when it was written (only with max_age_s)
+        self._w: dict = {}          # key -> its weight (only with max_weight)
+        self.weight = 0
+        self.evicted = 0
+        self.name = name
+        if name:
+            REGISTRY[name] = self
+
+    # -- writes -----------------------------------------------------------
+    def __setitem__(self, key, value):
+        with self._lock:
+            if dict.__contains__(self, key):
+                self._forget(key)
+                dict.__delitem__(self, key)     # rewritten: it is the newest now
+            dict.__setitem__(self, key, value)
+            if self.max_age_s is not None:
+                self._at[key] = time.monotonic()
+            if self.max_weight is not None:
+                w = self._weight_of(value)
+                self._w[key] = w
+                self.weight += w
+            self._trim(keep=key)
+
+    def setdefault(self, key, default=None):
+        with self._lock:
+            if dict.__contains__(self, key):
+                return dict.__getitem__(self, key)
+            self[key] = default
+            return default
+
+    def update(self, *args, **kw):
+        for k, v in dict(*args, **kw).items():
+            self[k] = v
+
+    def __delitem__(self, key):
+        with self._lock:
+            dict.__delitem__(self, key)
+            self._forget(key)
+
+    def pop(self, key, *default):
+        with self._lock:
+            if dict.__contains__(self, key):
+                self._forget(key)
+            return dict.pop(self, key, *default)
+
+    def popitem(self):
+        with self._lock:
+            k, v = dict.popitem(self)
+            self._forget(k)
+            return k, v
+
+    def clear(self):
+        with self._lock:
+            dict.clear(self)
+            self._at.clear()
+            self._w.clear()
+            self.weight = 0
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    # -- limits -----------------------------------------------------------
+    def _weight_of(self, value) -> int:
+        try:
+            return max(0, int(self._weigh(value))) if self._weigh else 1
+        except Exception:  # noqa: BLE001 - a value it cannot weigh weighs 1
+            return 1
+
+    def _forget(self, key) -> None:
+        self._at.pop(key, None)
+        w = self._w.pop(key, None)
+        if w:
+            self.weight -= w
+
+    def _oldest(self):
+        for k in dict.__iter__(self):
+            return k
+        raise KeyError("empty")
+
+    def _drop_oldest(self) -> None:
+        k = self._oldest()
+        dict.__delitem__(self, k)
+        self._forget(k)
+        self.evicted += 1
+
+    def _trim(self, keep=None) -> None:
+        while dict.__len__(self) > self.max_entries:
+            self._drop_oldest()
+        if self.max_weight is not None:
+            # The newest entry stays even when it alone is over the budget.
+            while self.weight > self.max_weight and dict.__len__(self) > 1:
+                if self._oldest() == keep:
+                    break
+                self._drop_oldest()
+        if self.max_age_s is not None:
+            self.expire()
+
+    def expire(self) -> int:
+        """Let the entries older than max_age_s go; how many went."""
+        if self.max_age_s is None:
+            return 0
+        gone = 0
+        with self._lock:
+            limit = time.monotonic() - self.max_age_s
+            while dict.__len__(self):
+                k = self._oldest()
+                if self._at.get(k, limit) > limit:
+                    break
+                self._drop_oldest()
+                gone += 1
+        return gone
+
+    def reading(self) -> dict:
+        out = {"entries": dict.__len__(self), "limit": self.max_entries, "evicted": self.evicted}
+        if self.max_weight is not None:
+            out["weight"] = self.weight
+            out["weightLimit"] = self.max_weight
+        if self.max_age_s is not None:
+            out["maxAgeS"] = self.max_age_s
+        return out
+
+    def __repr__(self):
+        return f"BoundedDict({self.name or '?'}, {dict.__len__(self)}/{self.max_entries})"
+
+    __hash__ = None
+
+
+class BoundedSet:
+    """A set that keeps the ``max_entries`` members added last."""
+
+    def __init__(self, max_entries: int, *, name: str = "", max_age_s: float | None = None):
+        self._d = BoundedDict(max_entries, max_age_s=max_age_s)
+        self.name = name
+        if name:
+            REGISTRY[name] = self
+
+    def add(self, item) -> None:
+        self._d[item] = None
+
+    def discard(self, item) -> None:
+        self._d.pop(item, None)
+
+    def remove(self, item) -> None:
+        del self._d[item]
+
+    def clear(self) -> None:
+        self._d.clear()
+
+    def update(self, items) -> None:
+        for i in items:
+            self.add(i)
+
+    def __contains__(self, item) -> bool:
+        return item in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def __iter__(self):
+        return iter(list(self._d))
+
+    def reading(self) -> dict:
+        return self._d.reading()
+
+
+def _digest(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def text_memo(maxsize: int, name: str):
+    """Memoise ``fn(text)`` by a digest of the text (see the module's
+    docstring). The answer must not be changed by its callers (a tuple)."""
+    def deco(fn):
+        memo = BoundedDict(maxsize)
+        counts = {"hits": 0, "misses": 0}
+
+        @functools.wraps(fn)
+        def wrapper(text: str):
+            key = _digest(text)
+            try:
+                hit = memo[key]
+            except KeyError:
+                counts["misses"] += 1
+                hit = memo[key] = fn(text)
+                return hit
+            counts["hits"] += 1
+            return hit
+
+        def reading() -> dict:
+            return {**memo.reading(), **counts}
+
+        def cache_clear() -> None:
+            memo.clear()
+            counts.update(hits=0, misses=0)
+
+        wrapper.cache_clear = cache_clear
+        wrapper.reading = reading
+        wrapper.memo = memo
+        register(name, reading)
+        return wrapper
+    return deco

@@ -56,6 +56,7 @@ import time
 
 from asks import title as _ask_title    # pure: an ask's words, never a bare link (P321)
 import hub_links                        # a hub address reads as its name (P358)
+import hub_metrics
 
 _d = None   # the dashboard module (bind)
 
@@ -702,18 +703,24 @@ def snapshot(project_id: str = "", debug: bool = False) -> dict:
         with _LOCK:
             hit = _CACHE.get(debug)
         if not (hit and now - hit[0] < CACHE_S):
-            with _BUILD_LOCK:
+            hub_metrics.acquire(_BUILD_LOCK)     # #485: a page that left stops waiting
+            try:
                 with _LOCK:
                     hit = _CACHE.get(debug)
                 now = time.time()
                 if not (hit and now - hit[0] < CACHE_S):
                     with _LOCK:
                         gen = _GEN[0]
-                    hit = (now, _build_all(debug, now))
+                    with hub_metrics.shared():      # kept for every reader: never cut short
+                        hit = (now, _build_all(debug, now))
                     with _LOCK:
                         if _GEN[0] == gen:  # a forget() during the build: it may be stale
                             _CACHE[debug] = hit
+            finally:
+                _BUILD_LOCK.release()
         return _filter(hit[1], project_id or "", debug)
+    except hub_metrics.ClientGone:
+        raise
     except Exception as e:      # noqa: BLE001
         print(f"[inbox] not built: {e!r}", flush=True)
         return _empty(time.time(), "not built")
