@@ -744,7 +744,18 @@
   .path-img > .att-thumb { width:fit-content; margin:var(--s-100) 0; }
   .mention { color:var(--c-discovery-fg); font-weight:600; background:var(--c-discovery-bg); border-radius:var(--r-100); padding:0 3px; }
   .md hr { border:0; border-top:1px solid var(--border); margin:var(--s-600) 0; }
-  .md table { border-collapse:collapse; margin:0 0 var(--s-400); display:block; overflow-x:auto; line-height:var(--lh-300); }
+  /* A table keeps its words whole and scrolls sideways in its own box (ED-477): .md-tbl; a
+     short cell (.nw) stays on one line, a long text cell (.tw) is at least 10em wide.
+     static/mdtables.js marks the edge with more to see (more-l, more-r) and a mask fades it,
+     as the breadcrumb's cut start. */
+  .md .md-tbl { margin:0 0 var(--s-400); max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; }
+  .md .md-tbl.more-r { -webkit-mask-image:linear-gradient(to left, transparent, black 32px); mask-image:linear-gradient(to left, transparent, black 32px); }
+  .md .md-tbl.more-l { -webkit-mask-image:linear-gradient(to right, transparent, black 32px); mask-image:linear-gradient(to right, transparent, black 32px); }
+  .md .md-tbl.more-l.more-r { -webkit-mask-image:linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent); mask-image:linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent); }
+  .md table { border-collapse:collapse; line-height:var(--lh-300); }
+  .md .md-tbl th, .md .md-tbl td { word-break:normal; overflow-wrap:normal; }
+  .md .md-tbl .nw { white-space:nowrap; }
+  .md .md-tbl .tw { min-width:10em; }
   .md th,.md td { border:1px solid var(--border); padding:var(--s-100) var(--s-300); text-align:left; vertical-align:top; }
   .md th { background:var(--surface-sunken); font-weight:600; }
   /* In-place review comments */
@@ -932,7 +943,8 @@
 <script src="/static/taskcard.js"></script>
 <script src="/static/filedrag.js"></script>
 <script src="/static/filelinks.js"></script>
-<script>FileDrag.attach(document); FileLinks.watch();</script>
+<script src="/static/mdtables.js"></script>
+<script>FileDrag.attach(document); FileLinks.watch(); MdTables.watch();</script>
 <script>
 const esc = s => (s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const _MDA = String.fromCharCode(0xE000), _MDZ = String.fromCharCode(0xE001);
@@ -2020,10 +2032,18 @@ function mdToHtml(src) {
         const body = [];
         let j = i + 2;
         while (j < ls.length && ls[j].includes('|') && ls[j].trim() !== '') { body.push(rowCells(ls[j])); j++; }
-        const cell = (c, tag, al) => `<${tag}${al ? ` style="text-align:${al}"` : ''}>${inline(c || '')}</${tag}>`;
-        let tbl = '<table><thead><tr>' + heads.map((h, k) => cell(h, 'th', aligns[k])).join('') + '</tr></thead>';
+        // A table keeps its words whole (ED-477): a cell of 16 characters or less as it reads, or
+        // with no space, stays on one line (.nw); a longer text wraps at spaces in a box at least
+        // 10em wide (.tw). The table scrolls sideways in its .md-tbl box when it is wider.
+        const cell = (c, tag, al) => {
+          const h = inline(c || '');
+          const seen = h.replace(/<[^>]*>/g, '').replace(/&(?:#\d+|#x[0-9a-f]+|[a-z]\w*);/gi, '_').trim();
+          const one = seen.length <= 16 || !/\s/.test(seen);
+          return `<${tag}${one ? ' class="nw"' : ''}${al ? ` style="text-align:${al}"` : ''}>${one ? h : `<div class="tw">${h}</div>`}</${tag}>`;
+        };
+        let tbl = '<div class="md-tbl"><table><thead><tr>' + heads.map((h, k) => cell(h, 'th', aligns[k])).join('') + '</tr></thead>';
         if (body.length) tbl += '<tbody>' + body.map(row => '<tr>' + heads.map((_, k) => cell(row[k], 'td', aligns[k])).join('') + '</tr>').join('') + '</tbody>';
-        out.push(tbl + '</table>');
+        out.push(tbl + '</table></div>');
         i = j;
         continue;
       }
