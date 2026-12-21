@@ -117,7 +117,8 @@ def replay(code: Path, out: Path, a) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(ROOT / "tools" / "perf_po_chat.py"), "--code", str(code),
            "--snapshot", a.snapshot, "--minutes", str(a.minutes), "--port", str(a.port),
-           "--out", str(out), "--room", a.room, "--project", a.project]
+           "--out", str(out), "--room", a.room, "--project", a.project,
+           "--settle", str(a.settle), "--idle", str(a.idle)]
     t0 = time.time()
     with open(out / "replay.log", "w", encoding="utf-8") as log:
         # perf_po_chat's own exit code is its budgets (today's slow answers):
@@ -241,7 +242,8 @@ def gate(a) -> int:
 
 
 def _thresholds(a) -> dict:
-    return {"ratio": a.ratio, "floorMs": a.floor_ms, "minN": a.min_n, "maxMs": a.max_ms, "minutes": a.minutes}
+    return {"ratio": a.ratio, "floorMs": a.floor_ms, "minN": a.min_n, "maxMs": a.max_ms, "minutes": a.minutes,
+            "settle": a.settle, "idle": a.idle}
 
 
 def rates(sums: list, a) -> dict:
@@ -293,6 +295,9 @@ def main() -> int:
     ap.add_argument("--fresh", action="store_true", help="copy the live state again first")
     ap.add_argument("--snapshot-days", type=float, default=7, help="copy it again when older than this")
     ap.add_argument("--minutes", type=float, default=6)
+    ap.add_argument("--settle", type=float, default=15, help="seconds each CEO sequence of the replay waits "
+                    "after its answers (the replay's own default, 125, makes a side 11 min)")
+    ap.add_argument("--idle", type=float, default=60, help="seconds the replay's page sits idle")
     ap.add_argument("--room", default="room-8d56cd21", help="the PO chat the replay docks")
     ap.add_argument("--project", default="proj-0db97f64")
     ap.add_argument("--port", type=int, default=8794)

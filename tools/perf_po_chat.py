@@ -362,6 +362,10 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep the run's state copy")
     ap.add_argument("--code", default="", help="the hub's code: a checkout whose dashboard.py and "
                     "tools/perf_hub.py run (default: this one; the page script is always this one's)")
+    ap.add_argument("--settle", type=float, default=None, help="seconds each CEO sequence waits after its "
+                    "answers (default 125: a sent balloon must stay 2 min); the speed check's short runs pass less")
+    ap.add_argument("--idle", type=float, default=None, help="seconds the page sits idle before the second "
+                    "rotation (default: 20 s a minute, 60 to 600)")
     a = ap.parse_args()
     if a.port == 8799:
         sys.exit("8799 is the PO's merge-proof port")
@@ -394,7 +398,9 @@ def main() -> int:
         print(f"hub up in {time.time() - t0:.0f} s; replaying {a.minutes} min of {a.room}", flush=True)
         args = {**chrome_profile.node_args(), "tmp": str(out), "base": base, "out": str(out),
                 "project": a.project, "room": a.room, "minutes": a.minutes, "seed": a.seed,
-                "replyShownMs": BUDGETS["reply_shown_ms"]}
+                "replyShownMs": BUDGETS["reply_shown_ms"],
+                **({"settleMs": a.settle * 1000} if a.settle is not None else {}),
+                **({"idleMs": a.idle * 1000} if a.idle is not None else {})}
         js = chrome_profile.JS + (ROOT / "tools" / "perf_po_chat.js").read_text(encoding="utf-8")
         (out / "driver.js").write_text(js, encoding="utf-8")
         node = subprocess.run(["node", str(out / "driver.js"), json.dumps(args)], cwd=str(out),
