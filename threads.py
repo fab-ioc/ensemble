@@ -293,6 +293,13 @@ def load_side(room_id: str) -> dict:
             if isinstance(d.get("made"), dict):
                 side["made"] = {t: _made_rec(v) for t, v in d["made"].items()
                                 if isinstance(t, str) and t.startswith("m:") and isinstance(v, dict)}
+            # #482: the PO's messages it moved itself ({id: thread, "" the
+            # main chat}) and the placement notices typed ({id: when}).
+            if isinstance(d.get("moved"), dict):
+                side["moved"] = {m: t for m, t in d["moved"].items()
+                                 if isinstance(m, str) and isinstance(t, str)}
+            if isinstance(d.get("warned"), dict):
+                side["warned"] = {m: _num(v) for m, v in d["warned"].items() if isinstance(m, str)}
             for k in ("also", "sent"):
                 if isinstance(d.get(k), list):
                     side[k] = [x for x in d[k] if isinstance(x, dict)]
@@ -1481,7 +1488,9 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 ev_at = kept        # placed so once: it stays (as a report, #411)
             elif len(evid) == 1:
                 ev_at = next(iter(evid))
-                if ev_at in chosen:
+                if ev_at in chosen and ev_at != last:
+                    # Kept only when its tasks moved it from where the
+                    # input before it was: it stays there (as a report).
                     placed[mid] = ev_at
             if ev_at is not None:
                 tids = [ev_at] if ev_at else []
@@ -2237,6 +2246,43 @@ def task_place_words(room_id: str, ref: str, idx: dict | None = None) -> str:
     """``thread "Phone tables"`` or ``main chat``: where a task is, for a wake."""
     idx = wake_index(room_id) if idx is None else idx
     return place_words(idx, task_place(room_id, ref, idx))
+
+
+def send_place(room_id: str, thread: str = "", new: bool = False, name: str = "", text: str = "") -> str:
+    """Where a send of the person's into this PO chat goes, as its point
+    lines name it (#482): ``thread "Name"`` (a thread's box, a new thread),
+    ``main chat``; "" when the chat has no threads or the thread is not
+    known (the lines then stay bare)."""
+    if not is_threaded(room_id):
+        return ""
+    if new:
+        title = clean_name(name) or _words(points.strip_point_lines(text or ""))
+        title = " ".join(str(title or "Thread").replace('"', "'").replace("]", ")").split())
+        return f'thread "{title}"'
+    if not thread:
+        return "main chat"
+    idx = wake_index(room_id)
+    if not idx:
+        return ""
+    ths = idx.get("threads") or {}
+    tid = thread if thread in ths else None
+    if tid is None and re.fullmatch(points.POINT_ID, thread):
+        tid = (idx.get("pointHomes") or {}).get(thread) or None
+    if tid is None and thread.startswith("task:"):
+        tid = task_place(room_id, thread[5:], idx) or None
+    return place_words(idx, tid) if tid else ""
+
+
+def card_place_note(room_id: str, mid: str) -> str:
+    """`` (thread "Name")``: the thread a card of this PO chat is in, for the
+    hub's lines about it (#482); "" in the main chat or with no threads."""
+    try:
+        idx = wake_index(room_id)
+        t = ((idx or {}).get("cards") or {}).get(mid) or ""
+        return f" ({place_words(idx, t)})" if t else ""
+    except Exception as e:      # noqa: BLE001 — the line goes without it
+        _log(f"{room_id}: card {mid} not placed for a line: {e!r}")
+        return ""
 
 
 def find_thread(idx: dict | None, words: str) -> str | None:

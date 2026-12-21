@@ -6398,6 +6398,7 @@ HUB_INPUT_KINDS = (
     (link_notes.PREFIX, "linkcheck"),   # link_notes.line: a link the agent wrote opens no file (#450)
     ("[review limit] ", "reviewlimit"),  # review_limit_line: no more reviews for the task (#288)
     ("[quiet reports] ", "quiet"),      # quiet_reports.batch_line: reports that did not wake the PO
+    ("[threads] ", "threads"),          # threads.notice_line: the PO's message landed apart from its tasks (#482)
 )
 # The kind is "completed", or a verdict such as "review 1 (changes requested)".
 # A message from another project's PO (po_messages.wake_line): the project's
@@ -22677,12 +22678,14 @@ class Handler(BaseHTTPRequestHandler):
                         if thread and not card:
                             text = self._thread_text(room_full, thread, text)
                         text, pids = self._take_points(room_full, text, to, key)
+                        text = self._tag_points(rid, text, thread, data) if pids else text
                         text = message_refs.with_images(text, paths, attachment_names(data.get("attachments")))
                     elif paths and not held:
                         # Images alone are a message too: its point goes
                         # under them, as under any other.
                         text = message_refs.with_images("", paths, attachment_names(data.get("attachments")))
                         text, pids = self._take_points(room_full, text, to, key)
+                        text = self._tag_points(rid, text, thread, data) if pids else text
                     else:
                         text = message_refs.with_images(text, paths, attachment_names(data.get("attachments")))
                 if text and not held:
@@ -22790,6 +22793,18 @@ class Handler(BaseHTTPRequestHandler):
             if asker and chatroom.participant(room_full, asker):
                 to = asker
         return asks.answer_text(ask, "", text), to, (mid, n)
+
+    def _tag_points(self, rid: str, text: str, thread: str, data: dict) -> str:
+        """#482: in a PO chat with threads, each point line names where the
+        person wrote (``[point P12 · thread "Phone tables"]``, ``· main
+        chat``), so the PO answers in that thread. As it was on any error."""
+        try:
+            new = not thread and data.get("newThread") is True
+            where = threads.send_place(rid, thread, new, str(data.get("threadName") or "") if new else "", text)
+            return points.tag_point_lines(text, where)
+        except Exception as e:      # noqa: BLE001 — the lines stay bare
+            print(f"[threads] {rid}: point lines not tagged: {e!r}", flush=True)
+            return text
 
     def _thread_text(self, room_full: dict, thread: str, text: str) -> str:
         """A reply typed in a thread's box as its PO gets it (threads.reply_text);
@@ -23177,7 +23192,14 @@ class Handler(BaseHTTPRequestHandler):
         # The "(#18, reporter)" form is read back by hub_input_kind, which
         # folds the line into a report card; keep it as it is (#202).
         name = task_label(chatroom.get_room(task_id)) or task_id
-        wake = (f"[report] {kind} from task '{task_title}' ({name}, {reporter}): "
+        # #482: in a PO chat with threads, the thread the task's talk goes to.
+        where = ""
+        try:
+            if threads.is_threaded(po_room_id):
+                where = ", " + threads.task_place_words(po_room_id, name)
+        except Exception as e:      # noqa: BLE001 — the wake goes without it
+            print(f"[threads] {po_room_id}: report wake without its thread: {e!r}", flush=True)
+        wake = (f"[report] {kind} from task '{task_title}' ({name}, {reporter}{where}): "
                 f"{flat} — read it in full with ensemble_get_task taskId={name} messages=0.")
         return self._ring(po_room_id, recipients, wake)
 
@@ -26703,6 +26725,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(e.status, e.payload())
                     return
                 text, pids = self._take_points(room_full, text, to, key)
+                text = self._tag_points(rid, text, "", {}) if pids else text
                 text = message_refs.with_images(text, paths, attachment_names(data.get("attachments")))
                 result = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, text, to=to)
                 if result is not None and key:
@@ -26972,7 +26995,8 @@ class Handler(BaseHTTPRequestHandler):
                 asks.forget()
                 inbox.forget()
                 q = " ".join(card["question"].split())[:200]
-                text = f'[asks] The CEO closed your question "{q}" without an answer.'
+                text = (f'[asks] The CEO closed your question "{q}" without an answer.'
+                        + threads.card_place_note(rid, mid))
                 # #451: the hub asked an issue's card itself: nobody to tell.
                 stopped_asker = _hub_card_in(room_full, mid) or (_hub_task_room(room_full) and
                                  normalize_workflow(room_full.get("workflow")) == "done") or not any(
@@ -27005,7 +27029,8 @@ class Handler(BaseHTTPRequestHandler):
                 to = prior.get("to") or ""
                 if any(_pty_alive(p.get("ptyId")) for p in chatroom.agent_participants(room_full)):
                     self._room_resume({"roomId": rid, "to": to, "key": "reopen:" + key,
-                                       "text": f'[asks] The CEO reopened your question "{q}".'})
+                                       "text": f'[asks] The CEO reopened your question "{q}".'
+                                               + threads.card_place_note(rid, mid)})
             asks.forget()
             inbox.forget()
             self._send_json(200, {"ok": True, "points": _points_view(rid)})

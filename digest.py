@@ -558,6 +558,28 @@ def _report_context(t: dict) -> str:
     return " ".join(s for s in sentences if not _STALE_REPORT_STATUS.search(s)).strip()[:300]
 
 
+def _thread_of(project: dict):
+    """``label -> ' (thread "Name")'``: where a task's talk goes in the PO's
+    chat when that chat has threads and the task has one (#482); "" for a
+    task in the main chat, or with no threads."""
+    po = (project.get("poRoomId") or "").strip()
+    idx = None
+    try:
+        idx = _d.threads.wake_index(po) if po and _d.threads.is_threaded(po) else None
+    except Exception:       # noqa: BLE001 — the digest goes without them
+        idx = None
+    if not idx:
+        return lambda label: ""
+
+    def where(label: str) -> str:
+        try:
+            t = _d.threads.task_place(po, label, idx) if label else ""
+        except Exception:   # noqa: BLE001
+            t = ""
+        return f" ({_d.threads.place_words(idx, t)})" if t else ""
+    return where
+
+
 def plain_facts(project: dict, tasks: list[dict], changes: list[dict], since: float,
                 reported: set | None = None) -> str:
     """The facts as text: what the model is given, and what is sent when it
@@ -569,10 +591,13 @@ def plain_facts(project: dict, tasks: list[dict], changes: list[dict], since: fl
     fin = [c for c in changes if c["finished"]]
     # A task is named by its number, title after it (P166); never by its room id.
     name = lambda x: " ".join(v for v in (x.get("label") or "", x.get("title") or "") if v) or "a task with no number or title"
+    # #482: a task whose talk has a thread of the PO's chat says which.
+    where = _thread_of(project)
+    named = lambda x: name(x) + where(x.get("label") or "")
     if fin:
         lines.append("Finished: " + "; ".join(name(c) for c in fin))
     for c in changes:
-        lines.append(f"- {name(c)}: " + ", ".join(c["what"]))
+        lines.append(f"- {named(c)}: " + ", ".join(c["what"]))
     changed_ids = {c["id"] for c in changes}
     quoted = changed_ids if reported is None else reported
     open_ =[t for t in tasks if t["column"] != "done" or t["id"] in changed_ids]
@@ -621,7 +646,7 @@ def plain_facts(project: dict, tasks: list[dict], changes: list[dict], since: fl
             report = _report_context(t)
             if report:
                 bits.append(f"report ({t['reportKind']}): {report}")
-        lines.append(f"- {name(t)}: " + "; ".join(bits))
+        lines.append(f"- {named(t)}: " + "; ".join(bits))
     return "\n".join(lines)
 
 

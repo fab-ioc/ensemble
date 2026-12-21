@@ -207,6 +207,31 @@ class StructuredRoundTrip(_World):
         self.assertEqual(msgs[result["messageId"]]["points"], ["P12", "P3a"])
         self.assertNotIn("points", msgs[plain["messageId"]])
 
+    def test_a_po_card_goes_to_the_thread_it_names(self):
+        """#482: ``thread`` (a name, an id, "main") is stored on the card's
+        message; a thread not known, or a chat without threads, posts nothing."""
+        rid = self.solo_room()
+        room = chatroom.get_room(rid, public=False)
+        ctx = {"room": room, "identity": "claude", "part": room["participants"][0], "projectId": ""}
+        q = {"context": "Why it is asked.", "questions": [{"question": "Wider?", "yesno": True}]}
+        idx = {"threads": {"P1": {"chosen": True, "title": "Phone tables"}, "team:activity": {"chosen": True}}}
+        before = len(room["messages"])
+        with mock.patch.object(ensemble_tools, "_project_po", return_value=None):
+            with self.assertRaisesRegex(ensemble_tools.ToolError, "chat with threads"):
+                ensemble_tools._ask(ctx, {**q, "thread": "Phone tables"}, self._handler())
+            with mock.patch.object(dashboard.threads, "is_threaded", lambda r: True), \
+                    mock.patch.object(dashboard.threads, "wake_index", lambda r: idx):
+                for bad, words in (("Nope", 'called "Nope"'), ("", "thread must be"), (3, "thread must be")):
+                    with self.subTest(bad=bad), self.assertRaisesRegex(ensemble_tools.ToolError, words):
+                        ensemble_tools._ask(ctx, {**q, "thread": bad}, self._handler())
+                self.assertEqual(len(chatroom.get_room(rid)["messages"]), before)
+                one = ensemble_tools._ask(ctx, {**q, "thread": "phone  TABLES"}, self._handler())
+                two = ensemble_tools._ask(ctx, {**q, "questions": [{"question": "Taller?", "yesno": True}],
+                                                "thread": "main"}, self._handler())
+        msgs = {m["id"]: m for m in chatroom.get_room(rid, public=False)["messages"]}
+        self.assertEqual(msgs[one["messageId"]]["thread"], "P1")
+        self.assertEqual(msgs[two["messageId"]]["thread"], "")
+
     def test_report_cannot_store_agent_supplied_structured_asks(self):
         rid = self.team_room()
         room = chatroom.get_room(rid, public=False)

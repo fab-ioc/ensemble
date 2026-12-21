@@ -1356,6 +1356,25 @@ points, cards and task reports now live in that thread, so your next answer
 on one of those points goes there like any answer in a thread. For ten
 minutes they can undo it, which puts the messages back in the main chat.
 
+**Answer in the thread the wake names** (#482). In a chat with threads, every
+wake says where its talk belongs: a point line reads `[point P12 · thread
+"Phone tables"]` or `[point P12 · main chat]`, a `[report]` names the task's
+place after its reporter (`(#477, claude, thread "Phone tables")`), and the
+`[idle]`, `[digest]` and `[asks]` lines name the thread of each task or card
+that has one. Talk about a task follows the task: a message of yours that
+answers no point and names tasks (or follows a report, with no task named)
+goes to the thread those tasks are in, not to the one your last input came
+from. `Re P12:` always wins: an answer stays with its point. When the tasks
+and cards a message names are in several threads, the hub leaves it where it
+landed and types you one `[threads]` line saying where each one is. To put a
+message right, `ensemble_move_message messageRef="<id>" thread="<name>"`
+(`"last"` for your latest message, `"main"` for the main chat); a moved message
+stays there. `ensemble_list_threads` lists the threads, the tasks whose talk
+goes to each, and your latest messages with where each is. A card goes to a
+thread by `ensemble_ask` `thread: "<name>"`, over what its points would say.
+When unsure where an answer goes, check the thread on the wake, and pass
+`thread` on the card.
+
 **Answer your tasks in the task.** A task's `question` or `blocked` waits for
 you, not for the product owner. Answer it where the hub sees the answer: a line
 typed to the task's agent, an amendment of its spec (`ensemble_update_task`),

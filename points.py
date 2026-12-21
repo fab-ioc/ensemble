@@ -193,6 +193,19 @@ def strip_point_lines(text: str) -> str:
     return _POINT_LINE_STRIP.sub("", text or "").strip()
 
 
+_BARE_POINT_LINE = re.compile(rf"^\[point ({POINT_ID})\]([ \t]*)$", re.M)
+
+
+def tag_point_lines(text: str, where: str) -> str:
+    """Each bare ``[point Pn]`` line of a message naming where it was written
+    (#482): ``[point P12 · thread "Phone tables"]``, ``[point P12 · main
+    chat]``. Lines that name a place already stay as they are."""
+    where = " ".join(str(where or "").replace("]", ")").split())
+    if not where:
+        return text
+    return _BARE_POINT_LINE.sub(lambda m: f"[point {m.group(1)} · {where}]{m.group(2)}", text or "")
+
+
 def _prose(text: str) -> str:
     """The reply without its code fences and quoted lines: a ``Re Pn:`` shown
     as an example, or quoted from someone else, answers nothing."""

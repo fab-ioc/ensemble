@@ -498,11 +498,23 @@ def _last_report_words(room: dict) -> str:
     return line[:_REPORT_WORDS] + ("…" if len(line) > _REPORT_WORDS else "")
 
 
+def _where(room: dict) -> str:
+    """ `` (thread "Name")`` / `` (main chat)``: where the task's talk goes in
+    its PO's chat, when that chat has threads (#482); "" otherwise."""
+    try:
+        po, label = _d.room_po_id(room), _d.task_label(room)
+        if po and label and _d.threads.is_threaded(po):
+            return f" ({_d.threads.task_place_words(po, label)})"
+    except Exception:       # noqa: BLE001 — the line goes without it
+        pass
+    return ""
+
+
 def _item(room: dict, rec: dict) -> str:
     """One task in the PO's line."""
     name = _d.task_label(room) or room.get("title") or "a task"
     why = rec.get("why")
-    head = f"{name} idle since {_clock(rec.get('since'))}"
+    head = f"{name}{_where(room)} idle since {_clock(rec.get('since'))}"
     if why == "merged":
         return f"{head}, merged, agent left running: stop it"
     said = _last_report_words(room)
