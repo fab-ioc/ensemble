@@ -360,6 +360,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", default="")
     ap.add_argument("--keep", action="store_true", help="keep the run's state copy")
+    ap.add_argument("--code", default="", help="the hub's code: a checkout whose dashboard.py and "
+                    "tools/perf_hub.py run (default: this one; the page script is always this one's)")
     a = ap.parse_args()
     if a.port == 8799:
         sys.exit("8799 is the PO's merge-proof port")
@@ -371,10 +373,11 @@ def main() -> int:
     if not _free(a.port):
         sys.exit(f"port {a.port} is taken")
     home = _run_home(snap, out)
+    code = Path(a.code).resolve() if a.code else ROOT
     log = open(out / "hub.log", "w", encoding="utf-8")
-    hub = subprocess.Popen([sys.executable, str(ROOT / "tools" / "perf_hub.py"), "--home", str(home),
+    hub = subprocess.Popen([sys.executable, str(code / "tools" / "perf_hub.py"), "--home", str(home),
                             "--port", str(a.port), "--out", str(out), "--live", a.room],
-                           stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
+                           stdout=log, stderr=subprocess.STDOUT, cwd=str(code))
     try:
         t0, base = time.time(), f"http://127.0.0.1:{a.port}"
         while time.time() - t0 < 180:
