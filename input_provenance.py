@@ -12,6 +12,7 @@ does.  It stores the fields needed to prove who supplied it and to render it.
 """
 from __future__ import annotations
 
+import bounded
 import hashlib
 import json
 import re
@@ -32,8 +33,11 @@ EDIT_MATCH_SLACK_S = 30
 MAX_RECORDS = 2_000
 
 _LOCK = threading.RLock()
-_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
-_ORDERED: dict[str, tuple[tuple[int, int], dict[str, list[dict]]]] = {}
+# #485: up to MAX_RECORDS rows per journal (and _ORDERED a second copy): the
+# journals of the chats being read, not of every chat ever read.
+_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = bounded.BoundedDict(300, name="provenance.journals")
+_ORDERED: dict[str, tuple[tuple[int, int], dict[str, list[dict]]]] = bounded.BoundedDict(
+    300, name="provenance.ordered")
 _PASTE = re.compile(r"^\x1b\[200~(.*)\x1b\[201~$", re.S)
 
 

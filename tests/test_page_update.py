@@ -432,7 +432,8 @@ const changed = { ...same, 'session.html': 'aab' };
   // The same field outside a dialog: done with on change (the earlier case), even hidden.
   p = fakePage(); p.onDisk = changed; p.document.hidden = true;
   const one2 = p.el('input'); one2.value = 'opus'; p.document.fire('input', { target: one2 }); p.document.fire('change', { target: one2 });
-  now += 30_000; await tick(p); out.oneLineHidden = p.location.reloads;
+  // A hidden tab asks once a minute (#485).
+  now += 60_000; await tick(p); out.oneLineHidden = p.location.reloads;
 
   // A host reloading saves its frames' places with its own (each under its own
   // url); a place kept longer than 30 min is not put back.

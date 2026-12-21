@@ -74,6 +74,7 @@ Bound to the dashboard module like ``due``: nothing reads ``_d`` at import time.
 """
 from __future__ import annotations
 
+import bounded
 import functools
 import json
 import marshal
@@ -122,13 +123,13 @@ MIGRATED = 1                    # … once per ledger (led["migrated"])
 CLOSED_MAX = 100                # the closed-by-themselves points a page is sent, newest first
 
 _LOCK = threading.RLock()
-_CACHE: dict[str, tuple] = {}   # room id -> (mtime, ledger): what is on disk
-_SYNCED: dict[str, float] = {}  # room id -> when its answers were last looked for
+_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="points.ledgers")   # room id -> (mtime, ledger): what is on disk
+_SYNCED: dict[str, float] = bounded.BoundedDict(20_000, name="points.synced")  # room id -> when its answers were last looked for
 _ADOPT_SEEN: set[str] = set()   # rooms whose last unanswered message was looked at
-_SCANNED: dict[tuple, object] = {}  # (room, session or "~room") -> what it was when read
+_SCANNED: dict[tuple, object] = bounded.BoundedDict(50_000, name="points.scanned")  # (room, session or "~room") -> what it was when read
 _LAST_TICK = 0.0
-_TOLD: set[tuple] = set()       # (room, point, when it opened) a reminder was typed for
-_GONE: set[str] = set()         # rooms deleted while their ledger stays
+_TOLD = bounded.BoundedSet(50_000, name="points.told")       # (room, point, when it opened) a reminder was typed for
+_GONE = bounded.BoundedSet(20_000, name="points.gone")         # rooms deleted while their ledger stays
 
 POINT_ID = r"P\d{1,5}[a-z]?"
 # A point line may name where the message was written (#482): "[point P12 ·
@@ -1791,7 +1792,7 @@ def task_refs(text: str) -> list[str]:
     return list(_task_refs(text or ""))
 
 
-@functools.lru_cache(maxsize=32768)
+@bounded.text_memo(32768, "points.taskRefs")    # #485: keyed by the text's hash, not the text
 def _task_refs(text: str) -> tuple[str, ...]:
     # #484: a thread build asks it of every message of the chat, each time.
     out = []
@@ -2145,7 +2146,7 @@ def task_lookup(room_id: str, room: dict | None = None):
 
 
 _BORN = "\0born"                  # task_lookup's memo key for born()
-_LOOKUPS: dict[str, tuple] = {}   # room id -> (task index, (project, keys), {ref: task info})
+_LOOKUPS: dict[str, tuple] = bounded.BoundedDict(20_000, name="points.lookups")   # room id -> (task index, (project, keys), {ref: task info})
 
 
 def _item(p: dict, task=None) -> dict:
@@ -2221,7 +2222,7 @@ def _uses_task(p: dict) -> bool:
     return bool(p.get("task")) and p["state"] in LIVE
 
 
-_PARTS: dict[str, tuple] = {}   # room id -> (ledger, parts): what view and counts work out of it
+_PARTS: dict[str, tuple] = bounded.BoundedDict(20_000, name="points.parts")   # room id -> (ledger, parts): what view and counts work out of it
 
 
 def _parts(room_id: str, led: dict) -> dict:
@@ -2308,7 +2309,7 @@ def _needs_view(room_id: str, room: dict | None, led: dict) -> dict:
             "closed": [dict(c) for c in parts["closed"]], "closedCount": parts["closedCount"]}
 
 
-_LAST_DECISIONS: dict[str, list] = {}   # room id → the last Decisions worked out
+_LAST_DECISIONS: dict[str, list] = bounded.BoundedDict(20_000, name="points.lastDecisions")   # room id → the last Decisions worked out
 
 
 def open_points(room_id: str, identity: str = "", skip=()) -> list[dict]:

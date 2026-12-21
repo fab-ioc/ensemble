@@ -29,6 +29,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+import bounded
 import filefacts
 import move_check
 
@@ -42,8 +43,8 @@ TEMP_RULE = True
 SCAN_BYTES = 8 * 1024 * 1024
 
 _LOCK = threading.Lock()
-_ONE_SHOT: dict[str, bool] = {}
-_UNTOLD: dict[str, tuple] = {}     # path -> (size, mtime) it told nothing at
+_ONE_SHOT: dict[str, bool] = bounded.BoundedDict(20_000, name="looseSessions.oneShot")   # #485
+_UNTOLD: dict[str, tuple] = bounded.BoundedDict(20_000, name="looseSessions.untold")     # path -> (size, mtime) it told nothing at
 
 
 def _key(p: str) -> str:

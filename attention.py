@@ -79,6 +79,7 @@ import threading
 import time
 
 import first_run
+import hub_metrics
 
 _d = None  # the dashboard module, set by bind()
 
@@ -1990,7 +1991,8 @@ def snapshot(max_age: float = _RESULT_TTL) -> dict:
             ts, cached = _result
         if cached and time.time() - ts <= max_age:
             return cached
-        items = _items()
+        with hub_metrics.shared():      # #485: kept for every reader: never cut short
+            items = _items()
         by_state: dict[str, int] = {}
         for it in items:
             by_state[it["state"]] = by_state.get(it["state"], 0) + 1

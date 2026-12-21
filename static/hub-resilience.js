@@ -109,9 +109,15 @@
 
   function schedule() {
     if (timer || probing) return;
-    timer = setTimeout(probe, delay);
+    // A hidden tab looks once a minute; shown again, it looks at once (#485).
+    timer = setTimeout(probe, document.hidden ? Math.max(delay, 60000) : delay);
     delay = Math.min(8000, delay * 2);
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !offline || probing) return;
+    clearTimeout(timer);
+    probe();
+  });
 
   function markOffline() {
     if (!offline) {

@@ -51,11 +51,13 @@ Clear all, another project).
 """
 from __future__ import annotations
 
+import bounded
 import threading
 import time
 
 from asks import title as _ask_title    # pure: an ask's words, never a bare link (P321)
 import hub_links                        # a hub address reads as its name (P358)
+import hub_metrics
 
 _d = None   # the dashboard module (bind)
 
@@ -78,7 +80,7 @@ _BUILD_LOCK = threading.Lock()  # one build at a time: concurrent misses wait fo
 _CACHE: dict[bool, tuple[float, dict]] = {}     # debug → (when, the unfiltered build)
 _GEN = [0]                      # bumped by forget(): a build begun before it is not kept
 COLD_THREADS_S = 30.0           # a PO chat not opened since start: its signature checked again after this
-_COLD_THREADS: dict[str, tuple[float, dict]] = {}   # room id → (when checked, index) of that look
+_COLD_THREADS: dict[str, tuple[float, dict]] = bounded.BoundedDict(200, name="inbox.coldThreads")   # room id → (when checked, index) of that look
 _COLD_BUILDING: set[str] = set()
 
 
@@ -702,18 +704,24 @@ def snapshot(project_id: str = "", debug: bool = False) -> dict:
         with _LOCK:
             hit = _CACHE.get(debug)
         if not (hit and now - hit[0] < CACHE_S):
-            with _BUILD_LOCK:
+            hub_metrics.acquire(_BUILD_LOCK)     # #485: a page that left stops waiting
+            try:
                 with _LOCK:
                     hit = _CACHE.get(debug)
                 now = time.time()
                 if not (hit and now - hit[0] < CACHE_S):
                     with _LOCK:
                         gen = _GEN[0]
-                    hit = (now, _build_all(debug, now))
+                    with hub_metrics.shared():      # kept for every reader: never cut short
+                        hit = (now, _build_all(debug, now))
                     with _LOCK:
                         if _GEN[0] == gen:  # a forget() during the build: it may be stale
                             _CACHE[debug] = hit
+            finally:
+                _BUILD_LOCK.release()
         return _filter(hit[1], project_id or "", debug)
+    except hub_metrics.ClientGone:
+        raise
     except Exception as e:      # noqa: BLE001
         print(f"[inbox] not built: {e!r}", flush=True)
         return _empty(time.time(), "not built")
