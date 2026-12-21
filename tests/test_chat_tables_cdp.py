@@ -1,6 +1,6 @@
 """A Markdown table reads well on a phone (ED-477, P537).
 
-The table of the screenshot fab sent, drawn by each page's own renderer and CSS:
+The table of the screenshot the CEO sent, drawn by each page's own renderer and CSS:
 the chat (session.html), the file view (fileview.html) and the dashboard
 (index.html, its transcript text). At 390 px on an emulated phone every word stays
 whole, short cells stay on one line, the table is wider than its box and scrolls
