@@ -23,6 +23,7 @@ from __future__ import annotations
 import collections
 import os
 import re
+import select
 import socket
 import sys
 import threading
@@ -150,9 +151,6 @@ def _closed(sock) -> bool:
         return False
     except (OSError, ValueError):
         return True
-
-
-import select  # noqa: E402 - after _closed's docstring, kept beside its user
 
 
 def client_gone() -> bool:
