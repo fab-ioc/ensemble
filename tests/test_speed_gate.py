@@ -10,7 +10,8 @@ import speed_gate as G  # noqa: E402
 
 
 def opts(**kw):
-    a = dict(ratio=1.25, floor_ms=0, min_n=100, max_ms=5000, max_count=2, minutes=6, settle=15, idle=60)
+    a = dict(ratio=1.25, floor_ms=0, confirm_ratio=1.45, min_n=100, max_ms=5000, max_count=2,
+             minutes=6, settle=15, idle=60)
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -84,22 +85,52 @@ class Judge(unittest.TestCase):
     def test_table_lists_judged_rows(self):
         m = summary(("GET /api/room", 400, 100, 900), ("GET /api/inbox", 49, 300, 900))
         t = G.table(G.judge(m, m, opts()), "check 1:")
-        self.assertIn("GET /api/room", t)
+        self.assertIn("/api/room ", t)
         self.assertNotIn("/api/inbox", t)
         self.assertTrue(t.endswith("PASS"))
 
 
+class Confirm(unittest.TestCase):
+    """A failed check blocks only when it and its rerun together show it."""
+    def room(self, p95, tail=()):
+        return summary(("GET /api/room", 400, p95, 900, list(tail)))
+
+    def test_rerun_that_passes_cancels(self):
+        v = G.confirm((self.room(100), self.room(150)), (self.room(100), self.room(110)), opts())
+        self.assertTrue(v["pass"])           # sqrt(1.5 * 1.1) = 1.28
+
+    def test_both_slower_blocks(self):
+        v = G.confirm((self.room(100), self.room(160)), (self.room(100), self.room(140)), opts())
+        self.assertFalse(v["pass"])          # sqrt(1.6 * 1.4) = 1.50
+        self.assertIn("1.50x", v["fails"][0])
+        self.assertEqual(v["rows"][0]["ratio"], 1.5)
+
+    def test_floor_holds_on_small_endpoints(self):
+        v = G.confirm((self.room(10), self.room(20)), (self.room(10), self.room(20)), opts(floor_ms=20))
+        self.assertTrue(v["pass"])           # twice as slow, but 10 ms
+
+    def test_slow_answers_must_repeat(self):
+        slow = self.room(100, [5500, 6000])
+        self.assertTrue(G.confirm((self.room(100), slow), (self.room(100), self.room(100)), opts())["pass"])
+        self.assertFalse(G.confirm((self.room(100), slow), (self.room(100), slow), opts())["pass"])
+
+
 class Rates(unittest.TestCase):
-    def test_pairs_and_reruns(self):
+    def test_counts(self):
         ok = summary(("GET /api/room", 400, 100, 900))
         slow = summary(("GET /api/room", 400, 200, 900))
         # Checks: (ok, ok) pass, (ok, slow) fail, (ok, slow) fail, (ok, ok) pass.
         r = G.rates([ok, ok, ok, slow, ok, slow, ok, ok], opts())
         self.assertEqual((r["checks"], r["checkFails"]), (4, 2))
-        # Gates: checks 1+2 (pass first: no block), 3+4 (fail, then pass: no block).
-        self.assertEqual((r["gates"], r["gateBlocks"]), (2, 0))
-        r = G.rates([ok, slow, ok, slow], opts())
-        self.assertEqual((r["gates"], r["gateBlocks"]), (1, 1))
+        # In a row: 1+2 (first passes), 2+3 (both 2x: blocks), 3+4 (rerun 1.0: sqrt 2 = 1.41, passes).
+        self.assertEqual((r["gatesInARow"], r["gatesInARowBlocked"]), (3, 1))
+        self.assertEqual(r["sampledGates"], 4000)
+        self.assertTrue(0 < r["sampledGateBlockRate"] < 1)
+
+    def test_same_runs_never_block(self):
+        ok = summary(("GET /api/room", 400, 100, 900))
+        r = G.rates([ok] * 6, opts())
+        self.assertEqual((r["checkFails"], r["allPairRerunRate"], r["sampledGateBlockRate"]), (0, 0, 0))
 
 
 class Refs(unittest.TestCase):

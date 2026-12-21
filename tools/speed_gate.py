@@ -18,26 +18,39 @@ What one check does:
 3. per endpoint the hub's own timing of every request (requests.jsonl),
    main against branch.
 
-The branch fails the check when, for an endpoint:
+The branch fails a check when, for one endpoint:
 
 - asked at least ``--min-n`` (100) times on both sides (the chat and board
-  polls), its p95 is more than ``--ratio`` (1.25: a quarter) of main's and
-  more than ``--floor-ms`` above it; or
-- one of its answers on the branch took more than ``--max-ms`` (5 s), unless
-  main's slowest answer there was over 5 s too (today's slow answers are the
-  baseline, not a failure). Endpoints that wait on another server
+  polls), its p95 is more than ``--ratio`` (1.4) times main's and more than
+  ``--floor-ms`` (20 ms) above it; or
+- it has ``--max-count`` (2) or more answers over ``--max-ms`` (5 s) on the
+  branch, and more than on main (today's slow answers are the baseline, not
+  a failure). Endpoints that wait on another server
   (perf_po_chat.EXTERNAL) are not judged.
 
 A failed check runs once more, the other way round (branch first, then
-main), and blocks only when that one fails too. A replay that could not run
-(the hub did not come up, no requests) is an error, not a pass.
+main), and blocks only when the two checks together still show it: the
+endpoint's two p95 ratios (branch over main), averaged geometrically, over
+``--confirm-ratio`` (1.45) and more than 20 ms above main on average; or 2+
+answers over 5 s (more than main) in both checks. A replay that could not
+run (the hub did not come up, no requests) is an error, not a pass.
+
+Why these thresholds and not "a quarter slower" (calibration, #486): the
+same code replayed twice gives each endpoint's p95 within about 20% of the
+other (one standard deviation of the log ratio: 0.2 to 0.28), run after run
+and also with both hubs running at the same moment, so the noise is in the
+hub run itself, not the machine. At a quarter, 20 checks of main against
+main failed 13 times and a rerun blocked 4 gates in 10. With these: a rerun
+in 22% of checks, a false block in about 3% (under 1 in 20), and an endpoint
+twice as slow blocked 96% of the time, the whole hub 1.5 times slower 83%.
 
 Exit: 0 passes, 1 blocks, 2 could not measure (a ref that does not exist,
 a port taken, a hub that did not start on main). A hub that does not start
 on the branch blocks (1).
 
-Time: about 7 minutes a side (hub start ~30 s, 6 min replay, analysis), so
-about 15 minutes for a pass and 30 for a blocked change.
+Time: about 6.5 minutes a side (hub start ~35 s, the 6 min replay,
+analysis), so 13 minutes for a check, 26 when it reruns (about 1 pass in 5
+on noise alone, every blocked change).
 
 What it needs on disk:
 
@@ -62,16 +75,20 @@ and merges only on exit 0. Exit 1 prints the endpoints that got slower;
 exit 2 means the check did not run (retry, or say so in the merge report).
 
 Calibration: ``--calibrate N REF`` runs 2N replays of REF one after the
-other and judges each pair (1-2, 3-4, ...) as a check, and each two checks
-in a row as a check and its rerun; it prints the false-alarm rates for the
-thresholds given, and writes calibration.json. ``--judge`` re-judges saved
-summaries with other thresholds.
+other (a stopped calibration picks up its finished runs), judges each pair
+(1-2, 3-4, ...) as a check and each two checks in a row as a check and its
+rerun, and also every ordered pair of runs and 4000 random sets of four runs
+(steadier rates); it prints the rates for the thresholds given and writes
+calibration.json. ``--judge RUN_A RUN_B [RUN_C RUN_D]`` judges saved replay
+folders (a check, or a check and its rerun) with any thresholds.
 """
 from __future__ import annotations
 
 import argparse
 import io
 import json
+import math
+import random
 import subprocess
 import sys
 import tarfile
@@ -193,15 +210,54 @@ def judge(main: dict, branch: dict, a) -> dict:
     return {"rows": rows, "fails": fails, "pass": not fails}
 
 
+def confirm(first: tuple, second: tuple, a) -> dict:
+    """A failed check and its rerun, (main, branch) each: blocks only what
+    the two together show. Rows carry both runs' numbers, geometric means."""
+    v1, v2 = judge(*first, a), judge(*second, a)
+    r2 = {r["endpoint"]: r for r in v2["rows"]}
+    rows, fails = [], []
+    for x in v1["rows"]:
+        y = r2.get(x["endpoint"])
+        if not y:
+            continue
+        row = {"endpoint": x["endpoint"], "nMain": x["nMain"] + y["nMain"], "nBranch": x["nBranch"] + y["nBranch"],
+               "judged": x["judged"] and y["judged"], "verdict": ""}
+        for k in ("p50Main", "p50Branch", "p95Main", "p95Branch"):
+            row[k] = _gm(x[k], y[k])
+        why = []
+        if row["judged"]:
+            ratio = _gm(max(x["p95Branch"], .1) / max(x["p95Main"], .1), max(y["p95Branch"], .1) / max(y["p95Main"], .1))
+            diff = (x["p95Branch"] - x["p95Main"] + y["p95Branch"] - y["p95Main"]) / 2
+            row["ratio"] = round(ratio, 2)
+            if ratio > a.confirm_ratio and diff > a.floor_ms:
+                why.append(f"p95 {ratio:.2f}x main's over both checks (> {a.confirm_ratio:g}x), +{diff:.0f} ms")
+        slow = [z["verdict"] for z in (x, y) if "answers over" in z["verdict"]]
+        if len(slow) == 2:
+            why.append("answers over 5 s in both checks")
+        if why:
+            row["verdict"] = "SLOWER: " + "; ".join(why)
+            fails.append(f"{x['endpoint']}: " + "; ".join(why))
+        elif row["judged"]:
+            row["verdict"] = "ok"
+        rows.append(row)
+    return {"rows": rows, "fails": fails, "pass": not fails}
+
+
+def _gm(x, y):
+    return None if not x or not y else math.sqrt(x * y)
+
+
 def table(v: dict, label: str) -> str:
     def f(x):
         return "-" if x is None else f"{x:.0f}"
-    L = [label, f"{'endpoint':<34} {'n main/br':>11} {'p50 main/br':>13} {'p95 main/br':>13}  verdict"]
+    L = [label, f"{'endpoint':<26} {'n main/br':>11} {'p50 main/br':>11} {'p95 main/br':>11} {'ratio':>5}  verdict"]
     for r in v["rows"]:
         if not (r["judged"] or r["verdict"]):
             continue
-        L.append(f"{r['endpoint'][:34]:<34} {r['nMain']:>5}/{r['nBranch']:<5} "
-                 f"{f(r['p50Main']):>6}/{f(r['p50Branch']):<6} {f(r['p95Main']):>6}/{f(r['p95Branch']):<6}  {r['verdict']}")
+        ratio = r.get("ratio") or (r["p95Branch"] / r["p95Main"] if r["p95Main"] and r["p95Branch"] else None)
+        L.append(f"{r['endpoint'].replace('GET ', '')[:26]:<26} {r['nMain']:>5}/{r['nBranch']:<5} "
+                 f"{f(r['p50Main']):>5}/{f(r['p50Branch']):<5} {f(r['p95Main']):>5}/{f(r['p95Branch']):<5} "
+                 f"{'-' if ratio is None else f'{ratio:.2f}':>5}  {r['verdict']}")
     L.append("PASS" if v["pass"] else "FAIL")
     return "\n".join(L)
 
@@ -233,7 +289,7 @@ def gate(a) -> int:
     trees = {"main": export(main_sha, out / f"code-{main_sha[:12]}"),
              "branch": export(branch_sha, out / f"code-{branch_sha[:12]}")}
     t0 = time.time()
-    checks = []
+    checks, pairs = [], []
     for i, order in enumerate((("main", "branch"), ("branch", "main"))):
         sums = {}
         for side in order:
@@ -245,9 +301,11 @@ def gate(a) -> int:
                 print(f"the branch's hub did not run: see {out / f'check{i + 1}-branch'}", flush=True)
                 (out / "gate.json").write_text(json.dumps({"pass": False, "error": "branch did not run"}))
                 return 1
-        v = judge(sums["main"], sums["branch"], a)
+        pairs.append((sums["main"], sums["branch"]))
+        v = judge(*pairs[0], a) if i == 0 else confirm(pairs[0], pairs[1], a)
         checks.append(v)
-        print(table(v, f"\ncheck {i + 1} ({' then '.join(order)}):"), flush=True)
+        print(table(v, f"\ncheck 1 (main then branch):" if i == 0 else
+                    "\ncheck 2 (branch then main), judged with check 1:"), flush=True)
         if v["pass"] or a.no_rerun:
             break
         print("failed once: running it again before it blocks", flush=True)
@@ -262,24 +320,33 @@ def gate(a) -> int:
 
 
 def _thresholds(a) -> dict:
-    return {"ratio": a.ratio, "floorMs": a.floor_ms, "minN": a.min_n, "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes,
-            "settle": a.settle, "idle": a.idle}
+    return {"ratio": a.ratio, "floorMs": a.floor_ms, "confirmRatio": a.confirm_ratio, "minN": a.min_n,
+            "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes, "settle": a.settle, "idle": a.idle}
 
 
-def rates(sums: list, a) -> dict:
-    """False alarms over runs of one ref: run 1 against 2, 3 against 4, ...;
-    a gate false alarm is a failed check whose next check (its rerun) failed too."""
-    checks = [judge(sums[i], sums[i + 1], a) for i in range(0, len(sums) - 1, 2)]
-    single = sum(not c["pass"] for c in checks)
-    gates = [(checks[i], checks[i + 1]) for i in range(0, len(checks) - 1, 2)]
-    blocked = sum(not x["pass"] and not y["pass"] for x, y in gates)
-    # Every ordered pair of runs, for a steadier per-check rate.
-    allp = [judge(sums[i], sums[j], a) for i in range(len(sums)) for j in range(len(sums)) if i != j]
-    return {"thresholds": _thresholds(a), "checks": len(checks), "checkFails": single,
-            "checkFailRate": round(single / max(1, len(checks)), 3),
-            "gates": len(gates), "gateBlocks": blocked,
-            "allPairs": len(allp), "allPairFails": sum(not c["pass"] for c in allp),
-            "allPairFailRate": round(sum(not c["pass"] for c in allp) / max(1, len(allp)), 3),
+def _blocks(first: tuple, second: tuple, a) -> bool:
+    return not judge(*first, a)["pass"] and not confirm(first, second, a)["pass"]
+
+
+def rates(sums: list, a, samples: int = 4000) -> dict:
+    """False alarms over runs of one ref (main against main): run 1 against
+    2, 3 against 4, ... as checks; each check with the next as its rerun as
+    gates; and, steadier, every ordered pair of runs as a check and random
+    sets of four runs as a check and its rerun."""
+    pairs = [(sums[i], sums[i + 1]) for i in range(0, len(sums) - 1, 2)]
+    checks = [judge(*p, a) for p in pairs]
+    gates = sum(_blocks(pairs[k], pairs[k + 1], a) for k in range(len(pairs) - 1))
+    n = len(sums)
+    allp = [judge(sums[i], sums[j], a) for i in range(n) for j in range(n) if i != j]
+    rnd, quads = random.Random(486), []
+    if n >= 4:
+        quads = [rnd.sample(range(n), 4) for _ in range(samples)]
+    qb = sum(_blocks((sums[i], sums[j]), (sums[k], sums[m]), a) for i, j, k, m in quads)
+    return {"thresholds": _thresholds(a), "runs": n,
+            "checks": len(checks), "checkFails": sum(not c["pass"] for c in checks),
+            "gatesInARow": max(0, len(pairs) - 1), "gatesInARowBlocked": gates,
+            "allPairs": len(allp), "allPairRerunRate": round(sum(not c["pass"] for c in allp) / max(1, len(allp)), 3),
+            "sampledGates": len(quads), "sampledGateBlockRate": round(qb / max(1, len(quads)), 3),
             "fails": [f for c in checks for f in c["fails"]]}
 
 
@@ -310,7 +377,7 @@ def main() -> int:
     ap.add_argument("main", nargs="?", default="main", help="the base ref (default main)")
     ap.add_argument("branch", nargs="?", help="the ref to check")
     ap.add_argument("--calibrate", type=int, default=0, metavar="N", help="N checks of MAIN against itself")
-    ap.add_argument("--judge", nargs=2, metavar="RUN", help="judge two saved replay folders (main, branch)")
+    ap.add_argument("--judge", nargs="+", metavar="RUN", help="judge saved replay folders: main branch [main2 branch2]")
     ap.add_argument("--snapshot", default=str(perf_snapshot.default_dest()))
     ap.add_argument("--fresh", action="store_true", help="copy the live state again first")
     ap.add_argument("--snapshot-days", type=float, default=7, help="copy it again when older than this")
@@ -322,8 +389,10 @@ def main() -> int:
     ap.add_argument("--project", default="proj-0db97f64")
     ap.add_argument("--port", type=int, default=8794)
     ap.add_argument("--out", default="")
-    ap.add_argument("--ratio", type=float, default=1.25, help="p95 over main's times this fails")
-    ap.add_argument("--floor-ms", type=float, default=0, help="... and over main's plus this")
+    ap.add_argument("--ratio", type=float, default=1.4, help="a check fails when an endpoint's p95 is over main's times this")
+    ap.add_argument("--floor-ms", type=float, default=20, help="... and over main's plus this")
+    ap.add_argument("--confirm-ratio", type=float, default=1.45,
+                    help="the rerun blocks when the two checks' p95 ratios, averaged geometrically, are over this")
     ap.add_argument("--min-n", type=int, default=100, help="p95 judged only for endpoints asked this often")
     ap.add_argument("--max-ms", type=float, default=5000, help="answers over this ...")
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
@@ -331,8 +400,11 @@ def main() -> int:
     a = ap.parse_args()
     try:
         if a.judge:
+            if len(a.judge) not in (2, 4):
+                ap.error("--judge takes 2 replay folders (main, branch) or 4 (and the rerun's main, branch)")
             s = [load(Path(p).parent if p.endswith(".json") else Path(p)) for p in a.judge]
-            v = judge(s[0], s[1], a)
+            v = judge(s[0], s[1], a) if len(s) == 2 else (
+                judge(s[0], s[1], a) if judge(s[0], s[1], a)["pass"] else confirm((s[0], s[1]), (s[2], s[3]), a))
             print(table(v, ""))
             return 0 if v["pass"] else 1
         if a.calibrate:
