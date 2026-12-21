@@ -39,7 +39,7 @@ TABLE = (
     "| Entry (E#) | Filled NY | Spread | Lots | Credit | Stop now | P&L paper-1 | P&L paper-3 |\n"
     "|---|---|---|---|---|---|---|---|\n"
     "| C1 (E2) | 10:02 | 7025/7045C | 4 | 0.20 | stop 2.25 on 7025C | +$32.50 | +$32.50 |\n"
-    "| P1 (E1) | 10:03 | 6720/6650P | 7 | 0.40 | stop 2.00 + stop-limit 1.50/1.60 | +$242.50 | +$242.50 |\n"
+    "| P1 (E1) | 10:03 | 6720/6650P | 7 | 0.40 | stop 2.00 + stop-limit 1.50/1.60, see `tests/test_chat_tables_cdp.py` | +$242.50 | +$242.50 |\n"
 )
 
 CDP_JS = chrome_profile.JS + r"""
@@ -63,7 +63,11 @@ async function main() {
     const w = document.querySelector('.md-tbl');
     if (!w) return null;
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const lines = rects => new Set(rects.filter(x => x.width > 0).map(x => Math.round(x.top))).size;
+    // Lines: rects that overlap vertically are one line (code text in a smaller font sits lower).
+    const lines = rects => { let n = 0, bottom = -Infinity;
+      for (const x of rects.filter(x => x.width > 0).sort((a, b) => a.top - b.top)) {
+        if (x.top >= bottom - 1) { n++; bottom = x.bottom; } else bottom = Math.max(bottom, x.bottom); }
+      return n; };
     const broken = [], multi = [];
     let words = 0;
     for (const cell of w.querySelectorAll('th, td')) {
@@ -238,19 +242,22 @@ class ChatTables(unittest.TestCase):
 
     def test_on_a_computer_the_table_fits_as_before(self):
         for page, g in self.pages('desktop'):
-            self.assertLessEqual(g['sw'], g['cw'], g)
-            self.assertEqual(g['cls'].split(), ['md-tbl'], g)
-            self.assertIn(g['mask'], ('none', ''), g)
             self.assertEqual(g['broken'], [], g)
+            self.assertLessEqual(g['pageSW'], g['pageW'], g)
             if page == 'file':
-                # The file view's column is 820 px, narrower than this table on one line:
-                # only a long prose cell (.tw) may wrap, at a space. Main wrapped five
-                # cells there and broke paper-1 and paper-3 in two.
+                # The file view's column is 820 px, narrower than this table with its whole
+                # path in code: the box scrolls with the fade, as on a phone, and only the
+                # long prose cell (.tw) wraps, at a space. Main wrapped five cells there and
+                # broke paper-1 and paper-3 in two.
+                self.assertGreater(g['sw'], g['cw'], g)
+                self.assertEqual(g['cls'].split(), ['md-tbl', 'more-r'], g)
                 self.assertFalse(any(m['nw'] for m in g['multi']), g)
-                self.assertLessEqual(len(g['multi']), 2, g)
+                self.assertLessEqual(len(g['multi']), 1, g)
             else:
+                self.assertLessEqual(g['sw'], g['cw'], g)
+                self.assertEqual(g['cls'].split(), ['md-tbl'], g)
+                self.assertIn(g['mask'], ('none', ''), g)
                 self.assertEqual(g['multi'], [], f'{page}: a cell on two lines on a computer {g}')
-
 
 if __name__ == '__main__':
     unittest.main()
