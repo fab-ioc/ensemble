@@ -160,7 +160,7 @@ def test_bounded_set():
     assert len(s) == 0
 
 
-def test_text_memo_keys_by_digest():
+def test_text_memo_does_not_keep_the_text():
     calls = []
 
     @bounded.text_memo(2, "test.memo")
@@ -172,7 +172,7 @@ def test_text_memo_keys_by_digest():
     assert words(big) == tuple(["word"] * 10_000)
     assert words(big) is words(big)
     assert len(calls) == 1
-    assert all(isinstance(k, bytes) and len(k) == 16 for k in words.memo)
+    assert not any(isinstance(part, str) for k in words.memo for part in k)
     words("a b")
     words("c d")             # big goes (limit 2)
     words(big)
@@ -181,7 +181,40 @@ def test_text_memo_keys_by_digest():
     assert r["hits"] == 2 and r["misses"] == 4 and r["entries"] == 2
     words.cache_clear()
     assert words.reading()["entries"] == 0 and words.reading()["hits"] == 0
-    assert words("\ud800 lone") == ("\ud800", "lone")   # a lone surrogate digests
+    assert words("\ud800 lone") == ("\ud800", "lone")   # a lone surrogate too
+
+
+def test_text_memo_hit_reads_none_of_the_text():
+    """A thread build asks the memos of every message of a chat, every time:
+    a hit on the same str uses the hash it already keeps (as lru_cache does),
+    so it neither encodes nor walks the text."""
+    class Text(str):
+        walked = 0
+
+        def encode(self, *a, **k):
+            Text.walked += 1
+            return str.encode(self, *a, **k)
+
+        def __iter__(self):
+            Text.walked += 1
+            return str.__iter__(self)
+
+    memo = bounded.text_memo(8, "test.memoHit")(lambda text: (len(text),))
+    t = Text("word " * 1000)
+    memo(t)
+    Text.walked = 0
+    for _ in range(50):
+        assert memo(t) == (5000,)
+    assert Text.walked == 0
+    assert memo.reading()["hits"] == 50
+
+
+def test_text_memo_tells_texts_apart():
+    memo = bounded.text_memo(5000, "test.memoApart")(lambda text: (text,))
+    texts = [f"P{i} and #{i % 7}" for i in range(4000)] + ["", " ", "a", "A"]
+    for _ in range(2):
+        assert all(memo(t) == (t,) for t in texts)
+    assert memo.reading()["entries"] == len(texts)
 
 
 def test_sessions_n_rounds_to_six_lists():

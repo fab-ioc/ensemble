@@ -18,8 +18,12 @@ KeyError, as for any key another thread deletes). The sweep thread deletes
 without the owner's lock, so a reader that iterates an aged dict (one with
 ``max_age_s``) iterates ``list(d)``, not ``d``.
 
-``text_memo`` memoises a function of one text by a 16-byte digest of it, so
-the memo does not keep the texts alive: an ``lru_cache`` keyed by whole
+``text_memo`` memoises a function of one text by its ``hash()`` and length, so
+the memo does not keep the texts alive. A str keeps its own hash, so asking again
+of the same str reads none of it: a thread build asks of every message each time
+(4,600 lookups a second in a replay, where a blake2b of each text took 3% of the
+hub's CPU). The hash is 64 bits and keyed per process: among 32,768 texts a wrong
+hit is a chance of about 1 in 30 billion. An ``lru_cache`` keyed by whole
 message texts kept one copy of every text it ever saw (#484's two memos).
 
 Every cache made here is named and listed in ``REGISTRY``, which
@@ -36,7 +40,6 @@ from __future__ import annotations
 import collections
 import copy as _copy
 import functools
-import hashlib
 import threading
 import time
 import weakref
@@ -313,12 +316,8 @@ class BoundedSet:
         return self._d.reading()
 
 
-def _digest(text: str) -> bytes:
-    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
-
-
 def text_memo(maxsize: int, name: str):
-    """Memoise ``fn(text)`` by a digest of the text (see the module's
+    """Memoise ``fn(text)`` by the text's hash and length (see the module's
     docstring). The answer must not be changed by its callers (a tuple)."""
     def deco(fn):
         memo = BoundedDict(maxsize)
@@ -326,7 +325,7 @@ def text_memo(maxsize: int, name: str):
 
         @functools.wraps(fn)
         def wrapper(text: str):
-            key = _digest(text)
+            key = (hash(text), len(text))
             try:
                 hit = memo[key]
             except KeyError:

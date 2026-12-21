@@ -1792,7 +1792,7 @@ def task_refs(text: str) -> list[str]:
     return list(_task_refs(text or ""))
 
 
-@bounded.text_memo(32768, "points.taskRefs")    # #485: keyed by a digest, not the text
+@bounded.text_memo(32768, "points.taskRefs")    # #485: keyed by the text's hash, not the text
 def _task_refs(text: str) -> tuple[str, ...]:
     # #484: a thread build asks it of every message of the chat, each time.
     out = []

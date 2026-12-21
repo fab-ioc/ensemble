@@ -595,7 +595,7 @@ def _point_mentions(text: str) -> list[str]:
     return list(_point_mentions_of(text or ""))
 
 
-@bounded.text_memo(32768, "threads.pointMentions")    # #485: keyed by a digest, not the text
+@bounded.text_memo(32768, "threads.pointMentions")    # #485: keyed by the text's hash, not the text
 def _point_mentions_of(text: str) -> tuple[str, ...]:
     # #484: a build asks it of every PO message of the chat, each time.
     prose = points._prose(points.strip_point_lines(text))
