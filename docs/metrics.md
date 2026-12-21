@@ -21,6 +21,7 @@ behind the same access rules as every other `/api/` read.
 | `rssMb` | float or null | `rssBytes` in MiB, one decimal. |
 | `rssPeakBytes` | int or null | The highest resident memory since start (`ru_maxrss`). |
 | `threads` | int | Live Python threads (`threading.active_count()`). |
+| `mallocArenaMax` | int or null | The cap on glibc's malloc arenas: 2, set by the hub at start (fewer arenas hold less freed memory; `MALLOC_ARENA_MAX` in the environment wins). Null where it is not set (not Linux/glibc). |
 | `openRequests` | int | Requests being answered now. |
 | `oldestOpenS` | float | Seconds the oldest open request has been running (0 with none). |
 | `open` | list | Up to 20 open requests, oldest first: `{route, s}`. |

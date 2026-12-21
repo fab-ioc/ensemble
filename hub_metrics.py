@@ -252,6 +252,37 @@ def rss_peak_bytes() -> int | None:
         return None
 
 
+# glibc gives a thread that meets a busy heap a heap (an arena) of its own, up
+# to 8 per core. A hub answers each request on a short-lived thread, so on a
+# many-core box freed memory stays spread over dozens of arenas and resident
+# memory climbs for hours while the caches stay flat (#485: +750 MB in an hour
+# at 64 cores; with 2 arenas it stayed within 60 MB after minute 10, answer
+# times within about 10%). MALLOC_ARENA_MAX set by the caller wins.
+ARENAS = 2
+MALLOC_ARENA_MAX: int | None = None     # what limit_malloc_arenas() set, None where it did not
+
+
+def limit_malloc_arenas(n: int = ARENAS) -> int | None:
+    """Cap glibc's malloc arenas at ``n`` (Linux, glibc only); the cap in force, or None."""
+    global MALLOC_ARENA_MAX
+    if MALLOC_ARENA_MAX is not None:
+        return MALLOC_ARENA_MAX
+    env = os.environ.get("MALLOC_ARENA_MAX", "").strip()
+    if env.isdigit():
+        MALLOC_ARENA_MAX = int(env)
+        return MALLOC_ARENA_MAX
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        if libc.mallopt(-8, int(n)) == 1:     # -8: M_ARENA_MAX; 1 is success
+            MALLOC_ARENA_MAX = int(n)
+    except (OSError, AttributeError, ValueError):   # musl and others: no mallopt
+        pass
+    return MALLOC_ARENA_MAX
+
+
 def _pct(sorted_vals: list[float], q: float) -> float:
     """The q-th percentile, nearest rank."""
     if not sorted_vals:
@@ -291,6 +322,7 @@ def snapshot() -> dict:
         "rssMb": round(rss / 1048576, 1) if rss is not None else None,
         "rssPeakBytes": rss_peak_bytes(),
         "threads": threading.active_count(),
+        "mallocArenaMax": MALLOC_ARENA_MAX,
         "openRequests": len(opened),
         "oldestOpenS": round(opened[0][0], 1) if opened else 0.0,
         "open": [{"route": r, "s": round(s, 1)} for s, r in opened[:20]],

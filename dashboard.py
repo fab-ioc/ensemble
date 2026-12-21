@@ -72,6 +72,7 @@ from backends.shared import (
 import attachments
 import bounded
 import hub_metrics
+hub_metrics.limit_malloc_arenas()     # first, before the hub starts its threads (#485)
 import project_icon
 # An initiative's icon drawn by an AI model (#335).
 import icon_gen

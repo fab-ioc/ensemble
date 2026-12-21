@@ -61,6 +61,16 @@ class Readings(unittest.TestCase):
             self.assertEqual(e["p95Ms"], 95)
             self.assertEqual(e["maxMs"], 100)
 
+    def test_malloc_arenas_are_capped_unless_the_environment_says(self):
+        with mock.patch.object(hub_metrics, "MALLOC_ARENA_MAX", None), \
+                mock.patch.dict(os.environ, {"MALLOC_ARENA_MAX": "4"}):
+            self.assertEqual(hub_metrics.limit_malloc_arenas(), 4)
+        env = {k: v for k, v in os.environ.items() if k != "MALLOC_ARENA_MAX"}
+        with mock.patch.object(hub_metrics, "MALLOC_ARENA_MAX", None), mock.patch.dict(os.environ, env, clear=True):
+            want = 2 if sys.platform.startswith("linux") else None
+            self.assertEqual(hub_metrics.limit_malloc_arenas(), want)
+            self.assertEqual(hub_metrics.snapshot()["mallocArenaMax"], want)
+
     def test_nearest_rank_on_small_and_round_counts(self):
         # nearest rank: the ceil(q/100 * n)-th smallest value
         for n, p50, p95 in ((1, 1, 1), (2, 1, 2), (6, 3, 6), (10, 5, 10), (20, 10, 19), (60, 30, 57), (100, 50, 95)):
@@ -147,7 +157,7 @@ class Served(unittest.TestCase):
         status, body = self.get("/api/metrics")
         self.assertEqual(status, 200)
         m = json.loads(body)
-        for k in ("schema", "pid", "uptimeS", "windowS", "rssBytes", "rssMb", "rssPeakBytes", "threads",
+        for k in ("schema", "pid", "uptimeS", "windowS", "rssBytes", "rssMb", "rssPeakBytes", "threads", "mallocArenaMax",
                   "openRequests", "oldestOpenS", "open", "requestsTotal", "goneTotal", "endpoints", "caches"):
             self.assertIn(k, m)
         self.assertEqual(m["schema"], 1)
