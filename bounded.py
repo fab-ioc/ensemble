@@ -35,18 +35,30 @@ import weakref
 REGISTRY: "weakref.WeakValueDictionary[str, object]" = weakref.WeakValueDictionary()
 _EXTRA: dict[str, object] = {}      # name -> a function answering a reading dict
 SWEEP_S = 30.0
-_AGED: "weakref.WeakSet[BoundedDict]" = weakref.WeakSet()   # the dicts with max_age_s
+# The dicts with max_age_s, as weak references: a BoundedDict is unhashable
+# (it is a dict), so a WeakSet cannot hold it.
+_AGED: "list[weakref.ref]" = []
 _SWEEPER: list = []
 
 
 def _sweep_forever() -> None:
     while True:
         time.sleep(SWEEP_S)
-        for d in list(_AGED):
-            try:
-                d.expire()
-            except Exception:  # noqa: BLE001 - a sweep never stops the next
-                pass
+        _sweep_once()
+
+
+def _sweep_once() -> None:
+    """Let the aged entries of every live max_age_s dict go; forget the dead."""
+    with _SWEEP_LOCK:
+        _AGED[:] = [r for r in _AGED if r() is not None]
+        live = [r() for r in _AGED]
+    for d in live:
+        if d is None:
+            continue
+        try:
+            d.expire()
+        except Exception:  # noqa: BLE001 - a sweep never stops the next
+            pass
 
 
 def _start_sweeper() -> None:
@@ -113,7 +125,8 @@ class BoundedDict(dict):
         if name:
             REGISTRY[name] = self
         if max_age_s is not None:
-            _AGED.add(self)
+            with _SWEEP_LOCK:
+                _AGED.append(weakref.ref(self))
             _start_sweeper()
 
     # -- writes -----------------------------------------------------------
