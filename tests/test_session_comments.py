@@ -74,7 +74,7 @@ function page() {
   const ctx = {
     console, setTimeout, localStorage,
     document: { getElementById: id => els[id] || null, createElement: () => new El(),
-                querySelector: () => null, querySelectorAll: () => [],
+                querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
                 body: { appendChild(n) { els[n.id] = n; }, classList: { contains: () => false } } },
     window: { addEventListener: (t, f) => { if (t === 'storage') storage.push(f); }, getSelection: () => null },
     fetch: async (url, o) => {
