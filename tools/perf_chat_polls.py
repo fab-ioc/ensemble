@@ -20,7 +20,11 @@ What it does, in one command:
 4. after ``--warm`` seconds (the hub's first reads), ``--secs`` seconds
    measured: p50 / p95 / max per endpoint, the hub's CPU, its slow requests.
    Exit 1 when a p95 is over its budget (BUDGETS), with the table; the
-   numbers are in OUT/result.json.
+   numbers are in OUT/result.json, with the hub's resident memory.
+
+A manual replay on this machine, not run in CI: the budgets leave 15-30 %
+over what the fix measured here, and runs vary. On a failure run it once
+more; it is a regression when both runs are over.
 
 Port 8799 is never used (the PO's merge-proof port), nor the live hub's 8765.
 """
@@ -187,6 +191,7 @@ def _load(base: str, pid: int, pos: list[str], a) -> dict:
     c0, w0 = _cpu(pid), time.time()
     time.sleep(a.secs)
     c1, w1 = _cpu(pid), time.time()
+    rss = _rss_mb(pid)
     stop.set()
     try:
         slow = json.loads(urllib.request.urlopen(base + "/api/health", timeout=120).read()).get("slow")
@@ -202,7 +207,7 @@ def _load(base: str, pid: int, pos: list[str], a) -> dict:
     cpu = None
     if c0 and c1:
         hz = os.sysconf("SC_CLK_TCK")
-        cpu = {"process_pct": round((c1 - c0) / hz / (w1 - w0) * 100)}
+        cpu = {"process_pct": round((c1 - c0) / hz / (w1 - w0) * 100), "rss_mb": rss}
     return {"endpoints": {k: {"n": len(v), "p50": round(statistics.median(v)), "p95": round(pct(v, .95)),
                               "max": round(max(v))} for k, v in sorted(by.items())},
             "cpu": cpu, "slow": slow,
@@ -216,6 +221,18 @@ def _cpu(pid: int) -> int | None:
         return int(f[11]) + int(f[12])
     except (OSError, IndexError, ValueError):
         return None
+
+
+def _rss_mb(pid: int) -> int | None:
+    """The hub's resident memory in MB at the end (Linux), None elsewhere:
+    the #484 memos are kept per message text, so a leak shows here."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return round(int(line.split()[1]) / 1024)
+    except (OSError, IndexError, ValueError):
+        pass
+    return None
 
 
 if __name__ == "__main__":

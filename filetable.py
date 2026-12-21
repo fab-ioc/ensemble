@@ -64,8 +64,10 @@ class FileTable:
         once, so a look within a caller's ``fresh_s`` has it, and its folder's
         listing too, so the next look does not list it again for this write
         (#484: a busy hub writes a room a second, and each look listed and
-        stated all ~600 rooms; a file another process adds in the same moment
-        waits for the next full walk, FULL_S)."""
+        stated all ~600 rooms). The folder's listing is taken as current, so
+        what another process did in it since the last look (a room it made,
+        or one older than HOT_S it replaced) waits for the next full walk,
+        FULL_S: no other process writes rooms."""
         p = str(path)
         d, name = os.path.split(p)
         with self._lock:

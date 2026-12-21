@@ -137,10 +137,13 @@ SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
 # each change, its builds held the interpreter all the time and every page's
 # poll waited on them (16-56 s). After a build of S seconds the next one waits
 # S more, so builds hold it at most half the time; a small chat's are at once.
+# A build's time is wall time (its yields to pages and waits for the
+# interpreter count), so under load the gap grows by itself, up to the cap.
 REBUILD_GAP = 1.0               # the wait after a build, in parts of how long it took
 REBUILD_GAP_FROM_S = 0.25       # … for builds this long or longer
 REBUILD_GAP_MAX_S = 15.0        # … and at most this
 MISSING_S = 60.0                # #484: a session with no transcript is looked for again after this
+LAST_WAIT_S = 5.0               # #484 review 1: how long "last" waits for a read begun after the ask
 QUICK_FRESH_S = 10.0            # #484: a chat's first page, while it is first read, made again after this at most
 
 # A PO message that says something is live: "Live: main 1a2b3c", "#240 is live".
@@ -163,6 +166,7 @@ _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed
 _BUILDING: set = set()
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = {}       # room id -> (what it was made from, its quick channel, made at) (#484)
+_KEPT_FROM: dict[str, float] = {}    # room id -> when the read of its kept index began (#484 review 1)
 
 
 SEEN_AHEAD_S = 600.0     # a page's clock ahead of the hub's, at most
@@ -2353,17 +2357,20 @@ def retry_notices(now: float | None = None) -> None:
                 _log(f"{rid}: notice retry failed: {e!r}")
 
 
-def wake_index(room_id: str, read_now: bool = False) -> dict | None:
+def wake_index(room_id: str, read_now: bool = False, hold: bool = True) -> dict | None:
     """The chat's threads as a wake names them: its index now, else the last
     one (a build started), else None: a wake, a tool or a send never waits on
     a whole read of the chat (#482 PO review), it goes without the thread's
-    name until the index exists. ``read_now`` True reads it now, unkept."""
+    name until the index exists. ``read_now`` True reads it now, unkept.
+    ``hold`` False (the PO's own tools, #484 review 1): a build starts at
+    once, not after the gap that follows the last one; the sends and wakes,
+    one per message while the PO works, keep the gap."""
     if not is_threaded(room_id):
         return None
     room = _d.chatroom.get_room(room_id)
     if room is None:
         return None
-    idx = ready(room_id, room)
+    idx = ready(room_id, room, hold=hold)
     if idx is None and read_now:
         try:
             idx = build(room_id, room, show_progress=False, keep=False)
@@ -2371,6 +2378,33 @@ def wake_index(room_id: str, read_now: bool = False) -> dict | None:
             _log(f"{room_id}: not read for a wake: {e!r}")
             return None
     return idx
+
+
+def index_after(room_id: str, since: float, wait_s: float | None = None) -> dict | None:
+    """The chat's index read at or after ``since``: the kept one when nothing
+    changed since it was read, else the one a build begun after ``since``
+    keeps, waited for up to ``wait_s`` (LAST_WAIT_S); None when none came in
+    time. What ensemble_move_message "last" acts on (#484 review 1): an index
+    from before the PO's latest message would name an older one."""
+    end = time.time() + (LAST_WAIT_S if wait_s is None else wait_s)
+    while True:
+        room = _d.chatroom.get_room(room_id)
+        if room is None:
+            return None
+        try:
+            sig = _signature(room_id, room, _led_sig(room_id))
+        except Exception as e:      # noqa: BLE001
+            _log(f"{room_id}: not read: {e!r}")
+            return None
+        with _LOCK:
+            hit = _INDEX.get(room_id)
+            began = _KEPT_FROM.get(room_id, 0.0)
+        if hit is not None and (hit[0] == sig or began >= since):
+            return _names_now(room_id, hit[1])
+        if time.time() >= end:
+            return None
+        ready(room_id, room, hold=False)
+        time.sleep(0.1)
 
 
 def task_place(room_id: str, ref: str, idx: dict | None = None) -> str:
@@ -2590,11 +2624,13 @@ def _rebuild_gap(took: float) -> float:
     return min(REBUILD_GAP_MAX_S, REBUILD_GAP * took) if took >= REBUILD_GAP_FROM_S else 0.0
 
 
-def ready(room_id: str, room: dict) -> dict | None:
+def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     """The chat's index, with a build started in the background when it is
     not current: until it is done the last one is served (a poll never waits
     on a build, and what the page shows does not blink while the PO writes).
-    None only for a chat never read yet (its first read takes seconds)."""
+    None only for a chat never read yet (its first read takes seconds).
+    ``hold`` False starts the build at once, without the gap after the last
+    one (#484 review 1: wakes and tools, which are rare, are not held back)."""
     lsig = _led_sig(room_id)
     try:
         sig = _signature(room_id, room, lsig)
@@ -2608,7 +2644,7 @@ def ready(room_id: str, room: dict) -> dict | None:
         if room_id in _BUILDING:
             return _names_now(room_id, hit[1]) if hit is not None else None
         last = _BUILT.get(room_id)
-        if hit is not None and last is not None and time.time() < last[0] + _rebuild_gap(last[1]):
+        if hold and hit is not None and last is not None and time.time() < last[0] + _rebuild_gap(last[1]):
             return _names_now(room_id, hit[1])      # #484: built a moment ago; the next poll builds
         _BUILDING.add(room_id)
         if hit is None:
@@ -2623,6 +2659,8 @@ def ready(room_id: str, room: dict) -> dict | None:
         t0 = time.time()
         try:
             build(room_id, room, show_progress=hit is None)
+            with _LOCK:
+                _KEPT_FROM[room_id] = t0
         except Exception as e:      # noqa: BLE001 — the next poll tries again
             _log(f"{room_id}: not threaded: {e!r}")
         finally:
@@ -2956,13 +2994,14 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
     # restart): the sessions its agents left are looked at as ended (no Codex
     # folder globbed for each), and the page is made again only when a live
     # session or the chat changed.
+    live_stat = {sid: points._session_stat(sid) for sid in sorted(live)}
     key = (n, len(sids), len(room.get("messages") or []),
-           tuple((sid, tuple(points._session_stat(sid) or ())) for sid in sorted(live)))
+           tuple((sid, tuple(st or ())) for sid, st in live_stat.items()))
     with _LOCK:
         hit = _QUICK.get(room_id)
         if hit is not None and hit[0] == key and time.time() - hit[2] < QUICK_FRESH_S:
             return {**hit[1], "progress": progress.snapshot().get("thread:" + room_id)}
-    stat = {sid: points._session_stat(sid, ended=sid not in live) for sid in sids}
+    stat = {sid: live_stat[sid] if sid in live_stat else points._session_stat(sid, ended=True) for sid in sids}
     per, held = [], 0
     for sid in sorted(sids, key=lambda s: -(stat[s] or [0, 0.0])[1]):
         if held >= n and per and stat[sid] and stat[sid][1] < min((f for f, _s, _e in per if f), default=0.0):
@@ -3003,7 +3042,7 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
            "activity": None, "unreadThreads": []}
     with _LOCK:
         _QUICK[room_id] = (key, out, time.time())
-    return out
+    return {**out}      # the handler writes into what it gets (hubRows ...): not into the memo
 
 
 def thread_view(room_id: str, room: dict, tid: str = "", mid: str = "", n: int = 0,
@@ -3428,6 +3467,7 @@ def forget(room_id: str | None = None) -> None:
             _OLD.clear()
             _BUILT.clear()
             _QUICK.clear()
+            _KEPT_FROM.clear()
         else:
-            for d in (_INDEX, _SIDE, _SIDS, _OLD, _BUILT, _QUICK):
+            for d in (_INDEX, _SIDE, _SIDS, _OLD, _BUILT, _QUICK, _KEPT_FROM):
                 d.pop(room_id, None)

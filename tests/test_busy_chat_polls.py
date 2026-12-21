@@ -88,6 +88,43 @@ class BusyChat(tp._World):
         took = threads._BUILT[self.rid]
         self.assertLess(abs(took[0] - time.time()), 5)
 
+    def test_a_tool_is_not_held_by_the_gap_and_a_send_is(self):
+        room = chatroom.get_room(self.rid)
+        first = threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 10.0)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        self.assertIs(threads.wake_index(self.rid), first, "a send's or a wake's look keeps the gap")
+        with threads._LOCK:
+            self.assertNotIn(self.rid, threads._BUILDING)
+        threads.wake_index(self.rid, hold=False)
+        self.settle()
+        fresh = threads.ready(self.rid, room)
+        self.assertIsNot(fresh, first, "the wake started a build within the gap")
+        self.assertIn("sid-1:2", fresh["by_mid"])
+
+    def test_last_is_never_an_older_message(self):
+        # review 1: within a gap the index served is from before the PO's
+        # latest message; "last" waits for a read begun after the ask.
+        room = chatroom.get_room(self.rid)
+        threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 10.0)
+        asked = time.time()
+        self.add("sid-1", tp.turn("assistant", "Move this one.", asked),
+                 tp.turn("user", "ok", asked + 1))
+        held = threads.ready(self.rid, room)
+        self.assertNotIn("sid-1:2", held["by_mid"], "the served index is the older one")
+        idx = threads.index_after(self.rid, asked)
+        self.assertIsNotNone(idx)
+        self.assertEqual(threads.po_messages(self.rid, idx, n=1)[0]["messageRef"], "sid-1:2")
+
+    def test_last_gives_up_rather_than_act_on_an_old_index(self):
+        room = chatroom.get_room(self.rid)
+        threads.ready(self.rid, room)
+        asked = time.time()
+        self.add("sid-1", tp.turn("assistant", "Move this one.", asked))
+        with mock.patch.object(threads, "ready", return_value=None):
+            self.assertIsNone(threads.index_after(self.rid, asked, wait_s=0.3))
+
 
 class MissingSessions(unittest.TestCase):
     def setUp(self):

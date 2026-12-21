@@ -1600,7 +1600,7 @@ def _ask_once(ctx, args, handler):
             raise ToolError('thread must be a thread\'s name or id, or "main"')
         if po is not None or not _d.threads.is_threaded(room["id"]):
             raise ToolError("thread is for a PO's cards in its own chat with threads. Nothing was posted.")
-        idx = _d.threads.wake_index(room["id"])
+        idx = _d.threads.wake_index(room["id"], hold=False)
         if not idx and " ".join(want.split()).casefold() not in ("main", "main chat", "chat"):
             raise ToolError("your chat's threads could not be read just now; try again in a moment. "
                             "Nothing was posted.")
@@ -2752,7 +2752,7 @@ def _threaded_po_room(ctx, name: str) -> dict:
 
 def _list_threads(ctx, args, handler):
     room = _threaded_po_room(ctx, "ensemble_list_threads")
-    idx = _d.threads.wake_index(room["id"])
+    idx = _d.threads.wake_index(room["id"], hold=False)
     if not idx:
         raise ToolError("your chat's threads could not be read just now; try again in a moment")
     return {"threads": _d.threads.thread_list(room["id"], idx),
@@ -2772,11 +2772,18 @@ def _move_message(ctx, args, handler):
         raise ToolError('messageRef is required: your message\'s id or reference, or "last"')
     if not isinstance(want, str) or not want.strip():
         raise ToolError('thread is required: a thread\'s name or id, or "main"')
-    idx = _d.threads.wake_index(rid)
+    asked = time.time()
+    idx = _d.threads.wake_index(rid, hold=False)
     if not idx:
         raise ToolError("your chat's threads could not be read just now; try again in a moment")
     ref = ref.strip()
     if ref.lower() == "last":
+        # #484 review 1: the index served may be from before the PO's latest
+        # message (a build runs, or waits its gap); "last" would then be an
+        # older one, moved without a word. A read begun now, or none.
+        idx = _d.threads.index_after(rid, asked)
+        if not idx:
+            raise ToolError("your latest message is still being read; try again in a moment")
         mine = _d.threads.po_messages(rid, idx, n=1)
         if not mine:
             raise ToolError("you have no message in this chat yet")
