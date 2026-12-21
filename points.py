@@ -131,8 +131,11 @@ _TOLD: set[tuple] = set()       # (room, point, when it opened) a reminder was t
 _GONE: set[str] = set()         # rooms deleted while their ledger stays
 
 POINT_ID = r"P\d{1,5}[a-z]?"
-_POINT_LINE = re.compile(rf"^\[point ({POINT_ID})\][ \t]*$", re.M)
-_POINT_LINE_STRIP = re.compile(rf"\n*^\[point {POINT_ID}\][ \t]*$", re.M)
+# A point line may name where the message was written (#482): "[point P12 ·
+# thread "Phone tables"]", "[point P12 · main chat]".
+POINT_WHERE = r"(?: · [^\]\n]*)?"
+_POINT_LINE = re.compile(rf"^\[point ({POINT_ID}){POINT_WHERE}\][ \t]*$", re.M)
+_POINT_LINE_STRIP = re.compile(rf"\n*^\[point {POINT_ID}{POINT_WHERE}\][ \t]*$", re.M)
 # "Re P12:", "**Re P12, P14:**", "- Re P3 and P4:" at the start of a line;
 # "Re P12 (planned #104):", "**Re P12** (planned ED-104):" plan it.
 _TASK_REF = r"#?(?:[A-Za-z][A-Za-z0-9]{0,5}-)?\d{1,6}"

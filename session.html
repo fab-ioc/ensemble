@@ -3807,7 +3807,7 @@ function mountTerm(el, ptyId) {
 // tests/test_session_editor.py runs this block in Node.
 const ITEMS_HEAD_RE = /^## (?:Review comments|Points) \(\d+\)/;
 const ITEM_START_RE = /^\*\*\d+\.\*\*/;
-const ITEM_TAIL_RE = /^(?:\[(?:image|file)\] \S.*|\[point P\d{1,5}[a-z]?\][ \t]*)$/;
+const ITEM_TAIL_RE = /^(?:\[(?:image|file)\] \S.*|\[point P\d{1,5}[a-z]?(?: \u00b7 [^\]\n]*)?\][ \t]*)$/;
 function pointItems(text) {
   const t = String(text || '').replace(/\r\n/g, '\n');
   if (!ITEMS_HEAD_RE.test(t)) return null;
@@ -5236,7 +5236,7 @@ function askBoxWords(got, mid, n) {
 const askBoxHead = got => `Re “${String(got.question || '')}”: `;
 // The words a balloon or a send says after the head, as the card keeps them
 // (its "[point Pn]" lines aside; the card keeps at most 4000 characters).
-const boxWords = t => String(t || '').replace(/\n*[ \t]*\[point P\d{1,5}[a-z]?\][ \t]*/g, '').trim().slice(0, 4000).trim();
+const boxWords = t => String(t || '').replace(/\n*[ \t]*\[point P\d{1,5}[a-z]?(?: \u00b7 [^\]\n]*)?\][ \t]*/g, '').trim().slice(0, 4000).trim();
 function boxSays(text, got) {
   const t = String(text || ''), head = askBoxHead(got);
   return t.startsWith(head) && boxWords(t.slice(head.length)) === boxWords(got.comment);
@@ -5523,8 +5523,8 @@ function askLineHtml(ask, mid, href) {
 // them: a line above the chat with a list, and a bar under each balloon a
 // point lives in or is answered by. The hub types "[point P12]" under the
 // person's words for the agent; the balloon shows the words as sent.
-const POINT_LINE_RE = /\n*^\[point P\d{1,5}[a-z]?\][ \t]*$/gm;
-const hasPointLines = t => /^\[point P\d{1,5}[a-z]?\][ \t]*$/m.test(String(t || ''));
+const POINT_LINE_RE = /\n*^\[point P\d{1,5}[a-z]?(?: \u00b7 [^\]\n]*)?\][ \t]*$/gm;
+const hasPointLines = t => /^\[point P\d{1,5}[a-z]?(?: \u00b7 [^\]\n]*)?\][ \t]*$/m.test(String(t || ''));
 const stripPointLines = t => hasPointLines(t) ? String(t).replace(POINT_LINE_RE, '').trim() : String(t || '');
 // Claude Code and Codex write "[Image #3]" into the person's turn for each
 // image it carries; the image shows as its thumbnail (the hub puts its
@@ -7295,7 +7295,7 @@ const SENT_THIS_PAGE = new Set(); // only sends made in this open page may open 
 function rememberSend(s) {
   if (!s?.mid || s.state !== 'confirmed') return;
   const words = String(s.text || '');
-  const point = words.match(/\[point (P\d{1,5}[a-z]?)\]/) || words.match(/^Re (P\d{1,5}[a-z]?):/);
+  const point = words.match(/\[point (P\d{1,5}[a-z]?)(?: \u00b7 [^\]\n]*)?\]/) || words.match(/^Re (P\d{1,5}[a-z]?):/);
   RECENT_SENDS.set(s.mid, { thread: s.thread || (point && point[1]) || '', at: Date.now() });
   while (RECENT_SENDS.size > 24) RECENT_SENDS.delete(RECENT_SENDS.keys().next().value);
 }
@@ -7345,7 +7345,7 @@ function sendsFromPoll(list, gen) {
 }
 // Whether a turn of the conversation holds a send: its point lines when it
 // has any (unique in a room), else its first words (sends.matches).
-const SEND_PT = /\[point (P\d{1,5}[a-z]?)\]/g;
+const SEND_PT = /\[point (P\d{1,5}[a-z]?)(?: \u00b7 [^\]\n]*)?\]/g;
 function sendNorm(t) {
   return String(t || '').replace(/^\s*\[image\][^\n]*$/gim, ' ').replace(/\[Image(?: #\d+|: source: [^\]]*)\]/g, ' ')
     .split(/\s+/).filter(Boolean).join(' ');

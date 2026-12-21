@@ -230,7 +230,8 @@ def _path(room_id: str) -> Path:
 
 def _empty_side() -> dict:
     return {"version": 1, "since": 0.0, "tasksSince": 0.0, "seen": {}, "anchors": {}, "also": [], "sent": [],
-            "archived": {}, "deleted": {}, "names": {}, "notices": {}, "placed": {}, "outside": {}, "made": {}}
+            "archived": {}, "deleted": {}, "names": {}, "notices": {}, "placed": {}, "outside": {}, "made": {},
+            "moved": {}, "warned": {}}
 
 
 def load_side(room_id: str) -> dict:
@@ -679,7 +680,9 @@ def room_cards(room: dict | None) -> list[dict]:
                     "points": [str(i) for i in m.get("points") or [] if isinstance(i, str)],
                     "questions": [" ".join(str(a.get("question") or "").split())[:200]
                                   for a in m["asks"] if isinstance(a, dict)],
-                    "tags": [card_tag(str(m["id"]), n) for n in range(len(m["asks"]))]})
+                    "tags": [card_tag(str(m["id"]), n) for n in range(len(m["asks"]))],
+                    # #482: the thread the PO asked it in (ensemble_ask thread), "" the main chat
+                    **({"thread": m["thread"]} if isinstance(m.get("thread"), str) else {})})
     out.sort(key=lambda c: c["ts"])
     return out
 
@@ -863,6 +866,11 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             made_card.setdefault(c, t)
         for k, w in (v.get("stay") or {}).items():
             stay.setdefault(k, w)
+    # #482: the PO's own messages and cards it put in a thread or the main
+    # chat itself (ensemble_move_message): there, whatever they say.
+    moved = {m: t for m, t in (side.get("moved") or {}).items() if isinstance(m, str) and isinstance(t, str)}
+    checks: dict[str, dict] = {}            # #482: the PO balloons the placement check decided on
+    seen_refs: set[str] = set()             # #482: the tasks this chat's traffic names
     card_named: set[str] = set()            # a card placed by its points: a balloon linking it does not move it
     next_card = [0]
     fresh_cards: list[dict] = []            # the cards placed just before this balloon: its words may join them (#430)
@@ -996,6 +1004,10 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 threads[tid]["task"] = ref
 
     last = ""                       # where the last input is: what a PO message answers ("" the main chat)
+    batch_refs: set[str] = set()    # #482: the tasks the inputs since the PO's last balloon are about
+    batch_other = False             # … and whether one was the person's, or about no one task
+    cur_refs: set[str] = set()
+    cur_other = True
     last_input_work = False
     last_via = False                # … placed there by a #411 rule (a task's title, its PO, a hub line)
     via: set[str] = set()           # the balloons a #411 rule put in a thread (Team activity before)
@@ -1058,6 +1070,14 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             next_card[0] += 1
             fresh_cards.append(c)
             cid, text = c["id"], c.get("text") or ""
+            pinned = moved.get(cid, c.get("thread"))
+            if isinstance(pinned, str) and (pinned == "" or pinned in chosen) and cid not in made_card \
+                    and cid not in stay:
+                # #482: the PO named the card's thread (ensemble_ask thread,
+                # or moved it): there, "" the main chat.
+                card_named.add(cid)
+                card_home[cid] = [pinned] if pinned else []
+                continue
             if cid in made_card or cid in stay:
                 # #452: moved into a thread made afterwards, or left in the
                 # main chat then: there, whatever its points or links say.
@@ -1197,6 +1217,19 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         if r["ts"]:
             place_born(r["ts"])
         done[mid] = r
+        if r["role"] == "user":
+            k = r.get("kind")
+            if k == "report":
+                batch_refs.add(r.get("task") or "")
+            elif k in TASK_LINE_KINDS:
+                batch_refs.update(_hub_task_refs(k, r["turn"].get("text") or "") or [""])
+            else:
+                batch_other = True
+            seen_refs.update(x for x in batch_refs if x)
+        else:
+            # #482: what the PO's balloon may answer: the inputs since its last.
+            cur_refs, cur_other = batch_refs, batch_other
+            batch_refs, batch_other = set(), False
         fresh_cards.clear()
         if r["ts"]:
             place_cards(r["ts"])
@@ -1424,12 +1457,41 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 split[mid] = {k: "\n\n".join(v) for k, v in parts.items()}
             places = list(parts)
         tids = list(dict.fromkeys(t for t in places if t))
+        # #482: the PO moved it itself (ensemble_move_message): there.
+        forced = moved.get(mid)
+        if forced and forced not in chosen:
+            forced = None       # its thread is gone: placed as any other
+        # #482: the tasks it names (else the one task the inputs before it
+        # are about: a report, an idle line) and the cards it links that are
+        # placed by their own points: the places they are in. A message
+        # answering no point goes there when that is one place, not where
+        # the last input was; one naming several keeps that rule.
+        refs = points.task_refs(line)
+        seen_refs.update(refs)
+        about = refs or ([next(iter(cur_refs))] if len(cur_refs) == 1 and not cur_other and "" not in cur_refs
+                         else [])
+        task_at = {x: t for x in about if (t := task_home(x)) in chosen and t != activity}
+        card_at = {h: ([t for t in card_home.get(h) or [] if t in chosen][-1:] or [""])[0]
+                   for h in dict.fromkeys(re.findall(r"[?&]msg=([0-9a-f]{8,40})\b", line)) if h in card_named}
+        evid = set(task_at.values()) | set(card_at.values())
+        ev_at = None
+        if forced is None and not places:
+            kept = kept_placed.get(mid)
+            if kept in chosen and kept != activity:
+                ev_at = kept        # placed so once: it stays (as a report, #411)
+            elif len(evid) == 1:
+                ev_at = next(iter(evid))
+                if ev_at in chosen:
+                    placed[mid] = ev_at
+            if ev_at is not None:
+                tids = [ev_at] if ev_at else []
         lead = line.split("\n\n", 1)[0]
         explicit = bool(r.get("re") or _INLINE_RE.search(line) or _CEO_REQUEST.search(line)
                         or re.search(r"(?im)^\s*(?:>\s*)?for you\s*:", line)
                         or any(re.search(rf"\b{re.escape(pid)}\b", lead, re.I) for pid in last_human_points))
         named = bool(places)
-        if not places and last and not (last == activity and (r.get("ask") or r.get("live") or explicit)):
+        would = last if last and not (last == activity and (r.get("ask") or r.get("live") or explicit)) else ""
+        if not places and ev_at is None and would:
             # Not about a point: where the input before it is (a thread,
             # or Team activity). A PO question, live announcement or a
             # line "for you" woken by a digest/report is to the person:
@@ -1461,6 +1523,21 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             tids = [t for t in card_home.get(named_card) or [] if t in chosen][-1:]
         elif joined and not any(t in chosen for t in tids):
             tids = []       # to the person, as its card: never Team activity's
+        if forced is not None:
+            tids = [forced] if forced else []
+            split.pop(mid, None)
+        elif evid:
+            # #482: the check. Placed by its tasks or cards: say so in the
+            # log. Their places mixed, or not where it landed: the PO is
+            # told, nothing moves. An answer to a point (Re Pn) stays with
+            # its point: it is in the log only.
+            landed = next((t for t in reversed(tids) if t in chosen), "")
+            was = would if would in chosen else ""
+            if ev_at is not None and landed == ev_at and ev_at != was and mid not in kept_placed:
+                checks[mid] = {"do": "placed", "at": landed, "was": was, "tasks": task_at, "cards": card_at}
+            elif len(evid) > 1 or landed not in evid:
+                checks[mid] = {"do": "kept" if places else "mixed", "at": landed, "tasks": task_at,
+                               "cards": card_at, "re": list(dict.fromkeys(mentions))[:5] if places else []}
         if not tids:
             tid = "m:" + mid
             if tid not in threads:
@@ -1504,7 +1581,11 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     return {"threads": threads, "of": of, "parent": parent, "also": also,
             "work": work, "via": via, "order": order, "paired": paired, "answered": answered,
             "cards": in_thread, "split": split, "notices": notice_keys, "placed": placed,
-            "outside": outside_found}
+            "outside": outside_found, "checks": checks,
+            # #482: where each task's traffic goes now, and each point's
+            # thread: what a wake about a task names.
+            "taskHomes": {x: (task_home(x) or "") for x in sorted(seen_refs | set(task_thread) | set(born_in)) if x},
+            "pointHomes": {i: t for i, t in memo.items() if t in chosen and t != activity}}
 
 
 ASK_JOIN_S = 300                # a reply this long after a card, at most, is its words (session.html ASK_JOIN_S)
@@ -2010,6 +2091,11 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
            # turn the next build brings, its send drawn till then (#259).
            "sendMids": sorted({m for m in claimed.values() if m in by_mid})}
     idx["channel"] = _channel(idx)
+    if out.get("checks") and keep:
+        try:
+            _act_on_checks(room_id, idx)
+        except Exception as e:      # noqa: BLE001 — the next build tries again
+            print(f"[threads] {room_id}: placement check not acted on: {e!r}", flush=True)
     if keep:
         with _LOCK:
             _INDEX[room_id] = (sig, idx)
@@ -2017,6 +2103,210 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
     if idx["took"] >= SLOW_BUILD_S:
         _log(f"{room_id}: built in {idx['took']:.1f} s ({waited[0]:.1f} s standing aside)")
     return idx
+
+
+# ---------------------------------------------------------------------------
+# #482: the PO's messages land in the right thread
+# ---------------------------------------------------------------------------
+
+CHECK_WINDOW_S = 900            # a PO message older than this is not checked again (a hub restart, a rebuild)
+WARNED_KEEP = 400               # the PO messages the PO was told about, kept
+NOTICE_PREFIX = "[threads] "    # dashboard.HUB_INPUT_KINDS: the hub's line, never the person's
+_CHECKED: dict[str, set] = {}   # room → the (balloon, decision, place) already logged
+
+
+def place_words(idx: dict | None, tid: str | None) -> str:
+    """Where a thread id is, as a wake names it: ``thread "Phone tables"``, or
+    ``main chat`` (the main chat, Team activity, a thread not known)."""
+    th = (idx or {}).get("threads", {}).get(tid or "") if tid else None
+    if not th or tid == "team:activity" or not th.get("chosen"):
+        return "main chat"
+    name = " ".join(str(th.get("title") or "Thread").replace('"', "'").replace("]", ")").split())
+    return f'thread "{name}"'
+
+
+def _refs_words(refs) -> str:
+    refs = list(refs)
+    return ", ".join(refs[:-1]) + " and " + refs[-1] if len(refs) > 1 else "".join(refs)
+
+
+def check_log(room_id: str, idx: dict, mid: str, c: dict) -> str:
+    """The ``[threads]`` log line for a placement check's decision."""
+    what = _refs_words(list(c.get("tasks") or {}) + [f"card {h}" for h in c.get("cards") or {}]) or "nothing"
+    at = place_words(idx, c.get("at"))
+    if c["do"] == "placed":
+        return f"[threads] {room_id}: PO message {mid} about {what} placed in {at}, not {place_words(idx, c.get('was'))}"
+    if c["do"] == "kept":
+        return (f"[threads] {room_id}: PO message {mid} kept in {at} with its "
+                f"{', '.join('Re ' + i for i in c.get('re') or []) or 'answer'}; it names {what}")
+    return f"[threads] {room_id}: PO message {mid} about {what} left in {at}: its tasks and cards are in several places"
+
+
+def notice_line(idx: dict, mid: str, c: dict) -> str:
+    """The line typed to the PO about a message the check could not place:
+    where it went, where each thing it names is, and how to move it."""
+    at = c.get("at") or ""
+    tasks = c.get("tasks") or {}
+    cards = c.get("cards") or {}
+    about = _refs_words(list(tasks) or ["a card"])
+    where = [f"{x} is in {place_words(idx, t)}" for x, t in tasks.items() if t != at]
+    where += [f"card {h} is in {place_words(idx, t)}" for h, t in cards.items() if t != at]
+    return (f"{NOTICE_PREFIX}your message about {about} went to {'the ' if not at else ''}{place_words(idx, at)}; "
+            + "; ".join(where or ["the things it names are in several places"])
+            + f'. Move it with ensemble_move_message messageRef="{mid}" if it belongs elsewhere.')
+
+
+def _type_notice(room_id: str, line: str) -> bool:
+    """Type the PO of this chat one line, when it is running and idle."""
+    return bool(_d.stall.type_po_room(room_id, line))
+
+
+def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
+    """After a build: log each recent decision of the placement check once,
+    and tell the PO once about a message whose tasks and cards are in
+    several places (#482). Only messages of the last CHECK_WINDOW_S: a hub
+    restart reads the whole chat again, and must not speak of old ones."""
+    now = time.time() if now is None else now
+    by_mid = idx.get("by_mid") or {}
+    logged = _CHECKED.setdefault(room_id, set())
+    told = []
+    warned = load_side(room_id).get("warned") or {}
+    for mid, c in (idx.get("checks") or {}).items():
+        r = by_mid.get(mid)
+        if r is None or not r.get("ts") or now - r["ts"] > CHECK_WINDOW_S:
+            continue
+        key = (mid, c["do"], c.get("at") or "")
+        if key not in logged:
+            logged.add(key)
+            print(check_log(room_id, idx, mid, c), flush=True)
+        if c["do"] == "mixed" and mid not in warned and _type_notice(room_id, notice_line(idx, mid, c)):
+            print(f"[threads] {room_id}: PO told about message {mid}", flush=True)
+            told.append(mid)
+    if told:
+        with _LOCK:
+            side = load_side(room_id)
+            got = side.setdefault("warned", {})
+            got.update({m: now for m in told})
+            if len(got) > WARNED_KEEP:
+                side["warned"] = dict(sorted(got.items(), key=lambda kv: _num(kv[1]))[-WARNED_KEEP:])
+            _save_side(room_id, side)
+
+
+def wake_index(room_id: str) -> dict | None:
+    """The chat's threads as a wake names them: its index now, else the last
+    one (a build started), else one read now without keeping it."""
+    if not is_threaded(room_id):
+        return None
+    room = _d.chatroom.get_room(room_id)
+    if room is None:
+        return None
+    idx = ready(room_id, room)
+    if idx is None:
+        try:
+            idx = build(room_id, room, show_progress=False, keep=False)
+        except Exception as e:      # noqa: BLE001 — the wake goes without its thread
+            _log(f"{room_id}: not read for a wake: {e!r}")
+            return None
+    return idx
+
+
+def task_place(room_id: str, ref: str, idx: dict | None = None) -> str:
+    """The thread a task's traffic goes to in this PO chat (its reports, the
+    PO's talk about it), "" for none: what :func:`assign` worked out, else
+    the first of the points its title or spec names that is in a thread."""
+    idx = wake_index(room_id) if idx is None else idx
+    ref = points.task_ref(ref)
+    if not idx or not ref:
+        return ""
+    homes = idx.get("taskHomes") or {}
+    if ref in homes:
+        return homes[ref] or ""
+    try:
+        facts = points.task_lookup(room_id)(ref) or {}
+    except Exception:       # noqa: BLE001 — not known: no thread
+        facts = {}
+    pt = idx.get("pointHomes") or {}
+    for text in (facts.get("title") or "", " ".join(facts.get("specPoints") or ())):
+        ids = [i for i in _POINT_MENTION_ANY.findall(text or "")]
+        if ids:
+            return next((pt[i] for i in ids if pt.get(i)), "")
+    return ""
+
+
+def task_place_words(room_id: str, ref: str, idx: dict | None = None) -> str:
+    """``thread "Phone tables"`` or ``main chat``: where a task is, for a wake."""
+    idx = wake_index(room_id) if idx is None else idx
+    return place_words(idx, task_place(room_id, ref, idx))
+
+
+def find_thread(idx: dict | None, words: str) -> str | None:
+    """A thread by its id or its name (case and spacing aside): its id, ""
+    for the main chat (``main``), None when no thread of the person's is
+    called so, or two are."""
+    w = " ".join(str(words or "").split())
+    if w.lower() in ("main", "main chat", '"main chat"', "chat"):
+        return ""
+    ths = {t: th for t, th in ((idx or {}).get("threads") or {}).items()
+           if th.get("chosen") and t != "team:activity"}
+    if w in ths:
+        return w
+    w = w.strip('"').strip().casefold()
+    hits = [t for t, th in ths.items() if " ".join(str(th.get("title") or "").split()).casefold() == w]
+    return hits[0] if len(hits) == 1 else None
+
+
+def thread_list(room_id: str, idx: dict | None = None) -> list[dict]:
+    """The PO chat's threads for the PO (ensemble_list_threads): each with
+    its id, name, points, tasks and when it last moved; newest first."""
+    idx = wake_index(room_id) if idx is None else idx
+    if not idx:
+        return []
+    tasks: dict[str, list[str]] = {}
+    for ref, t in (idx.get("taskHomes") or {}).items():
+        if t:
+            tasks.setdefault(t, []).append(ref)
+    out = []
+    for t, th in (idx.get("threads") or {}).items():
+        if not th.get("chosen") or t == "team:activity":
+            continue
+        out.append({"id": t, "name": " ".join(str(th.get("title") or "").split()),
+                    "points": list(th.get("points") or []), "tasks": sorted(tasks.get(t, [])),
+                    "cards": len(th.get("cards") or []), "replies": th.get("replies", 0),
+                    "updatedAt": _num(th.get("updatedAt")), "archived": bool(th.get("archived"))})
+    out.sort(key=lambda x: -x["updatedAt"])
+    return out
+
+
+def po_messages(room_id: str, idx: dict | None = None, n: int = 8) -> list[dict]:
+    """The PO's latest messages in its chat, newest first: id, where it is,
+    its first words. What ensemble_move_message takes."""
+    idx = wake_index(room_id) if idx is None else idx
+    if not idx:
+        return []
+    out = []
+    for r in reversed(idx.get("recs") or []):
+        if r.get("role") == "user" or (r["mid"] in (idx.get("stepOf") or {})):
+            continue
+        tids = [t for t in (idx.get("of") or {}).get(r["mid"]) or [] if t != "team:activity"
+                and (idx["threads"].get(t) or {}).get("chosen")]
+        out.append({"messageRef": r["mid"], "where": place_words(idx, tids[-1] if tids else ""),
+                    "words": _words(r["turn"].get("text") or "")})
+        if len(out) >= n:
+            break
+    return out
+
+
+def move_message(room_id: str, mid: str, tid: str) -> None:
+    """Put the PO's own message (a balloon, or a card) in thread ``tid``, ""
+    the main chat (ensemble_move_message, #482): kept in the record, the
+    next build places it there whatever it says."""
+    if not _ROOM_ID.fullmatch(room_id or ""):
+        raise ValueError("not a chat")
+    with _LOCK:
+        side = load_side(room_id)
+        side.setdefault("moved", {})[mid] = tid
+        _save_side(room_id, side)
+    print(f"[threads] {room_id}: PO moved its message {mid} to {tid or 'the main chat'}", flush=True)
 
 
 def holds_mid(room_id: str, mid: str) -> bool | None:

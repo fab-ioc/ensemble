@@ -65,7 +65,7 @@ ITEMS_HEAD = re.compile(r"^## (?:Review comments|Points) \(\d+\)")
 _ITEM_START = re.compile(r"^\*\*\d+\.\*\*")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 # What ends an item and stays at its end: its images and its point line.
-_TAIL_LINE = re.compile(r"^(?:\[(?:image|file)\] \S.*|\[point P\d{1,5}[a-z]?\][ \t]*)$")
+_TAIL_LINE = re.compile(r"^(?:\[(?:image|file)\] \S.*|\[point P\d{1,5}[a-z]?(?: · [^\]\n]*)?\][ \t]*)$")
 
 
 _FENCE_RUN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
