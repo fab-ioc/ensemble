@@ -793,13 +793,13 @@ class WhatTheHubWrites(Addresses):
         h = dashboard.Handler.__new__(dashboard.Handler)
         h._ring = lambda room, idents, wake: typed.append(wake) or idents
         h._ring_report(self.po, {"recipients": ["claude"]}, self.b, "Beta", "codex", "completed", "done")
-        self.assertEqual(typed, ["[report] completed from task 'Beta' (#2, codex): done — read it in full with "
+        self.assertEqual(typed, ["[report] completed from task 'Beta' (#2, codex, main chat): done — read it in full with "
                                  "ensemble_get_task taskId=#2 messages=0."])
         self.assertEqual(dashboard.hub_input_kind(typed[0])["taskId"], "#2")
         typed.clear()
         loose = self.room("No project")
         h._ring_report(self.po, {"recipients": ["claude"]}, loose, "No project", "codex", "completed", "done")
-        self.assertIn(f"({loose}, codex)", typed[0], "a task without a number keeps its id")
+        self.assertIn(f"({loose}, codex, main chat)", typed[0], "a task without a number keeps its id")
 
     def test_the_review_brief_and_the_digest(self):
         room = chatroom.get_room(self.b, public=False)
