@@ -56,7 +56,7 @@ What it needs on disk:
 
 The merge template runs it from the main checkout, before the merge:
 
-    cd /home/fab/dev/ensemble && python3 tools/speed_gate.py main <branch>
+    cd <the project's main checkout> && python3 tools/speed_gate.py main <branch>
 
 and merges only on exit 0. Exit 1 prints the endpoints that got slower;
 exit 2 means the check did not run (retry, or say so in the merge report).
