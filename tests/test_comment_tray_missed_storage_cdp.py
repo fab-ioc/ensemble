@@ -7,13 +7,17 @@ new comment only from the `storage` event the chat's write fires. When that
 one event did not arrive (seen on a Mac), the comment was highlighted in the
 chat but the box showed nothing until a reload. The box now also reads the
 stored comments again on the dashboard's 400 ms sync and when it comes back to
-the front.
+the front. The other way round, the chat learned only from a storage event
+that the box cleared or sent its comments, and kept their highlights if it
+missed it; the 400 ms sync now rechecks the chats too.
 
 Driven in headless Chrome at 1728x1117, as a person does it (select words,
-💬 Comment, type, Add), with every storage event to the box's page swallowed:
+💬 Comment, type, Add), with every storage event to the box's page and to the
+chat's swallowed:
 
   a. the PO's main chat: the tray shows in the box within 1.5 s, in view;
-     the comments removed from another copy of the page: the tray goes;
+     Clear pressed in the box: the tray goes, and within 1.5 s so does the
+     passage's highlight in the chat;
   b. a thread opened from the left panel (in place, the CEO's case): the same.
 """
 from __future__ import annotations
@@ -145,18 +149,19 @@ async function main() {
   }
 
   const out = {};
-  const clear = `(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('cd-comment:')) localStorage.removeItem(k); return 0; })()`;
-  // The box's page never hears a storage event: from its first line, every
-  // storage listener it adds is swapped for one that only counts the events.
-  // (A capture listener that stops them does not: at the target Chrome runs
-  // the listeners in the order they were added.)
-  const DEAF = `if (location.search.includes('workspace-compose=1')) {
+  // No page in a frame (the box, the chats) ever hears a storage event: from
+  // its first line, every storage listener it adds is swapped for one that
+  // only counts the events. (A capture listener that stops them does not: at
+  // the target Chrome runs the listeners in the order they were added.)
+  const DEAF = `if (window !== window.top) {
     const add = EventTarget.prototype.addEventListener; window.__blocked = 0;
     window.addEventListener = function (t, f, o) { return add.call(this, t, t === 'storage' ? () => { window.__blocked++; } : f, o); };
   }`;
   const HEAD = `(${WCF}.contentDocument.querySelector('#cmt-tray .cmt-tray-head')?.textContent || '').replace(/\\s+/g, ' ').trim()`;
-  // Add a comment with the box deaf to storage: when (ms) its tray shows, in
-  // view; then the comments removed by another copy: when the tray goes.
+  const MARKS = frame => `${frame}.contentDocument.querySelectorAll('#msgs mark.cmt-hl').length`;
+  // Add a comment with the box and the chat deaf to storage: when (ms) its
+  // tray shows, in view; then Clear pressed in the box: when the tray and the
+  // chat's highlight go.
   async function deaf(frame, needle, words) {
     const c = {};
     c.add = await addComment(frame, needle, words);
@@ -165,10 +170,19 @@ async function main() {
     c.blocked = await ev(`${WCF}.contentWindow.__blocked`);
     c.trays = await ev(TRAYS);
     c.vis = await ev(VIS(ITEMS(words)));
-    await ev(clear);
+    c.marks = await ev(MARKS(frame));
+    c.chatBlocked = await ev(`${frame}.contentWindow.__blocked`);
+    const p = await at(`${WCF}.contentDocument.querySelector('#cmt-tray .cmt-clear')`);
+    if (!p) throw new Error('missing: Clear');
+    c.clearHit = p.hits;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, buttons: 0 }, s);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', buttons: 1, clickCount: 1 }, s);
     const t1 = Date.now();
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 }, s);
     c.goneMs = await until(`!${HEAD} && !Object.keys(localStorage).some(k => k.startsWith('cd-comment:'))`, 'tray gone', 3000).then(() => Date.now() - t1, () => null);
-    c.blockedAfter = await ev(`${WCF}.contentWindow.__blocked`);
+    c.marksGoneMs = await until(`${MARKS(frame)} === 0`, 'highlight gone', 3000).then(() => Date.now() - t1, () => null);
+    c.marksAfter = await ev(MARKS(frame));
+    c.chatBlockedAfter = await ev(`${frame}.contentWindow.__blocked`);
     c.traysAfter = await ev(TRAYS);
     return c;
   }
@@ -318,9 +332,13 @@ class CommentTrayMissedStorage(unittest.TestCase):
         for k in ("head", "submit", "clear", "text"):
             v = c["vis"][k]
             self.assertTrue(v and v["inFrame"] and v["inTop"] and v["hits"], (k, v))
-        self.assertGreater(c["blockedAfter"], c["blocked"], "removal fired no storage event the box missed")
-        self.assertIsNotNone(c["goneMs"], f"the tray stayed after its comments went: {c['traysAfter']}")
+        self.assertEqual(c["marks"], 1, "the passage is highlighted in the chat")
+        self.assertTrue(c["clearHit"], c)
+        self.assertIsNotNone(c["goneMs"], f"the tray stayed after Clear: {c['traysAfter']}")
         self.assertEqual(c["traysAfter"], [])
+        self.assertGreater(c["chatBlockedAfter"], c["chatBlocked"], "Clear fired a storage event the chat did not get")
+        self.assertIsNotNone(c["marksGoneMs"], f"the chat kept the highlight after Clear in the box: {c['marksAfter']}")
+        self.assertLess(c["marksGoneMs"], 1500, c)
 
     def test_a_main_chat(self):
         self.check(self.got["po"], "missed on the main chat")
