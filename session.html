@@ -13100,8 +13100,9 @@ let _cmtComposerOpen = false;
 let SEL = null;
 function selShown() { return !!SEL && SEL.shown(); }
 const cmtId = CMT.id, cmtNow = CMT.now;
-function cmtSync() { CMT.sync(); }
-function cmtChanged() { cmtSync(); clearHighlights(); applyComments(); }
+let _cmtSig = '';  // the stored comments as this page last read them (cmtRecheck)
+function cmtSync() { CMT.sync(); _cmtSig = cmtStoredSig(); }
+function cmtChanged() { cmtSync(); try { clearHighlights(); } finally { applyComments(); } }
 function cmtAdd(c) { CMT.put(c); cmtChanged(); }
 function cmtRemove(cids) { CMT.remove(cids); cmtChanged(); }
 
@@ -13132,12 +13133,14 @@ function clearHighlights() {
   });
 }
 function applyComments() {
-  for (const c of COMMENTS) {
-    if (document.querySelector(`#msgs mark.cmt-hl[data-cid="${c.cid}"]`)) continue;
-    const at = cmtFind(c);
-    if (at) _markRange(at.el, at.start, at.start + c.quote.length, c.cid);
-  }
-  renderCmtTray();
+  // The tray is drawn even if marking a passage fails (GitHub issue 90).
+  try {
+    for (const c of COMMENTS) {
+      if (document.querySelector(`#msgs mark.cmt-hl[data-cid="${c.cid}"]`)) continue;
+      const at = cmtFind(c);
+      if (at) _markRange(at.el, at.start, at.start + c.quote.length, c.cid);
+    }
+  } finally { renderCmtTray(); }
 }
 // Where a comment's passage is now. A bubble's id is its place in the
 // transcript, which moves as the transcript grows, and a reload can come back
@@ -13468,6 +13471,21 @@ window.addEventListener('storage', e => {
   if (e.key !== null && !String(e.key).startsWith(CMT_PREFIX)) return;
   cmtChanged();
 });
+// GitHub issue 90: a storage event this page missed left the tray as it was
+// until a reload. The stored comments are read again when they differ from
+// what this page last read: on the dashboard's sync of the Send box (400 ms,
+// index.html wcSync) and when the page comes back to the front.
+function cmtStoredSig() {
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(CMT_PREFIX)) keys.push(k); }
+    return keys.sort().map(k => k + '\n' + localStorage.getItem(k)).join('\n');
+  } catch (e) { return _cmtSig; }
+}
+function cmtRecheck() { if (cmtStoredSig() !== _cmtSig) cmtChanged(); }
+window.cmtRecheck = cmtRecheck;
+window.addEventListener('focus', cmtRecheck);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) cmtRecheck(); });
 cmtSync();
 renderCmtTray();
 // ---- In-place review comments: end

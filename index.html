@@ -17218,6 +17218,8 @@ function wcSync() {
   queueMicrotask(fvScreenTell);
   const box = document.getElementById('workspace-compose');
   const f = document.getElementById('workspace-compose-frame');
+  // GitHub issue 90: the box reads the stored comments again if it missed their storage event.
+  try { f.contentWindow?.cmtRecheck?.(); } catch (e) {}
   if (PD.dock) for (const id of WC.popped.keys()) if (!PD.dock.popWindow(id)) WC.popped.delete(id);
   const on = !!(PD.dock && document.body.classList.contains('po-dock') && !PD.dock.narrow() && window.innerWidth >= 768)
     && document.documentElement.dataset.sendBox !== 'pane';   // #407: one under each chat instead
