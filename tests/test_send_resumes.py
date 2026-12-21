@@ -629,7 +629,7 @@ class Resumes(unittest.TestCase):
         self.assertEqual(out["queued"], 1)
         self.join()
         [(pid, lines)] = self.typed().items()
-        self.assertEqual(lines, ["\x1b[200~hi there\n\n[point P1]\x1b[201~"])
+        self.assertEqual(lines, ["\x1b[200~hi there\n\n[point P1 · main chat]\x1b[201~"])
         with mock.patch.object(dashboard.Handler, "_start_or_resume_room",
                                side_effect=dashboard.StartRoomError("codex would not start")):
             self.ptys.clear()

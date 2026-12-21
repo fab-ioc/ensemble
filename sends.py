@@ -301,7 +301,7 @@ def typed_confirms(text: str) -> bool:
 
 _IMAGE_LINE = re.compile(r"^\s*\[(?:image|file)\][^\n]*$", re.M | re.I)
 _IMAGE_TOKEN = re.compile(r"\[Image(?: #\d+|: source: [^\]]*)\]")
-_POINT_LINE = re.compile(r"\[point (P\d{1,5}[a-z]?)\]")
+_POINT_LINE = re.compile(r"\[point (P\d{1,5}[a-z]?)(?: · [^\]\n]*)?\]")
 
 
 def _norm(text: str) -> str:

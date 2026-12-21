@@ -30,6 +30,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from urllib.parse import unquote
 
 from chatroom import REPORT_KINDS   # a plain module, safe to import here
 
@@ -238,7 +239,11 @@ _ALL_TOOLS = [
             "forCeo": {"type": "boolean", "description": "A task with a PO: send the card to the user instead."},
             "points": {"type": "array", "maxItems": 10, "items": {"type": "string", "pattern": "^P[0-9]+[a-z]?$"},
                        "description": "The user's points the cards are about (e.g. [\"P12\"]): a card about "
-                                      "a point that has its own thread is shown in that thread, not in the main chat."}},
+                                      "a point that has its own thread is shown in that thread, not in the main chat."},
+            "thread": {"type": "string", "maxLength": 300,
+                       "description": "A PO in a chat with threads: the thread the card goes to, by its name "
+                                      "or id (ensemble_list_threads), or \"main\" for the main chat. It wins "
+                                      "over where points and tasks would put it."}},
                         "required": ["questions", "context"]},
     },
     {
@@ -849,6 +854,39 @@ RESTART_TOOLS = [
 ]
 RESTART_TOOL_NAMES = frozenset(t["name"] for t in RESTART_TOOLS)
 
+# Offered to every project's PO (#482): its messages in the threads of its chat.
+THREAD_TOOLS = [
+    {
+        "name": "ensemble_list_threads",
+        "description": (
+            "Your chat's threads (when it has them): each one's id, name, points and the tasks "
+            "whose talk goes there, newest first; and your latest messages with where each one "
+            "is. A wake names the thread it came from; use this when unsure where to answer."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ensemble_move_message",
+        "description": (
+            "Move one of your own messages (a reply, or a card you posted) to another thread of "
+            "your chat, or to the main chat, when it landed in the wrong one. It stays there "
+            "whatever it says. messageRef: the message's id (ensemble_list_threads lists your "
+            "latest), a card's reference, or \"last\" for your latest message."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "messageRef": {"type": "string", "maxLength": 1000,
+                               "description": "Your message's id or reference, or \"last\"."},
+                "thread": {"type": "string", "maxLength": 300,
+                           "description": "The thread's name or id, or \"main\" for the main chat."},
+            },
+            "required": ["messageRef", "thread"],
+        },
+    },
+]
+THREAD_TOOL_NAMES = frozenset(t["name"] for t in THREAD_TOOLS)
+
 # Offered to every project's PO (#331).
 MOVE_TOOLS = [
     {
@@ -988,6 +1026,7 @@ def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
         tools += list(RESTART_TOOLS)
     if _is_project_po(room or {}, identity):
         tools += list(PO_MESSAGE_TOOLS)
+        tools += list(THREAD_TOOLS)
         tools += list(MOVE_TOOLS)
         if _experimental_enabled():
             tools += list(SLACK_ROUTER_TOOLS)
@@ -1553,6 +1592,23 @@ def _ask_once(ctx, args, handler):
     po = _project_po(_projects().get(ctx["projectId"]))
     if po and (po.get("missing") or po["roomId"] == room["id"] or not po.get("identity")):
         po = None
+    # #482: a PO puts its card in a thread of its chat by name.
+    in_thread = None
+    if args.get("thread") is not None:
+        want = args.get("thread")
+        if not isinstance(want, str) or not want.strip() or len(want) > 300:
+            raise ToolError('thread must be a thread\'s name or id, or "main"')
+        if po is not None or not _d.threads.is_threaded(room["id"]):
+            raise ToolError("thread is for a PO's cards in its own chat with threads. Nothing was posted.")
+        idx = _d.threads.wake_index(room["id"])
+        if not idx and " ".join(want.split()).casefold() not in ("main", "main chat", "chat"):
+            raise ToolError("your chat's threads could not be read just now; try again in a moment. "
+                            "Nothing was posted.")
+        in_thread = _d.threads.find_thread(idx, want)
+        if in_thread is None:
+            names = ", ".join(f'"{t["name"]}"' for t in _d.threads.thread_list(room["id"], idx)[:12]) or "none"
+            raise ToolError(f'no thread of your chat is called "{want.strip()}" (or two are). Threads: {names}; '
+                            'or "main" for the main chat. Nothing was posted.')
     if po and args.get("forCeo") is not True:
         routed = _report(ctx, {"kind": "question", "text": body}, handler,
                          structured_asks=questions)
@@ -1592,7 +1648,8 @@ def _ask_once(ctx, args, handler):
     mid = ""
     if fresh:
         result = _d.chatroom.post_message(room["id"], identity, context.strip() or "Questions for you.", to="user",
-                                          structured_asks=fresh, ask_audience="user", points=about)
+                                          structured_asks=fresh, ask_audience="user", points=about,
+                                          thread=in_thread)
         if result is None:
             raise ToolError("your room no longer exists")
         handler._ring_recipients(room["id"], result)
@@ -2684,6 +2741,85 @@ def _check_links(ctx, args, handler):
     return out
 
 
+def _threaded_po_room(ctx, name: str) -> dict:
+    room = ctx["room"]
+    if not _is_project_po(room, ctx["identity"]):
+        raise ToolError(f"{name} is only for a project's PO")
+    if not _d.threads.is_threaded(room["id"]):
+        raise ToolError("your chat has no threads: every message is in the main chat")
+    return room
+
+
+def _list_threads(ctx, args, handler):
+    room = _threaded_po_room(ctx, "ensemble_list_threads")
+    idx = _d.threads.wake_index(room["id"])
+    if not idx:
+        raise ToolError("your chat's threads could not be read just now; try again in a moment")
+    return {"threads": _d.threads.thread_list(room["id"], idx),
+            "main": 'the main chat: pass thread "main"',
+            "yourLatestMessages": _d.threads.po_messages(room["id"], idx)}
+
+
+_MSG_PARAM = re.compile(r"[?&#]msg=([^&#\s]+)")
+
+
+def _move_message(ctx, args, handler):
+    room = _threaded_po_room(ctx, "ensemble_move_message")
+    rid = room["id"]
+    ref = args.get("messageRef")
+    want = args.get("thread")
+    if not isinstance(ref, str) or not ref.strip():
+        raise ToolError('messageRef is required: your message\'s id or reference, or "last"')
+    if not isinstance(want, str) or not want.strip():
+        raise ToolError('thread is required: a thread\'s name or id, or "main"')
+    idx = _d.threads.wake_index(rid)
+    if not idx:
+        raise ToolError("your chat's threads could not be read just now; try again in a moment")
+    ref = ref.strip()
+    if ref.lower() == "last":
+        mine = _d.threads.po_messages(rid, idx, n=1)
+        if not mine:
+            raise ToolError("you have no message in this chat yet")
+        mid = mine[0]["messageRef"]
+    else:
+        m = _MSG_PARAM.search(ref)
+        mid = unquote(m.group(1)) if m else ref
+    rec = (idx.get("by_mid") or {}).get(mid)
+    fresh = _d.chatroom.get_room(rid, public=False) or room
+    card = next((x for x in fresh.get("messages") or [] if x.get("id") == mid), None)
+    if rec is not None:
+        if rec.get("role") == "user" or mid in (idx.get("stepOf") or {}):
+            raise ToolError("that message is not yours: you can move only your own messages")
+    elif card is not None:
+        if card.get("from") != ctx["identity"] or not card.get("asks"):
+            raise ToolError("that message is not yours: you can move only your own messages and cards")
+    else:
+        raise ToolError(f'no message "{mid}" in your chat; ensemble_list_threads lists your latest')
+    tid = _d.threads.find_thread(idx, want)
+    if tid is None:
+        names = ", ".join(f'"{t["name"]}"' for t in _d.threads.thread_list(rid, idx)[:12]) or "none"
+        raise ToolError(f'no thread of your chat is called "{want.strip()}" (or two are). Threads: {names}; '
+                        'or "main" for the main chat. Nothing was moved.')
+    side = _d.threads.load_side(rid)
+    if any(mid in (v.get("mids") or ()) or mid in (v.get("cards") or ()) or mid in (v.get("stay") or {})
+           for v in (side.get("made") or {}).values() if isinstance(v, dict)):
+        # #452: the person put it where it is with Make thread: their choice wins.
+        raise ToolError("the person placed that message themselves (Make thread): it stays where they put it. "
+                        "Nothing was moved.")
+    if tid and not ((idx.get("threads") or {}).get(tid) or {}).get("chosen"):
+        # #482 PO review: the build places a message only in a thread the
+        # person has (a chosen one); never an ok, nor a record, for another.
+        raise ToolError(f'"{want.strip()}" is not one of your chat\'s threads (the person has not made it one). '
+                        "Nothing was moved.")
+    if _d.threads.move_blocked(idx, mid, tid):
+        # #482 review 2: the build would skip it; never an ok for that.
+        raise ToolError("that message started a thread of its own that the person chose or others answer in, "
+                        f"and {_d.threads.place_words(idx, tid)} began after it: it stays where it is. "
+                        "Nothing was moved.")
+    _d.threads.move_message(rid, mid, tid)
+    return {"ok": True, "messageRef": mid, "now": _d.threads.place_words(idx, tid)}
+
+
 def _move_check(ctx, args, handler):
     if args.get("run") is True:
         repair = args.get("repair") is not False
@@ -2763,6 +2899,8 @@ _IMPL = {
     "ensemble_message_po": _message_po,
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
+    "ensemble_list_threads": _list_threads,
+    "ensemble_move_message": _move_message,
     "ensemble_slack_router_import": _slack_router_import,
     "ensemble_slack_router_reroute": _slack_router_reroute,
     "ensemble_slack_post": _slack_post,
@@ -2794,6 +2932,8 @@ def call(name: str, args: dict, room_id: str, identity: str, handler) -> tuple[s
                         f"{name} is only for a project's PO: a task reports to its own PO "
                         "with ensemble_report, and that PO writes to other projects' POs")
                 raise ToolError("Turn on Experimental to use Slack Router migration tools.")
+            if name in THREAD_TOOL_NAMES:
+                raise ToolError(f"{name} is only for a project's PO, in its own chat")
             if name in PO_MESSAGE_TOOL_NAMES or name in MOVE_TOOL_NAMES:
                 raise ToolError(
                     f"{name} is only for a project's PO: a task reports to its own PO "

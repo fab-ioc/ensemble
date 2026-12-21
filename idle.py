@@ -498,11 +498,33 @@ def _last_report_words(room: dict) -> str:
     return line[:_REPORT_WORDS] + ("…" if len(line) > _REPORT_WORDS else "")
 
 
-def _item(room: dict, rec: dict) -> str:
-    """One task in the PO's line."""
+def _where_of(po: str):
+    """``label -> ' (thread "Name")'`` / `` (main chat)``: where a task's talk
+    goes in this PO's chat, when it has threads (#482); "" otherwise, or
+    while its index is not read yet. One index for the whole line."""
+    idx = None
+    try:
+        idx = _d.threads.wake_index(po) if po and _d.threads.is_threaded(po) else None
+    except Exception:       # noqa: BLE001 — the line goes without it
+        idx = None
+    if not idx:
+        return lambda label: ""
+
+    def where(label: str) -> str:
+        try:
+            return f" ({_d.threads.task_place_words(po, label, idx)})" if label else ""
+        except Exception:   # noqa: BLE001
+            return ""
+    return where
+
+
+def _item(room: dict, rec: dict, where=None) -> str:
+    """One task in the PO's line; ``where`` from :func:`_where_of`."""
     name = _d.task_label(room) or room.get("title") or "a task"
     why = rec.get("why")
-    head = f"{name} idle since {_clock(rec.get('since'))}"
+    if where is None:
+        where = _where_of(_d.room_po_id(room))
+    head = f"{name}{where(_d.task_label(room))} idle since {_clock(rec.get('since'))}"
     if why == "merged":
         return f"{head}, merged, agent left running: stop it"
     said = _last_report_words(room)
@@ -545,8 +567,9 @@ def _wake(state: dict, now: float, rooms: dict) -> dict:
         if not po or now - float((state["projects"].get(po) or {}).get("lineAt") or 0) < FLOOR_S:
             continue
         entries.sort(key=lambda e: (e[0] != "resolved", float(tasks.get(e[1], {}).get("since") or 0)))
+        where = _where_of(po) if any(e[0] == "task" for e in entries) else None
         words = [(_d.task_label(e[2]) or e[2].get("title") or "a task") + " " + resolved[e[1]]["word"]
-                 if e[0] == "resolved" else _item(e[2], tasks[e[1]]) for e in entries]
+                 if e[0] == "resolved" else _item(e[2], tasks[e[1]], where) for e in entries]
         line, n = _line(words)
         try:
             typed = _d.stall._type_po(entries[0][2], line)

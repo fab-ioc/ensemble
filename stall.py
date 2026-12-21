@@ -577,8 +577,12 @@ def _look_silent_gated(rid: str, state: dict, now: float, statuses: dict):
 
 def _type_po(room: dict, line: str) -> bool:
     """Type the task's PO one line, if the PO is running and idle."""
+    return type_po_room(_d.room_po_id(room), line)
+
+
+def type_po_room(po: str, line: str) -> bool:
+    """Type the PO of the room ``po`` one line, if it is running and idle."""
     rot, cr = _d.rotation, _d.chatroom
-    po = _d.room_po_id(room)
     po_room = cr.get_room(po, public=False) if po else None
     if not po_room:
         return False
@@ -840,6 +844,10 @@ def tick(now: float | None = None) -> dict[str, str]:
             if dids:
                 out[rid] = "; ".join(dids)
                 _log(f"{rid}: {out[rid]}")
+        try:
+            _d.threads.retry_notices(now)   # #482: a placement notice the PO was too busy for
+        except Exception as e:
+            _log(f"thread notices: {str(e)[:200]}")
         for rid in [r for r in state if r not in ids]:
             state.pop(rid, None)
         if json.dumps(state, sort_keys=True) != before:
