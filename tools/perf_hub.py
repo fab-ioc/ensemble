@@ -30,6 +30,9 @@ ap.add_argument("--home", required=True)
 ap.add_argument("--port", type=int, default=8798)
 ap.add_argument("--out", required=True)
 ap.add_argument("--live", default="")
+ap.add_argument("--active", type=float, default=0,
+                help="every N s each --live chat's PO writes (a turn in its session, a message in the chat), "
+                     "as a PO at work does (#484)")
 args = ap.parse_args()
 
 home = Path(args.home).resolve()
@@ -241,10 +244,15 @@ def _sample() -> None:
     import collections
     import traceback
     me, counts, n, last = threading.get_ident(), collections.Counter(), 0, time.time()
+    incl = collections.Counter()    # "file:function" -> samples it was on a busy stack
     names = {}
+    skip = time.time() + float(os.environ.get("PERF_SAMPLE_SKIP") or 0)   # past a warm-up only
     while True:
         time.sleep(0.01)
+        if time.time() < skip:
+            continue
         n += 1
+        names = {t.ident: t.name for t in threading.enumerate()}    # a thread id is reused
         for tid, fr in sys._current_frames().items():
             if tid == me or fr.f_code.co_name in _WAITS:
                 continue
@@ -252,15 +260,19 @@ def _sample() -> None:
             mine = [f for f in stack if str(ROOT) in f.filename and "tools" not in f.filename]
             if not mine:
                 continue
-            if tid not in names:
-                names[tid] = next((t.name for t in threading.enumerate() if t.ident == tid), str(tid))
+            for key in {f"{Path(f.filename).name}:{f.name}" for f in mine}:
+                incl[key] += 1
             depth = 8 if any(f.name in ("do_GET", "do_POST") for f in mine) else 4
             top = " < ".join(f"{Path(f.filename).stem}:{f.name}" for f in reversed(mine[-depth:]))
-            counts[(names[tid].split("-")[0], top)] += 1
+            counts[(names.get(tid, str(tid)).split("-")[0], top)] += 1
         if time.time() - last > 30:
             last = time.time()
             with open(OUT / "samples.txt", "w", encoding="utf-8") as f:
                 f.write(f"{n} samples of 10 ms\n")
+                f.write("on the stack (inclusive), the top 40:\n")
+                for key, c in incl.most_common(40):
+                    f.write(f"{c:6d}  {key}\n")
+                f.write("stacks:\n")
                 for (who, top), c in counts.most_common():
                     f.write(f"{c:6d}  {who:12s} {top}\n")
 
@@ -278,7 +290,26 @@ def _after_boot() -> None:
         time.sleep(0.2)
     for rid in filter(None, args.live.split(",")):
         _stand_in(rid.strip())
+    if args.active > 0:
+        for rid in filter(None, args.live.split(",")):
+            threading.Thread(target=_active, args=(rid.strip(),), daemon=True).start()
     print("perf_hub: ready", flush=True)
+
+
+def _active(rid: str) -> None:
+    """--active: the chat's PO at work (#484). Its session (a rotated one of
+    this run's) grows by a turn and the chat by a message every N s: what
+    changes a PO chat's threads on a live hub while the CEO has it open."""
+    sid = _rotate(rid).get("sessionId")
+    room = D.chatroom.get_room(rid, public=False) or {}
+    who = next((p.get("identity") for p in room.get("participants", []) if p.get("kind") == "agent"), "po")
+    n = 0
+    while sid:
+        time.sleep(args.active)
+        n += 1
+        _transcript_line(sid, "user", f"[report] update {n} from task #12.")
+        _transcript_line(sid, "assistant", f"Noted update {n} of #12.")
+        D.chatroom.post_message(rid, who, f"Update {n}: #12 goes on.", to="user")
 
 
 threading.Thread(target=_after_boot, daemon=True).start()

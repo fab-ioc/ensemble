@@ -10031,6 +10031,9 @@ def _spec_points(spec) -> list[str]:
     return list(dict.fromkeys(_SPEC_POINT.findall(str(spec or ""))))[:8]
 
 
+TASK_INDEX_FRESH_S = 1.0     # #484: how old a look at the room files _task_index takes
+
+
 def _task_index() -> list[dict]:
     """Every room's numbering and the little a reference shows of it, reading
     again only the room files that changed since the last call. The same list
@@ -10038,7 +10041,10 @@ def _task_index() -> list[dict]:
     (points.task_lookup, #256); read only."""
     out: list[dict] = []
     seen = set()
-    for name, sig in chatroom.ROOM_FILES.files().items():
+    # #484: looked at most once a second (a write by this hub at once): each
+    # poll of an open chat asks two or three times, and each look stats the
+    # rooms under the table's lock, so the polls of a busy hub queued on it.
+    for name, sig in chatroom.ROOM_FILES.files(fresh_s=TASK_INDEX_FRESH_S).items():
         rid = filetable.as_path(name).stem
         seen.add(rid)
         mtime = (sig[2], sig[1])

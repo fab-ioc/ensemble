@@ -91,6 +91,7 @@ Bound to the dashboard module like ``points``: nothing reads ``_d`` at import.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -131,6 +132,16 @@ MADE_UNDO_S = 600               # … and Undo is offered this long after it was
 MADE_MAX = 300                  # … from a window of this many messages at most
 YIELD_BUDGET_S = 1.0            # a build stands aside for the pages this long in all (#266)
 SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
+# #484: a big PO chat (15,000 messages, 500 sessions) takes seconds to build,
+# and while its PO works it changes every few seconds: built again at once on
+# each change, its builds held the interpreter all the time and every page's
+# poll waited on them (16-56 s). After a build of S seconds the next one waits
+# S more, so builds hold it at most half the time; a small chat's are at once.
+REBUILD_GAP = 1.0               # the wait after a build, in parts of how long it took
+REBUILD_GAP_FROM_S = 0.25       # … for builds this long or longer
+REBUILD_GAP_MAX_S = 15.0        # … and at most this
+MISSING_S = 60.0                # #484: a session with no transcript is looked for again after this
+QUICK_FRESH_S = 10.0            # #484: a chat's first page, while it is first read, made again after this at most
 
 # A PO message that says something is live: "Live: main 1a2b3c", "#240 is live".
 _LIVE = re.compile(r"(?im)^[ \t>*_-]*live\b[ \t*_]*[:—–-]|\b(?:is|are|now|went|goes|be|been)[ \t]+live\b")
@@ -144,12 +155,14 @@ _INLINE_RE = re.compile(r"(?i)\bre\s+P\d+\b")
 _CEO_REQUEST = re.compile(r"(?i)\bplease\b|\byour answer on\b")
 
 _LOCK = threading.RLock()
-_BAL: dict[str, tuple] = {}         # session id -> (stat, its balloons)
+_BAL: dict[str, tuple] = {}         # session id -> (stat, its balloons, read at)
 _BAL_MAX = 1500                 # sessions; a long-lived PO chat has a few hundred
 _INDEX: dict[str, tuple] = {}       # room id -> (signature, index)
 _NOT_TYPED: dict[tuple[str, str], None] = {}    # #482: notices refused once (logged once), oldest first
 _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
 _BUILDING: set = set()
+_BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
+_QUICK: dict[str, tuple] = {}       # room id -> (what it was made from, its quick channel, made at) (#484)
 
 
 SEEN_AHEAD_S = 600.0     # a page's clock ahead of the hub's, at most
@@ -427,12 +440,16 @@ def _told(t: dict) -> tuple[dict, str]:
     return t, t.get("kind") or "hub"
 
 
-def _session_balloons(sid: str, on_turn=None) -> list[dict]:
-    """One session's balloons, read again only when its transcript changed."""
-    st = points._session_stat(sid)
+def _session_balloons(sid: str, on_turn=None, ended: bool = False) -> list[dict]:
+    """One session's balloons, read again only when its transcript changed.
+    One with no transcript is looked for again after MISSING_S (#484: a PO
+    chat's 150 such sessions were each looked for, Codex's folders globbed,
+    on every build). ``ended``: rotated out (points._session_stat)."""
+    st = points._session_stat(sid, ended=ended)
+    now = time.time()
     with _LOCK:
         hit = _BAL.get(sid)
-        if hit is not None and st is not None and hit[0] == st:
+        if hit is not None and hit[0] == st and (st is not None or now - hit[2] < MISSING_S):
             return hit[1]
     turns = _d.read_session_turns(sid) or []
     entries = _d.page_turn_ids(sid, turns)
@@ -444,10 +461,10 @@ def _session_balloons(sid: str, on_turn=None) -> list[dict]:
             recs.append(_rec(sid, mid, turn))
         if on_turn and (number == 1 or number % 50 == 0 or number == len(entries)):
             on_turn(number, len(entries))
-    if st is not None:
+    if st is not None or not recs:
         with _LOCK:
             _BAL.pop(sid, None)
-            _BAL[sid] = (st, recs)
+            _BAL[sid] = (st, recs, now)
             while len(_BAL) > _BAL_MAX:
                 _BAL.pop(next(iter(_BAL)))
     return recs
@@ -465,14 +482,20 @@ def current_session(room: dict) -> str:
     return next((str(p.get("sessionId") or "") for p in points._agents(room) if p.get("sessionId")), "")
 
 
+def _live_sessions(room: dict) -> set:
+    """The sessions the chat's agents run now; the others were rotated out."""
+    return {p.get("sessionId") for p in room.get("participants") or [] if p.get("sessionId")}
+
+
 def balloons(room: dict, led: dict, on_session=None, on_turn=None) -> list[dict]:
     """Every balloon of the chat, oldest first: each session's in order, the
     sessions by their first balloon's time."""
     per = []
     sids = _sessions(room, led)
+    live = _live_sessions(room)
     for number, sid in enumerate(sids, 1):
         recs = _session_balloons(sid, (lambda done, total: on_turn(number, len(sids), done, total))
-                                if on_turn else None)
+                                if on_turn else None, ended=sid not in live)
         if recs:
             first = next((r["ts"] for r in recs if r["ts"]), 0.0)
             per.append((first, sid, recs))
@@ -562,13 +585,19 @@ def rider_refs(text: str) -> list[str]:
 
 def _point_mentions(text: str) -> list[str]:
     """Point names in the PO's own prose, including short `P5–P8` ranges."""
-    prose = points._prose(points.strip_point_lines(text or ""))
+    return list(_point_mentions_of(text or ""))
+
+
+@functools.lru_cache(maxsize=32768)
+def _point_mentions_of(text: str) -> tuple[str, ...]:
+    # #484: a build asks it of every PO message of the chat, each time.
+    prose = points._prose(points.strip_point_lines(text))
     found = ["P" + n + suffix.lower() for n, suffix in _POINT_MENTION.findall(prose)]
     for start, end in _POINT_RANGE.findall(prose):
         lo, hi = int(start), int(end)
         if 0 < hi - lo <= 20:
             found.extend(f"P{n}" for n in range(lo + 1, hi))
-    return list(dict.fromkeys(found))
+    return tuple(dict.fromkeys(found))
 
 
 def _re_sections(text: str) -> list[tuple[str, list[str]]]:
@@ -1791,8 +1820,8 @@ def _signature(room_id: str, room: dict, led_sig: tuple) -> tuple:
     session's on every call, those its agent left every OLD_STAT_S), its
     ledger, its record and its room's own rows."""
     sids = _room_sessions(room_id, room, led_sig)
-    live = {p.get("sessionId") for p in room.get("participants") or [] if p.get("sessionId")}
-    stat = lambda s: (s, tuple(points._session_stat(s) or ()))
+    live = _live_sessions(room)
+    stat = lambda s: (s, tuple(points._session_stat(s, ended=s not in live) or ()))
     old = [s for s in sids if s not in live]
     now = time.time()
     with _LOCK:
@@ -2556,6 +2585,11 @@ def _names_now(room_id: str, idx: dict | None) -> dict | None:
     return idx
 
 
+def _rebuild_gap(took: float) -> float:
+    """How long after a build of ``took`` seconds the next one waits (#484)."""
+    return min(REBUILD_GAP_MAX_S, REBUILD_GAP * took) if took >= REBUILD_GAP_FROM_S else 0.0
+
+
 def ready(room_id: str, room: dict) -> dict | None:
     """The chat's index, with a build started in the background when it is
     not current: until it is done the last one is served (a poll never waits
@@ -2573,6 +2607,9 @@ def ready(room_id: str, room: dict) -> dict | None:
             return hit[1]
         if room_id in _BUILDING:
             return _names_now(room_id, hit[1]) if hit is not None else None
+        last = _BUILT.get(room_id)
+        if hit is not None and last is not None and time.time() < last[0] + _rebuild_gap(last[1]):
+            return _names_now(room_id, hit[1])      # #484: built a moment ago; the next poll builds
         _BUILDING.add(room_id)
         if hit is None:
             progress.set_progress("thread:" + room_id, "Reading conversations")
@@ -2583,6 +2620,7 @@ def ready(room_id: str, room: dict) -> dict | None:
     room = {**room, "messages": list(room.get("messages") or [])}
 
     def run():
+        t0 = time.time()
         try:
             build(room_id, room, show_progress=hit is None)
         except Exception as e:      # noqa: BLE001 — the next poll tries again
@@ -2591,6 +2629,8 @@ def ready(room_id: str, room: dict) -> dict | None:
             progress.clear("thread:" + room_id)
             with _LOCK:
                 _BUILDING.discard(room_id)
+                _BUILT[room_id] = (time.time(), time.time() - t0)
+                _QUICK.pop(room_id, None)
     threading.Thread(target=run, name=f"threads-{room_id}", daemon=True).start()
     return _names_now(room_id, hit[1]) if hit is not None else None
 
@@ -2911,7 +2951,18 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
     for all of them); ``before`` then counts the sessions read only."""
     led = points.load(room_id, shared=True)
     sids = _sessions(room, led)
-    stat = {sid: points._session_stat(sid) for sid in sids}
+    live = _live_sessions(room)
+    # #484: asked on each poll while a big chat is first read (30 s after a
+    # restart): the sessions its agents left are looked at as ended (no Codex
+    # folder globbed for each), and the page is made again only when a live
+    # session or the chat changed.
+    key = (n, len(sids), len(room.get("messages") or []),
+           tuple((sid, tuple(points._session_stat(sid) or ())) for sid in sorted(live)))
+    with _LOCK:
+        hit = _QUICK.get(room_id)
+        if hit is not None and hit[0] == key and time.time() - hit[2] < QUICK_FRESH_S:
+            return {**hit[1], "progress": progress.snapshot().get("thread:" + room_id)}
+    stat = {sid: points._session_stat(sid, ended=sid not in live) for sid in sids}
     per, held = [], 0
     for sid in sorted(sids, key=lambda s: -(stat[s] or [0, 0.0])[1]):
         if held >= n and per and stat[sid] and stat[sid][1] < min((f for f, _s, _e in per if f), default=0.0):
@@ -2944,12 +2995,15 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
         items.append(item)
     items.reverse()
     start = len(shown) - len(items)
-    return {"sig": "quick:" + str(len(shown)), "quick": True,
-            "latestMid": shown[-1][0] if shown else "",
-            "progress": progress.snapshot().get("thread:" + room_id),
-            "items": items, "threads": {}, "sendMids": [],
-            "before": start, "n": len(shown) - start, "balloons": len(shown), "channel": len(shown),
-            "activity": None, "unreadThreads": []}
+    out = {"sig": "quick:" + str(len(shown)), "quick": True,
+           "latestMid": shown[-1][0] if shown else "",
+           "progress": progress.snapshot().get("thread:" + room_id),
+           "items": items, "threads": {}, "sendMids": [],
+           "before": start, "n": len(shown) - start, "balloons": len(shown), "channel": len(shown),
+           "activity": None, "unreadThreads": []}
+    with _LOCK:
+        _QUICK[room_id] = (key, out, time.time())
+    return out
 
 
 def thread_view(room_id: str, room: dict, tid: str = "", mid: str = "", n: int = 0,
@@ -3372,6 +3426,8 @@ def forget(room_id: str | None = None) -> None:
             _SIDE.clear()
             _SIDS.clear()
             _OLD.clear()
+            _BUILT.clear()
+            _QUICK.clear()
         else:
-            for d in (_INDEX, _SIDE, _SIDS, _OLD):
+            for d in (_INDEX, _SIDE, _SIDS, _OLD, _BUILT, _QUICK):
                 d.pop(room_id, None)

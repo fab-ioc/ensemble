@@ -1788,12 +1788,18 @@ _TASK_IN = re.compile(r"(?<![\w#/-])(?:#(\d{1,6})|([A-Z][A-Z0-9]{0,5})-(\d{1,6})
 def task_refs(text: str) -> list[str]:
     """The tasks a point's words name, as plans name them ("#241", "ED-241"):
     not in its quotes or code."""
+    return list(_task_refs(text or ""))
+
+
+@functools.lru_cache(maxsize=32768)
+def _task_refs(text: str) -> tuple[str, ...]:
+    # #484: a thread build asks it of every message of the chat, each time.
     out = []
-    for m in _TASK_IN.finditer(_prose(strip_point_lines(text or ""))):
+    for m in _TASK_IN.finditer(_prose(strip_point_lines(text))):
         r = task_ref(m.group(0))
         if r and r not in out:
             out.append(r)
-    return out
+    return tuple(out)
 
 
 def _point_task(p: dict) -> str:
