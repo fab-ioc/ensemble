@@ -10,14 +10,17 @@ import speed_gate as G  # noqa: E402
 
 
 def opts(**kw):
-    a = dict(ratio=1.25, floor_ms=0, min_n=100, max_ms=5000, minutes=6, settle=15, idle=60)
+    a = dict(ratio=1.25, floor_ms=0, min_n=100, max_ms=5000, max_count=2, minutes=6, settle=15, idle=60)
     a.update(kw)
     return argparse.Namespace(**a)
 
 
 def summary(*rows):
+    """rows: (endpoint, n, p95, max) or (endpoint, n, p95, max, tail)."""
     return {"requests": sum(r[1] for r in rows),
-            "endpoints": [{"endpoint": ep, "n": n, "p50": p95 / 3, "p95": p95, "max": mx} for ep, n, p95, mx in rows]}
+            "endpoints": [{"endpoint": r[0], "n": r[1], "p50": r[2] / 3, "p95": r[2], "max": r[3],
+                           "tail": list(r[4]) if len(r) > 4 else [x for x in [r[3]] if x >= 2000]}
+                          for r in rows]}
 
 
 class Judge(unittest.TestCase):
@@ -50,26 +53,32 @@ class Judge(unittest.TestCase):
         b = summary(("GET /api/room", 99, 900, 900))
         self.assertTrue(G.judge(m, b, opts())["pass"])
 
-    def test_any_answer_over_5s_fails(self):
+    def test_two_answers_over_5s_fail(self):
+        m = summary(("GET /api/inbox", 49, 300, 4000))
+        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 5600, [5200, 5600])), opts())
+        self.assertFalse(v["pass"])
+        self.assertIn("2 answers over 5 s (main 0)", v["fails"][0])
+
+    def test_one_answer_over_5s_is_noise(self):
+        # Calibration (#486): main alone has one answer over 5 s in 12 runs of 40.
         m = summary(("GET /api/inbox", 49, 300, 4000))
         v = G.judge(m, summary(("GET /api/inbox", 49, 300, 5200)), opts())
-        self.assertFalse(v["pass"])
-        self.assertIn("5.2 s", v["fails"][0])
+        self.assertTrue(v["pass"])
+        self.assertIn("within noise", v["rows"][0]["verdict"])
 
     def test_slow_on_main_too_is_the_baseline(self):
-        m = summary(("GET /api/inbox", 49, 300, 6000))
-        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 7000)), opts())
+        m = summary(("GET /api/inbox", 49, 300, 6000, [5500, 6000]))
+        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 7000, [5100, 7000])), opts())
         self.assertTrue(v["pass"])
-        self.assertEqual(v["rows"][0]["verdict"], "slow on main too")
 
     def test_a_new_slow_endpoint_fails(self):
         m = summary(("GET /api/room", 400, 100, 900))
-        b = summary(("GET /api/room", 400, 100, 900), ("GET /api/new", 3, 10, 5100))
+        b = summary(("GET /api/room", 400, 100, 900), ("GET /api/new", 3, 10, 5100, [5100, 5100]))
         self.assertFalse(G.judge(m, b, opts())["pass"])
 
     def test_external_endpoints_not_judged(self):
         m = summary(("GET /api/update-check", 2, 100, 100))
-        b = summary(("GET /api/update-check", 2, 100, 9000))
+        b = summary(("GET /api/update-check", 2, 100, 9000, [9000, 9000]))
         self.assertTrue(G.judge(m, b, opts())["pass"])
 
     def test_table_lists_judged_rows(self):

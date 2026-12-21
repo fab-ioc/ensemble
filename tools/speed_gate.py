@@ -4,7 +4,7 @@ makes the hub slower than main.
     py tools/speed_gate.py MAIN_REF BRANCH_REF
     py tools/speed_gate.py main sess/ED-486-...          (the merge template)
     py tools/speed_gate.py --calibrate 20 main           (main against main)
-    py tools/speed_gate.py --judge A/summary.json B/summary.json
+    py tools/speed_gate.py --judge RUN_A RUN_B           (two saved replay folders)
 
 What one check does:
 
@@ -125,14 +125,34 @@ def replay(code: Path, out: Path, a) -> dict:
         # not this check's business.
         subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT),
                        timeout=a.minutes * 60 + 900)
-    p = out / "summary.json"
-    if not p.exists():
+    if not (out / "summary.json").exists():
         raise CouldNotMeasure(f"the replay did not finish: see {out / 'replay.log'}")
-    s = json.loads(p.read_text(encoding="utf-8"))
+    s = load(out)
     if not s.get("requests"):
         raise CouldNotMeasure(f"the replay made no requests: see {out / 'replay.log'}")
     print(f"  {out.name}: {s['requests']} requests in {time.time() - t0:.0f} s", flush=True)
     return s
+
+
+def load(out: Path) -> dict:
+    """A replay's summary, each endpoint with its answers over 2 s ("tail", ms):
+    the max rule counts them."""
+    s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    tail = {}
+    for line in (out / "requests.jsonl").open(encoding="utf-8"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r["p"] not in perf_po_chat.NOT_TIMED and r["ms"] >= 2000:
+            tail.setdefault(f"{r['m']} {r['p']}", []).append(round(r["ms"]))
+    for row in s.get("endpoints", []):
+        row["tail"] = sorted(tail.get(row["endpoint"], []))
+    return s
+
+
+def _over(row, ms: float) -> int:
+    return sum(1 for x in (row or {}).get("tail", []) if x > ms)
 
 
 def _rows(s: dict) -> dict:
@@ -159,11 +179,11 @@ def judge(main: dict, branch: dict, a) -> dict:
             row["limit"] = round(limit, 1)
             if br["p95"] > limit:
                 why.append(f"p95 {br['p95']:.0f} ms > {limit:.0f} ms (main {mr['p95']:.0f} ms)")
-        if br and br["max"] > a.max_ms:
-            if mr and mr["max"] > a.max_ms:
-                row["verdict"] = "slow on main too"
-            else:
-                why.append(f"an answer took {br['max'] / 1000:.1f} s (> {a.max_ms / 1000:.0f} s)")
+        over_b, over_m = _over(br, a.max_ms), _over(mr, a.max_ms)
+        if over_b >= a.max_count and over_b > over_m:
+            why.append(f"{over_b} answers over {a.max_ms / 1000:g} s (main {over_m})")
+        elif over_b:
+            row["verdict"] = f"{over_b} over {a.max_ms / 1000:g} s (main {over_m}): within noise"
         if why:
             row["verdict"] = "SLOWER: " + "; ".join(why)
             fails.append(f"{ep}: " + "; ".join(why))
@@ -242,7 +262,7 @@ def gate(a) -> int:
 
 
 def _thresholds(a) -> dict:
-    return {"ratio": a.ratio, "floorMs": a.floor_ms, "minN": a.min_n, "maxMs": a.max_ms, "minutes": a.minutes,
+    return {"ratio": a.ratio, "floorMs": a.floor_ms, "minN": a.min_n, "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes,
             "settle": a.settle, "idle": a.idle}
 
 
@@ -274,7 +294,7 @@ def calibrate(a) -> int:
     for i in range(2 * a.calibrate):
         d = out / f"run{i + 1:02d}"
         if (d / "summary.json").exists():          # a calibration picked up again
-            sums.append(json.loads((d / "summary.json").read_text(encoding="utf-8")))
+            sums.append(load(d))
             continue
         sums.append(replay(tree, d, a))
     r = rates(sums, a)
@@ -290,7 +310,7 @@ def main() -> int:
     ap.add_argument("main", nargs="?", default="main", help="the base ref (default main)")
     ap.add_argument("branch", nargs="?", help="the ref to check")
     ap.add_argument("--calibrate", type=int, default=0, metavar="N", help="N checks of MAIN against itself")
-    ap.add_argument("--judge", nargs=2, metavar="SUMMARY", help="judge two saved summary.json (main, branch)")
+    ap.add_argument("--judge", nargs=2, metavar="RUN", help="judge two saved replay folders (main, branch)")
     ap.add_argument("--snapshot", default=str(perf_snapshot.default_dest()))
     ap.add_argument("--fresh", action="store_true", help="copy the live state again first")
     ap.add_argument("--snapshot-days", type=float, default=7, help="copy it again when older than this")
@@ -305,12 +325,13 @@ def main() -> int:
     ap.add_argument("--ratio", type=float, default=1.25, help="p95 over main's times this fails")
     ap.add_argument("--floor-ms", type=float, default=0, help="... and over main's plus this")
     ap.add_argument("--min-n", type=int, default=100, help="p95 judged only for endpoints asked this often")
-    ap.add_argument("--max-ms", type=float, default=5000, help="any answer over this fails")
+    ap.add_argument("--max-ms", type=float, default=5000, help="answers over this ...")
+    ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")
     a = ap.parse_args()
     try:
         if a.judge:
-            s = [json.loads(Path(p).read_text(encoding="utf-8")) for p in a.judge]
+            s = [load(Path(p).parent if p.endswith(".json") else Path(p)) for p in a.judge]
             v = judge(s[0], s[1], a)
             print(table(v, ""))
             return 0 if v["pass"] else 1
