@@ -91,6 +91,7 @@ Bound to the dashboard module like ``points``: nothing reads ``_d`` at import.
 """
 from __future__ import annotations
 
+import bounded
 import functools
 import hashlib
 import json
@@ -158,14 +159,16 @@ _INLINE_RE = re.compile(r"(?i)\bre\s+P\d+\b")
 _CEO_REQUEST = re.compile(r"(?i)\bplease\b|\byour answer on\b")
 
 _LOCK = threading.RLock()
-_BAL: dict[str, tuple] = {}         # session id -> (stat, its balloons, read at)
 _BAL_MAX = 1500                 # sessions; a long-lived PO chat has a few hundred
-_INDEX: dict[str, tuple] = {}       # room id -> (signature, index)
+_BAL_WEIGHT_MAX = 400_000       # balloons in all (#485)
+_BAL: dict[str, tuple] = bounded.BoundedDict(  # session id -> (stat, its balloons, read at)
+    _BAL_MAX, name="threads.balloons", max_weight=_BAL_WEIGHT_MAX, weigh=lambda v: len(v[1]) or 1)
+_INDEX: dict[str, tuple] = bounded.BoundedDict(200, name="threads.index")       # PO chats; room id -> (signature, index)
 _NOT_TYPED: dict[tuple[str, str], None] = {}    # #482: notices refused once (logged once), oldest first
 _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
 _BUILDING: set = set()
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
-_QUICK: dict[str, tuple] = {}       # room id -> (what it was made from, its quick channel, made at) (#484)
+_QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
 _KEPT_FROM: dict[str, float] = {}    # room id -> when the read of its kept index began (#484 review 1)
 
 
@@ -237,7 +240,7 @@ def _dir() -> Path:
 
 
 _ROOM_ID = re.compile(r"room-[0-9a-f]+")
-_SIDE: dict[str, tuple] = {}        # room id -> (mtime_ns, side)
+_SIDE: dict[str, tuple] = bounded.BoundedDict(20_000, name="threads.side")        # room id -> (mtime_ns, side)
 SAVES: dict[str, int] = {}
 
 
@@ -592,7 +595,7 @@ def _point_mentions(text: str) -> list[str]:
     return list(_point_mentions_of(text or ""))
 
 
-@functools.lru_cache(maxsize=32768)
+@bounded.text_memo(32768, "threads.pointMentions")    # #485: keyed by a digest, not the text
 def _point_mentions_of(text: str) -> tuple[str, ...]:
     # #484: a build asks it of every PO message of the chat, each time.
     prose = points._prose(points.strip_point_lines(text))
@@ -1794,8 +1797,8 @@ def _send_words(norm: str) -> str:
 # ---------------------------------------------------------------------------
 
 OLD_STAT_S = 30                 # a session the chat's agent left: its transcript looked at this often
-_SIDS: dict[str, tuple] = {}        # room id -> (what it depends on, the chat's sessions)
-_OLD: dict[str, tuple] = {}         # room id -> (when, the sessions its agent left, their stats)
+_SIDS: dict[str, tuple] = bounded.BoundedDict(20_000, name="threads.sids")        # room id -> (what it depends on, the chat's sessions)
+_OLD: dict[str, tuple] = bounded.BoundedDict(20_000, name="threads.old", max_age_s=300)         # room id -> (when, the sessions its agent left, their stats)
 
 
 def _room_sessions(room_id: str, room: dict, led_sig: tuple) -> list[str]:
@@ -2219,7 +2222,7 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
 CHECK_WINDOW_S = 900            # a PO message older than this is not checked again (a hub restart, a rebuild)
 WARNED_KEEP = 400               # the PO messages the PO was told about, kept
 NOTICE_PREFIX = "[threads] "    # dashboard.HUB_INPUT_KINDS: the hub's line, never the person's
-_CHECKED: dict[str, dict] = {}  # room → the (balloon, decision, place) already logged, oldest first
+_CHECKED: dict[str, dict] = bounded.BoundedDict(20_000, name="threads.checked")  # room → the (balloon, decision, place) already logged, oldest first
 
 
 def place_words(idx: dict | None, tid: str | None) -> str:

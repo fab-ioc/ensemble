@@ -14,6 +14,7 @@ CODEX_HOME overrides the default `~/.codex` location, matching the CLI.
 """
 from __future__ import annotations
 
+import bounded
 import copy
 import dataclasses
 import json
@@ -238,7 +239,7 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-_ROLLOUT_CACHE: dict[str, tuple] = {}
+_ROLLOUT_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="codex.rollouts")   # #485
 
 _TABLES: dict[str, filetable.FileTable] = {}
 

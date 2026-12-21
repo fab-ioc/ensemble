@@ -1215,13 +1215,18 @@ def pid_alive(pid: int) -> bool:
     return BACKEND.process_alive(pid)
 
 
-_CWD_CACHE: dict[str, str] = {}
+# #485: the caches kept per transcript or per folder hold at most what a
+# hub's history needs many times over (a live hub knew ~8,400 files), and
+# the oldest written go first: a miss costs a look into filefacts or a read.
+_PER_FILE_MAX = 20_000
+_CWD_CACHE: dict[str, str] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.cwd")
 
 
 def cwd_of(path: Path) -> str:
     key = str(path)
-    if key in _CWD_CACHE:
-        return _CWD_CACHE[key]
+    known = _CWD_CACHE.get(key)
+    if known is not None:
+        return known
     # A transcript's folder is its first line that names one: once found, its
     # later growth cannot change it, so an earlier hub's answer stands (ED-200).
     cwd = filefacts.get("cwd", key, None)
@@ -1278,12 +1283,15 @@ def _pricing_for_model(model_id: str) -> tuple[float, float, float, float] | Non
     return None
 
 
-_COST_CACHE: dict[Path, tuple[float, dict]] = {}  # jsonl_path -> (mtime, result)
+_COST_CACHE: dict[Path, tuple[float, dict]] = bounded.BoundedDict(  # jsonl_path -> (mtime, result)
+    _PER_FILE_MAX, name="dashboard.cost")
 # When a conversation last said something to read: the time of its last
 # assistant text, found by the cost pass over the same lines (so it costs no
 # read of its own). transcript path / codex session id -> epoch seconds.
-_SAID_AT: dict[Path, float] = {}
-_CODEX_SAID_AT: dict[str, float] = {}
+# Bounded as the cost caches are; a cost answer is reused only while its
+# said-at is still here (#485), so letting one go never loses the other.
+_SAID_AT: dict[Path, float] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.saidAt")
+_CODEX_SAID_AT: dict[str, float] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.codexSaidAt")
 
 
 def compute_session_cost(jsonl_path: Path | None) -> dict:
@@ -1299,7 +1307,7 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         return empty
     mtime = stt.st_mtime
     cached = _COST_CACHE.get(jsonl_path)
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == mtime and jsonl_path in _SAID_AT:
         return cached[1]
     # What an earlier hub read of this file, while it is unchanged (ED-200).
     sig = filefacts.sig_of(stt)
@@ -1630,7 +1638,7 @@ def find_transcript(session_id: str, *, immediate: bool = True, cwd: str = "") -
 
 _CODEX_ROLLOUT_PATHS: dict[str, tuple[float, list[Path]]] = {}
 _CODEX_ROLLOUT_TTL_S = 30
-_CODEX_COST_CACHE: dict[str, tuple[tuple, dict]] = {}
+_CODEX_COST_CACHE: dict[str, tuple[tuple, dict]] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.codexCost")
 
 
 def _codex_rollouts(session_id: str) -> list[Path]:
@@ -1770,7 +1778,7 @@ def compute_codex_session_cost(session_id: str) -> dict:
     if not sig:
         return empty
     cached = _CODEX_COST_CACHE.get(session_id)
-    if cached and cached[0] == sig:
+    if cached and cached[0] == sig and session_id in _CODEX_SAID_AT:
         return cached[1]
     by_model: dict[str, dict[str, int]] = {}
     said = 0.0
@@ -2189,8 +2197,8 @@ def iter_user_turns(path: Path):
 
 
 # str(path) -> [bytes consumed, first, last, count, max_len, file identity]
-_FLU_CACHE: dict[str, list] = {}
-_FLU_KEPT: set[str] = set()     # handed to filefacts by this process
+_FLU_CACHE: dict[str, list] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.flu")
+_FLU_KEPT = bounded.BoundedSet(_PER_FILE_MAX, name="dashboard.fluKept")     # handed to filefacts by this process
 
 
 def _flu_take(st: list, raw: bytes, max_len: int) -> None:
@@ -7544,7 +7552,7 @@ def session_agent(part: dict, sid: str) -> str:
 # ---------------------------------------------------------------------------
 # Projects — group sessions/rooms by their git repo root (the "project").
 # ---------------------------------------------------------------------------
-_GIT_ROOT_CACHE: dict = {}
+_GIT_ROOT_CACHE: dict = bounded.BoundedDict(4000, name="dashboard.gitRoot")   # cwd -> its top-level
 _GIT_STAT_CACHE: dict = {}   # root -> (ts, changed_count)
 
 
@@ -7552,8 +7560,9 @@ def git_root(cwd: str) -> str:
     """The git top-level for ``cwd`` (cached), or ``cwd`` itself if not a repo."""
     if not cwd:
         return ""
-    if cwd in _GIT_ROOT_CACHE:
-        return _GIT_ROOT_CACHE[cwd]
+    known = _GIT_ROOT_CACHE.get(cwd)
+    if known is not None:
+        return known
     root = cwd
     try:
         out = _run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
@@ -14492,8 +14501,8 @@ def extract_jira_tickets(*texts: str) -> list[str]:
     return sorted(found)
 
 
-_JIRA_CREATED_CACHE: dict = {}  # path -> (mtime, [tickets])
-_JIRA_USER_CACHE: dict = {}     # path -> (mtime, [tickets])
+_JIRA_CREATED_CACHE: dict = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.jiraCreated")  # path -> (mtime, [tickets])
+_JIRA_USER_CACHE: dict = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.jiraUser")     # path -> (mtime, [tickets])
 
 
 _JIRA_USER_TURN_MAX_CHARS = 600
@@ -14972,6 +14981,25 @@ SESSION_LIST_MAX_AGE = 365 * 86400
 _SESS_GEN = 0
 _SESS_CACHE: dict[int, tuple[float, int, list]] = {}
 _SESS_LOCKS: dict[int, threading.Lock] = {}
+# The lists kept per n (#485): a page's ?n= is rounded up to one of these, so
+# _SESS_CACHE, _SESS_LOCKS, SESSIONS_FEEDS and _SLIM_MEMO hold at most six
+# lists whatever a client asks (each n was kept for good before).
+SESSIONS_NS = (50, 100, 200, 300, 500, 1000)
+
+
+def sessions_n(raw) -> int:
+    """The n a /api/sessions request is answered for: its ?n= rounded up
+    to one of SESSIONS_NS (at most the last); 200 for none or a bad one."""
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 200
+    if n <= 0:
+        return 200
+    return next((k for k in SESSIONS_NS if n <= k), SESSIONS_NS[-1])
+
+
+bounded.register("dashboard.sessionLists", lambda: {"entries": len(_SESS_CACHE), "limit": len(SESSIONS_NS)})
 _SESS_FIRST_SAVED = False
 _SESS_BOOT: set[int] = set()
 
@@ -15762,6 +15790,25 @@ chatroom.CARD_FACTS.append(_message_facts)
 _HOLDS: dict[str, tuple[str, tuple[set, set, set]]] = {}
 _FACTS: dict[str, tuple[str, dict]] = {}
 _COLD_ROWS: dict[str, tuple[tuple, dict]] = {}
+
+
+def _register_cache_readings() -> None:
+    """/api/metrics' caches (#485, docs/metrics.md): the bounded ones list
+    themselves; these kept their own limits (an lru_cache, a cap in code)."""
+    r = bounded.register
+    r("dashboard.turns", lambda: {"entries": len(_TURNS_CACHE), "weight": _TURNS_CACHE_SIZE[0],
+                                  "weightLimit": _TURNS_CACHE_CHARS})
+    r("dashboard.roomStatus", lambda: {"entries": len(_ROOM_STATUS), "limit": 32})
+    r("dashboard.coldRows", lambda: {"entries": len(_COLD_ROWS), "limit": None})
+    r("filefacts.facts", lambda: {"entries": len(filefacts._FACTS or ()), "limit": None})
+    r("readable_names.cache", lambda: {"entries": len(readable_names._CACHE), "limit": readable_names.CACHE_MAX})
+    for name, fn in (("readable_names.fromName", readable_names.from_name), ("points.asksAction", points.asks_action),
+                     ("asks.sameAsk", asks._same_ask), ("digest.mergedAt", digest._merged_at),
+                     ("digest.inCode", digest._in_code), ("digest.roots", digest._roots)):
+        r(name, bounded.lru_reading(fn))
+
+
+_register_cache_readings()
 
 
 def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set, set, set]]:
@@ -17446,6 +17493,8 @@ def _load_restart_caches() -> None:
         return
     for key, rows in cached["sessions"].items():
         n = int(key)
+        if n not in SESSIONS_NS:
+            continue        # an earlier hub's list for an n no longer kept (#485)
         _SESS_CACHE[n] = (time.time(), _SESS_GEN, _without_closed(rows))
         _SESS_BOOT.add(n)
     with _TRANSCRIPT_INDEX_LOCK:
@@ -21429,7 +21478,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/sessions":
             # Blank values kept: the page's first poll is "since=" (#228).
             q = parse_qs(u.query, keep_blank_values=True)
-            n = int(q.get("n", ["200"])[0])
+            n = sessions_n(q.get("n", ["200"])[0])
             if "since" in q:
                 # The page's poll (#228): slim rows, and only what changed
                 # since the answer it holds (listdelta).

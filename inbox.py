@@ -51,6 +51,7 @@ Clear all, another project).
 """
 from __future__ import annotations
 
+import bounded
 import threading
 import time
 
@@ -79,7 +80,7 @@ _BUILD_LOCK = threading.Lock()  # one build at a time: concurrent misses wait fo
 _CACHE: dict[bool, tuple[float, dict]] = {}     # debug → (when, the unfiltered build)
 _GEN = [0]                      # bumped by forget(): a build begun before it is not kept
 COLD_THREADS_S = 30.0           # a PO chat not opened since start: its signature checked again after this
-_COLD_THREADS: dict[str, tuple[float, dict]] = {}   # room id → (when checked, index) of that look
+_COLD_THREADS: dict[str, tuple[float, dict]] = bounded.BoundedDict(200, name="inbox.coldThreads")   # room id → (when checked, index) of that look
 _COLD_BUILDING: set[str] = set()
 
 

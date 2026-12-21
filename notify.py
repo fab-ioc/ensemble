@@ -50,6 +50,7 @@ path or a token.
 """
 from __future__ import annotations
 
+import bounded
 import concurrent.futures
 import hashlib
 import json
@@ -125,7 +126,7 @@ _UNAVAILABLE = ""
 _STARTED = 0.0
 _FRONT: dict[str, float] = {}   # device id → in front until
 _BURSTS: dict[str, dict] = {}   # project id → {start, tag, count, name}
-_PO_SEEN: dict[str, dict] = {}  # PO room → {sig, changedAt, readAt}: when to read its transcript
+_PO_SEEN: dict[str, dict] = bounded.BoundedDict(4000, name="notify.poSeen")  # PO room → {sig, changedAt, readAt}: when to read its transcript
 _ABSENT: dict[str, float] = {}  # waiting row key → first whole look of this process without it
 _POOL = None
 _RESEED = False                 # no device at the last look: the next one only takes note

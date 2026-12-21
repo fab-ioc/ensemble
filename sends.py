@@ -37,6 +37,7 @@ time.
 """
 from __future__ import annotations
 
+import bounded
 import json
 import os
 import re
@@ -939,7 +940,7 @@ def start_redeliverer() -> None:
     threading.Thread(target=loop, daemon=True, name="sends-redeliver").start()
 
 
-_NOT_TAKEN_SEEN: dict[str, tuple] = {}      # room -> (its file's mtime, its entry or None)
+_NOT_TAKEN_SEEN: dict[str, tuple] = bounded.BoundedDict(20_000, name="sends.notTaken")      # room -> (its file's mtime, its entry or None)
 
 
 def not_taken_by_room() -> dict[str, dict]:

@@ -43,6 +43,7 @@ any other.
 """
 from __future__ import annotations
 
+import bounded
 import functools
 import re
 import os
@@ -750,8 +751,8 @@ def of_message(message: dict, eligible: bool = True) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 _LOCK = threading.Lock()
-_SID_CACHE: dict[str, tuple] = {}       # sid → (stat, [(mid, ts, [questions])])
-_ROOM_CACHE: dict[str, tuple] = {}      # room id → (updatedAt, [(mid, ts, [questions])])
+_SID_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessions")       # sid → (stat, [(mid, ts, [questions])])
+_ROOM_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.rooms")      # room id → (updatedAt, [(mid, ts, [questions])])
 _RESULT: tuple[float, dict] = (0.0, {})
 
 
@@ -903,8 +904,8 @@ def _approved_settles(room_id: str, mid: str, n: int, room: dict | None = None) 
 _RE_POINT = re.compile(r"^(?:[ \t]*[-*+][ \t]+|[ ]{0,3})(?:[-*+][ \t]+|#{1,6}[ \t]+)*(?:(?:\*\*|__)[ \t]*)?re[ \t]+"
                        r"(P\d{1,5}[a-z]?(?:[ \t]*(?:,|&|/|and)[ \t]*P\d{1,5}[a-z]?)*)(?![\w])", re.I)
 _POINT_ID = re.compile(r"P\d{1,5}[a-z]?", re.I)
-_CARDS: dict[str, tuple] = {}   # room id → (signature, {mid: (ts, [questions], {pid: [n]})})
-_SID_CARDS: dict[str, tuple] = {}   # sid → (stat, [(mid, ts, [questions], {pid: [n]}, text)])
+_CARDS: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.cards")   # room id → (signature, {mid: (ts, [questions], {pid: [n]})})
+_SID_CARDS: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessionCards")   # sid → (stat, [(mid, ts, [questions], {pid: [n]}, text)])
 _OPEN: dict[str, tuple] = {}    # room id → (key, open_cards' list)
 _REPS: dict[str, dict] = {}     # room id → {mid: {"lines": [[line, end, [[mid, n]]]], "qs": [...]}} (P325)
 

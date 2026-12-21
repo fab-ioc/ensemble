@@ -16,9 +16,16 @@ message texts kept one copy of every text it ever saw (#484's two memos).
 
 Every cache made here is named and listed in ``REGISTRY``, which
 ``/api/metrics`` reads (entries, limit, weight, hits and misses).
+
+A key the limit let go is simply gone: ``del d[k]`` of it does nothing (code
+written for a plain dict checks, then deletes; another thread's write may
+have let the key go in between). A copy (``copy``, ``copy.copy``,
+``copy.deepcopy``, pickle) is a plain dict. Entries past ``max_age_s`` go at
+the next write, or within ``SWEEP_S`` when nothing writes.
 """
 from __future__ import annotations
 
+import copy as _copy
 import functools
 import hashlib
 import threading
@@ -27,6 +34,30 @@ import weakref
 
 REGISTRY: "weakref.WeakValueDictionary[str, object]" = weakref.WeakValueDictionary()
 _EXTRA: dict[str, object] = {}      # name -> a function answering a reading dict
+SWEEP_S = 30.0
+_AGED: "weakref.WeakSet[BoundedDict]" = weakref.WeakSet()   # the dicts with max_age_s
+_SWEEPER: list = []
+
+
+def _sweep_forever() -> None:
+    while True:
+        time.sleep(SWEEP_S)
+        for d in list(_AGED):
+            try:
+                d.expire()
+            except Exception:  # noqa: BLE001 - a sweep never stops the next
+                pass
+
+
+def _start_sweeper() -> None:
+    with _SWEEP_LOCK:
+        if not _SWEEPER:
+            t = threading.Thread(target=_sweep_forever, name="bounded-sweep", daemon=True)
+            _SWEEPER.append(t)
+            t.start()
+
+
+_SWEEP_LOCK = threading.Lock()
 
 
 def register(name: str, reading) -> None:
@@ -58,6 +89,9 @@ def readings() -> dict[str, dict]:
     return out
 
 
+_MISSING = object()
+
+
 class BoundedDict(dict):
     """A dict with a limit; see the module's docstring. Only ``d[k] = v``,
     ``setdefault`` and ``update`` add entries, and each may let the oldest go.
@@ -78,6 +112,9 @@ class BoundedDict(dict):
         self.name = name
         if name:
             REGISTRY[name] = self
+        if max_age_s is not None:
+            _AGED.add(self)
+            _start_sweeper()
 
     # -- writes -----------------------------------------------------------
     def __setitem__(self, key, value):
@@ -107,8 +144,21 @@ class BoundedDict(dict):
 
     def __delitem__(self, key):
         with self._lock:
-            dict.__delitem__(self, key)
-            self._forget(key)
+            if dict.pop(self, key, _MISSING) is not _MISSING:
+                self._forget(key)
+
+    # -- copies are plain dicts ---------------------------------------------
+    def copy(self):
+        return dict(self)
+
+    def __copy__(self):
+        return dict(self)
+
+    def __deepcopy__(self, memo):
+        return _copy.deepcopy(dict(self), memo)
+
+    def __reduce__(self):
+        return (dict, (dict(self),))
 
     def pop(self, key, *default):
         with self._lock:
