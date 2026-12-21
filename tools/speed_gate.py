@@ -40,13 +40,14 @@ same code replayed twice gives each endpoint's p95 within about 20% of the
 other (one standard deviation of the log ratio: 0.2 to 0.28), run after run
 and also with both hubs running at the same moment, so the noise is in the
 hub run itself, not the machine. At a quarter, 20 checks of main against
-main failed 13 times and a rerun blocked 4 gates in 10. With these: a rerun
-in 22% of checks, a false block in about 3% (under 1 in 20), and an endpoint
-twice as slow blocked 96% of the time, the whole hub 1.5 times slower 83%.
+main failed 13 times and, with the rerun, 27% of gates blocked falsely. With
+these: a rerun in 23% of checks, a false block in 3.7% (under 1 in 20), and an
+endpoint twice as slow blocked 96% of the time, the whole hub 1.5 times slower
+83%, one endpoint 1.5 times slower 55%.
 
 Exit: 0 passes, 1 blocks, 2 could not measure (a ref that does not exist,
-a port taken, a hub that did not start on main). A hub that does not start
-on the branch blocks (1).
+a port taken, a hub that did not start on main, any error of the check
+itself). A hub that does not start on the branch blocks (1).
 
 Time: about 6.5 minutes a side (hub start ~35 s, the 6 min replay,
 analysis), so 13 minutes for a check, 26 when it reruns (about 1 pass in 5
@@ -88,11 +89,14 @@ import argparse
 import io
 import json
 import math
+import os
 import random
+import signal
 import subprocess
 import sys
 import tarfile
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -140,8 +144,14 @@ def replay(code: Path, out: Path, a) -> dict:
     with open(out / "replay.log", "w", encoding="utf-8") as log:
         # perf_po_chat's own exit code is its budgets (today's slow answers):
         # not this check's business.
-        subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT),
-                       timeout=a.minutes * 60 + 900)
+        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
+        try:
+            p.wait(timeout=a.minutes * 60 + 900)
+        except BaseException as e:
+            _stop(p)
+            if isinstance(e, subprocess.TimeoutExpired):
+                raise CouldNotMeasure(f"the replay hung: see {out / 'replay.log'}") from None
+            raise
     if not (out / "summary.json").exists():
         raise CouldNotMeasure(f"the replay did not finish: see {out / 'replay.log'}")
     s = load(out)
@@ -149,6 +159,21 @@ def replay(code: Path, out: Path, a) -> dict:
         raise CouldNotMeasure(f"the replay made no requests: see {out / 'replay.log'}")
     print(f"  {out.name}: {s['requests']} requests in {time.time() - t0:.0f} s", flush=True)
     return s
+
+
+def _stop(p: subprocess.Popen) -> None:
+    """End a replay with its hub and page: an interrupt first (it then stops
+    its hub and removes its state copy), the whole process group if it stays."""
+    p.send_signal(signal.SIGINT)
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.wait()
 
 
 def load(out: Path) -> dict:
@@ -304,7 +329,7 @@ def gate(a) -> int:
         pairs.append((sums["main"], sums["branch"]))
         v = judge(*pairs[0], a) if i == 0 else confirm(pairs[0], pairs[1], a)
         checks.append(v)
-        print(table(v, f"\ncheck 1 (main then branch):" if i == 0 else
+        print(table(v, "\ncheck 1 (main then branch):" if i == 0 else
                     "\ncheck 2 (branch then main), judged with check 1:"), flush=True)
         if v["pass"] or a.no_rerun:
             break
@@ -414,6 +439,10 @@ def main() -> int:
         return gate(a)
     except CouldNotMeasure as e:
         print(f"could not measure: {e}", file=sys.stderr)
+        return 2
+    except Exception:                               # never exit 1 ("blocks") for a fault of the check
+        traceback.print_exc()
+        print("could not measure: the check itself failed", file=sys.stderr)
         return 2
 
 

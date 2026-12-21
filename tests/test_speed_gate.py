@@ -1,9 +1,11 @@
 """The speed check before a merge (#486): what it blocks and what it lets
 through, judged on two replays' summaries (no hub runs here)."""
 import argparse
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import speed_gate as G  # noqa: E402
@@ -142,6 +144,34 @@ class Refs(unittest.TestCase):
         for port in (8765, 8799):
             with self.assertRaises(G.CouldNotMeasure):
                 G._check_port(port)
+
+
+class CouldNotRun(unittest.TestCase):
+    """A fault of the check exits 2, never 1 (which blocks the merge)."""
+    def exit_of(self, error):
+        argv = ["speed_gate.py", "main", "branch"]
+        with mock.patch.object(G, "gate", side_effect=error), mock.patch.object(sys, "argv", argv), \
+                mock.patch("sys.stderr"):
+            return G.main()
+
+    def test_faults_exit_2(self):
+        self.assertEqual(self.exit_of(G.CouldNotMeasure("x")), 2)
+        self.assertEqual(self.exit_of(OSError("disk full")), 2)
+
+    def test_stop_ends_the_replay_and_what_it_started(self):
+        # A parent that ends on the interrupt, its child ("the hub") that ignores it.
+        code = ("import subprocess,sys,time\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import signal,time;"
+                "signal.signal(signal.SIGINT, signal.SIG_IGN); print(1, flush=True); time.sleep(60)'])\n"
+                "print(c.pid, flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, start_new_session=True)
+        lines = {p.stdout.readline().strip(), p.stdout.readline().strip()}   # child's pid, child ready
+        G._stop(p)
+        self.assertIsNotNone(p.returncode)
+        self.assertEqual(p.stdout.read(), "")                # end of file: the child is gone too
+        p.stdout.close()
+        self.assertEqual(len(lines), 2)
 
 
 if __name__ == "__main__":
