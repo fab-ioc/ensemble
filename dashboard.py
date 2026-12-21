@@ -1026,7 +1026,7 @@ PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilie
               "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
               "static/hl.js", "static/comments.js", "static/attach.js", "static/actions.js",
               "static/selbar.js", "static/noun.js", "static/taskcard.js", "static/pointrefs.js",
-              "static/pagekey.js", "static/filelinks.js", "static/progress.js", "static/progress.css",
+              "static/pagekey.js", "static/filelinks.js", "static/mdtables.js", "static/progress.js", "static/progress.css",
               "static/panelzoom.js", "static/frame-guard.js", "static/po-colour.js", "static/workspace.js",
               # The Dock library (static/dock, a vendored copy) that a project's
               # PO screen is built on: its modules and its stylesheet (its pop-out

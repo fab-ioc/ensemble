@@ -282,11 +282,11 @@ class PathImages(unittest.TestCase):
         h = self.out["cells"]
         self.assertEqual([x["path"] for x in thumbs(h)],
                          ["C:\\one\\shots\\a.png", "C:\\one\\shots\\x.png", "C:\\one\\shots\\x.png", "C:\\two\\shots\\a.png", "C:\\two\\shots\\x.png"])
-        self.assertEqual((h.count("<th>"), h.count("<td>")), (2, 2), h)
+        self.assertEqual((len(re.findall(r"<th[ >]", h)), len(re.findall(r"<td[ >]", h))), (2, 2), h)
         h = self.out["cellbase"]
         self.assertEqual([x["path"] for x in thumbs(h)], ["C:\\one\\shots\\a.png", "C:\\one\\shots\\x.png", "C:\\one\\shots\\z.png"],
                          "a full path in a cell is a base; a cell beyond the head row is not drawn, so it neither gives nor takes")
-        self.assertIn("<td>second</td>", h)
+        self.assertIn('<td class="nw">second</td>', h, "a short cell stays on one line (ED-477)")
         self.assertNotIn("third", h)
 
     def test_a_file_url_written_in_full_counts(self):
