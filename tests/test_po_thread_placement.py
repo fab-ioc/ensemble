@@ -482,6 +482,14 @@ class ToolsTest(unittest.TestCase):
         self.move("last", "P1")
         self.assertEqual(self.moved, [("s:3", "P1")])
 
+    def test_last_is_refused_when_no_fresh_read_came(self):
+        # #484 review 3: an index from before the ask is never acted on.
+        with mock.patch.object(threads, "index_after", lambda rid, since, **kw: None), \
+                self.assertRaises(ensemble_tools.ToolError) as e:
+            self.move("last", "P1")
+        self.assertIn("try again", str(e.exception))
+        self.assertEqual(self.moved, [])
+
     def test_a_message_the_person_placed_with_make_thread_is_not_moved(self):
         self.side = {"made": {"m:s:5": {"mids": ["s:5"], "cards": ["c0ffee000001"], "stay": {"s:3": ""}}}}
         for ref in ("s:5", "c0ffee000001", "s:3"):

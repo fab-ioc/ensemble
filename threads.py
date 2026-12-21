@@ -2386,7 +2386,11 @@ def index_after(room_id: str, since: float, wait_s: float | None = None) -> dict
     keeps, waited for up to ``wait_s`` (LAST_WAIT_S); None when none came in
     time. What ensemble_move_message "last" acts on (#484 review 1): an index
     from before the PO's latest message would name an older one."""
-    end = time.time() + (LAST_WAIT_S if wait_s is None else wait_s)
+    if wait_s is None:          # a build begun just before the ask, then a whole one (review 3)
+        with _LOCK:
+            took = (_BUILT.get(room_id) or (0.0, 0.0))[1]
+        wait_s = max(LAST_WAIT_S, 2.5 * took)
+    end = time.time() + wait_s
     while True:
         room = _d.chatroom.get_room(room_id)
         if room is None:

@@ -204,10 +204,10 @@ def _load(base: str, pid: int, pos: list[str], a) -> dict:
     def pct(v: list[float], p: float) -> float:
         v = sorted(v)
         return v[min(len(v) - 1, int(p * len(v)))]
-    cpu = None
+    cpu = {"rss_mb": rss}
     if c0 and c1:
         hz = os.sysconf("SC_CLK_TCK")
-        cpu = {"process_pct": round((c1 - c0) / hz / (w1 - w0) * 100), "rss_mb": rss}
+        cpu["process_pct"] = round((c1 - c0) / hz / (w1 - w0) * 100)
     return {"endpoints": {k: {"n": len(v), "p50": round(statistics.median(v)), "p95": round(pct(v, .95)),
                               "max": round(max(v))} for k, v in sorted(by.items())},
             "cpu": cpu, "slow": slow,
