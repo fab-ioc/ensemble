@@ -1368,8 +1368,10 @@ from. `Re P12:` always wins: an answer stays with its point. When the tasks
 and cards a message names are in several threads, the hub leaves it where it
 landed and types you one `[threads]` line saying where each one is. To put a
 message right, `ensemble_move_message messageRef="<id>" thread="<name>"`
-(`"last"` for your latest message, `"main"` for the main chat); a moved message
-stays there. `ensemble_list_threads` lists the threads, the tasks whose talk
+(`"last"` for your latest message, `"main"` for the main chat, unless one of
+your threads is itself called Main); a moved message stays there. A message
+that started a thread others answer in cannot move into a thread begun after
+it: the tool says so and moves nothing. `ensemble_list_threads` lists the threads, the tasks whose talk
 goes to each, and your latest messages with where each is. A card goes to a
 thread by `ensemble_ask` `thread: "<name>"`, over what its points would say.
 When unsure where an answer goes, check the thread on the wake, and pass

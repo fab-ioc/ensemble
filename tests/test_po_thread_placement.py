@@ -140,6 +140,26 @@ class MovedTest(unittest.TestCase):
         self.assertEqual(out["threads"]["P1"]["members"], ["s:2", "s:1", "s:3"], "in time order, after its root")
         self.assertNotIn("m:s:1", out["threads"], "the thread of its own it had is gone")
 
+    def test_a_late_move_keeps_a_card_and_its_words_together(self):
+        # Review 2 (A): a card asked in the main chat and the words written
+        # just after it; the person then starts P1. Moving either moves both.
+        cid = "c0ffee0000a1"
+        recs = [human("s:0", 0, "hello"), po("s:1", 5, "Which colour do you want for the tables?"),
+                human("s:2", 10, "the colours of the tables")]
+        pts = [point("P0", "s:0", "hello"), point("P1", "s:2", "the colours of the tables", 10)]
+        card = {"id": cid, "ts": T0 + 4, "text": "Which colour?", "points": [],
+                "questions": ["Which colour?"], "tags": [threads.card_tag(cid, 0)]}
+        base = run(recs, pts, side(sent=[new_row("s:2", at=10)]), cards=[card])
+        self.assertEqual(where(base, "s:1"), [])
+        self.assertIsNone(base["cards"].get(cid), "both in the main chat before any move")
+        for moved in ({"s:1": "P1"}, {cid: "P1"}):
+            with self.subTest(moved=moved):
+                sd = side(sent=[new_row("s:2", at=10)])
+                sd["moved"] = dict(moved)
+                out = run(recs, pts, sd, cards=[card])
+                self.assertEqual(where(out, "s:1"), ["P1"])
+                self.assertEqual(out["cards"].get(cid), "P1")
+
     def test_a_moved_message_stays_where_the_po_put_it(self):
         recs, pts, sd = two_threads()
         recs.append(po("s:5", 25, "#20 is merged."))
@@ -271,6 +291,41 @@ class NoticeTest(unittest.TestCase):
             self.assertEqual(tries, [rid, rid])
             self.assertIn("s:5", threads.load_side(rid)["warned"])
 
+    def test_a_message_the_po_moved_since_the_index_is_not_told(self):
+        # Review 2 (C): the kept index is older than the PO's own move.
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 and #21 are both merged."))
+        idx = run(recs, pts, sd)
+        idx["by_mid"] = {r["mid"]: r for r in recs}
+        typed = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threads, "_dir", lambda: Path(d)), \
+                mock.patch.object(threads, "_type_notice", lambda rid, line: typed.append(line) or True):
+            rid = "room-0123abcf"
+            threads.move_message(rid, "s:5", "P2")
+            threads._act_on_checks(rid, idx, now=T0 + 30)
+            self.assertEqual(typed, [])
+
+    def test_two_sweeps_at_once_type_the_notice_once(self):
+        # Review 2 (D): a build and a stall sweep at the same moment.
+        recs, pts, sd = two_threads()
+        recs.append(po("s:5", 25, "#20 and #21 are both merged."))
+        idx = run(recs, pts, sd)
+        idx["by_mid"] = {r["mid"]: r for r in recs}
+        rid = "room-0123abd0"
+        typed = []
+
+        def typing(room, line):
+            typed.append(line)
+            threads._act_on_checks(rid, idx, now=T0 + 31)   # the other one, while this one types
+            return True
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(threads, "_dir", lambda: Path(d)), \
+                mock.patch.object(threads, "_type_notice", typing):
+            threads._act_on_checks(rid, idx, now=T0 + 30)
+            threads._act_on_checks(rid, idx, now=T0 + 32)
+            self.assertEqual(len(typed), 1)
+            self.assertIn("s:5", threads.load_side(rid)["warned"])
+            self.assertNotIn((rid, "s:5"), threads._TYPING)
+
     def test_the_hub_input_kind_is_known(self):
         self.assertIn(("[threads] ", "threads"), dashboard.HUB_INPUT_KINDS)
 
@@ -393,6 +448,20 @@ class ToolsTest(unittest.TestCase):
                 self.move(ref, "P2")
             self.assertIn("Make thread", str(e.exception))
         self.assertEqual(self.moved, [])
+
+    def test_a_move_the_build_would_skip_is_refused(self):
+        # Review 2 (B): s:5 began a thread others answer in, and the target
+        # thread started after it: never an ok for a move that cannot happen.
+        self.idx["threads"]["L"] = {"root": "s:9", "members": ["s:9"], "chosen": True, "title": "later"}
+        self.idx["by_mid"]["s:9"] = human("s:9", 40, "later")
+        self.idx["threads"]["m:s:5"] = {"root": "s:5", "members": ["s:5", "s:6"], "title": "merged"}
+        self.idx["parent"]["s:5"] = ["m:s:5"]
+        with self.assertRaises(ensemble_tools.ToolError) as e:
+            self.move("s:5", "later")
+        self.assertIn("Nothing was moved", str(e.exception))
+        self.idx["threads"]["m:s:5"]["members"] = ["s:5"]
+        self.move("s:5", "later")
+        self.assertEqual(self.moved, [("s:5", "L")], "alone in its thread: it moves")
 
     def test_list_threads(self):
         got = ensemble_tools._list_threads(self.ctx(), {}, None)

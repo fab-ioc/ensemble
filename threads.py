@@ -148,6 +148,7 @@ _BAL: dict[str, tuple] = {}         # session id -> (stat, its balloons)
 _BAL_MAX = 1500                 # sessions; a long-lived PO chat has a few hundred
 _INDEX: dict[str, tuple] = {}       # room id -> (signature, index)
 _NOT_TYPED: set[tuple[str, str]] = set()    # #482: notices refused once (logged once)
+_TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
 _BUILDING: set = set()
 
 
@@ -882,6 +883,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     # chat itself (ensemble_move_message): there, whatever they say.
     moved = {m: t for m, t in (side.get("moved") or {}).items() if isinstance(m, str) and isinstance(t, str)}
     late_moves: dict[str, str] = {}         # #482: moved into a thread that starts after it
+    joined_of: dict[str, list[str]] = {}    # #482 review 2: a balloon's joined cards (late moves keep the pair)
     checks: dict[str, dict] = {}            # #482: the PO balloons the placement check decided on
     seen_refs: set[str] = set()             # #482: the tasks this chat's traffic names
     card_named: set[str] = set()            # a card placed by its points: a balloon linking it does not move it
@@ -1543,6 +1545,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                       or ([t for t in card_home.get(c["id"]) or [] if t in chosen][-1:] or [""])[0] in places]
         if joined:
             noting = False  # the card's words: to the person, never a note on a report
+            joined_of[mid] = [c["id"] for c in joined]
         named_card = next((c["id"] for c in reversed(joined) if c["id"] in card_named), None)
         if named_card is not None:
             tids = [t for t in card_home.get(named_card) or [] if t in chosen][-1:]
@@ -1600,13 +1603,20 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     # started after it: that thread did not exist at its turn. In it now,
     # unless other balloons hang on it (a thread it started that others
     # joined): then where the walk put it.
+    # A card and the words joined to it move as a pair (#482 review 2): a
+    # card moved late takes its words along, a balloon its cards.
+    for cid, t in moved.items():
+        if t in chosen and cid not in card_named and cid not in made_card and cid not in stay:
+            for bm, cids in joined_of.items():
+                if cid in cids and bm not in moved:
+                    late_moves.setdefault(bm, t)
     for mid, t in late_moves.items():
         r = done.get(mid)
         if r is None or t not in chosen:
             continue
-        own = [h for h in parent.get(mid) or [] if h in threads]
-        if any(len(threads[h]["members"]) > 1 or h in chosen for h in own):
+        if _late_blocked(threads, parent, mid, lambda h: h in chosen):
             continue
+        own = [h for h in parent.get(mid) or [] if h in threads]
         for h in own:
             del threads[h]
             order.remove(h)
@@ -1621,6 +1631,9 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         join(t, r)
         root = threads[t]["root"]
         threads[t]["members"].sort(key=lambda m: (m != root, _num((done.get(m) or {}).get("ts"))))
+        for cid in joined_of.get(mid) or []:
+            if cid not in card_named and cid not in moved:
+                card_home[cid] = [t]    # its card goes with it, as in the walk
     for cid, t in moved.items():
         if t in chosen and cid not in made_card and cid not in stay and any(c["id"] == cid for c in card_list):
             card_home[cid] = [t]        # a card moved into a thread started after it, too
@@ -2235,7 +2248,9 @@ def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
     by_mid = idx.get("by_mid") or {}
     logged = _CHECKED.setdefault(room_id, set())
     told = []
-    warned = load_side(room_id).get("warned") or {}
+    side0 = load_side(room_id)
+    warned = side0.get("warned") or {}
+    moved = side0.get("moved") or {}
     for mid, c in (idx.get("checks") or {}).items():
         r = by_mid.get(mid)
         if r is None or not r.get("ts") or now - r["ts"] > CHECK_WINDOW_S:
@@ -2244,9 +2259,24 @@ def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
         if key not in logged:
             logged.add(key)
             print(check_log(room_id, idx, mid, c), flush=True)
-        if c["do"] != "mixed" or mid in warned:
-            continue
-        if _type_notice(room_id, notice_line(idx, mid, c)):
+        if c["do"] != "mixed" or mid in warned or mid in moved:
+            continue        # told already, or the PO put it right itself (the index may be older)
+        with _LOCK:
+            # A build and a stall sweep at once: one of them types it.
+            if (room_id, mid) in _TYPING or mid in (load_side(room_id).get("warned") or {}):
+                continue
+            _TYPING.add((room_id, mid))
+        try:
+            typed = _type_notice(room_id, notice_line(idx, mid, c))
+            if typed:
+                with _LOCK:
+                    side = load_side(room_id)
+                    side.setdefault("warned", {})[mid] = now
+                    _save_side(room_id, side)
+        finally:
+            with _LOCK:
+                _TYPING.discard((room_id, mid))
+        if typed:
             print(f"[threads] {room_id}: PO told about message {mid}", flush=True)
             told.append(mid)
         elif (room_id, mid) not in _NOT_TYPED:
@@ -2257,7 +2287,6 @@ def _act_on_checks(room_id: str, idx: dict, now: float | None = None) -> None:
         with _LOCK:
             side = load_side(room_id)
             got = side.setdefault("warned", {})
-            got.update({m: now for m in told})
             if len(got) > WARNED_KEEP:
                 side["warned"] = dict(sorted(got.items(), key=lambda kv: _num(kv[1]))[-WARNED_KEEP:])
             _save_side(room_id, side)
@@ -2362,6 +2391,28 @@ def card_place_note(room_id: str, mid: str) -> str:
     except Exception as e:      # noqa: BLE001 — the line goes without it
         _log(f"{room_id}: card {mid} not placed for a line: {e!r}")
         return ""
+
+
+def _late_blocked(threads: dict, parent: dict, mid: str, chosen) -> bool:
+    """A message moved into a thread started after it stays put when it
+    began a thread of its own that the person chose or others joined
+    (#482): taking it out would leave that thread without its start."""
+    own = [h for h in parent.get(mid) or [] if h in threads]
+    return any(len(threads[h]["members"]) > 1 or chosen(h) for h in own)
+
+
+def move_blocked(idx: dict | None, mid: str, tid: str) -> bool:
+    """Whether a move of ``mid`` into ``tid`` would be skipped by the next
+    build (the rule of ``_late_blocked``), so the tool can say so."""
+    ths = (idx or {}).get("threads") or {}
+    th = ths.get(tid)
+    rec = ((idx or {}).get("by_mid") or {}).get(mid)
+    if not tid or th is None or rec is None:
+        return False
+    root = ((idx or {}).get("by_mid") or {}).get(th.get("root")) or {}
+    if _num(root.get("ts")) <= _num(rec.get("ts")):
+        return False        # the thread was there at its turn: moved in the walk
+    return _late_blocked(ths, (idx or {}).get("parent") or {}, mid, lambda h: bool(ths[h].get("chosen")))
 
 
 def find_thread(idx: dict | None, words: str) -> str | None:

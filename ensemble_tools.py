@@ -2803,6 +2803,11 @@ def _move_message(ctx, args, handler):
         # #452: the person put it where it is with Make thread: their choice wins.
         raise ToolError("the person placed that message themselves (Make thread): it stays where they put it. "
                         "Nothing was moved.")
+    if _d.threads.move_blocked(idx, mid, tid):
+        # #482 review 2: the build would skip it; never an ok for that.
+        raise ToolError("that message started a thread of its own that the person chose or others answer in, "
+                        f"and {_d.threads.place_words(idx, tid)} began after it: it stays where it is. "
+                        "Nothing was moved.")
     _d.threads.move_message(rid, mid, tid)
     return {"ok": True, "messageRef": mid, "now": _d.threads.place_words(idx, tid)}
 
