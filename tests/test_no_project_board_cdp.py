@@ -4,6 +4,7 @@ conversation has its width (a phone shows Chat); back in a project it is where
 it was, open again if it was. Skipped without Node or Chrome."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import unittest
 

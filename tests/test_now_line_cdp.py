@@ -5,6 +5,7 @@ NOW_LINE_SHOTS to a folder to keep a picture of each state. Skipped without
 Node or Chrome."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import tempfile
