@@ -78,7 +78,7 @@ async function main() {
   ch.kill('SIGTERM');
   return out;
 }
-main().then(x => { console.log(JSON.stringify(x)); process.exit(0); }).catch(e => { console.error(e.stack || e); process.exit(1); });
+main().then(x => { console.log(JSON.stringify(x)); process.stdout.write('', () => process.exit(0)); }).catch(e => { console.error(e.stack || e); process.exit(1); });
 """
 
 

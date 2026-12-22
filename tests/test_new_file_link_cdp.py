@@ -138,7 +138,7 @@ async function main() {
     try { ch.kill(); } catch (e) {}
   }
   console.log('OUT ' + JSON.stringify(out));
-  lines.close(); process.exit(0);   // stdin would keep Node running
+  lines.close(); process.stdout.write('', () => process.exit(0));   // stdin would keep Node running
 }
 main().catch(e => { console.error(e && e.stack || e, JSON.stringify(out).slice(0, 3000)); process.exit(1); });
 """

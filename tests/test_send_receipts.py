@@ -99,6 +99,9 @@ class Receipts(unittest.TestCase):
             mock.patch.object(dashboard, "RESUME_NOTE_WAIT_S", 2),
             mock.patch.object(dashboard, "read_session_turns", lambda sid: self.turns.get(sid)),
             mock.patch.object(dashboard, "find_transcript", lambda sid, **_kw: None),
+            # The conversations are on disk, as their turns say. The run's own home has
+            # none, and a send to a stopped agent would rotate its seat: that starts one.
+            mock.patch.object(dashboard.lost_sessions, "_missing_on_disk", lambda agent, sid: False),
             # A transcript's size and time, as its file would give them.
             mock.patch.object(points, "_session_stat", lambda sid, **_kw: self.stat(sid)),
             mock.patch.object(dashboard.Handler, "_resume_room_agent_pty",
