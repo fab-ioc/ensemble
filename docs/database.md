@@ -167,6 +167,31 @@ code changed and the version did not.
 reason, for a day, `switched`, `filesNow` with why the files are read just now,
 `fellBack` and `lastFall`.
 
+### Chats
+
+*Chats* is a row of its own there (`readChatsFrom`), with the same three choices,
+the same way to *Database* and the same falling back. `db_chats.py` reads them.
+
+A chat's page, one message, an older page and what a link to a message needs are
+read by their place in the chat, so a long chat costs no more than a short one.
+A chat of a finished task is not read whole. A chat an agent works in is in the
+hub's memory anyway: its status (what waits for you, its points) comes from
+there, and the messages sent to the page from the database. The threads are not
+stored: they are worked out as before, from the messages, the points' ledger and
+the threads' record as the database holds them.
+
+Every read checks that the chat's files have the time and size their rows were
+read from, and that the last message is at its place. When a save came in
+between it is tried once more, and then the files answer. Changes to a chat
+always read the files.
+
+**Side by side** compares a chat after it was shown: its messages (after the
+first time only the new ones) and, in a chat with threads, the ledger and the
+threads' record. Choosing *Database* compares every chat first. The differences
+are in `chats-differences.jsonl`, shown by *See them*
+(`GET /api/database/differences?of=chats`). `GET /api/health` has it under
+`database.chats`, with the fields above.
+
 ## When something goes wrong
 
 **The writing fails** (disk full, a damaged database, a file that cannot be
@@ -244,5 +269,5 @@ unpack the archive into a new `~/.ensemble`. What was saved after the copy is no
 in it, and logs and caches are not either.
 
 `tests/test_state_db.py` covers all of this, `tests/test_db_lists.py` and
-`tests/test_list_facts.py` the reading of the lists. Before a change to `state_db.py` is
+`tests/test_list_facts.py` the reading of the lists, `tests/test_db_chats.py` that of the chats. Before a change to `state_db.py` is
 released, run `ensemble db roundtrip` on a copy of a real state as well.

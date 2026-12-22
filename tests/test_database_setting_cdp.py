@@ -136,8 +136,8 @@ async function main() {
   await size(1280, 1000, false);
 
   // #494: where the lists are read from, on a wide page and on two phones.
-  const rd = () => evalIn(`(() => { const s = document.getElementById('pref-read-lists'), st = document.getElementById('pref-read-lists-st'),
-      a = document.getElementById('pref-read-lists-log'), all = [s, st, a, document.getElementById('pref-read-hint')].filter(e => e.getClientRects().length), cs = getComputedStyle(s);
+  const rd = (key = 'lists') => evalIn(`(() => { const s = document.getElementById('pref-read-${key}'), st = document.getElementById('pref-read-${key}-st'),
+      a = document.getElementById('pref-read-${key}-log'), all = [s, st, a, document.getElementById('pref-read-hint')].filter(e => e.getClientRects().length), cs = getComputedStyle(s);
     return { value: s.value, disabled: s.disabled, shown: !st.hidden, warn: st.classList.contains('warn'), text: st.querySelector('p').textContent,
       log: a.getClientRects().length > 0, height: s.getBoundingClientRect().height, font: parseFloat(cs.fontSize), focus: document.activeElement === s,
       right: Math.max(...all.map(e => e.getBoundingClientRect().right)), over: all.some(e => e.scrollWidth > e.clientWidth + 1),
@@ -183,6 +183,28 @@ async function main() {
   await click('-do');
   await until(`${$('-do')}.getAttribute('aria-disabled') === 'true' && !DB.busy`);
   out.afterCheck = await rd();
+
+  // #496: the chats' row beside it, with a line and a setting of its own.
+  out.chats = {};
+  for (const k of ['new', 'equal', 'differs', 'database']) {
+    await see({ ...A.states.same, lists: A.lists.files, chats: A.lists[k] });
+    out.chats[k] = await rd('chats');
+    out.chats[k].lists = await rd();
+    await shot('read-chats-' + k);
+  }
+  await size(360, 844, true);
+  await sleep(300);
+  await see({ ...A.states.same, lists: A.lists.differs, chats: A.lists.differs });
+  out.chatsPhone = await rd('chats');
+  await shot('read-chats-phone');
+  await size(1280, 1000, false);
+  out.chatsLog = await evalIn(`(async () => { const a = document.getElementById('pref-read-chats-log'), r = await fetch(a.href);
+    return [a.getAttribute('href'), r.status, await r.text()]; })()`);
+  await see({ ...A.states.same, chats: A.lists.files });
+  await plant({ ...A.states.same, chats: A.lists.equal });
+  await evalIn(`(() => { const s = document.getElementById('pref-read-chats'); s.focus(); s.value = 'side'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await until(`!RD_ROWS.some(r => r.choosing) && document.getElementById('pref-read-chats-st').textContent.includes('The same as the files')`);
+  out.chatsPicked = { ...await rd('chats'), saved: await (await fetch(A.base + '/test/reads?of=chats')).json() };
 
   // Off again, then a switch the hub refuses.
   await see(A.states.same);
@@ -313,6 +335,8 @@ class DatabaseSettingTests(unittest.TestCase):
                     return self._send_json(200, dashboard.load_settings()["database"])
                 if self.path == "/test/reads":
                     return self._send_json(200, dashboard.load_settings()["readListsFrom"])
+                if self.path == "/test/reads?of=chats":
+                    return self._send_json(200, dashboard.load_settings()["readChatsFrom"])
                 return super().do_GET()
 
             def do_POST(self):
@@ -472,6 +496,28 @@ class DatabaseSettingTests(unittest.TestCase):
         self.assertIn("Read from the database since", self.got["afterCheck"]["text"])
         st, kind, text = self.got["log"]
         self.assertEqual((st, kind, text.endswith("None.\n")), (200, "text/plain; charset=utf-8", True))
+
+    def test_the_chats_have_a_row_of_their_own(self):
+        same = "4,812 chats compared since 20 Dec"
+        for k, value, warn, text in (
+                ("new", "side", False, "Nothing was compared yet. That begins with the next chat you open."),
+                ("equal", "side", False, f"The same as the files: {same}, no differences."),
+                ("differs", "side", True, f"2 differences in {same}. The hub shows the files' answer, so nothing on "
+                 "screen is wrong. The PO has the list."),
+                ("database", "database", False, "Read from the database since today at 09:12. A full copy of the "
+                 "hub's data was made first.")):
+            with self.subTest(k):
+                r = self.got["chats"][k]
+                self.assertEqual((r["value"], r["shown"], r["warn"], r["log"], r["text"]), (value, True, warn, warn, text))
+                self.assertEqual((r["lists"]["value"], r["lists"]["shown"]), ("files", False), "the lists' row is its own")
+        r = self.got["chatsPhone"]
+        self.assertLessEqual(max(r["right"], r["page"]), r["wide"])
+        self.assertFalse(r["over"])
+        self.assertGreaterEqual(min(r["height"], r["logHeight"]), 44)
+        href, status, text = self.got["chatsLog"]
+        self.assertEqual((href, status), ("/api/database/differences?of=chats", 200))
+        self.assertIn("chats", text)
+        self.assertEqual((self.got["chatsPicked"]["value"], self.got["chatsPicked"]["saved"]), ("side", "side"))
 
     def test_the_row_fits_a_phone(self):
         for k, r in self.got["rdPhone"].items():
