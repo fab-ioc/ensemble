@@ -932,7 +932,7 @@ class Writer:
         elif history:
             _say(self, f"{history}Compared with the files, byte for byte: {same:,} the same, no differences"
                        + (f"; {moving:,} in use and not compared, the check tonight takes them" if moving else "")
-                       + ". The hub still reads its files only.")
+                       + ". The files stay the master.")
         if imp:
             update_status(self.dir, **{"import": {**imp, "checked": began}})
         self.phase = "on"
