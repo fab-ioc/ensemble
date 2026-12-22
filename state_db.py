@@ -1,0 +1,1160 @@
+"""The hub's saved state in a database as well (#491, P547 step 6).
+
+One SQLite file, ``~/.ensemble/state.sqlite3``, holds what the chat store's
+files hold (``chat_store.py``: rooms and their message logs, points, threads,
+sends, the PO queue, the asks' mark) and the project and board lists. The
+files stay the master: every save writes them exactly as before, and nothing
+reads the database yet. ``docs/database.md`` has the schema, its migrations
+and the way back.
+
+* :func:`note` is called after each save, under the saver's lock. It only puts
+  the record's name on a list, and never raises. One thread, the only one that
+  writes the database, then reads the file and brings its rows up to date.
+* Any failure stops the writing on this hub (the files carry on), keeps the
+  reason in ``state-database.json`` and tells the PO once. It stays stopped
+  until :func:`start_again`.
+* A check (nightly, or :func:`check_now`) makes every file again from the
+  database and compares it with the one on the disk, byte for byte, and the
+  columns with what the texts say. A later step may read the database only
+  while :func:`may_read` says so.
+* The way back: :func:`rebuild` writes the files from the database alone.
+
+From a shell: ``python3 state_db.py status | check | rebuild | copy |
+roundtrip`` (``ensemble db ...``, or the app with ``--run state_db ...``).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import io
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import durable
+
+DB_NAME = "state.sqlite3"
+STATUS_NAME = "state-database.json"
+DIFFERENCES_NAME = "state-database-differences.jsonl"
+CHECK_HOUR = 3              # the nightly check: the first tick after 03:00
+MERGE_S = 0.1               # saves this close together are one write
+READ_TRIES = 20             # a file that cannot be read this often stops the writing
+SHOWN_DIFFERENCES = 20      # in the status; the log has them all
+
+# Where each area's files are, under the state folder. {} is the room's id.
+FILES = {
+    "chat": ("rooms/{}.json", "rooms/messages/{}.jsonl"),
+    "points": ("points/{}.json",),
+    "threads": ("threads/{}.json",),
+    "sends": ("sends/{}.json",),
+    "po_messages": ("po_messages.json",),
+    "asks": ("ask-repeats-since",),
+    "projects": ("projects.json",),
+    "boards": ("boards.json",),
+}
+HEAD, LOG = FILES["chat"]
+
+# ---------------------------------------------------------------------------
+# The schema. A change is a new entry at the end, never an edit of an old one:
+# PRAGMA user_version counts the entries a file has had.
+# ---------------------------------------------------------------------------
+
+MIGRATIONS = ["""
+CREATE TABLE files (            -- one row per file held
+    path  TEXT PRIMARY KEY,     -- under the state folder, with "/"
+    area  TEXT NOT NULL,
+    room  TEXT NOT NULL,
+    mtime INTEGER NOT NULL,     -- of the file these rows were read from (ns)
+    size  INTEGER NOT NULL,
+    raw   BLOB                  -- its bytes, only when the rows cannot give them back
+) WITHOUT ROWID;
+CREATE TABLE chats (            -- a room file: a task or a PO chat
+    id TEXT PRIMARY KEY, project TEXT, no INTEGER, title TEXT, status TEXT, workflow TEXT,
+    priority INTEGER, waiting_for TEXT, created REAL, updated REAL, workflow_at REAL, merged_at REAL,
+    head TEXT NOT NULL          -- the whole room file
+);
+CREATE INDEX chats_project ON chats (project, workflow, updated);
+CREATE TABLE messages (         -- a room's message log, a row per line
+    chat TEXT NOT NULL, seq INTEGER NOT NULL,
+    id TEXT, ts REAL, sender TEXT, recipient TEXT, kind TEXT,
+    body TEXT NOT NULL,         -- the line
+    PRIMARY KEY (chat, seq)
+);
+CREATE INDEX messages_id ON messages (chat, id);
+CREATE TABLE points (           -- the points of a ledger; the rest of it is in records
+    chat TEXT NOT NULL, seq INTEGER NOT NULL,
+    id TEXT, n INTEGER, state TEXT, owner TEXT, created REAL, state_at REAL, task TEXT,
+    body TEXT NOT NULL,         -- its text in the ledger
+    PRIMARY KEY (chat, seq)
+);
+CREATE INDEX points_state ON points (state, chat);
+CREATE TABLE projects (
+    seq INTEGER PRIMARY KEY, id TEXT, name TEXT, path TEXT, po_chat TEXT, created REAL,
+    body TEXT NOT NULL
+);
+CREATE TABLE records (          -- every other file, whole (a ledger without its points)
+    path TEXT PRIMARY KEY, body TEXT NOT NULL,
+    tail TEXT                   -- a ledger: what follows its points
+);
+"""]
+
+# Each table's columns read from a record's JSON: (key, type).
+COLUMNS = {
+    "chats": (("projectId", str), ("no", int), ("title", str), ("status", str), ("workflow", str),
+              ("priority", int), ("waitingFor", str), ("createdAt", float), ("updatedAt", float),
+              ("workflowAt", float), ("mergedAt", float)),
+    "messages": (("id", str), ("ts", float), ("from", str), ("to", str), ("kind", str)),
+    "points": (("id", str), ("n", int), ("state", str), ("owner", str), ("createdAt", float),
+               ("stateAt", float), ("task", str)),
+    "projects": (("id", str), ("name", str), ("path", str), ("poRoomId", str), ("createdAt", float)),
+}
+
+# The names of those columns in the two tables with a row per item.
+NAMES = {"messages": "id, ts, sender, recipient, kind", "points": "id, n, state, owner, created, state_at, task"}
+
+_LEDGER_POINTS = re.compile(r'\A\{(?=(\r?\n)( +)").*?\1\2"points": \[\1', re.S)
+
+
+class NewerDatabase(RuntimeError):
+    pass
+
+
+def _value(v, kind):
+    """A JSON value as a column of ``kind`` holds it, None when it cannot."""
+    if v is None:
+        return None
+    try:
+        if kind is str:
+            v = v if isinstance(v, str) else json.dumps(v)
+            # A lone surrogate is legal in JSON and not in SQLite.
+            return v.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+        if kind is int:
+            v = int(v)
+            return v if -2 ** 63 <= v < 2 ** 63 else None
+        v = float(v)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _columns(table: str, d) -> tuple:
+    d = d if isinstance(d, dict) else {}
+    return tuple(_value(d.get(k), kind) for k, kind in COLUMNS[table])
+
+
+def _parsed(text: str):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def split_ledger(text: str) -> tuple[str, list[str], str] | None:
+    """A points ledger as (what is before its points, each point's text, what
+    follows), None when it is not indented JSON. A newline inside a string is
+    escaped, so the lines alone tell where a point ends. The indent is the
+    file's own: 1 today, 2 in the ledgers of an older hub."""
+    begin = _LEDGER_POINTS.search(text)
+    if not begin:
+        return None
+    nl, pad = begin.groups()
+    start, end = begin.end(), text.find(f"{nl}{pad}]", begin.end())
+    if end < 0:
+        return None
+    close = f"{nl}{pad * 2}}}"
+    parts = text[start:end].split(f"{close},{nl}")
+    parts = [p + close for p in parts[:-1]] + parts[-1:]
+    head, tail = text[:start], text[end:]
+    if join_ledger(head, parts, tail) != text or not all(isinstance(_parsed(p), dict) for p in parts):
+        return None
+    return head, parts, tail
+
+
+def join_ledger(head: str, parts: list[str], tail: str) -> str:
+    return head + ("," + ("\r\n" if head.endswith("\r\n") else "\n")).join(parts) + tail
+
+
+def _loose_points(text: str) -> list[str]:
+    d = _parsed(text)
+    points = d.get("points") if isinstance(d, dict) else None
+    return [json.dumps(p) for p in points] if isinstance(points, list) else []
+
+
+def _inline(d) -> list[str] | None:
+    """The messages of a room file from before the message log, None when it has a log."""
+    if isinstance(d, dict) and "messageLog" not in d and isinstance(d.get("messages"), list):
+        return [json.dumps(m) for m in d["messages"]]
+    return None
+
+
+def area_of(path: str) -> tuple[str, str] | None:
+    """(area, room id) of a path under the state folder, None when it is not held."""
+    for area, patterns in FILES.items():
+        for pat in patterns:
+            if "{}" not in pat:
+                if path == pat:
+                    return area, ""
+                continue
+            before, after = pat.split("{}")
+            room = path[len(before):len(path) - len(after)]
+            if path == before + room + after and room.startswith("room-") and "/" not in room and "." not in room:
+                return area, room
+    return None
+
+
+def scan(state_dir: Path) -> dict[str, tuple[int, int]]:
+    """Every file on the disk the database holds: {path: (mtime, size)}."""
+    out = {}
+    for patterns in FILES.values():
+        for pat in patterns:
+            if "{}" not in pat:
+                st = _stat(state_dir / pat)
+                if st:
+                    out[pat] = st
+                continue
+            folder = pat.rsplit("/", 1)[0]
+            try:
+                entries = list(os.scandir(state_dir / folder))
+            except FileNotFoundError:
+                continue
+            for e in entries:
+                path = f"{folder}/{e.name}"
+                if area_of(path) and (st := _stat(Path(e.path))):
+                    out[path] = st
+    return out
+
+
+def _stat(p: Path) -> tuple[int, int] | None:
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _read(p: Path, start: int = 0) -> tuple[tuple[int, int], bytes] | None:
+    """A file's (mtime, size) and its bytes from ``start`` to that size: a log
+    appended to while it is read gives what it held when it was opened."""
+    try:
+        with open(p, "rb") as f:
+            st = os.fstat(f.fileno())
+            f.seek(start)
+            return (st.st_mtime_ns, st.st_size), f.read(max(0, st.st_size - start))
+    except FileNotFoundError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The database: files in, files out
+# ---------------------------------------------------------------------------
+
+class Store:
+    """The open database. One thread uses it at a time."""
+
+    def __init__(self, db: Path, *, read_only: bool = False):
+        self.db = db
+        if read_only:
+            self.conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5,
+                                        isolation_level=None, check_same_thread=False)
+        else:
+            db.parent.mkdir(parents=True, exist_ok=True)
+            if not db.exists():
+                os.close(os.open(db, os.O_CREAT | os.O_WRONLY, 0o600))      # it holds chats and tokens
+            self.conn = sqlite3.connect(db, timeout=5, isolation_level=None, check_same_thread=False)
+        try:
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > len(MIGRATIONS):
+                raise NewerDatabase(f"the database is version {version}; this Ensemble knows version {len(MIGRATIONS)}")
+            if read_only:
+                if version < len(MIGRATIONS):
+                    raise RuntimeError(f"the database is version {version}: start the hub once to bring it up to date")
+                return
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute(f"PRAGMA journal_size_limit={64 * 2 ** 20}")
+            for n in range(version, len(MIGRATIONS)):
+                self.conn.executescript(f"BEGIN IMMEDIATE;\n{MIGRATIONS[n]}\nPRAGMA user_version={n + 1};\nCOMMIT;")
+        except BaseException:
+            self.conn.close()
+            raise
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def held(self) -> dict[str, tuple[int, int]]:
+        return {p: (m, s) for p, m, s in self.conn.execute("SELECT path, mtime, size FROM files")}
+
+    def held_one(self, path: str) -> tuple[int, int] | None:
+        return self.conn.execute("SELECT mtime, size FROM files WHERE path=?", (path,)).fetchone()
+
+    # -- in
+
+    def take(self, state_dir: Path, path: str, whole: bool = True) -> int:
+        """Bring the rows of one file up to date with the disk; the bytes read.
+        ``whole`` False: a log that only grew is read from where it ended."""
+        area, room = area_of(path)
+        full = state_dir / path
+        if area == "chat" and path.endswith(".jsonl") and not whole:
+            n = self._take_new_lines(full, path, room)
+            if n is not None:
+                return n
+        got = _read(full)
+        if got is None:
+            self._drop(path, area, room)
+            return 0
+        st, data = got
+        raw = None
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raw, text = data, data.decode("utf-8", "replace")
+        if area == "chat" and path.endswith(".jsonl"):
+            lines = text.split("\n")
+            if lines[-1]:
+                raw = data              # its last line was cut off
+            else:
+                lines.pop()
+            self._rows("messages", room, lines)
+        elif area == "chat":
+            d = _parsed(text)
+            inline = _inline(d)
+            if inline is not None and not self.held_one(LOG.format(room)):
+                self._rows("messages", room, inline)
+            self.conn.execute(
+                "INSERT OR REPLACE INTO chats (id, project, no, title, status, workflow, priority, waiting_for,"
+                " created, updated, workflow_at, merged_at, head) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (room, *_columns("chats", d), text))
+        else:
+            tail = None
+            if area == "points":
+                parts = split_ledger(text)
+                if parts:
+                    self._rows("points", room, parts[1])
+                    text, tail = parts[0], parts[2]
+                else:                   # its rows for the lists, the file as it is
+                    self._rows("points", room, _loose_points(text))
+            elif area == "projects":
+                self.conn.execute("DELETE FROM projects")
+                self.conn.executemany(
+                    "INSERT INTO projects (seq, id, name, path, po_chat, created, body) VALUES (?,?,?,?,?,?,?)",
+                    self._projects(text))
+            self.conn.execute("INSERT OR REPLACE INTO records (path, body, tail) VALUES (?,?,?)", (path, text, tail))
+        self.conn.execute("INSERT OR REPLACE INTO files (path, area, room, mtime, size, raw) VALUES (?,?,?,?,?,?)",
+                          (path, area, room, *st, raw))
+        return len(data)
+
+    @staticmethod
+    def _projects(text: str) -> list[tuple]:
+        d = _parsed(text)
+        return [(i, *_columns("projects", p), json.dumps(p)) for i, p in enumerate(d if isinstance(d, list) else [])]
+
+    def _take_new_lines(self, full: Path, path: str, room: str) -> int | None:
+        """The lines added to a log since it was last read; None when that is
+        not all that happened to it."""
+        row = self.conn.execute("SELECT size, raw IS NULL FROM files WHERE path=?", (path,)).fetchone()
+        if not row or not row[1] or not row[0]:
+            return None
+        last = self.conn.execute("SELECT seq, body FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 1",
+                                 (room,)).fetchone()
+        if not last:
+            return None
+        end = last[1].encode("utf-8") + b"\n"
+        got = _read(full, max(0, row[0] - len(end)))
+        # The line before must be the one held: a log cut back and appended to
+        # again (a room file that could not be written) is another log.
+        if got is None or got[0][1] < row[0] or not got[1].startswith(end) or not got[1].endswith(b"\n"):
+            return None
+        try:
+            lines = got[1][len(end):].decode("utf-8").split("\n")[:-1]
+        except UnicodeDecodeError:
+            return None
+        self._insert("messages", room, [(last[0] + 1 + i, b) for i, b in enumerate(lines)])
+        self.conn.execute("UPDATE files SET mtime=?, size=? WHERE path=?", (*got[0], path))
+        return len(got[1])
+
+    def _insert(self, table: str, room: str, rows: list[tuple[int, str]]) -> None:
+        marks = ",".join("?" * (len(COLUMNS[table]) + 3))
+        self.conn.executemany(f"INSERT OR REPLACE INTO {table} (chat, seq, {NAMES[table]}, body) VALUES ({marks})",
+                              ((room, seq, *_columns(table, _parsed(b)), b) for seq, b in rows))
+
+    def _rows(self, table: str, room: str, bodies: list[str]) -> None:
+        """The room's rows of ``table`` are ``bodies``; only those that differ are written."""
+        had = dict(self.conn.execute(f"SELECT seq, body FROM {table} WHERE chat=?", (room,)))
+        self._insert(table, room, [(i, b) for i, b in enumerate(bodies) if had.get(i) != b])
+        if len(had) > len(bodies):
+            self.conn.execute(f"DELETE FROM {table} WHERE chat=? AND seq>=?", (room, len(bodies)))
+
+    def _drop(self, path: str, area: str, room: str) -> None:
+        self.conn.execute("DELETE FROM files WHERE path=?", (path,))
+        if area == "chat":
+            table, key = ("messages", "chat") if path.endswith(".jsonl") else ("chats", "id")
+            self.conn.execute(f"DELETE FROM {table} WHERE {key}=?", (room,))
+            if table == "chats" and not self.held_one(LOG.format(room)):
+                self.conn.execute("DELETE FROM messages WHERE chat=?", (room,))
+            return
+        self.conn.execute("DELETE FROM records WHERE path=?", (path,))
+        if area == "points":
+            self.conn.execute("DELETE FROM points WHERE chat=?", (room,))
+        elif area == "projects":
+            self.conn.execute("DELETE FROM projects")
+
+    # -- out
+
+    def content(self, path: str) -> bytes | None:
+        """The file as the database alone gives it back, None when it holds none."""
+        row = self.conn.execute("SELECT raw FROM files WHERE path=?", (path,)).fetchone()
+        if row is None:
+            return None
+        if row[0] is not None:
+            return bytes(row[0])
+        area, room = area_of(path)
+        if area == "chat" and path.endswith(".jsonl"):
+            return "".join(b + "\n" for b, in self.conn.execute(
+                "SELECT body FROM messages WHERE chat=? ORDER BY seq", (room,))).encode("utf-8")
+        if area == "chat":
+            head = self.conn.execute("SELECT head FROM chats WHERE id=?", (room,)).fetchone()
+            return head[0].encode("utf-8") if head else None
+        rec = self.conn.execute("SELECT body, tail FROM records WHERE path=?", (path,)).fetchone()
+        if rec is None:
+            return None
+        if rec[1] is None:
+            return rec[0].encode("utf-8")
+        parts = [b for b, in self.conn.execute("SELECT body FROM points WHERE chat=? ORDER BY seq", (room,))]
+        return join_ledger(rec[0], parts, rec[1]).encode("utf-8")
+
+    def columns_differ(self, path: str) -> str:
+        """What is wrong with the columns a file's rows have, "" when nothing is."""
+        area, room = area_of(path)
+        if area == "chat" and not path.endswith(".jsonl"):
+            row = self.conn.execute(
+                "SELECT project, no, title, status, workflow, priority, waiting_for, created, updated,"
+                " workflow_at, merged_at, head FROM chats WHERE id=?", (room,)).fetchone()
+            ok = row and row[:-1] == _columns("chats", _parsed(row[-1]))
+            if not ok:
+                return "the chat's columns are not what its text says"
+            inline = _inline(_parsed(row[-1]))
+            if inline is not None and not self.held_one(LOG.format(room)):
+                if inline != [b for b, in self.conn.execute(
+                        "SELECT body FROM messages WHERE chat=? ORDER BY seq", (room,))]:
+                    return "the messages are not the room file's"
+                return self._rows_differ("messages", room)
+            return ""
+        if area == "points":
+            text, tail = self.conn.execute("SELECT body, tail FROM records WHERE path=?", (path,)).fetchone()
+            if tail is None and _loose_points(text) != [b for b, in self.conn.execute(
+                    "SELECT body FROM points WHERE chat=? ORDER BY seq", (room,))]:
+                return "the points are not the ledger's"
+        if area in ("chat", "points"):
+            return self._rows_differ("messages" if area == "chat" else "points", room)
+        if area == "projects":
+            body = self.conn.execute("SELECT body FROM records WHERE path=?", (path,)).fetchone()
+            rows = self.conn.execute("SELECT seq, id, name, path, po_chat, created, body FROM projects ORDER BY seq")
+            if not body or list(rows) != self._projects(body[0]):
+                return "the project rows are not what the file says"
+        return ""
+
+    def _rows_differ(self, table: str, room: str) -> str:
+        for n, row in enumerate(self.conn.execute(
+                f"SELECT seq, {NAMES[table]}, body FROM {table} WHERE chat=? ORDER BY seq", (room,))):
+            if row[0] != n or row[1:-1] != _columns(table, _parsed(row[-1])):
+                return f"row {row[0]} of {table} is not what its text says"
+        return ""
+
+    def damage(self) -> str:
+        """What SQLite's own check finds, "" when the database is whole."""
+        said = self.conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+        return "" if said == "ok" else str(said)
+
+
+def compare(store: Store, state_dir: Path, path: str, settle=lambda: None, wait: float = 0.3) -> tuple[str, str]:
+    """One file against the database: ("same", ""), ("differs", what) or
+    ("moving", "") for one that is written faster than it can be compared.
+    ``settle`` brings the database up to date with the saves told so far."""
+    full, seen = state_dir / path, set()
+    for attempt in range(6):
+        if attempt:
+            time.sleep(wait)
+        settle()
+        disk, held = _stat(full), store.held_one(path)
+        if disk is None and held is None:
+            return "same", ""
+        if disk != held:
+            seen.add(disk)
+            continue
+        got = _read(full)
+        if got is None or got[0] != held:
+            seen.add(got and got[0])
+            continue
+        ours = store.content(path)
+        if ours is None:
+            return "differs", "the database lists the file but not what it holds"
+        if ours != got[1]:
+            at = next((i for i, (a, b) in enumerate(zip(ours, got[1])) if a != b), min(len(ours), len(got[1])))
+            return "differs", f"byte {at} is another one ({len(got[1])} bytes in the file, {len(ours)} in the database)"
+        said = store.columns_differ(path)
+        return ("differs", said) if said else ("same", "")
+    if len(seen) > 1:
+        return "moving", ""
+    if disk is None:
+        return "differs", "the file is gone, the database still holds it"
+    if held is None:
+        return "differs", "the database does not hold the file"
+    return "differs", "the file was changed and the database was not told"
+
+
+# ---------------------------------------------------------------------------
+# The writer: one thread, the database's only one
+# ---------------------------------------------------------------------------
+
+class Writer:
+    def __init__(self, state_dir: Path, tell=None):
+        self.dir = Path(state_dir)
+        self.tell_person = tell
+        self.cond = threading.Condition()
+        self.dirty: dict[str, bool] = {}    # path -> read it whole
+        self.tries: dict[str, int] = {}
+        self.want_check = False
+        self.closing = False
+        self.busy = True
+        self.ready = False                  # every file is in
+        self.phase = "starting"
+        self.store: Store | None = None
+        self.thread = threading.Thread(target=self._run, name="state-database", daemon=True)
+
+    # -- for the savers
+
+    def note(self, area: str, room_id: str, whole: bool) -> None:
+        paths = [p.format(room_id) for p in FILES[area]]
+        with self.cond:
+            for p in paths:
+                self.dirty[p] = self.dirty.get(p, False) or whole
+            self.cond.notify_all()
+
+    # -- the thread
+
+    def _run(self) -> None:
+        try:
+            self.store = Store(self.dir / DB_NAME)
+            self._catch_up()
+            while not self.closing:
+                with self.cond:
+                    self.busy = False
+                    self.cond.notify_all()
+                    self.cond.wait_for(lambda: self.dirty or self.want_check or self.closing)
+                    self.busy = True
+                if self.dirty and not self.closing:
+                    time.sleep(MERGE_S)
+                self._drain()
+                if self.want_check and not self.closing:
+                    self._check()
+                    self.want_check = False
+        except Exception as e:      # noqa: BLE001 — whatever it is, the files carry on without the database
+            _stopped(self, f"{type(e).__name__}: {e}")
+        finally:
+            with self.cond:
+                self.busy, self.phase = False, "ended"
+                self.cond.notify_all()
+            try:
+                if self.store:
+                    self.store.close()
+            except sqlite3.Error:
+                pass
+
+    def _take(self, items: list[tuple[str, bool]]) -> None:
+        """These files into the database, in one transaction."""
+        failed = []
+        self.store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            for path, whole in items:
+                try:
+                    self.store.take(self.dir, path, whole)
+                    self.tries.pop(path, None)
+                except OSError as e:        # held open by another program for a moment
+                    self.tries[path] = self.tries.get(path, 0) + 1
+                    if self.tries[path] >= READ_TRIES:
+                        raise RuntimeError(f"{path} cannot be read: {e}") from e
+                    failed.append(path)
+            self.store.conn.execute("COMMIT")
+        except BaseException:
+            if self.store.conn.in_transaction:
+                self.store.conn.execute("ROLLBACK")
+            raise
+        if failed:
+            with self.cond:
+                for path in failed:
+                    self.dirty[path] = True
+            time.sleep(0.25)
+
+    def _drain(self) -> None:
+        while not self.closing:
+            with self.cond:
+                items, self.dirty = list(self.dirty.items()), {}
+            if not items:
+                return
+            self._take(items)
+
+    def _catch_up(self) -> None:
+        """Read what is not in the database as it is on the disk: all of it the
+        first time, else what a crash, a stop or an older version left."""
+        held, disk = self.store.held(), scan(self.dir)
+        todo = sorted(p for p in held.keys() | disk.keys() if held.get(p) != disk.get(p))
+        self.phase = "filling" if not held else "catching up"
+        t0 = time.time()
+        for i in range(0, len(todo), 20):
+            if self.closing:
+                return
+            t = time.monotonic()
+            self._take([(p, True) for p in todo[i:i + 20]])
+            self._drain()
+            self._rest(t)
+        if todo:
+            update_status(self.dir, catchUp={"at": time.time(), "files": len(todo), "first": not held,
+                                             "seconds": round(time.time() - t0, 1)})
+            print(f"[database] {'filled' if not held else 'caught up'}: {len(todo)} files in {time.time() - t0:.1f} s",
+                  flush=True)
+        self.ready, self.phase = True, "on"
+
+    def _rest(self, since: float) -> None:
+        """Leave the hub half of the time during long work."""
+        time.sleep(min(1.0, time.monotonic() - since))
+
+    def _check(self) -> None:
+        self.phase = "checking"
+        began, t0 = time.time(), time.monotonic()
+        damage = self.store.damage()
+        if damage:
+            raise RuntimeError(f"the database is damaged: {damage}")
+        paths = sorted(self.store.held().keys() | scan(self.dir).keys())
+        same, moving, differences = 0, 0, []
+        for path in paths:
+            if self.closing:
+                return
+            t = time.monotonic()
+            how, what = compare(self.store, self.dir, path, self._drain)
+            if how == "same":
+                same += 1
+            elif how == "moving":
+                moving += 1
+            else:
+                differences.append({"path": path, "what": what})
+            self._rest(t)
+        record_check(self.dir, began, same, moving, differences, time.monotonic() - t0)
+        if differences:
+            self._take([(d["path"], True) for d in differences])
+            _say(self, f"The nightly comparison of the database with the files found {len(differences)} "
+                       f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
+                       f"{differences[0]['what']}). This hub stays on its files, which are unharmed; the database "
+                       "was put right from them, and is compared again tonight.")
+        self.phase = "on"
+
+    # -- for the hub
+
+    def flush(self, timeout: float = 30) -> bool:
+        """Wait until everything told so far is in (tests, a stop)."""
+        with self.cond:
+            return self.cond.wait_for(lambda: not self.busy and not self.dirty and not self.want_check
+                                      or self.phase == "ended", timeout)
+
+    def close(self, timeout: float = 5) -> None:
+        self.flush(min(timeout, 2))
+        with self.cond:
+            self.closing = True
+            self.cond.notify_all()
+        if self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout)
+
+
+# ---------------------------------------------------------------------------
+# The status, kept across restarts
+# ---------------------------------------------------------------------------
+
+_STATUS_LOCK = threading.Lock()
+
+
+def read_status(state_dir: Path) -> dict:
+    d = durable.read_json(Path(state_dir) / STATUS_NAME)
+    return d if isinstance(d, dict) else {}
+
+
+def update_status(state_dir: Path, **fields) -> dict:
+    """Change fields of the status (None takes one out)."""
+    with _STATUS_LOCK:
+        d = {**read_status(state_dir), **fields}
+        d = {k: v for k, v in d.items() if v is not None}
+        durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+        return d
+
+
+def record_check(state_dir: Path, began: float, same: int, moving: int, differences: list[dict],
+                 seconds: float) -> None:
+    if differences:
+        with open(Path(state_dir) / DIFFERENCES_NAME, "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps({"at": began, **d}) + "\n" for d in differences)
+    clean = None if differences else read_status(state_dir).get("cleanSince") or began
+    update_status(state_dir, cleanSince=clean, lastCheck={
+        "at": began, "seconds": round(seconds, 1), "same": same, "notCompared": moving,
+        "differences": len(differences), "shown": differences[:SHOWN_DIFFERENCES]})
+
+
+# ---------------------------------------------------------------------------
+# The hub's side
+# ---------------------------------------------------------------------------
+
+_LOCK = threading.RLock()       # switching on and off
+_WRITER: Writer | None = None
+_COPYING = False
+_NEXT_CHECK = 0.0
+
+
+def note(area: str, room_id: str = "", whole: bool = False) -> None:
+    """A record was saved or deleted. ``whole``: a log was written again, not
+    only added to. Never raises, never waits for the database."""
+    w = _WRITER
+    if w is None:
+        return
+    try:
+        w.note(area, room_id, whole)
+    except Exception as e:      # noqa: BLE001 — a save never fails for the database
+        _stopped(w, f"{type(e).__name__}: {e}")
+
+
+def _say(w: Writer, text: str) -> None:
+    print(f"[database] {text}", flush=True)
+    if w.tell_person:
+        try:
+            w.tell_person(text)
+        except Exception as e:      # noqa: BLE001
+            print(f"[database] the PO was not told: {e!r}", flush=True)
+
+
+def _stopped(w: Writer, reason: str) -> None:
+    """The database failed: this hub writes its files alone from here on."""
+    global _WRITER
+    if _WRITER is not w:
+        return              # switched off meanwhile, or stopped already
+    _WRITER = None
+    with w.cond:
+        w.closing = True
+        w.cond.notify_all()
+    try:
+        update_status(w.dir, stopped={"at": time.time(), "reason": reason}, cleanSince=None)
+    except OSError as e:
+        print(f"[database] the status was not written: {e!r}", flush=True)
+    threading.Thread(target=_say, name="state-database-stopped", daemon=True, args=(
+        w, f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
+           "the database stays off on this hub until it is started again.")).start()
+
+
+def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False) -> None:
+    """Database writing on or off, as the setting says. The first time on, a
+    full copy of the state is made before anything is written. A stop after
+    a failure lasts over restarts, until a person switches it on again."""
+    global _WRITER, _COPYING
+    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
+        return
+    state_dir = Path(state_dir)
+    with _LOCK:
+        if not on:
+            w, _WRITER = _WRITER, None
+            if w:
+                w.close()
+            if read_status(state_dir):
+                update_status(state_dir, copy=None, stopped=None, cleanSince=None)
+            return
+        if _WRITER or _COPYING:
+            return
+        status = read_status(state_dir)
+        if status.get("stopped"):
+            if not by_person:
+                return
+            update_status(state_dir, stopped=None)
+        _COPYING = True
+    threading.Thread(target=_begin, args=(state_dir, tell), name="state-database-start", daemon=True).start()
+
+
+def _begin(state_dir: Path, tell) -> None:
+    global _WRITER, _COPYING
+    w = Writer(state_dir, tell)
+    try:
+        if not read_status(state_dir).get("copy"):
+            made = full_copy(state_dir)
+            update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+        with _LOCK:
+            if not _COPYING:
+                return              # switched off meanwhile
+            _WRITER, _COPYING = w, False
+            w.thread.start()
+    except Exception as e:          # noqa: BLE001 — no copy: nothing is written to the database
+        with _LOCK:
+            if not _COPYING:
+                return
+            _COPYING, _WRITER = False, w
+        _stopped(w, f"the full copy of the state could not be made ({e})")
+
+
+def start_again(state_dir: Path, tell=None) -> str:
+    """After a failure: a damaged database is put aside and filled again from
+    the files. Returns why not, "" when it was started."""
+    state_dir = Path(state_dir)
+    with _LOCK:
+        if _WRITER or _COPYING:
+            return "It is writing already."
+        db = state_dir / DB_NAME
+        if db.exists():
+            try:
+                store = Store(db)
+                try:
+                    damage = store.damage()
+                finally:
+                    store.close()
+            except NewerDatabase as e:
+                return f"Not started: {e}."
+            except sqlite3.OperationalError as e:
+                if "malformed" not in str(e):
+                    return f"Not started: {e}."
+                damage = str(e)
+            except sqlite3.DatabaseError as e:
+                damage = str(e)
+            if damage:
+                _put_aside(db)
+        switch(True, state_dir, tell, by_person=True)
+    return ""
+
+
+def _put_aside(db: Path) -> None:
+    stamp = int(time.time())
+    for end in ("", "-wal", "-shm"):
+        p = db.with_name(db.name + end)
+        if p.exists():
+            p.replace(db.with_name(f"{db.name}.damaged-{stamp}{end}"))
+
+
+def stop() -> None:
+    """The hub ends: what was told goes in first (a restart reads the rest)."""
+    global _WRITER, _COPYING
+    with _LOCK:
+        w, _WRITER, _COPYING = _WRITER, None, False
+    if w:
+        w.close()
+
+
+def check_now() -> bool:
+    """Compare every file now; False when nothing is being written."""
+    w = _WRITER
+    if w is None:
+        return False
+    with w.cond:
+        w.want_check = True
+        w.cond.notify_all()
+    return True
+
+
+def _next_check(after: float) -> float:
+    d = datetime.datetime.fromtimestamp(after)
+    at = d.replace(hour=CHECK_HOUR, minute=0, second=0, microsecond=0)
+    if at <= d:
+        at += datetime.timedelta(days=1)
+    return at.timestamp()
+
+
+def maybe_tick(now: float | None = None) -> None:
+    """The nightly check: once a day, the first tick after CHECK_HOUR; a hub
+    that was off at that hour makes it up when it is on."""
+    global _NEXT_CHECK
+    w = _WRITER
+    if w is None or not w.ready:
+        return
+    now = time.time() if now is None else now
+    status = read_status(w.dir)
+    last = max((status.get("lastCheck") or {}).get("at") or 0, (status.get("copy") or {}).get("at") or 0, _NEXT_CHECK)
+    if now >= _next_check(last) and check_now():
+        _NEXT_CHECK = now       # asked: not again while it runs
+
+
+def may_read() -> bool:
+    """Whether a later step may read the database on this hub: it is written,
+    every file is in, and the last check found all of it the same."""
+    w = _WRITER
+    return bool(w and w.ready and read_status(w.dir).get("cleanSince"))
+
+
+def health(state_dir: Path) -> dict:
+    """How it stands, for /api/health and the setting's status line."""
+    w, status = _WRITER, read_status(state_dir)
+    state = "copying" if _COPYING else w.phase if w else "stopped" if status.get("stopped") else "off"
+    out = {"state": state}
+    if state != "off":
+        out.update({k: status[k] for k in ("stopped", "lastCheck", "cleanSince", "catchUp", "copy") if k in status})
+        out["mayRead"] = may_read()
+        try:
+            out["bytes"] = (Path(state_dir) / DB_NAME).stat().st_size
+        except OSError:
+            pass
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The full copy before a switch
+# ---------------------------------------------------------------------------
+
+# Not state: logs, caches, what is made again at a start, the copies
+# themselves, and the code of an Ensemble installed in the state folder.
+COPY_SKIP = {"logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
+             "agents", "backends", "docs", "hooks", "packaging", "relay", "skills", "static", "tests", "tools"}
+TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
+
+
+def _copied(state_dir: Path) -> list[Path]:
+    out = []
+    for e in sorted(state_dir.iterdir()):
+        if e.is_file() and (e.suffix in (".json", ".jsonl") or e.name in ("ask-repeats-since",)):
+            out.append(e)
+        elif e.is_dir() and not e.is_symlink() and e.name not in COPY_SKIP and not e.name.startswith("pty-"):
+            for root, _dirs, files in os.walk(e):
+                out += [Path(root) / f for f in sorted(files) if not f.endswith(".tmp")]
+    return [p for p in out if p.is_file()]
+
+
+def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
+    """The hub's whole state in one archive (readable by this user only):
+    ``backups/before-database-<time>.tar.gz``. Raises when it is not whole."""
+    state_dir = Path(state_dir)
+    dest = Path(dest or state_dir / "backups" / f"before-database-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    files = _copied(state_dir)
+    turns = state_dir / TURNS
+    need = sum((_stat(p) or (0, 0))[1] for p in files) + ((_stat(turns) or (0, 0))[1] * 2)
+    free = shutil.disk_usage(dest.parent).free
+    if free < need + 2 ** 30:
+        raise RuntimeError(f"not enough free space: {need / 1e9:.1f} GB to copy, {free / 1e9:.1f} GB free")
+    part = dest.with_name(dest.name + ".part")
+    names, big = [], dest.with_name(dest.name + ".turns")
+    try:
+        with os.fdopen(os.open(part, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb") as out:
+            with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as tar:
+                def add(p: Path, name: str) -> None:
+                    # Its bytes first: a file that changes meanwhile cannot tear the archive.
+                    try:
+                        data, info = p.read_bytes(), tar.gettarinfo(str(p), name)
+                    except FileNotFoundError:
+                        return
+                    if not info.isreg():        # a second link to a file: stored as a file
+                        info.type, info.linkname = tarfile.REGTYPE, ""
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+                    names.append(name)
+                for p in files:
+                    add(p, p.relative_to(state_dir).as_posix())
+                if turns.exists():
+                    os.close(os.open(big, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600))
+                    src = sqlite3.connect(turns.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+                    try:
+                        dst = sqlite3.connect(big)
+                        try:
+                            src.backup(dst)
+                        finally:
+                            dst.close()
+                    finally:
+                        src.close()
+                    add(big, TURNS)
+            out.flush()
+            os.fsync(out.fileno())
+        with tarfile.open(part, "r:gz") as tar:
+            if [m.name for m in tar] != names:
+                raise RuntimeError("the archive does not read back whole")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
+        big.unlink(missing_ok=True)
+    return dest
+
+
+# ---------------------------------------------------------------------------
+# The way back
+# ---------------------------------------------------------------------------
+
+def _put(path: Path, data: bytes, mtime: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".rebuild.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.utime(tmp, ns=(mtime, mtime))
+    os.replace(tmp, path)
+
+
+def rebuild(db: Path, out_dir: Path) -> dict:
+    """Write every file the database holds into ``out_dir``, from the database
+    alone: {"files", "bytes"}. ``out_dir`` must be empty or not there."""
+    out_dir = Path(out_dir)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise RuntimeError(f"{out_dir} is not empty")
+    store, n, size = Store(Path(db), read_only=True), 0, 0
+    try:
+        damage = store.damage()
+        if damage:
+            raise RuntimeError(f"the database is damaged: {damage}")
+        store.conn.execute("BEGIN")         # one moment of a database that is being written
+        for path, (mtime, _size) in sorted(store.held().items()):
+            data = store.content(path)
+            if data is None:
+                raise RuntimeError(f"the database lists {path} but not what it holds")
+            _put(out_dir / path, data, mtime)
+            n, size = n + 1, size + len(data)
+    finally:
+        store.close()
+    return {"files": n, "bytes": size}
+
+
+def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
+    """The state's files from its database, with the hub stopped. A file that
+    changes goes to ``backups/before-rebuild-<time>/`` first; one the database
+    does not hold is left where it is and named. Refuses when a file is newer
+    than its rows, unless ``force``."""
+    state_dir = Path(state_dir)
+    if hub_answers(state_dir):
+        raise RuntimeError("the hub is running: stop it first")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    made, kept = state_dir / f"rebuild-{stamp}", state_dir / "backups" / f"before-rebuild-{stamp}"
+    try:
+        out = rebuild(state_dir / DB_NAME, made)
+        new, disk = scan(made), scan(state_dir)
+        newer = sorted(p for p, st in disk.items() if p not in new or st[0] > new[p][0])
+        change = [p for p in sorted(new) if p not in disk or (made / p).read_bytes() != (state_dir / p).read_bytes()]
+        old = [p for p in newer if p in change or p not in new]
+        if old and not force:
+            raise RuntimeError(f"{len(old)} files are newer than the database or not in it (first: {old[0]}); "
+                               "the files were left alone. --force writes the database's over them")
+        # Logs before their room files: a stop between the two leaves a room that reads.
+        for p in sorted(change, key=lambda p: not p.endswith(".jsonl")):
+            if p in disk:
+                (kept / p).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(state_dir / p, kept / p)
+            _put(state_dir / p, (made / p).read_bytes(), new[p][0])
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+    return {**out, "written": len(change), "kept": str(kept) if kept.exists() else "",
+            "notHeld": sorted(p for p in disk if p not in new)}
+
+
+def hub_answers(state_dir: Path) -> bool:
+    """Whether a hub answers on the port this state folder's hub was last on."""
+    try:
+        port = int((Path(state_dir) / "server.port").read_text().strip())
+    except (OSError, ValueError):
+        if Path(state_dir).resolve() != (Path.home() / ".ensemble").resolve():
+            return False
+        port = int(os.environ.get("ENSEMBLE_PORT") or 8765)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as r:
+            return "pid" in json.loads(r.read())
+    except OSError as e:
+        return hasattr(e, "code")       # an answer, if not a good one
+    except ValueError:
+        return True
+
+
+def roundtrip(state_dir: Path) -> dict:
+    """Files, database, files: a new database from ``state_dir`` (only read),
+    files from it, and every byte compared."""
+    state_dir = Path(state_dir)
+    with tempfile.TemporaryDirectory(prefix="ens-roundtrip-") as tmp:
+        t0 = time.monotonic()
+        store = Store(Path(tmp) / DB_NAME)
+        try:
+            paths = sorted(scan(state_dir))
+            store.conn.execute("BEGIN")
+            for path in paths:
+                store.take(state_dir, path)
+            store.conn.execute("COMMIT")
+            t1 = time.monotonic()
+            columns = [f"{p}: {said}" for p in paths if (said := store.columns_differ(p))]
+            raw = [p for p, in store.conn.execute("SELECT path FROM files WHERE raw IS NOT NULL")]
+            counts = {t: store.conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                      for t in ("chats", "messages", "points", "projects", "records")}
+        finally:
+            store.close()
+        t2 = time.monotonic()
+        out = rebuild(Path(tmp) / DB_NAME, Path(tmp) / "files")
+        t3 = time.monotonic()
+        wrong = columns
+        for path in paths:
+            if (state_dir / path).read_bytes() != (Path(tmp) / "files" / path).read_bytes():
+                wrong.append(f"{path}: other bytes")
+        extra = [p.relative_to(Path(tmp) / "files").as_posix() for p in (Path(tmp) / "files").rglob("*") if p.is_file()]
+        wrong += [f"{p}: not in the state" for p in sorted(set(extra) - set(paths))]
+        return {**out, "rows": counts, "keptAsBytes": raw, "databaseBytes": (Path(tmp) / DB_NAME).stat().st_size,
+                "fillSeconds": round(t1 - t0, 1), "rebuildSeconds": round(t3 - t2, 1), "wrong": wrong}
+
+
+# ---------------------------------------------------------------------------
+# From a shell
+# ---------------------------------------------------------------------------
+
+def _check_from_shell(state_dir: Path) -> int:
+    store = Store(state_dir / DB_NAME, read_only=True)
+    bad = moving = n = 0
+    try:
+        if store.damage():
+            print(f"the database is damaged: {store.damage()}")
+            return 1
+        for path in sorted(store.held().keys() | scan(state_dir).keys()):
+            how, what = compare(store, state_dir, path, wait=1.0 if hub_answers(state_dir) else 0)
+            n, moving = n + 1, moving + (how == "moving")
+            if how == "differs":
+                bad += 1
+                print(f"{path}: {what}")
+    finally:
+        store.close()
+    print(f"{n} files, {bad} different, {moving} not compared (being written)")
+    return 1 if bad else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ensemble db", description="The database beside the hub's files.")
+    ap.add_argument("--state", type=Path, default=Path.home() / ".ensemble", help="the state folder (~/.ensemble)")
+    sub = ap.add_subparsers(dest="do", required=True)
+    sub.add_parser("status", help="how it stands")
+    sub.add_parser("check", help="compare every file with the database (reads only)")
+    back = sub.add_parser("rebuild", help="the way back: write the files from the database")
+    where = back.add_mutually_exclusive_group(required=True)
+    where.add_argument("--to", type=Path, help="an empty folder")
+    where.add_argument("--in-place", action="store_true", help="the state folder itself, with the hub stopped")
+    back.add_argument("--force", action="store_true", help="in place: also over files newer than the database")
+    copy = sub.add_parser("copy", help="the whole state in one archive")
+    copy.add_argument("--to", type=Path)
+    sub.add_parser("roundtrip", help="files, database, files: compare every byte (reads only)")
+    a = ap.parse_args(argv)
+    try:
+        if a.do == "status":
+            print(json.dumps(read_status(a.state) or {"state": "never on"}, indent=1))
+        elif a.do == "check":
+            return _check_from_shell(a.state)
+        elif a.do == "rebuild":
+            print(json.dumps(rebuild_in_place(a.state, force=a.force) if a.in_place
+                             else rebuild(a.state / DB_NAME, a.to), indent=1))
+        elif a.do == "copy":
+            print(full_copy(a.state, a.to))
+        else:
+            got = roundtrip(a.state)
+            print(json.dumps(got, indent=1))
+            return 1 if got["wrong"] else 0
+    except (OSError, RuntimeError, sqlite3.Error) as e:
+        print(f"failed: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

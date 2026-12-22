@@ -2403,6 +2403,9 @@ _SETTINGS_DEFAULTS = {
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
+    # The hub's saves go to a database beside the files too (#491,
+    # state_db.py); counts only while experimental.enabled().
+    "database": False,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -2651,6 +2654,7 @@ def settings_for_page() -> dict:
     out["experimentalOn"] = allowed and out.get(experimental.SETTING) is True
     if not allowed:
         out.pop(experimental.SETTING, None)
+        out.pop("database", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3450,7 +3454,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn",
-                 "experimental"):
+                 "experimental", "database"):
             v = bool(v)
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -7877,6 +7881,7 @@ def save_projects(projects: list[dict]) -> None:
     durable.write_tmp(tmp, json.dumps(projects, indent=2))
     tmp.replace(PROJECTS_FILE)
     changes.note("tasks")
+    state_db.note("projects")
 
 
 # ---- A new code project's folder from its name ----
@@ -21516,7 +21521,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {**startup.health(), "version": app_version.VERSION,
                                   "pid": os.getpid(), "slow": slow_requests(),
                                   "chatRepairs": chat_repairs,
-                                  "chatCatchups": chat_catchups})
+                                  "chatCatchups": chat_catchups,
+                                  "database": state_db.health(DASHBOARD_DIR)})
             return
         if p == "/startup":
             self._send_startup_page()
@@ -22655,6 +22661,14 @@ class Handler(BaseHTTPRequestHandler):
             if "experimental" in data:
                 # #436: only the person, on the page, and only one on the list.
                 refusal = self._page_refusal() or (None if experimental.allowed() else experimental.REFUSAL)
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
+            if "database" in data:
+                # #491: the person on the page, or the PO through its bearer token.
+                refusal = ((self._restart_refusal() if self._bearer_token() else self._page_refusal())
+                           or (None if experimental.enabled() or data.get(experimental.SETTING) is True
+                               else DATABASE_REFUSAL))
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
