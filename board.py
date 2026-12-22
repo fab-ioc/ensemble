@@ -11,6 +11,7 @@ import time
 import po_usage
 import changes
 import durable
+import state_db
 
 _d = None
 _LOCK = threading.RLock()
@@ -122,6 +123,7 @@ def _save(state):
     tmp = path.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(state))
     tmp.replace(path)
+    state_db.note("boards")
     # When each board was last looked at is no news: an idle hub looks too.
     changes.note_new("tasks", path, lambda: {
         pid: {k: v for k, v in rec.items() if k != "lastCheck"} if isinstance(rec, dict) else rec
