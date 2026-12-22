@@ -115,18 +115,23 @@ class Quiet(_Progress):
                 self.assertEqual(self.room(self.po_rid)["messages"], [])
                 self.assertEqual(quiet_reports.pending(self.po_rid), [])
                 # No ask, no "ready for your check", no point, no unread dot.
-                self.assertIsNone(attention._open_to_human(room, po))
-                self.assertIsNone(attention._report_to_check(room))
+                self.assertIsNone(attention._open_to_human(room, room["messages"], po))
+                self.assertIsNone(attention._report_to_check(room, room["messages"], po))
                 self.assertFalse(room.get("lastReport"))
                 self.assertFalse(room.get("points"))
                 self.assertNotEqual(room["status"], "waiting_human")
                 self.assertEqual(dashboard._news_in_messages(room), 0.0)
 
+    def asked(self):
+        room = self.room()
+        return attention._open_to_human(room, room["messages"])
+
     def test_an_open_question_stays_open(self):
         self.report("", kind="question", text="Red or blue?")
-        asked = attention._open_to_human(self.room(), None)
+        asked = self.asked()
+        self.assertEqual(asked["kind"], "question")
         self.report("", **STEP)
-        self.assertEqual(attention._open_to_human(self.room(), None), asked)
+        self.assertEqual(self.asked(), asked)
         self.assertEqual(self.room()["lastReport"]["kind"], "question")
 
 
