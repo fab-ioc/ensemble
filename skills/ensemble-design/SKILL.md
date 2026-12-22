@@ -473,7 +473,8 @@ note yet"), or "no note yet"; else a finished task's `Result`, or `Last` and wha
   as current only when it equals `now`, or stands before the line that equals `next`.
 - A working task's note or to-do item older than `NOW_OLD_S`, or from before it last began to work,
   gets a `?` and the warning colour on its age. A step taken since goes before such an item.
-- A finished task keeps its `Result` until it works again or writes a newer note: an answer it gives
+- A finished task keeps its `Result` until it writes a newer note or report (while it works
+  again the line says what it does now, then the `Result` returns): an answer it gives
   after its report does not replace it.
 - Only an ask of the person takes the warning pair (`--c-warning-bg`, `--c-warning-fg`), edge to edge
   of the header at every width. A wait for the PO does not.
