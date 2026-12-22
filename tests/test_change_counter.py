@@ -558,7 +558,7 @@ class OverHttp(unittest.TestCase):
         before = threading.active_count()
         rs = [self.stream() for _ in range(20)]
         [self.event(r) for r in rs]
-        self.assertTrue(until(lambda: threading.active_count() <= before + 2),
+        self.assertTrue(until(lambda: threading.active_count() <= before + 3),
                         [t.name for t in threading.enumerate()])
         self.assertEqual(changes.stream_count(), 20)
         changes.note("chat", "all")

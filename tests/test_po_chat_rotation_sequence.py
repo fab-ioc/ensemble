@@ -268,9 +268,9 @@ async function main() {
     await c.send('Page.navigate', { url: A.base + '/session?room=' + A.task }, sessionId);
     await until(`document.querySelector('#msgs')?.textContent.includes('TASK SEED')`, 12000);
     const countRefresh = async event => {
-      const before = await evalIn('TICK');
-      await until(`TICK !== ${before}`, 3000); // just after the periodic tick
-      return evalIn(`(async () => { let n = 0; const old = refresh; refresh = () => { n++; return old(); };
+      await until('!CHAT_LIST.dirty && !CHAT_LIST.running', 5000);
+      // The late reads after a change (chatCheck) are not this event's.
+      return evalIn(`(async () => { CHAT_HEARD = 0; CHAT_LIST.at = Date.now(); let n = 0; const old = refresh; refresh = () => { n++; return old(); };
         try { ${event}; await new Promise(r => setTimeout(r, 350)); return n; }
         finally { refresh = old; } })()`);
     };
