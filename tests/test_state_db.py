@@ -444,6 +444,25 @@ class SwitchAndStart(Folder):
             state_db.full_copy(self.dir)
         self.assertEqual(list((self.dir / "backups").iterdir()), [])
 
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "file modes")
+    def test_a_folder_whose_files_cannot_be_opened_fails_the_copy(self):
+        self.put("attachments/a.json", "{}")
+        (self.dir / "attachments").chmod(0o400)         # its names can be listed
+        self.addCleanup((self.dir / "attachments").chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            state_db.full_copy(self.dir)
+
+    @unittest.skipIf(os.name != "posix", "links")
+    def test_a_link_to_nothing_fails_the_copy(self):
+        self.fill()
+        for link in ("attachments", "points/a.json"):
+            os.symlink(self.dir.parent / "nowhere", self.dir / link)
+            with self.assertRaisesRegex(RuntimeError, f"{link} is a link to something"):
+                state_db.full_copy(self.dir)
+            (self.dir / link).unlink()
+        os.symlink(self.dir.parent / "nowhere", self.dir / "logs")      # not in the copy anyway
+        state_db.full_copy(self.dir)
+
     def test_a_held_file_left_out_fails_the_copy(self):
         self.fill()
         with mock.patch.object(state_db, "_copied", lambda d: [d / "projects.json"]):
@@ -505,6 +524,23 @@ class LostFiles(Folder):
         self.assertEqual(state_db.start_again(self.dir), "")
         self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
         self.assertEqual(self.check()["differences"], 0)
+
+    def test_the_word_is_about_one_loss(self):
+        self.lose(lambda: shutil.rmtree(self.dir / "sends"))
+        self.assertEqual(state_db.start_again(self.dir), "")
+        self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+        self.assertIsNone(self.status().get("stopped"))
+        want = files_of(self.dir)
+        self.put("projects.json", "")
+        shutil.rmtree(self.dir / "points")
+        real = state_db.compare                         # six files that differ, each looked at six times
+        with mock.patch.object(state_db, "compare", lambda *a: real(*a, wait=0)), \
+                mock.patch.object(state_db.Writer, "_rest", lambda *a: None):
+            state_db.check_now()
+            self.assertTrue(until(lambda: self.status().get("stopped")))
+        self.assertTrue(self.status()["stopped"]["lost"])
+        state_db.rebuild(self.db(), self.dir.parent / "back2")
+        self.assertEqual(files_of(self.dir.parent / "back2"), want)
 
     def test_the_projects_empty(self):
         self.lose(lambda: self.put("projects.json", ""))

@@ -68,8 +68,8 @@ touched: the writing stops, the files carry on.
 
 The first start after switching on makes a full copy of the state,
 `backups/before-database-<time>.tar.gz` (also `ensemble db copy`). If that
-fails, for example for want of space or a folder that cannot be read, nothing is
-written to the database. Not in the copy: logs, caches (but for the turn index),
+fails, for example for want of space, a folder that cannot be read or a link to
+something that is not there, nothing is written to the database. Not in the copy: logs, caches (but for the turn index),
 the other `backups/`, and the program's own folders. It does hold the hub's
 access token and settings, and is readable by its user only. Then
 the database is filled from the files, at about half speed so that the hub stays
@@ -91,8 +91,8 @@ must not be followed. When a start or the check finds `projects.json` or
 `boards.json` gone or empty, a held JSON file that no longer parses, a message
 log that is empty now, more than 20 files gone, or a whole folder of more than
 three, the writing stops with that reason and the database keeps what it had.
-`{"do": "start"}` then means "the files are right as they are"; the setting
-switched off and on again does not. This is a net, not a promise: a few files
+`{"do": "start"}` then means "the files are right as they are", for this loss
+and not for a later one; the setting switched off and on again does not. This is a net, not a promise: a few files
 gone, or a file cut but still readable, are followed like any change, and so is
 whatever a running hub saves.
 
@@ -101,7 +101,9 @@ byte, with the one on the disk, and the columns with the texts. It runs at the
 first tick after 03:00, and on `POST /api/database {"do": "check"}`. Differences
 are written to `state-database-differences.jsonl`, told to the PO, and put right
 from the files. `state_db.may_read()`, which a later step must ask before it
-reads the database, is false until a check finds none.
+reads the database, is false until a check finds none. A file no check could
+read counts as "not compared", not as a difference: the step that switches the
+first read must decide what `may_read()` says then.
 
 `GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
 `catching up`, `on`, `checking`, `stopped`), `lastCheck`, `cleanSince`, `stopped`

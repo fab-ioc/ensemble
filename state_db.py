@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import tarfile
 import tempfile
@@ -564,7 +565,7 @@ def compare(store: Store, state_dir: Path, path: str, settle=lambda: None, wait:
 class Writer:
     def __init__(self, state_dir: Path, tell=None, files_right: bool = False):
         self.dir = Path(state_dir)
-        self.files_right = files_right      # a person said so: the database follows them whatever is gone
+        self.files_right = files_right      # a person said so: this catch-up follows them whatever is gone
         self.before: threading.Thread | None = None     # the last writer's thread, maybe still ending
         self.tell_person = tell
         self.cond = threading.Condition()
@@ -676,6 +677,7 @@ class Writer:
                                              "seconds": round(time.time() - t0, 1)})
             print(f"[database] {'filled' if not held else 'caught up'}: {len(todo)} files in {time.time() - t0:.1f} s",
                   flush=True)
+        self.files_right = False            # that word was about this loss, not the next one
         self.ready, self.phase = True, "on"
 
     def _refuse_lost(self, paths) -> None:
@@ -991,24 +993,37 @@ COPY_SKIP = {"logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mc
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 
 
+def _mode(p: Path) -> int:
+    """What ``p`` is (0: deleted meanwhile). Raises when that cannot be seen,
+    where ``is_file()`` would say no and the copy leave it out."""
+    try:
+        return p.stat().st_mode
+    except FileNotFoundError:
+        if p.is_symlink():
+            raise RuntimeError(f"{p} is a link to something that is not there") from None
+        return 0
+
+
 def _copied(state_dir: Path) -> list[Path]:
     """The files of the full copy. A folder that is a link is followed; one
-    that cannot be read raises."""
+    that cannot be read, and a link to nothing, raise."""
     def fail(e: OSError):
         raise e
     out = []
     for e in sorted(state_dir.iterdir()):
-        if e.is_file():
-            if not e.name.startswith(DB_NAME) and e.suffix != ".tmp":
-                out.append(e)
-        elif e.is_dir() and e.name not in COPY_SKIP and not e.name.startswith("pty-"):
+        if e.name in COPY_SKIP or e.name.startswith(("pty-", DB_NAME)) or e.suffix == ".tmp":
+            continue
+        mode = _mode(e)
+        if stat.S_ISREG(mode):
+            out.append(e)
+        elif stat.S_ISDIR(mode):
             for root, dirs, files in os.walk(e, onerror=fail, followlinks=True):
                 above = [str(state_dir), *(str(p) for p in Path(root).parents if p.is_relative_to(e))]
                 if os.path.realpath(root) in map(os.path.realpath, above):
                     dirs.clear()            # a link back to a folder it is in
                     continue
                 out += [Path(root) / f for f in sorted(files) if not f.endswith(".tmp")]
-    return [p for p in out if p.is_file()]
+    return [p for p in out if stat.S_ISREG(_mode(p))]
 
 
 def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
