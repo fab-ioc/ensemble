@@ -45,6 +45,7 @@ import feedback
 import file_refs
 import link_check
 import link_notes
+import list_facts
 import file_owner
 import sys
 import tempfile
@@ -1828,11 +1829,7 @@ def compute_room_cost(room: dict, *, immediate: bool = False, files: dict | None
     return total
 
 
-def _news_landmark(m: dict) -> bool:
-    """A line the chat draws for orientation (a rotation, a restart), never
-    something said: session.html's isLandmark."""
-    return bool(m.get("divider")) or (m.get("kind") == "notice" and (
-        bool(m.get("rotation")) or m.get("noticeKind") == "restart"))
+_news_landmark = list_facts.landmark
 
 
 def _news_in_messages(room: dict) -> float:
@@ -1847,21 +1844,6 @@ def _news_in_messages(room: dict) -> float:
                 continue
         elif (m.get("from") == "ensemble" or _news_landmark(m) or chatroom.is_progress(m)
               or (m.get("from") == "user" and (m.get("kind") or "human") == "human")):
-            continue
-        try:
-            return float(m.get("ts") or 0)
-        except (TypeError, ValueError):
-            continue
-    return 0.0
-
-
-def _conv_in_messages(room: dict) -> float:
-    """When its chat was last spoken in (#337: the left panel's project order):
-    the newest message from anyone, the person included, but no hub note or
-    landmark. A state or column change is no conversation, so not updatedAt."""
-    for m in reversed(room.get("messages") or []):
-        if (not isinstance(m, dict) or m.get("from") == "ensemble" or _news_landmark(m)
-                or chatroom.is_progress(m)):
             continue
         try:
             return float(m.get("ts") or 0)
@@ -15802,24 +15784,7 @@ def _message_facts(room: dict) -> dict:
     """What a task row says from the room's messages: how many, the first
     the person wrote, the last, the last an agent wrote and room_news_at's
     part (newsMsgAt). Also kept on a finished task's card (chatroom.CARD_FACTS)."""
-    msgs = room.get("messages", []) or []
-    first_user = next((m for m in msgs
-                       if m.get("from") == "user" and (m.get("text") or "").strip()), None)
-    said = [m for m in msgs if not chatroom.is_progress(m)]
-    first_txt = ((first_user or (said[0] if said else {})).get("text") or "")[:200]
-    last_txt = ((said[-1] if said else {}).get("text") or "")
-    if len(last_txt) > 4000:    # whole lines only: a cut point line would show
-        last_txt = last_txt[:last_txt.rfind("\n", 0, 4000) + 1] or last_txt[:4000]
-    last_txt = points.strip_point_lines(last_txt)[:200]
-    # The issue view's summary answers "what did this task do", so it
-    # needs the last thing an AGENT said. `last` is the last message
-    # from anyone, which would happily caption your own question as
-    # "what happened". A progress line says what is going on, not that.
-    last_agent = next((m for m in reversed(said)
-                       if m.get("from") != "user" and (m.get("text") or "").strip()), None)
-    return {"turns": len(msgs), "first": first_txt, "last": last_txt,
-            "lastAgent": ((last_agent or {}).get("text") or "")[:400],
-            "newsMsgAt": _news_in_messages(room), "convMsgAt": _conv_in_messages(room)}
+    return list_facts.facts(list_facts.fold(None, room.get("messages") or []), room)
 
 
 def _keeps_room_whole(room: dict) -> bool:
@@ -15837,6 +15802,7 @@ def _keeps_room_whole(room: dict) -> bool:
 
 chatroom.ARCHIVE_VETO.append(_keeps_room_whole)
 chatroom.CARD_FACTS.append(_message_facts)
+state_db.FACTS = (list_facts.VERSION, list_facts.fold)
 
 
 # Per room, by its revision (#256): what the task list works out of a room
