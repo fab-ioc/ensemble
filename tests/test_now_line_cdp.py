@@ -230,6 +230,8 @@ class TheNowLine(unittest.TestCase):
                 if own_tab:
                     self.b.ev(t, f"pdChatOpen('{self.task}'), 0")
                     self.b.until(t, "!!document.querySelector('#detail-panel iframe.dp-session.pd-adopted')")
+                    # Pinned: the other task is in no project, and a tab not pinned leaves with its project.
+                    self.b.ev(t, f"pdWsPin('chat:{self.task}', true), 0")
                 self.b.until(t, ready)
                 self.give(t, self.task, states(time.time())["nothing"][0])
                 stop = "tick = () => {}; refresh = async () => {};"
@@ -245,6 +247,13 @@ class TheNowLine(unittest.TestCase):
                 self.assertEqual(self.b.ev(t, f"{frame} === window.CHAT"), own_tab, "the frame this case is about")
                 time.sleep(0.5)
                 self.assertNotIn("Which one?", self.b.ev(t, f"{HEAD}?.textContent || ''"))
+                if own_tab:
+                    # Put while away and still open on return: the same frame says it again.
+                    self.b.ev(t, go(self.loose))
+                    self.b.until(t, f"document.querySelector('#detail-panel iframe.dp-session')?.dataset.room === '{self.loose}'")
+                    self.b.ev(t, f"CHAT.eval({json.dumps(f'ROOM_OBJ = {{...ROOM_OBJ, openAsk: {ask}}}; showAskLine(LAST_ITEMS)')}), 0")
+                    self.b.ev(t, go(self.task))
+                    self.b.until(t, f"{HEAD}?.textContent.includes('Which one?')", 5)
 
     def test_an_old_to_do_item_is_doubted_or_passed_over(self):
         t = self.open(self.task)
