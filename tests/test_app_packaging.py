@@ -100,7 +100,7 @@ class ScriptArgvTest(unittest.TestCase):
     def test_every_script_the_hub_starts_is_runnable_in_the_app(self):
         import ensemble_app
         for name in ("agent_hook", "task_tool_hook", "artifact_guard", "usage_statusline", "workspace_search",
-                     "global_search", "app_update", "state_db"):
+                     "global_search", "app_update", "state_db", "indexer"):
             self.assertIn(name, ensemble_app.SCRIPTS)
 
     def test_unknown_script_exits_2(self):

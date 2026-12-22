@@ -91,9 +91,10 @@ class TurnStoreTest(unittest.TestCase):
             return False
         def other_meta_texts(meta):
             return []
-        for name, repl in (("_claude_image_path", other_image_path), ("_meta_texts", other_meta_texts),
-                           ("_PASTED", __import__("re").compile("x"))):
-            with mock.patch.object(dashboard, name, repl):
+        for on, name, repl in ((dashboard, "_claude_image_path", other_image_path),
+                               (dashboard, "_meta_texts", other_meta_texts),
+                               (dashboard.transcript_facts, "_PASTED", __import__("re").compile("x"))):
+            with mock.patch.object(on, name, repl):
                 self.assertNotEqual(turnstore.version_of(*dashboard._parser_sources()), base, name)
         with mock.patch.object(dashboard.attachments, "is_attachment_path", other_image_path):
             # a hub module is taken whole: its source, not its live names

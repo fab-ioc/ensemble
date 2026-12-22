@@ -159,6 +159,7 @@ import hub_links
 import folder_picker
 # A PO chat's threads (#210): derived from its transcripts and points ledger.
 import threads
+import transcript_facts
 import made_threads
 import inbox
 import progress
@@ -195,6 +196,8 @@ import listdelta
 # Go to file and search in files for a Workspace; a search runs as a child.
 import workspace_search
 import global_search
+import index_reader
+import indexer
 # Headless PTY runtime — dashboard-owned agent processes streamed to the browser.
 from backends import ptyrun, ptyhost
 # Only a hub (main) starts real agents; an in-process test hub cannot (#257).
@@ -1244,6 +1247,16 @@ _PER_FILE_MAX = 20_000
 _CWD_CACHE: dict[str, str] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.cwd")
 
 
+def _index_look(path, stt=None):
+    """What the indexer helper read of a transcript (#493), None without it."""
+    if index_reader.serving() is None:
+        return None
+    try:
+        return index_reader.look(path, stt or os.stat(path))
+    except OSError:
+        return None
+
+
 def cwd_of(path: Path) -> str:
     key = str(path)
     known = _CWD_CACHE.get(key)
@@ -1251,6 +1264,10 @@ def cwd_of(path: Path) -> str:
         return known
     # A transcript's folder is its first line that names one: once found, its
     # later growth cannot change it, so an earlier hub's answer stands (ED-200).
+    look = _index_look(path)
+    if look is not None and look.facts.get("cwd"):
+        _CWD_CACHE[key] = look.facts["cwd"]
+        return look.facts["cwd"]
     cwd = filefacts.get("cwd", key, None)
     if isinstance(cwd, str) and cwd:
         _CWD_CACHE[key] = cwd
@@ -1274,36 +1291,7 @@ def cwd_of(path: Path) -> str:
     return cwd
 
 
-# ---------- cost estimation ----------
-#
-# Anthropic doesn't publish a machine-readable pricing endpoint, so this table
-# is a snapshot. If Anthropic changes their prices, edit the numbers below —
-# the calculation is a straight (tokens / 1e6) * $-per-M multiply.
-#
-# Tuple is (input, output, cache_write, cache_read) in USD per million tokens.
-# Match is by MODEL-ID PREFIX so version suffixes (…-20251001, …-4-7 vs -4-8)
-# fall into the right bucket without an entry per revision.
-#
-# Ephemeral cache writes have a duration surcharge (5m vs 1h). We treat both
-# as the 1h price since that's the conservative estimate; if a session hits
-# only 5m cache the number will be slightly high.
-_MODEL_PRICING: dict[str, tuple[float, float, float, float]] = {
-    "claude-opus-4":   (15.0, 75.0, 18.75, 1.50),
-    "claude-sonnet-5": ( 3.0, 15.0,  3.75, 0.30),
-    "claude-sonnet-4": ( 3.0, 15.0,  3.75, 0.30),
-    "claude-haiku-4":  ( 1.0,  5.0,  1.25, 0.10),
-    "claude-fable-5":  ( 3.0, 15.0,  3.75, 0.30),  # assumed sonnet-tier
-}
-
-
-def _pricing_for_model(model_id: str) -> tuple[float, float, float, float] | None:
-    if not model_id:
-        return None
-    for prefix, prices in _MODEL_PRICING.items():
-        if model_id.startswith(prefix):
-            return prices
-    return None
-
+# ---------- cost estimation (the prices: transcript_facts.MODEL_PRICING) ----------
 
 _COST_CACHE: dict[Path, tuple[float, dict]] = bounded.BoundedDict(  # jsonl_path -> (mtime, result)
     _PER_FILE_MAX, name="dashboard.cost")
@@ -1331,6 +1319,20 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
     cached = _COST_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime and jsonl_path in _SAID_AT:
         return cached[1]
+    look = _index_look(jsonl_path, stt)
+    if look is not None and "by" in look.facts:
+        cost = transcript_facts.Cost(look.facts["by"], look.facts["said"])
+        try:
+            more = look.more() if look.size > look.off else {}
+            if more is not None:
+                cost.seen = set(more.get("seen") or ())
+                for d in look.tail():
+                    cost.take(d)
+                _COST_CACHE[jsonl_path] = (mtime, cost.result())
+                _SAID_AT[jsonl_path] = cost.said_at()
+                return _COST_CACHE[jsonl_path][1]
+        except OSError:
+            pass
     # What an earlier hub read of this file, while it is unchanged (ED-200).
     sig = filefacts.sig_of(stt)
     kept = filefacts.get("cost", jsonl_path, sig)
@@ -1338,73 +1340,17 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         _COST_CACHE[jsonl_path] = (mtime, kept["r"])
         _SAID_AT[jsonl_path] = float(kept.get("s") or 0.0)
         return kept["r"]
-    by_model: dict[str, dict[str, int]] = {}
-    # A single API response can appear as several `type: "assistant"` lines
-    # (one per content block: text, tool_use, follow-up text). Every one of
-    # those lines carries the SAME cumulative usage for the underlying
-    # response — summing them all triples the total. Dedupe by requestId.
-    seen_requests: set[str] = set()
-    said = ""
+    cost = transcript_facts.Cost()
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
-                    d = json.loads(line)
+                    cost.take(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-                if d.get("type") != "assistant":
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                if isinstance(content, list) and any(
-                        isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()
-                        for b in content):
-                    said = d.get("timestamp") or said
-                usage = msg.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                rid = d.get("requestId") or ""
-                if rid:
-                    if rid in seen_requests:
-                        continue
-                    seen_requests.add(rid)
-                model_id = msg.get("model", "") or "unknown"
-                bucket = by_model.setdefault(model_id, {
-                    "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0,
-                })
-                bucket["input"] += int(usage.get("input_tokens") or 0)
-                bucket["output"] += int(usage.get("output_tokens") or 0)
-                bucket["cacheWrite"] += int(usage.get("cache_creation_input_tokens") or 0)
-                bucket["cacheRead"] += int(usage.get("cache_read_input_tokens") or 0)
     except OSError:
         return empty
-    total_dollars = 0.0
-    total_tokens = {"input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0}
-    breakdown = {}
-    for model_id, tokens in by_model.items():
-        for k, v in tokens.items():
-            total_tokens[k] += v
-        prices = _pricing_for_model(model_id)
-        if prices:
-            i, o, cw, cr = prices
-            cost = (
-                tokens["input"] * i
-                + tokens["output"] * o
-                + tokens["cacheWrite"] * cw
-                + tokens["cacheRead"] * cr
-            ) / 1_000_000.0
-            total_dollars += cost
-            breakdown[model_id] = {"dollars": round(cost, 4), "tokens": tokens}
-        else:
-            breakdown[model_id] = {"dollars": 0.0, "tokens": tokens, "unknownPricing": True}
-    result = {
-        "dollars": round(total_dollars, 4),
-        "tokens": total_tokens,
-        "byModel": breakdown,
-    }
-    said_at = _turn_epoch(said) if said else 0.0
+    result, said_at = cost.result(), cost.said_at()
     _COST_CACHE[jsonl_path] = (mtime, result)
     _SAID_AT[jsonl_path] = said_at
     filefacts.put("cost", jsonl_path, sig, {"r": result, "s": said_at})
@@ -2179,36 +2125,11 @@ def branch_changes(root: str, background: bool = True) -> dict | None:
 # ---- A worktree task's change count against main: end ----------------------
 
 
-def _extract_text(c):
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        for x in c:
-            if isinstance(x, dict) and x.get("type") == "text":
-                return x.get("text", "")
-    return None
-
-
-def _user_turn(line: str):
-    """(timestamp, normalised text) when a transcript line is a real user
-    message, else None. The one definition of "a user turn", shared by the full
-    reader and the incremental one so they can never disagree."""
-    try:
-        d = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(d, dict) or d.get("type") != "user" or d.get("isMeta"):
-        return None
-    msg = d.get("message")
-    if not isinstance(msg, dict):
-        return None
-    text = _unwrap_pasted(_extract_text(msg.get("content")) or "")
-    if not text:
-        return None
-    text = text.strip()
-    if not text or text.startswith("<") or text.startswith("Caveat:"):
-        return None
-    return d.get("timestamp", ""), " ".join(text.split())
+# One definition of a transcript's lines, shared with the indexer helper (#493).
+_extract_text = transcript_facts.extract_text
+_unwrap_pasted = transcript_facts.unwrap_pasted
+_user_turn = transcript_facts.user_turn
+_turn_epoch = transcript_facts.turn_epoch
 
 
 def iter_user_turns(path: Path):
@@ -2233,12 +2154,7 @@ def _flu_take(st: list, raw: bytes, max_len: int) -> None:
     t = _user_turn(raw.decode("utf-8", errors="replace"))
     if not t:
         return
-    text = t[1]
-    snippet = text[:max_len] + ("…" if len(text) > max_len else "")
-    st[3] += 1
-    if not st[1]:
-        st[1] = snippet
-    st[2] = snippet
+    transcript_facts.words_take(st, t, max_len)
 
 
 def first_last_user(path: Path, max_len: int = 200):
@@ -2258,6 +2174,11 @@ def first_last_user(path: Path, max_len: int = 200):
         return "", "", 0
     size, ident = stt.st_size, (stt.st_ino, stt.st_dev)
     st = _FLU_CACHE.get(key)
+    indexed = False
+    if st is None and max_len == indexer.WORDS_MAX:
+        look = _index_look(path, stt)       # read on from where the helper got to
+        if look is not None and "words" in look.facts:
+            st, indexed = [look.off, *look.facts["words"], max_len, ident], True
     if st is None:
         # Where an earlier hub got to in this file (ED-200).
         kept = filefacts.get("flu", key, None)
@@ -2281,7 +2202,7 @@ def first_last_user(path: Path, max_len: int = 200):
             _flu_take(st, raw, max_len)
         st[0] += len(done)
     _FLU_CACHE[key] = st
-    if st[0] != was or key not in _FLU_KEPT:
+    if not indexed and (st[0] != was or key not in _FLU_KEPT):
         _FLU_KEPT.add(key)
         filefacts.put("flu", key, None, st[:5] + [list(st[5])])
     res = list(st)
@@ -2430,6 +2351,9 @@ _SETTINGS_DEFAULTS = {
     # The hub's saves go to a database beside the files too (#491,
     # state_db.py); counts only while experimental.enabled().
     "database": False,
+    # The indexer helper (#493, index_reader.py) goes with "database"; false
+    # here keeps it off alone.
+    "indexer": True,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -2682,6 +2606,7 @@ def settings_for_page() -> dict:
     if not allowed:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
+        out.pop("indexer", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3481,7 +3406,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
-                 "experimental", "database"):
+                 "experimental", "database", "indexer"):
             v = bool(v)
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -5697,17 +5622,6 @@ def _strip_pty_terminal_replies(text: str, *, user_paste: bool = False,
 _REF_ROOM_ID = re.compile(r"^room-[\w-]{1,64}$")
 
 
-def _turn_epoch(stamp) -> float:
-    """A transcript turn's ISO timestamp as epoch seconds, 0 when unreadable."""
-    from datetime import datetime
-    if isinstance(stamp, (int, float)):
-        return float(stamp)
-    try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
 def _ref_questions(m: dict) -> dict:
     """``{"questions": [...]}``, the words of a message's question cards in
     their order (a link to card n shows question n, P358), or {} when it asks
@@ -5863,18 +5777,6 @@ def _claude_image_path(turn: dict, path: str, k: int) -> bool:
         del lines[i]
         turn["text"] = message_refs.with_images("\n".join(lines).strip(), [*paths, path])
     return True
-
-
-# Claude Code (2.1.278, seen 2026-09-21) logs text pasted into it (what the hub
-# types as a bracketed paste: every message of more than one line) wrapped as
-# <pasted_content id="…">…</pasted_content id="…">, so the turn began with "<"
-# and was dropped as Claude Code's own: the person's multi-line messages never
-# showed in the chat.
-_PASTED = re.compile(r'<pasted_content id="([^"]*)">\n?(.*?)\n?</pasted_content id="\1">', re.S)
-
-
-def _unwrap_pasted(text: str) -> str:
-    return _PASTED.sub(lambda m: m.group(2), text) if "<pasted_content" in text else text
 
 
 def _queued_prompt_text(prompt) -> str | None:
@@ -7211,6 +7113,24 @@ def switch_database(*, by_person: bool = False) -> None:
                         DASHBOARD_DIR, tell_po_database, by_person=by_person)
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
+    switch_indexer()
+
+
+def switch_indexer() -> None:
+    """The indexer helper (#493, index_reader.py) runs while the database
+    setting is on; ``"indexer": false`` in settings.json keeps it off alone.
+    Only of a hub (main), never of a test's. Never raises."""
+    if not index_reader.HUB:
+        return
+    try:
+        st = load_settings()
+        codex = agents.get_agent("codex")
+        index_reader.switch(st.get("database") is True and st.get("indexer") is not False and experimental.enabled(),
+                            {"state": str(DASHBOARD_DIR), "claude": str(PROJ_DIR),
+                             "codex": str(codex.sessions_dir()) if codex is not None else "",
+                             "jiraBase": JIRA_BASE or "", "jiraPrefixes": sorted(JIRA_PREFIXES)})
+    except Exception as e:      # noqa: BLE001 — the hub reads the transcripts itself
+        print(f"[indexer] not switched: {e!r}", flush=True)
 
 
 def append_review_log(room: dict, entry: str) -> Path:
@@ -13171,12 +13091,18 @@ def ws_search_cancel(tag: str, seq: int) -> tuple[int, dict]:
     tag = tag[:200]
     if not tag:
         return 400, {"error": "no_tag"}
+    return 200, {"stopped": bool(_ws_search_take(tag, seq))}
+
+
+def _ws_search_take(tag: str, seq: int) -> bool | None:
+    """``seq`` is the box's latest, with no child of its own: the one before
+    it ends (whether one was running). None when a newer one is under way."""
     with _WS_SEARCHES_LOCK:
         cur = _WS_SEARCHES.get(tag)
         if cur is not None and cur[0] > seq:
-            return 200, {"stopped": False}
+            return None
         _ws_searches_put(tag, seq, None)
-    return 200, {"stopped": _ws_stop(cur[1] if cur else None)}
+    return _ws_stop(cur[1] if cur else None)
 
 
 def _ws_search_done(tag: str, proc: subprocess.Popen) -> None:
@@ -14094,7 +14020,10 @@ def _find_room_read(room_id: str) -> dict | None:
 
 
 def warm_search() -> int:
-    """The rooms search reads, read ahead behind the pages (#256)."""
+    """The rooms search reads, read ahead behind the pages (#256). Not when
+    the indexer helper is on: it keeps their words, not this process (#493)."""
+    if index_reader.on():
+        return 0
     return global_search.warm_rooms(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read,
                                     between=lambda: yield_to_pages(quiet_s=0.5))
 
@@ -14131,13 +14060,21 @@ def _find_deep(q: str, tag: str, seq: int) -> tuple[int, dict]:
     hit = _FIND_DEEP_CACHE.get(q)
     if hit and time.time() - hit[0] < _FIND_DEEP_TTL:
         return 200, hit[1]
+    key = ("find:" + tag)[:200] if tag else ""
     files = _find_files()
+    # The indexer helper (#493) knows which of them cannot hold the words.
+    may = index_reader.transcripts(files, global_search.parse_query(q))
+    if may is not None:
+        files = may
+        if not files:
+            if key and _ws_search_take(key, seq) is None:
+                return 409, {"error": "cancelled"}
+            return 200, {"found": [], "files": 0, "timedOut": False, "seconds": 0.0}
     with tempfile.NamedTemporaryFile(prefix="ensemble-find-", suffix=".json", delete=False) as pf:
         progress_path = pf.name
     req = json.dumps({"q": q, "files": files, "deadline": global_search.DEADLINE_S,
                       "progressFile": progress_path}).encode("utf-8")
     argv = _search_argv("global_search", global_search)
-    key = ("find:" + tag)[:200] if tag else ""
     try:
         proc = _ws_search_start(key, seq, argv)
     except OSError as e:
@@ -14240,13 +14177,19 @@ def global_find(q: str, deep: bool = False, tag: str = "", seq: int = 0) -> tupl
     keys = task_numbers.project_keys(projects)
     pname = {p.get("id"): p.get("name") or "" for p in projects}
     po_of = {p["poRoomId"]: p for p in projects if p.get("poRoomId")}
-    entries = global_search.room_entries(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read)
+
+    def refs_of(entries: list[dict]) -> dict[str, list[str]]:
+        return {e["id"]: [f"#{e['no']}"] + ([f"{keys[e['projectId']]}-{e['no']}"] if keys.get(e["projectId"]) else [])
+                for e in entries if e["no"]}
+    # The indexer helper's index (#493), else the rooms' words kept here.
+    served = index_reader.search_rooms(chatroom.ROOMS_DIR, groups, _find_room_extra, _find_room_read, refs_of)
+    if served is not None:
+        global_search.forget_rooms()
+        entries, tasks, messages = served
+    else:
+        entries = global_search.room_entries(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read)
+        tasks, messages = global_search.search_rooms(entries, groups, refs_of(entries))
     by_id = {e["id"]: e for e in entries}
-    refs: dict[str, list[str]] = {}
-    for e in entries:
-        if e["no"]:
-            refs[e["id"]] = [f"#{e['no']}"] + ([f"{keys[e['projectId']]}-{e['no']}"] if keys.get(e["projectId"]) else [])
-    tasks, messages = global_search.search_rooms(entries, groups, refs)
     rows = _find_session_rows()
     row_of = {r.get("sessionId"): r for r in rows if r.get("sessionId") and not r.get("roomId")}
     sessions = global_search.search_rows(list(row_of.values()), groups)
@@ -14676,6 +14619,33 @@ _JIRA_USER_TURN_MAX_CHARS = 600
 _JIRA_USER_TURN_MAX_TICKETS = 3
 
 
+def _jira_scan(jsonl_path, reader, kept: str) -> list[str]:
+    """``kept``: the name the indexer helper keeps the same tickets under."""
+    try:
+        look = _index_look(jsonl_path)
+        if look is not None and look.facts.get("jk") == indexer.jira_key((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES):
+            more = look.more() if look.size > look.off else {}
+            if more is not None:
+                reader.found = set(look.facts[kept])
+                if kept == "jc":
+                    reader.calls = set(more.get("calls") or ())
+                for d in look.tail():
+                    reader.take(d)
+                return sorted(reader.found)
+    except OSError:
+        pass
+    try:
+        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    reader.take(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        pass
+    return sorted(reader.found)
+
+
 def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     """Find Jira URLs that the USER pasted in their turns. URL paste is an
     intentional act (you don't type 'https://...atlassian.net/browse/PTECH-X'
@@ -14693,38 +14663,7 @@ def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     cached = _JIRA_USER_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    url_re = re.compile(re.escape(base) + r"/([A-Za-z][A-Za-z0-9]+-\d+)")
-    found = set()
-    try:
-        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") != "user" or d.get("isMeta"):
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                text = None
-                if isinstance(content, str):
-                    text = content
-                elif isinstance(content, list):
-                    for c in content:
-                        if isinstance(c, dict) and c.get("type") == "text":
-                            text = c.get("text", "")
-                            break
-                if not text:
-                    continue
-                for m in url_re.finditer(text):
-                    tk = m.group(1).upper()
-                    if tk.split("-")[0] in JIRA_PREFIXES:
-                        found.add(tk)
-    except OSError:
-        pass
-    result = sorted(found)
+    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES), "ju")
     _JIRA_USER_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -14769,60 +14708,8 @@ def scan_jira_created_in_transcript(jsonl_path) -> list[str]:
     cached = _JIRA_CREATED_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    base = (JIRA_BASE or "").rstrip("/")
-    url_re = re.compile(re.escape(base) + r"/([A-Za-z][A-Za-z0-9]+-\d+)") if base else None
-    key_re = re.compile(r'"key"\s*:\s*"([A-Z][A-Z0-9]+-\d+)"')
-    create_ids: set = set()       # tool_use ids of create-issue calls
-    found: set = set()
-    try:
-        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") not in ("user", "assistant") or d.get("isMeta"):
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                if not isinstance(content, list):
-                    continue
-                for c in content:
-                    if not isinstance(c, dict):
-                        continue
-                    if c.get("type") == "tool_use":
-                        name = (c.get("name") or "").lower()
-                        # Matches createJiraIssue, mcp__*__createJiraIssue, etc.
-                        if "createjira" in name or "createissue" in name:
-                            tid = c.get("id")
-                            if tid:
-                                create_ids.add(tid)
-                    elif c.get("type") == "tool_result":
-                        if c.get("tool_use_id") not in create_ids:
-                            continue
-                        tc = c.get("content", "")
-                        text_blocks = []
-                        if isinstance(tc, str):
-                            text_blocks.append(tc)
-                        elif isinstance(tc, list):
-                            for tcb in tc:
-                                if isinstance(tcb, dict) and tcb.get("type") == "text":
-                                    text_blocks.append(tcb.get("text", "") or "")
-                        for block in text_blocks:
-                            if url_re:
-                                for m in url_re.finditer(block):
-                                    tk = m.group(1).upper()
-                                    if tk.split("-")[0] in JIRA_PREFIXES:
-                                        found.add(tk)
-                            for m in key_re.finditer(block):
-                                tk = m.group(1).upper()
-                                if tk.split("-")[0] in JIRA_PREFIXES:
-                                    found.add(tk)
-    except OSError:
-        pass
-    result = sorted(found)
+    result = _jira_scan(jsonl_path, transcript_facts.JiraCreated((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES),
+                        "jc")
     _JIRA_CREATED_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -20833,7 +20720,7 @@ def health_payload() -> dict:
         chat_catchups = dict(_CHAT_CATCHUPS)
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
-            "database": state_db.health(DASHBOARD_DIR)}
+            "database": state_db.health(DASHBOARD_DIR), "indexer": index_reader.health()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22788,6 +22675,12 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "indexer" in data:
+                # #493: as "database", whose helper it keeps off.
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
             if "startAtSignIn" in data:
                 # The PO may manage hub restart policy through its bearer token;
                 # page callers must also pass the peer-process check.
@@ -22850,7 +22743,7 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings(data)
             else:
                 save_settings(data)
-            if "database" in data or "experimental" in data:
+            if "database" in data or "experimental" in data or "indexer" in data:
                 switch_database(by_person=data.get("database") is True)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
@@ -28495,7 +28388,9 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
-    # The database beside the files (#491), when its setting is on.
+    # The database beside the files (#491), when its setting is on, and the
+    # indexer helper (#493).
+    index_reader.HUB = True
     switch_database()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
@@ -28540,6 +28435,7 @@ def main():
             time.sleep(3600)
     except KeyboardInterrupt:
         print()
+        index_reader.end()
         state_db.stop()
 
 
