@@ -7,6 +7,8 @@ import shutil
 import socket
 import sqlite3
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -21,6 +23,8 @@ import experimental
 import po_messages
 import state_db
 import test_experimental
+import test_preflight_read_only
+from test_preflight_read_only import ROOT
 from test_project_settings import Hub
 
 chatroom = dashboard.chatroom
@@ -392,6 +396,47 @@ class SwitchAndStart(Folder):
         self.assertFalse(self.db().exists())
         self.assertIn("free space", self.status()["stopped"]["reason"])
 
+    def test_the_newest_three_copies_stay(self):
+        self.fill()
+        others = [self.put(f"backups/{n}", "x") for n in
+                  ("before-database-20200101-000000.tar.gz.old", "before-rebuild-20200101-000000.tar.gz", "daily.tar.gz")]
+        old = [self.put(f"backups/before-database-2020010{i}-000000.tar.gz", "x") for i in range(1, 6)]
+        with mock.patch.object(state_db.tarfile, "open", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                state_db.full_copy(self.dir)
+        self.assertTrue(all(p.exists() for p in old))   # none goes before the new one is whole
+        state_db.full_copy(self.dir, self.dir / "backups" / "mine.tar.gz")
+        self.assertTrue(all(p.exists() for p in old))
+        new = state_db.full_copy(self.dir)
+        self.assertEqual({*(self.dir / "backups").iterdir()},
+                         {new, *old[-2:], *others, self.dir / "backups" / "mine.tar.gz"})
+
+    def test_what_a_stopped_copy_left_is_cleared(self):
+        self.fill()
+        name = "backups/before-database-20200101-000000.tar.gz"
+        left = [self.put(name + end, "x") for end in (".part", ".turns", ".turns-journal")]
+        left.append(self.put("backups/before-database-20200102-000000.tar.gz.turns", "x"))
+        others = [self.put(f"backups/{n}", "x") for n in ("a.part", "daily.tar.gz.part", "before-database.part", "x.turns")]
+        others.append(self.put(name + ".part.d/keep", "x"))
+        new = state_db.full_copy(self.dir)
+        self.assertEqual([p for p in left if p.exists()], [])
+        self.assertTrue(new.exists() and all(p.exists() for p in others))
+
+    @unittest.skipIf(os.name != "posix", "Windows removes no open file")
+    def test_a_copy_being_made_is_not_cleared(self):
+        self.fill()
+        seen = []
+        opened = tarfile.open
+
+        def second(*a, **kw):                           # both while it is written and while it is read back
+            state_db._clear_left_over(self.dir / "backups")
+            seen.append(len(list((self.dir / "backups").glob("*.part"))))
+            return opened(*a, **kw)
+        with mock.patch.object(state_db.tarfile, "open", second):
+            made = state_db.full_copy(self.dir)
+        self.assertEqual(seen, [1, 1])
+        self.assertTrue(made.exists())
+
     def test_switched_off_during_the_copy(self):
         go, real = threading.Event(), state_db.full_copy
 
@@ -651,6 +696,10 @@ class TheCheck(Folder):
 
 
 class TheWayBack(Folder):
+    def setUp(self):
+        super().setUp()
+        self.put(state_db.TRACE, "")                    # a hub ran here, and ended
+
     def test_into_an_empty_folder_while_it_is_written(self):
         self.fill()
         self.on()
@@ -690,6 +739,75 @@ class TheWayBack(Folder):
     def test_not_under_a_running_hub(self):
         with mock.patch.object(state_db, "hub_answers", lambda d: True), self.assertRaisesRegex(RuntimeError, "running"):
             state_db.rebuild_in_place(self.dir)
+
+    HOLD = "import sys, state_db; print(state_db.mark_running(sys.argv[1]), flush=True); sys.stdin.read()"
+
+    def test_not_under_a_hub_on_any_port(self):
+        self.fill()
+        self.on()
+        state_db.stop()
+        want = files_of(self.dir)
+        hurt = self.put("boards.json", "")
+        os.utime(hurt, ns=(1, 1))
+        hubs = [subprocess.Popen([sys.executable, "-c", self.HOLD, str(self.dir)], cwd=ROOT, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(2)]
+        try:
+            self.assertEqual([h.stdout.readline() for h in hubs], ["True\n"] * 2)
+            for h in hubs:                              # until the last one ended, also by a kill
+                for said in (False, True):
+                    with self.assertRaisesRegex(RuntimeError, "is running"):
+                        state_db.rebuild_in_place(self.dir, force=True, hub_stopped=said)
+                self.assertEqual(hurt.read_bytes(), b"")
+                h.kill()
+                h.wait()
+        finally:
+            for h in hubs:
+                h.kill()
+                h.communicate()
+        state_db.rebuild_in_place(self.dir)
+        self.assertEqual(files_of(self.dir), want)
+
+    def test_a_real_hub_leaves_the_trace(self):
+        state = self.dir.parent / ".ensemble"
+        env = dict(os.environ, HOME=str(self.dir.parent), ENSEMBLE_NO_MOVE_CHECK="1")
+        env.pop("ENSEMBLE_PTY_PREFLIGHT", None)
+        with test_preflight_read_only.PreflightReadOnly().hub(self.dir.parent, env):
+            self.assertFalse((state / "server.port").exists())
+            with mock.patch.object(state_db, "hub_answers", lambda d: False), \
+                    self.assertRaisesRegex(RuntimeError, "is running"):
+                state_db.rebuild_in_place(state)
+
+    def test_no_trace_refuses_until_a_person_says_so(self):
+        self.fill()
+        self.on()
+        state_db.stop()
+        (self.dir / state_db.TRACE).unlink()
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "cannot be told"):
+                state_db.rebuild_in_place(self.dir)
+            state_db.rebuild_in_place(self.dir, hub_stopped=True)       # and its own trace is no hub's
+            self.assertFalse((self.dir / state_db.TRACE).exists())
+
+    def test_no_locks_here_refuses(self):
+        with mock.patch.object(state_db, "_try_lock", side_effect=OSError("no locks available")):
+            with self.assertRaisesRegex(RuntimeError, "no locks available"):
+                state_db.rebuild_in_place(self.dir)
+            with mock.patch("sys.stdout"):
+                self.assertFalse(state_db.mark_running(self.dir))
+        self.assertFalse((self.dir / state_db.TRACE).exists())          # so a rebuild is unsure
+
+    def test_a_hub_that_starts_waits_for_the_rebuild(self):
+        got = []
+        self.addCleanup(lambda: state_db._RUNNING and state_db._RUNNING.close())
+        with mock.patch.object(state_db, "_RUNNING", None):
+            with state_db._no_hub(self.dir, False):
+                t = threading.Thread(target=lambda: got.append(state_db.mark_running(self.dir)))
+                t.start()
+                time.sleep(0.3)
+                self.assertEqual(got, [])
+            t.join(10)
+            self.assertEqual(got, [True])
+            state_db._RUNNING.close()
 
     def test_only_a_refused_connection_is_no_hub(self):
         with socket.create_server(("127.0.0.1", 0)) as s:       # takes the connection, never answers

@@ -28182,6 +28182,9 @@ def main():
             print(f"open from another device: http://{ip}:{port}/"
                   f"?token={ACCESS_TOKEN}", flush=True)
 
+    # Before any state is written: a rebuild of the files asks this whether a
+    # hub runs, whatever started it and on whatever port (ED-491).
+    state_db.mark_running(DASHBOARD_DIR)
     # Starting before the first socket is bound: a probe between the bind and
     # the steps must never see "ready" (ED-227).
     startup.begin(steps=7)

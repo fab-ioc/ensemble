@@ -69,14 +69,20 @@ touched: the writing stops, the files carry on.
 The first start after switching on makes a full copy of the state,
 `backups/before-database-<time>.tar.gz` (also `ensemble db copy`). If that
 fails, for example for want of space, a folder that cannot be read or a link to
-something that is not there, nothing is written to the database. Not in the copy: logs, caches (but for the turn index),
-the other `backups/`, and the program's own folders. It does hold the hub's
+something that is not there, nothing is written to the database. Not in the copy:
+logs, caches (but for the turn index), the other `backups/`, the program's own
+folders, the terminal host's `pty-host.json`, `pty-host-start.json`,
+`pty-test.html` and `pty-*` folders, and `hub.lock`. It does hold the hub's
 access token and settings, and is readable by its user only. Then
 the database is filled from the files, at about half speed so that the hub stays
 quick.
 
 Switching off ends the writing and leaves the database where it is. Switching on
-again makes a new full copy, and reads what changed meanwhile.
+again makes a new full copy, and reads what changed meanwhile. The newest three
+full copies in `backups/` stay; an older one is deleted only when the new one is
+whole. A copy written elsewhere with `ensemble db copy --to FILE` is never
+deleted. What a copy cut off by a stop left behind (`.part`, `.turns`) is cleared
+before the next one; nothing else in `backups/` is touched.
 
 ## When something goes wrong
 
@@ -124,13 +130,21 @@ itself).
 | `ensemble db status` | How it stands |
 | `ensemble db check` | Compares every file with the database; reads only |
 | `ensemble db rebuild --to DIR` | Writes every file held into an empty folder |
-| `ensemble db rebuild --in-place` | Writes them into the state folder. It refuses unless the hub's port refuses connections |
+| `ensemble db rebuild --in-place` | Writes them into the state folder. It refuses while a hub runs on that folder, and when that cannot be told |
 | `ensemble db copy [--to FILE]` | The whole state in one archive |
 | `ensemble db roundtrip` | Files, a new database, files, and every byte compared; reads only |
 
 `--state DIR` before the word takes another state folder than `~/.ensemble`. On
 Windows, and in a clone, run `python state_db.py ...` instead of `ensemble db
 ...`; with the built app, `ensemble --run state_db ...`.
+
+A running hub keeps `hub.lock` in its state folder locked, whatever started it and
+on whatever port; the system lets go of it when the hub ends, also after a crash.
+The in-place rebuild refuses while it is locked, and while something answers on
+the hub's port. When the file is gone or cannot be locked, it cannot be told
+whether a hub runs, and the rebuild refuses too: use `--to DIR`, or add
+`--hub-stopped` when you are sure. A hub that starts during a rebuild waits up to
+15 seconds for it.
 
 The files and folders it makes are readable by their user only. In place, a file that changes is kept in `backups/before-rebuild-<time>/` first,
 and a file the database does not hold is left alone and named. It refuses when a

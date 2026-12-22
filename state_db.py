@@ -25,7 +25,9 @@ roundtrip`` (``ensemble db ...``, or the app with ``--run state_db ...``).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import errno
 import io
 import json
 import math
@@ -52,6 +54,8 @@ MERGE_S = 0.1               # saves this close together are one write
 READ_TRIES = 20             # a file that cannot be read this often stops the writing
 SHOWN_DIFFERENCES = 20      # in the status; the log has them all
 HUB_ANSWER_S = 5            # a hub that takes longer is taken for a running one
+TRACE = "hub.lock"          # a running hub holds this file locked
+KEEP_COPIES = 3             # full copies in backups/
 LOST_FILES = 20             # more held files than this gone at once is a loss, not deleted tasks
 
 # Where each area's files are, under the state folder. {} is the room's id.
@@ -993,6 +997,41 @@ COPY_SKIP = {"logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mc
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 
 
+COPY_NAME = re.compile(r"before-database-\d{8}-\d{6}\.tar\.gz")
+LEFT_OVER = re.compile(r"(before-database-\d{8}-\d{6}\.tar\.gz)\.(?:part|turns(?:-journal|-wal|-shm)?)")
+
+
+def _clear_left_over(folder: Path) -> None:
+    """Remove what a copy cut off by a stop left in ``backups/``: only files
+    with this feature's own names, and none of a copy still being made."""
+    left: dict[str, list[Path]] = {}
+    for p in folder.iterdir():
+        m = LEFT_OVER.fullmatch(p.name)
+        if m and stat.S_ISREG(p.lstat().st_mode):
+            left.setdefault(m[1], []).append(p)
+    for name, files in left.items():
+        part = folder / f"{name}.part"
+        try:
+            with open(part, "rb+") if part in files else contextlib.nullcontext() as f:
+                if f and os.name != "nt" and not _try_lock(f, shared=False):
+                    continue            # another copy is being made
+            for p in sorted(files):     # .part first: Windows removes no open file
+                p.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"[database] {name}: what a stopped copy left was not removed: {e}", flush=True)
+
+
+def _drop_old_copies(folder: Path, new: Path) -> None:
+    """Keep the newest full copies, ``new`` (whole by now) always among them."""
+    old = sorted((p for p in folder.iterdir() if COPY_NAME.fullmatch(p.name) and p.name != new.name
+                  and stat.S_ISREG(p.lstat().st_mode)), key=lambda p: p.name, reverse=True)
+    for p in old[KEEP_COPIES - 1:]:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"[database] the old copy {p.name} was not removed: {e}", flush=True)
+
+
 def _mode(p: Path) -> int:
     """What ``p`` is (0: deleted meanwhile). Raises when that cannot be seen,
     where ``is_file()`` would say no and the copy leave it out."""
@@ -1011,7 +1050,7 @@ def _copied(state_dir: Path) -> list[Path]:
         raise e
     out = []
     for e in sorted(state_dir.iterdir()):
-        if e.name in COPY_SKIP or e.name.startswith(("pty-", DB_NAME)) or e.suffix == ".tmp":
+        if e.name in COPY_SKIP or e.name.startswith(("pty-", DB_NAME, TRACE)) or e.suffix == ".tmp":
             continue
         mode = _mode(e)
         if stat.S_ISREG(mode):
@@ -1028,10 +1067,13 @@ def _copied(state_dir: Path) -> list[Path]:
 
 def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
     """The hub's whole state in one archive (readable by this user only):
-    ``backups/before-database-<time>.tar.gz``. Raises when it is not whole."""
-    state_dir = Path(state_dir)
+    ``backups/before-database-<time>.tar.gz``, where the newest KEEP_COPIES
+    stay. Raises when it is not whole."""
+    state_dir, usual = Path(state_dir), dest is None
     dest = Path(dest or state_dir / "backups" / f"before-database-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if usual:
+        _clear_left_over(dest.parent)
     must = scan(state_dir)
     files = _copied(state_dir)
     turns = state_dir / TURNS
@@ -1040,9 +1082,13 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
     if free < need + 2 ** 30:
         raise RuntimeError(f"not enough free space: {need / 1e9:.1f} GB to copy, {free / 1e9:.1f} GB free")
     part = dest.with_name(dest.name + ".part")
-    names, big = [], dest.with_name(dest.name + ".turns")
+    names, big, mine = [], dest.with_name(dest.name + ".turns"), None
     try:
         with os.fdopen(os.open(part, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600), "wb") as out:
+            if os.name != "nt":         # locked until it has its name: no other copy clears it away
+                mine = os.fdopen(os.dup(out.fileno()), "wb")
+                with contextlib.suppress(OSError):
+                    _try_lock(mine, shared=False)
             with tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as tar:
                 def add(p: Path, name: str) -> None:
                     # Its bytes first: a file that changes meanwhile cannot tear the archive.
@@ -1079,8 +1125,12 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
             raise RuntimeError(f"{len(missing)} files are not in the archive (first: {missing[0]})")
         part.replace(dest)
     finally:
+        if mine:
+            mine.close()
         part.unlink(missing_ok=True)
         big.unlink(missing_ok=True)
+    if usual:
+        _drop_old_copies(dest.parent, dest)
     return dest
 
 
@@ -1131,15 +1181,18 @@ def rebuild(db: Path, out_dir: Path) -> dict:
     return {"files": n, "bytes": size}
 
 
-def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
+def rebuild_in_place(state_dir: Path, *, force: bool = False, hub_stopped: bool = False) -> dict:
     """The state's files from its database, with the hub stopped. A file that
     changes goes to ``backups/before-rebuild-<time>/`` first; one the database
     does not hold is left where it is and named. Refuses when a file is newer
-    than its rows, unless ``force``."""
+    than its rows, unless ``force``; and unless no hub runs on this folder
+    (``hub_stopped``: a person says so, for when the hub's trace is gone)."""
     state_dir = Path(state_dir)
-    if hub_answers(state_dir):
-        raise RuntimeError("the hub is running: stop it first (something answers on the port in "
-                           f"{state_dir / 'server.port'}, or on the usual one)")
+    with _no_hub(state_dir, hub_stopped):
+        return _rebuild_in_place(state_dir, force)
+
+
+def _rebuild_in_place(state_dir: Path, force: bool) -> dict:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     made, kept = state_dir / f"rebuild-{stamp}", state_dir / "backups" / f"before-rebuild-{stamp}"
     try:
@@ -1161,6 +1214,101 @@ def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
         shutil.rmtree(made, ignore_errors=True)
     return {**out, "written": len(change), "kept": str(kept) if kept.exists() else "",
             "notHeld": sorted(p for p in disk if p not in new)}
+
+
+_RUNNING = None             # this hub's open trace: the lock ends with the process, however it ends
+_SLOTS = 64
+
+
+def _try_lock(f, shared: bool) -> bool:
+    """Lock an open file, shared by hubs or for a rebuild alone; False when
+    another holds it. OSError where the file system has no locks."""
+    if os.name != "nt":
+        import fcntl
+        try:
+            fcntl.flock(f.fileno(), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+    # Windows has no shared lock here: each hub takes one byte, a rebuild all.
+    import msvcrt
+    for at in range(_SLOTS) if shared else (0,):
+        f.seek(at)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1 if shared else _SLOTS)
+            return True
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EDEADLK):
+                raise
+    return False
+
+
+def mark_running(state_dir: Path, wait: float = 15) -> bool:
+    """The hub, at its start: hold TRACE locked until this process ends, however
+    it was started and on whatever port. Waits for a rebuild that is writing.
+    When it cannot, the trace is removed: a rebuild is then unsure, and refuses."""
+    global _RUNNING
+    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
+        return False                # a probe beside the hub: it writes no state
+    path = Path(state_dir) / TRACE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        end = time.monotonic() + wait
+        while True:
+            f = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "rb+", buffering=0)
+            try:
+                if _try_lock(f, shared=True) and _same_file(f, path):
+                    _RUNNING, f = f, None
+                    return True
+            finally:
+                if f:
+                    f.close()
+            if time.monotonic() >= end:
+                raise RuntimeError("a rebuild of the files has not ended")
+            time.sleep(0.1)
+    except (OSError, RuntimeError) as e:
+        print(f"[database] the hub left no trace that it runs ({e}): `ensemble db rebuild --in-place` will refuse",
+              flush=True)
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        return False
+
+
+def _same_file(f, path: Path) -> bool:
+    try:
+        return os.path.samestat(os.fstat(f.fileno()), path.stat())
+    except FileNotFoundError:
+        return False
+
+
+@contextlib.contextmanager
+def _no_hub(state_dir: Path, said: bool):
+    """No hub runs on this state folder, and none starts writing until the end.
+    Raises when one runs, or when that cannot be told and no person ``said`` it."""
+    running = "the hub is running: stop it first"
+    if hub_answers(state_dir):
+        raise RuntimeError(f"{running} (something answers on the port in {state_dir / 'server.port'}, or on the usual one)")
+    path, made = state_dir / TRACE, False
+    unsure = ("it cannot be told whether a hub is running on this folder ({}), so the files were left alone. "
+              "`rebuild --to DIR` writes them to an empty folder. When you are sure that no hub runs, add --hub-stopped")
+    if not path.exists():
+        if not said:
+            raise RuntimeError(unsure.format(f"{path} is gone"))
+        made = True
+    try:
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "rb+", buffering=0) as f:
+            try:
+                free = _try_lock(f, shared=False)
+            except OSError as e:
+                if not said:
+                    raise RuntimeError(unsure.format(e)) from e
+                free = True
+            if not free:
+                raise RuntimeError(f"{running} (it holds {path})")
+            yield
+    finally:
+        if made:                    # not a hub's own: the next rebuild must not trust it
+            path.unlink(missing_ok=True)
 
 
 def hub_answers(state_dir: Path) -> bool:
@@ -1248,6 +1396,8 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument("--to", type=Path, help="an empty folder")
     where.add_argument("--in-place", action="store_true", help="the state folder itself, with the hub stopped")
     back.add_argument("--force", action="store_true", help="in place: also over files newer than the database")
+    back.add_argument("--hub-stopped", action="store_true",
+                      help="in place: you are sure that no hub runs, when that cannot be told")
     copy = sub.add_parser("copy", help="the whole state in one archive")
     copy.add_argument("--to", type=Path)
     sub.add_parser("roundtrip", help="files, database, files: compare every byte (reads only)")
@@ -1258,7 +1408,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.do == "check":
             return _check_from_shell(a.state)
         elif a.do == "rebuild":
-            print(json.dumps(rebuild_in_place(a.state, force=a.force) if a.in_place
+            print(json.dumps(rebuild_in_place(a.state, force=a.force, hub_stopped=a.hub_stopped) if a.in_place
                              else rebuild(a.state / DB_NAME, a.to), indent=1))
         elif a.do == "copy":
             print(full_copy(a.state, a.to))
