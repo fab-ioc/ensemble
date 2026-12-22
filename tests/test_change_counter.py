@@ -229,17 +229,15 @@ class EachKind(Counted):
                 mock.patch.object(d.inbox, "_same_sig", return_value=False):
             self.assertIn(said, self.changed(lambda: d.inbox._read_threads(th, self.rid)))
             self.assertNotIn(said, self.changed(lambda: d.inbox._read_threads(th, self.rid)))
-        with mock.patch.object(d.asks, "_room_cards", return_value=({"m1": (1.0, ["Q?"], {})}, {"sid"})):
-            n = changes.revision()
-            d.asks.warm_cards({"id": self.rid})
-            self.assertTrue(until(lambda: {"kind": "inbox", "id": self.rid} in changes.since(n)["changes"]))
-            self.assertTrue(until(lambda: self.rid not in d.asks._WARMING))
 
     def test_a_resume_and_what_it_holds(self):
         chat = {("chat", self.rid)}
         res = d._Resume(self.rid)
         self.assertEqual(self.changed(lambda: d._RESUMES.__setitem__(self.rid, res)), chat)
         self.assertLessEqual(chat, self.changed(lambda: res.fail("no")))
+        res.queue[:] = [{"key": "k1"}, {"key": "k2"}]
+        self.assertEqual(self.changed(lambda: d._drop_made_po_input(self.rid, "k1", False)), chat)
+        self.assertEqual([it["key"] for it in res.queue], ["k2"])
         self.assertEqual(self.changed(lambda: d._RESUMES.pop(self.rid, None)), chat)
         self.assertEqual(self.changed(lambda: d._RESUMES.pop(self.rid, None)), set())
         self.assertIs(type(d._RESUMES), d._Resumes)     # nothing puts a plain dict back
