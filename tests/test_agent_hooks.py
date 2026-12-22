@@ -328,6 +328,35 @@ class EventStates(unittest.TestCase):
             self.assertEqual(agent_hooks.state_of(event)[0], state, event)
 
 
+class TodoFields(unittest.TestCase):
+    """What the hook command passes on of a to-do call: payloads as captured
+    from the CLI (2.1.355)."""
+
+    def of(self, tool, given, got=None, name="PostToolUse"):
+        out = agent_hook.trimmed({"hook_event_name": name, "tool_name": tool,
+                                  "tool_input": given, "tool_response": got})
+        return {k: v for k, v in out.items() if k.startswith("todo_")}
+
+    def test_a_whole_list(self):
+        self.assertEqual(self.of("TodoWrite", {"todos": [
+            {"content": "Read", "status": "completed"}, {"content": "Write tests", "status": "in_progress"},
+            {"content": "Review", "status": "pending"}, {"content": "Ship", "status": "pending"}]}),
+            {"todo_now": "Write tests", "todo_next": "Review"})
+
+    def test_one_item(self):
+        self.assertEqual(self.of("TaskCreate", {"subject": "Write tests", "description": "x" * 9000},
+                                 {"task": {"id": "1", "subject": "Write tests"}}),
+                         {"todo_id": "1", "todo_text": "Write tests", "todo_status": "pending"})
+        self.assertEqual(self.of("TaskUpdate", {"taskId": "1", "status": "in_progress"}, {"success": True}),
+                         {"todo_id": "1", "todo_status": "in_progress"})
+
+    def test_anything_else_gives_nothing(self):
+        for args in (("Bash", {"command": "ls"}), ("TodoWrite", {"todos": "x"}), ("TodoWrite", None),
+                     ("TaskCreate", {"subject": "a"}, "Error"), ("TaskUpdate", {}),
+                     ("TodoWrite", {"todos": []}, None, "PreToolUse")):
+            self.assertEqual(self.of(*args), {}, args)
+
+
 class HeldState(unittest.TestCase):
     def setUp(self):
         agent_hooks.reset()
@@ -347,6 +376,78 @@ class HeldState(unittest.TestCase):
 
     def state(self) -> str:
         return (agent_hooks.state_for("pty-1") or {}).get("state", "")
+
+    def held(self) -> dict:
+        return agent_hooks.state_for("pty-1") or {}
+
+    def test_when_the_turn_began(self):
+        self.post("UserPromptSubmit", at=1000.5)
+        self.post("PostToolUse", tool_name="Bash")
+        self.post("UserPromptSubmit")                       # typed into the running turn
+        self.assertEqual(self.held()["turnAt"], 1000.5)
+        self.post("PreToolUse", tool_name="AskUserQuestion", tool_use_id="q")
+        self.assertEqual((self.state(), self.held()["turnAt"]), ("waiting", 1000.5))
+        self.post("Stop")
+        self.assertNotIn("turnAt", self.held())
+        self.clock = 1020.0
+        self.post("PostToolUse", tool_name="Bash")          # woken by itself, no prompt
+        self.assertEqual(self.held()["turnAt"], 1021.0)
+
+    def test_a_turn_already_running_when_first_heard_of_has_no_start(self):
+        self.post("PostToolUse", tool_name="Bash")
+        self.assertEqual(self.state(), "working")
+        self.assertNotIn("turnAt", self.held())
+
+    def test_the_last_step_is_the_agents_own_finished_one(self):
+        self.post("UserPromptSubmit")
+        self.assertNotIn("step", self.held())
+        self.post("PostToolUse", tool_name="Edit", at=1001.5)
+        self.post("PostToolUse", tool_name="Bash", agent_id="sub-1")
+        self.post("PostToolUseFailure", tool_name="Read")
+        self.assertEqual(self.held()["step"], {"words": "edited a file", "at": 1001.5})
+        self.post("Stop")
+        self.assertEqual(self.held()["step"]["words"], "edited a file")
+
+    def test_steps_in_plain_words(self):
+        for tool, words in (("Write", "wrote a file"), ("mcp__some_server__do_it", "used some server"),
+                            ("NewTool", "used NewTool"), ("", "")):
+            self.assertEqual(agent_hooks.step_words(tool), words)
+
+    def test_the_page_is_told_of_steps_now_and_then(self):
+        told = []
+        with mock.patch.object(agent_hooks.changes, "note", lambda kind, room="": told.append(kind)):
+            self.post("UserPromptSubmit")
+            del told[:]
+            for tool, wait, n in (("Edit", 1, 1), ("Bash", 5, 1), ("Bash", 20, 2), ("Bash", 25, 2),
+                                  ("Bash", 40, 3)):
+                self.clock += wait
+                self.post("PostToolUse", tool_name=tool)
+                self.assertEqual(len(told), n, (tool, wait))
+
+    def test_the_to_do_item_it_is_on(self):
+        self.post("UserPromptSubmit")
+        for i, text in (("10", "Ship"), ("2", "Review"), ("1", "Tests")):
+            self.post("PostToolUse", tool_name="TaskCreate", todo_id=i, todo_text=text, todo_status="pending")
+        self.assertNotIn("todo", self.held())               # none in progress
+        self.post("PostToolUse", tool_name="TaskUpdate", todo_id="1", todo_status="in_progress")
+        self.assertEqual(self.held()["todo"], {"now": "Tests", "next": "Review", "at": self.clock})
+        self.post("PostToolUse", tool_name="TaskUpdate", todo_id="1", todo_status="completed")
+        self.assertNotIn("todo", self.held())
+
+    def test_an_update_that_overtakes_its_creation(self):
+        self.post("PostToolUse", tool_name="TaskUpdate", todo_id="1", todo_status="in_progress", at=1000.9)
+        self.assertNotIn("todo", self.held())               # no words for it yet
+        self.post("PostToolUse", tool_name="TaskCreate", todo_id="1", todo_text="Tests",
+                  todo_status="pending", at=1000.5)
+        self.assertEqual(self.held()["todo"]["now"], "Tests")
+
+    def test_a_whole_to_do_list_replaces_the_last(self):
+        self.post("PostToolUse", tool_name="TodoWrite", todo_now="Tests", todo_next="Review")
+        self.assertEqual(self.held()["todo"]["next"], "Review")
+        self.post("PostToolUse", tool_name="TodoWrite", todo_now="Review", todo_next="")
+        self.assertEqual((self.held()["todo"]["now"], self.held()["todo"]["next"]), ("Review", ""))
+        self.post("SessionStart", source="clear")
+        self.assertNotIn("todo", self.held())
 
     def test_the_state_is_kept_per_terminal_with_its_time(self):
         self.assertEqual(self.post("UserPromptSubmit", at=1000.5),

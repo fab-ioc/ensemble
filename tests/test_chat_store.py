@@ -306,7 +306,9 @@ IN_MEMORY = {
         dashboard.Handler._start_room_now dashboard.Handler._start_or_resume_room_now
         dashboard.Handler._do_POST dashboard.Handler._do_POST.spawn dashboard.Handler._do_POST.spawn_all""",
     "the caller's copy of a launch: the line and the mark it posts are saved by themselves": "agent_switch.note_moved",
-    "no room: `held` is something else there": "agent_hooks._apply restart_drain._after_end",
+    "no room: `held` is something else there": """
+        agent_hooks._apply agent_hooks._note_todo agent_hooks._note_turn agent_hooks._step_due
+        restart_drain._after_end""",
 }
 
 

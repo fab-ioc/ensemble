@@ -1085,7 +1085,8 @@ class ThePage(unittest.TestCase):
 
     def test_the_task_has_the_tool_strip_with_files(self):
         # #322 (c236406): a computer's Inbox is the list dock's, on its left strip; this strip has the task's tools.
-        self.assertEqual(self.got["before"], {"strip": ["Changes", "Files", "Board", "Spec"], "docked": True})
+        # ED-507: a task in no project has no Board.
+        self.assertEqual(self.got["before"], {"strip": ["Changes", "Files", "Spec"], "docked": True})
 
     def test_files_shows_the_folder_it_runs_in(self):
         g = self.got["tree"]
@@ -1208,7 +1209,7 @@ class ThePage(unittest.TestCase):
             with self.subTest(w=w):
                 o = self.got[f"phone{w}"]
                 # #302 (12cd4f1) named the phone's tab Inbox; #322 kept it on a phone's dock only.
-                self.assertEqual(o["tabs"], ["Chat", "Inbox", "Changes", "Files", "Board", "Spec"])
+                self.assertEqual(o["tabs"], ["Chat", "Inbox", "Changes", "Files", "Spec"])
                 g = o["tree"]
                 self.assertEqual(g["roots"], [["This task", "task", str(self.cwd)]])
                 for name in ("README.md", "tool.py", "page.html"):

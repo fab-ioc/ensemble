@@ -243,6 +243,8 @@ async function main() {
       o.session = sess ? { row: sess, ...(await hover(p, sess.cx, sess.cy)) } : null;
       await away(p);
       await p.evalIn('_refreshInFlight = false, 0');
+      // the next poll drops the injected session: its row goes and the inbox moves up, so measure after that
+      await p.until(`!document.querySelector('#ld-projs [data-ldp-sid="sess-337"]')`, 20000);
       await p.evalIn(`(() => { ldpScope('project'); ldSelSet(${JSON.stringify(P[A.delta])}); ibxRepaint(); return 0; })()`);
       await sleep(600);
       const t = await p.evalIn(`(() => { const n = document.querySelector('#ld-ibx-body .ibx-title-listed'); const r = n.getBoundingClientRect(); return { text: n.textContent.trim(), sw: n.scrollWidth, cw: n.clientWidth, cx: Math.round(r.left + 30), cy: Math.round(r.top + r.height / 2) }; })()`);
