@@ -1399,12 +1399,13 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
         msgs = room.get("messages") or []
         last = msgs[-1:]                # a slice: the only message may be taken back meanwhile
         mark = (len(msgs), last[0].get("id", "") if last else "", len(led["points"]))
+        upto = None
         if _SCANNED.get((room_id, "~room")) != mark:
             in_log = isinstance(msgs, chat_log.LogMessages)
             changed |= _scan_messages(led, {**room, "messages": _since_scan(room_id, led, room, msgs)} if in_log else room)
             _SCANNED[(room_id, "~room")] = mark
             if in_log:
-                _SCANNED[(room_id, "~upto")] = (mark[0], mark[1], frozenset(_live(led)))
+                upto = (mark[0], mark[1], frozenset(_live(led)))
         if led.get("derived") != DERIVED and led["points"]:
             # A ledger from before follow-ups: the links it holds the words
             # for, once (the backlog the CEO cleared by hand until now).
@@ -1421,6 +1422,8 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
             except Exception as e:  # noqa: BLE001 — they stay until the next change
                 _log(f"{room_id}: superseded points not read: {e!r}")
             _save(room_id, led)
+        if upto:                        # once it is saved: what a failed save lost is looked for again
+            _SCANNED[(room_id, "~upto")] = upto
         return led
 
 

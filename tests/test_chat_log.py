@@ -2,14 +2,18 @@
 import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import json
+import random
 import threading
 import unittest
 from unittest import mock
 
+import asks
 import chat_log
 import chatroom
 import dashboard
+import points
 from tests import test_message_log as with_lists
+from tests import test_points
 
 
 class _Lean:
@@ -198,6 +202,93 @@ class WhileItChanges(_Lean, with_lists._Rooms):
             stop.set()
             [t.join() for t in ts]
         self.assertEqual(wrong, [])
+
+
+class OnlyWhatIsNew(_Lean, test_points._World):
+    """A chat that grew has only its new messages looked at, and that finds
+    what looking at the whole chat finds."""
+
+    def grow(self, rid, rng):
+        """One more thing happens in the chat: any of what a team's has."""
+        led = points.load(rid)
+        ids = [p["id"] for p in led["points"]]
+        some = rng.choice([*ids, f"P{len(ids) + 1}"])       # or one not raised yet
+        what = rng.randrange(9)
+        if what < 2 or not ids:
+            out, _ = self.send(rid, rng.choice(["Is it done?", "And this one", f"Re {some}: not yet", "thanks"]))
+            chatroom.post_message(rid, "user", out)
+        elif what == 2:
+            chatroom.post_message(rid, "claude", "words", to=rng.choice(["user", "codex", ""]))
+        elif what == 3:
+            chatroom.post_message(rid, rng.choice(["claude", "codex"]), f"Re {some}: it is so", to="user")
+        elif what == 4:
+            chatroom.post_notice(rid, "hub", f"a notice Re {some}: x", {})
+        elif what == 5:
+            chatroom.post_message(rid, "claude", f"Re {some} (planned #4): later", to="user")
+        elif what == 6:
+            points.act(rid, some, rng.choice(["ack", "drop", "reopen"]))
+        elif what == 7:
+            chatroom.post_message(rid, "claude", "Ask (yes/no): is it so?", to="user")
+        else:
+            chatroom.post_message(rid, "codex", "a verdict", to="claude")
+
+    def test_points_are_those_of_the_whole_chat(self):
+        real, looked = points._scan_messages, []
+
+        def both(led, room):
+            whole = copy.deepcopy(led)
+            msgs = list(chatroom.get_room(room["id"], public=False)["messages"])
+            real(whole, {**room, "messages": msgs})
+            out = real(led, room)
+            self.assertEqual(led["points"], whole["points"])
+            looked.append((len(room["messages"]), len(msgs)))
+            return out
+
+        with mock.patch.object(points, "_scan_messages", both):
+            for seed in range(6):
+                rng, rid = random.Random(seed), self.team_room()
+                for _ in range(60):
+                    self.grow(rid, rng)
+                    if rng.random() < 0.8:          # else several at once
+                        points.sync(rid, force=True)
+        self.assertGreater(len(looked), 100)
+        self.assertLess(sum(a for a, _b in looked), sum(b for _a, b in looked) / 2)
+
+    def test_a_save_that_failed_is_made_good(self):
+        rid = self.team_room()
+        out, _ = self.send(rid, "Is it done?")
+        chatroom.post_message(rid, "user", out)
+        points.sync(rid, force=True)
+        chatroom.post_message(rid, "claude", "Re P1: yes", to="user")
+        chatroom.post_notice(rid, "hub", "n", {})
+        with mock.patch.object(points, "_save", side_effect=OSError("full")):
+            self.assertRaises(OSError, points.sync, rid, True)
+        points._CACHE.clear()
+        chatroom.post_notice(rid, "hub", "n2", {})
+        self.assertEqual(self.state(rid), {"P1": "delivered"})
+
+    def test_cards_are_those_of_the_whole_chat(self):
+        rng, rid = random.Random(7), self.team_room()
+        for k in range(40):
+            self.grow(rid, rng)
+            if k % 3:
+                continue
+            room = chatroom.get_room(rid, public=False)
+            got = []
+            for r in (room, {**room, "messages": list(room["messages"])}):
+                asks._CARDS.pop(rid, None)
+                with mock.patch.object(asks, "_room_of", return_value=r):
+                    cards, read = asks._room_cards({"id": rid})
+                got.append((cards, read.ids))
+            self.assertEqual(got[0], got[1])
+        self.assertTrue(got[0][0])
+        kept, ids = room["messages"].such("cards", asks._is_card)
+        self.assertEqual([m["id"] for m in kept], [m["id"] for m in room["messages"] if asks._is_card(m)])
+        self.assertEqual(ids, {m["id"] for m in room["messages"]})
+        seen = []
+        chatroom.post_message(rid, "claude", "one more")
+        chatroom.get_room(rid, public=False)["messages"].such("cards", lambda m: seen.append(m["id"]) or asks._is_card(m))
+        self.assertLess(len([i for i in seen if i not in {m["id"] for m in kept}]), 3)
 
 
 class TheSetting(with_lists._Rooms):
