@@ -49,7 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
-from tests import chrome_profile  # noqa: E402
+sys.path.append(str(ROOT / "tests"))   # not `from tests`: that gives the run a throwaway home (own_home)
+import chrome_profile  # noqa: E402
 import perf_snapshot  # noqa: E402
 
 BUDGETS = {

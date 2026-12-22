@@ -32,7 +32,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tests import chrome_profile  # noqa: E402  (a seeded profile: no failed Windows sign-in)
+sys.path.append(str(ROOT / "tests"))   # not `from tests`: that gives the run a throwaway home (own_home)
+import chrome_profile  # noqa: E402  (a seeded profile: no failed Windows sign-in)
 PAGE = ROOT / "index.html"
 SHIPPED = "tile"
 VARIANTS = ("tile", "lanes", "gradient")
