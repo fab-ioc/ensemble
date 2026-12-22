@@ -19,7 +19,7 @@ chatroom = dashboard.chatroom
 # A change of what inbox_facts.py keeps, or of how asks.py finds a question,
 # needs another VERSION (the database works its states out again); then put
 # the new source's sum here.
-KNOWN = {1: "?"}
+KNOWN = {1: "210b539f655bbc4b"}
 
 TEXTS = ["", "words", "Ask: Ship it?\n- Yes\n- No", "Ask (yes/no): Go on?", "Done.\n\nAsk: Which one?\n1. A (recommended)\n2. B",
          "> Ask: quoted?\n> - Yes", "```\nAsk: in a fence?\n```", "Ask:", "Re P1: see it.\n\nAsk (open): What name?", None]
@@ -30,6 +30,7 @@ def code_sum() -> str:
     whole = Path(asks.__file__).read_text(encoding="utf-8")
     start, end = whole.index("QUESTION_MAX = "), whole.index("def answer_text(")
     text = (Path(inbox_facts.__file__).read_text(encoding="utf-8") + whole[start:end]
+            + whole[whole.index("_DECISION = "):whole.index("def safety(")]
             + inspect.getsource(asks.safety) + inspect.getsource(asks.of_message) + inspect.getsource(asks.could_ask))
     text = re.sub(r'"""[\s\S]*?"""', "", text)
     text = re.sub(r"\s+#.*", "", text)

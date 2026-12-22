@@ -1,0 +1,420 @@
+"""#495 (P547 step 10): the Inbox and "needs you" read from the database are
+what the files give, for every kind of chat; side by side finds a planted
+difference; anything the database cannot answer is answered by the files."""
+import own_home  # noqa: F401  (first: this run gets its own home)
+import contextlib
+import io
+import json
+import random
+import sqlite3
+import time
+import unittest
+from unittest import mock
+
+import dashboard
+import db_inbox
+import db_lists
+import state_db
+import test_db_lists
+from test_db_lists import A, B, C, D, E, Lists
+from test_state_db import until
+
+chatroom, points = dashboard.chatroom, dashboard.points
+asks, attention, inbox = dashboard.asks, dashboard.attention, dashboard.inbox
+PO, OLD = "room-000000a0", "room-000000b0"
+NOW = time.time()
+ASK = "Which one?\n\nAsk: Which colour?\n- Red\n- Blue"
+
+
+def msg(n, who="claude", text="words", to="all", **more) -> dict:
+    return {"id": f"m{n}", "ts": NOW - 5000 + n, "from": who, "to": to,
+            "kind": "human" if who == "user" else "chat", "text": text, **more}
+
+
+def report(n, kind, text="It is so.", **more) -> dict:
+    return msg(n, text=text, kind="report", reportKind=kind, to="user", **more)
+
+
+def log(*msgs) -> str:
+    return "".join(json.dumps(m) + "\n" for m in msgs)
+
+
+def forget() -> None:
+    """All that is kept between two builds: each way works it out by itself."""
+    for kept in (attention._SUMMARY_CACHE, attention._COLD_HUMAN, asks._ROOM_CACHE, asks._CARDS, asks._OPEN,
+                 asks._REPS, asks._SID_CACHE, asks._SID_CARDS, asks._MULTI, asks._SINCE,
+                 points._CACHE, points._LAST_DECISIONS, inbox._COLD_THREADS):
+        kept.clear()
+    attention._result = (0.0, {})
+    asks.forget()
+    inbox.forget()
+
+
+class Inbox(Lists):
+    """A hub with an Inbox: a project with its PO, and tasks."""
+
+    def setUp(self):
+        super().setUp()
+        self.way = "files"
+        for on, name, value in ((db_inbox, "mode", lambda: self.way), (db_inbox, "COMPARE", None),
+                                (db_inbox, "_PAUSED", {"until": 0.0}), (db_lists, "_FELLS", {}),
+                                (dashboard, "SESSION_PROJECTS_FILE", self.dir / "session_projects.json"),
+                                (dashboard, "LABELS_FILE", self.dir / "labels.json"),
+                                (dashboard, "load_live", lambda: []),
+                                (points, "_dir", lambda: self.dir / "points")):
+            p = mock.patch.object(on, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for mod in (attention, asks, points, inbox, dashboard.threads):     # another test file binds its own
+            mod.bind(dashboard)
+        forget()
+        self.addCleanup(forget)
+        self.sides = db_inbox.Compare(dashboard._asked_in, lambda text: self.po.append(text) or True)
+
+    def chat(self, rid, *msgs, **more):
+        more = {"updatedAt": NOW - 10, "status": "active", "launched": True, **more}
+        return self.room(rid, log(*msgs), **more)
+
+    def ledger(self, rid, *pts, **more):
+        self.put(f"points/{rid}.json", json.dumps({**points._empty(rid), "next": 99, "points": list(pts), **more}))
+
+    def point(self, n, mid, state="open", **more):
+        return {"id": f"P{n}", "n": n, "mid": mid, "text": f"point {n}", "createdAt": NOW - 4000, "state": state,
+                "stateAt": NOW - 3000, "answers": [], **more}
+
+    def built(self, way) -> dict:
+        self.way = way
+        forget()
+        out = {}
+
+        def ready():
+            nonlocal out
+            inbox.forget()
+            asks.forget()
+            out = inbox.build(debug=True, now=NOW)
+            return not out.get("pending")
+        self.assertTrue(until(ready, 20))
+        self.assertEqual(out["errors"], [])
+        # Equal times have no order of their own: the files' is the folder's listing.
+        for part, order in (("rows", lambda r: (inbox.KIND_ORDER.get(r["kind"], 9), -r["since"])),
+                            ("dropped", lambda d: -float(d.get("since") or 0))):
+            self.assertEqual(out[part], sorted(out[part], key=order))
+            out[part].sort(key=lambda r: (order(r), json.dumps(r, sort_keys=True)))
+        rooms = attention._room_summaries()
+        needs = {k: v for k, v in attention.snapshot().items() if k != "generatedAt"}
+        needs["items"] = sorted(needs["items"], key=lambda i: json.dumps(i, sort_keys=True))
+        return {"inbox": out, "needs": needs, "rooms": sorted(rooms, key=lambda s: s["id"]),
+                "cards": {s["id"]: asks.open_cards(s) for s in rooms}}
+
+    def alike(self) -> dict:
+        """What both ways give, the database's really read there."""
+        files = self.built("files")
+        fell, read = db_lists._fell(db_inbox.KEY)["count"], []
+        real = db_inbox._read
+        with mock.patch.object(db_inbox, "_read", lambda *a, **k: read.append(1) or real(*a, **k)):
+            held = self.built("database")
+        self.way = "files"
+        self.assertTrue(read)
+        self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], fell)
+        self.assertIsNone(db_lists.first_difference(files, held))
+        self.assertEqual(files, held)
+        return held["inbox"]
+
+    def world(self):
+        """One of every kind."""
+        self.project("One", poRoomId=PO)
+        self.chat(PO, msg(1, "user", "Do it"), msg(2, text="Re P1: done.\n\n" + ASK), msg(3, text="more"), title="PO")
+        self.ledger(PO, self.point(1, "m1", "delivered", answers=[{"mid": "m2", "said": "done", "at": NOW - 4998}]),
+                    self.point(2, "m9"))
+        self.chat(A, msg(1, "user", "Go"), msg(2, "claude", ASK, "user"), msg(3, "x", "later"))
+        self.chat(B, msg(1), report(2, "question", "May I?"), msg(3, "x"))
+        self.chat(C, msg(1, "claude", ASK), msg(2, "user", "Blue"), report(3, "completed", "All done."))
+        self.chat(D, msg(1), report(2, "blocked", "No way in."), msg(3, "user", "ok"), updatedAt=NOW - 20)
+        self.chat(E, msg(1, "claude", ASK, "user"), workflow="done", status="ended", endedAt=5.0, updatedAt=5.0)
+        # the old form, and messages in the room file beside the log
+        self.room(OLD, updatedAt=NOW - 30, status="active", launched=True,
+                  messages=[msg(1, "user", "Go"), msg(2, text=ASK, to="user")])
+        self.chat("room-000000b1", msg(1), msg(2, "user"), messages=[msg(2, "user"), msg(7, text=ASK, to="user")])
+        # tasks of the project: their asks go to its PO, but for one meant for the person
+        self.chat("room-000000b3", msg(1, text=ASK, to="user"), report(2, "blocked"), projectId="proj-One")
+        self.chat("room-000000b4", msg(1, text=ASK, to="user", askAudience="user"), projectId="proj-One")
+        self.room("room-000000b2", updatedAt=NOW, status="active")
+
+
+class Same(Inbox):
+    def test_every_kind_of_chat(self):
+        self.world()
+        self.trusted()
+        rows = self.alike()["rows"]
+        self.assertLessEqual({PO, A, C, OLD, "room-000000b1"}, {r["roomId"] for r in rows})
+        self.assertIn("room-000000b4", {r["roomId"] for r in rows})
+        self.assertFalse({E, "room-000000b3"} & {r["roomId"] for r in rows})
+
+    def test_what_is_answered_closed_and_written(self):
+        self.world()
+        self.trusted()
+        before = {r["id"] for r in self.alike()["rows"]}
+        self.ledger(A, asks={"m2": {"0": {"option": "Red", "at": NOW}}})
+        self.saved(A, "points")
+        rows = {r["id"] for r in self.alike()["rows"]}
+        self.assertLess(rows, before)
+        self.chat(A, msg(1, "user", "Go"), msg(2, "claude", ASK, "user"), msg(3, "x", "later"),
+                  msg(4, "claude", "And?\n\nAsk: Ship it?\n- Yes\n- No", "user"), updatedAt=NOW - 5)
+        self.saved(A)
+        self.assertIn((A, "m4"), {(r["roomId"], r["mid"]) for r in self.alike()["rows"]})
+        self.ledger(PO, decisionsClearedAt=NOW)
+        self.saved(PO, "points")
+        self.assertNotIn((PO, "m2"), {(r["roomId"], r["mid"]) for r in self.alike()["rows"]})
+        (self.dir / f"rooms/{C}.json").unlink()
+        (self.dir / f"rooms/messages/{C}.jsonl").unlink()
+        self.saved(C)
+        self.assertNotIn(C, {r["roomId"] for r in self.alike()["rows"]})
+
+    def test_long_random_chats(self):
+        texts = ["words", ASK, "Re P2: see.\n\nAsk: Ship it?", "Ask (open): What name?", "Should I go on?", ""]
+        r = random.Random(495)
+        self.project("One", poRoomId=PO)
+        for k in range(12):
+            msgs = []
+            for n in range(120):
+                who = r.choice(["claude", "claude", "claude", "x", "ensemble", "user"] if k % 3 else ["claude", "x"])
+                if who == "claude" and r.random() < .2:
+                    msgs.append(report(n, r.choice(["completed", "question", "blocked", "update", "progress"]), r.choice(texts)))
+                else:
+                    msgs.append(msg(n, who, r.choice(texts), r.choice(["all", "user", "x"])))
+            more = {"projectId": "proj-One"} if k % 4 == 3 else {}
+            self.chat(PO if not k else f"room-000000c{k:x}", *msgs, updatedAt=NOW - k, **more)
+        self.trusted()
+        self.assertGreater(len(self.alike()["rows"]), 5)
+        read = db_inbox._read(db_inbox._index)
+        self.assertTrue(any(len(e["room"]["messages"]) < e["room"]["messages"].total for e in read))
+
+    def test_a_chat_unchanged_is_not_read_again(self):
+        self.world()
+        self.trusted()
+        self.way = "database"
+        db_inbox.room_index()
+        read, real = [], db_inbox._messages
+        self.chat(A, msg(1, "user", "Go"))
+        self.saved(A)
+        with mock.patch.object(db_inbox, "_messages", lambda c, rid, f: read.append(rid) or real(c, rid, f)):
+            db_inbox.room_index()
+            db_inbox.room_index()
+        self.assertEqual(read, [A])
+
+    def test_whether_a_message_is_there_is_asked_of_all_of_them(self):
+        self.chat(A, msg(1), msg(2, "user"), msg(3, "user"), messages=[msg(8)])
+        self.trusted()
+        self.way = "database"
+        msgs = db_inbox.room(A)["messages"]
+        self.assertNotIn("m1", [m["id"] for m in msgs])
+        want = {"m1": True, "m8": True, "m99": False}
+        self.assertEqual({m: msgs.holds(m) for m in want}, want)
+        with mock.patch.object(db_lists, "_settled", side_effect=db_lists.NotNow("no")):    # then the files say it
+            self.assertEqual({m: msgs.holds(m) for m in want}, want)
+        self.assertIsNone(db_inbox.room("room-0000dead"))
+
+
+class Ledgers(Inbox):
+    def both(self, rid=A) -> dict:
+        self.way = "files"
+        points._CACHE.clear()
+        files = db_inbox.ledger(rid)
+        self.way = "database"
+        self.assertEqual(files, db_inbox.ledger(rid))
+        self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], 0)
+        return files
+
+    def test_none_changed_and_removed(self):
+        self.chat(A, msg(1))
+        self.trusted()
+        self.assertEqual(self.both(), {})
+        for n in (1, 2):
+            self.ledger(A, *[self.point(k, "m1") for k in range(n)])
+            self.saved(A, "points")
+            self.assertEqual(len(self.both()["points"]), n)
+        (self.dir / f"points/{A}.json").unlink()
+        self.saved(A, "points")
+        self.assertEqual(self.both(), {})
+
+    def test_damaged_the_files_say_it(self):
+        self.chat(A, msg(1))
+        good = json.dumps({**points._empty(A), "points": [self.point(1, "m1")]})
+        self.put(f"points/{A}.json.prev", good)
+        self.trusted()
+        self.assertEqual(len(self.both()["points"]), 1)         # only the version before it
+        self.put(f"points/{A}.json", "{not json")
+        self.saved(A, "points")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(len(self.both()["points"]), 1)
+
+    def test_an_unchanged_one_is_not_read_again(self):
+        self.chat(A, msg(1))
+        self.ledger(A, self.point(1, "m1"))
+        self.trusted()
+        self.way = "database"
+        first = db_inbox.ledger(A)
+        self.chat(B, msg(1))                    # the database is written, this ledger is not
+        self.saved(B)
+        self.assertIs(db_inbox.ledger(A), first)
+
+
+class Falls(Inbox):
+    def test_the_files_answer_and_it_waits_before_it_asks_again(self):
+        self.world()                            # the database is off
+        want = self.built("files")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(self.built("database"), want)
+        fell = db_lists._fell(db_inbox.KEY)
+        self.assertGreater(fell["count"], 0)
+        self.assertEqual(db_lists._fell("lists")["count"], 0)
+        with mock.patch.object(db_inbox, "_read", side_effect=AssertionError("asked again")):
+            db_inbox._PAUSED["until"] = time.monotonic() + 60
+            db_inbox.room_index()
+            db_inbox.ledger(PO)
+        db_inbox._PAUSED["until"] = 0.0
+        self.trusted()
+        self.alike()                            # and back by itself
+
+    def test_a_database_that_fails_while_it_is_read(self):
+        self.world()
+        self.trusted()
+        self.way = "database"
+        with mock.patch.object(db_inbox, "_messages", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(len(db_inbox.room_index()), len(chatroom.room_index()))
+        self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], 1)
+
+    def test_what_was_kept_goes_with_the_database(self):
+        self.world()
+        self.trusted()
+        self.way = "database"
+        db_inbox.room_index()
+        self.assertIsNotNone(db_inbox._KEPT)
+        state_db.switch(False, self.dir)
+        self.assertIsNone(db_inbox._KEPT)
+
+    def test_a_ledger_the_check_put_right_is_read_again(self):
+        self.chat(A, msg(1))
+        self.ledger(A, self.point(1, "m1"))
+        self.trusted()
+        self.way = "database"
+        db_inbox.ledger(A)
+        db_inbox._KEPT.ledgers[A] = (db_inbox._KEPT.ledgers[A][0], {"points": ["wrong"]})
+        self.assertEqual(db_inbox.ledger(A)["points"], ["wrong"])
+        self.sql("UPDATE messages SET body=replace(body, 'words', 'swords')")
+        self.check()
+        self.check()
+        self.assertTrue(until(state_db.may_read))
+        self.assertEqual(len(db_inbox.ledger(A)["points"][0]["id"]), 2)
+
+
+class SideBySide(Inbox):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(db_lists.time, "sleep", lambda s: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def lines(self):
+        p = self.dir / db_inbox.LOG_NAME
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+    def test_nothing_differs_and_only_what_changed_is_compared(self):
+        self.world()
+        self.trusted()
+        self.assertEqual(self.sides.now(), [])
+        n = self.sides.status(self.dir)["compared"]
+        self.assertEqual(n, len(chatroom.room_index()))
+        self.chat(A, msg(1))
+        self.saved(A)
+        self.assertEqual(self.sides.now(), [])
+        self.assertEqual(self.sides.status(self.dir)["compared"], n + 1)
+        self.assertEqual((self.lines(), self.po), ([], []))
+
+    def test_a_difference_is_logged_in_its_own_log_and_told_once(self):
+        self.world()
+        self.trusted()
+        self.sql("UPDATE messages SET body=replace(body, 'Which colour', 'Which size') WHERE chat=?", A)
+        self.sql("UPDATE messages SET body=replace(body, 'Which colour', 'Which size') WHERE chat=?", E)    # finished
+        self.assertEqual({(d["what"], d["room"]) for d in self.sides.now()}, {("chat", A), ("chat", E)})
+        self.sides.now()
+        self.assertEqual((len(self.lines()), len(self.po)), (2, 1))
+        self.assertIn("Reading the Inbox side by side", self.po[0])
+        self.assertFalse((self.dir / db_lists.LOG_NAME).exists())
+        self.assertEqual(self.sides.status(self.dir)["differences"], 2)
+        self.assertNotIn("lists", self.status())
+        text = db_lists.differences_text(self.dir, db_inbox.LOG_NAME, "Inbox")
+        self.assertIn(f"chat {A}", text)
+        self.assertIn("Which size", text)
+
+    def test_a_ledger_that_differs(self):
+        self.world()
+        self.trusted()
+        self.assertEqual(self.sides.now(), [])
+        self.sides.equal.clear()
+        real = db_inbox._ledger
+
+        def other(k, rid):
+            led = real(k, rid)
+            return {**led, "asksSettledAt": 7.0} if rid == PO else led
+        with mock.patch.object(db_inbox, "_ledger", other):
+            self.assertEqual([(d["what"], d["room"], d["field"]) for d in self.sides.now()],
+                             [("points of", PO, "asksSettledAt")])
+
+    def test_a_chat_on_one_side_only(self):
+        self.world()
+        self.trusted()
+        self.chat("room-000000d1", msg(1))
+        self.assertEqual([(d["room"], d["database"]) for d in self.sides.now()], [("room-000000d1", "(none)")])
+
+    def test_the_inbox_asks_for_a_look_only_side_by_side(self):
+        self.world()
+        self.trusted()
+        look = mock.Mock()
+        with mock.patch.object(db_inbox, "COMPARE", look):
+            for self.way in ("files", "database"):
+                db_inbox.room_index()
+            look.soon.assert_not_called()
+            self.way = "side"
+            self.assertEqual(db_inbox.room_index(), chatroom.room_index())
+            look.soon.assert_called_once()
+
+    def test_the_switch_is_its_own(self):
+        self.world()
+        self.trusted()
+        done = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(db_lists.switch(self.dir, self.sides, lambda: done.append(1)), "")
+            self.assertTrue(until(lambda: done and not db_lists._SWITCHING, 60))
+        self.assertTrue(db_lists.switched(self.dir, db_inbox.KEY))
+        self.assertFalse(db_lists.switched(self.dir))
+        db_lists.leave(self.dir, "lists")
+        self.assertTrue(db_lists.switched(self.dir, db_inbox.KEY))
+        db_lists.leave(self.dir, db_inbox.KEY)
+        self.assertFalse(db_lists.switched(self.dir, db_inbox.KEY))
+
+
+class TheSetting(test_db_lists.TheSetting):
+    """The Inbox's own row: the lists' setting tests, for its key."""
+
+    setting, key = "readInboxFrom", db_inbox.KEY
+
+    def test_one_row_changes_nothing_of_the_other(self):
+        dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "side"})
+        self.assertEqual(self.put("side")[0], 200)
+        self.assertEqual(self.put("files")[0], 200)
+        self.assertEqual((dashboard.lists_from(), dashboard.inbox_from()), ("side", "files"))
+
+    def test_its_log(self):
+        db_lists._log(dashboard.DASHBOARD_DIR, [{"at": 1.0, "what": "chat", "room": A, "revision": "r", "field": "plain.po",
+                                                 "files": '"a"', "database": '"b"'}], db_inbox.LOG_NAME)
+        text = self.call("GET", "/api/database/differences?of=inbox")[2].decode()
+        self.assertIn("in the Inbox, newest first", text)
+        self.assertIn(f"chat {A}, plain.po", text)
+        self.assertNotIn(A, self.call("GET", "/api/database/differences")[2].decode())
+
+
+if __name__ == "__main__":
+    unittest.main()

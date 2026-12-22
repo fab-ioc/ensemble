@@ -630,6 +630,10 @@ class TheSetting(Hub):
     """PUT /api/settings and the health line."""
 
     req = test_experimental.HubTests.req
+    setting, key = "readListsFrom", "lists"         # test_db_inbox.py: the Inbox's
+
+    def reads(self):
+        return dashboard.READ_SETTINGS[self.setting][0]()
 
     def setUp(self):
         super().setUp()
@@ -642,30 +646,30 @@ class TheSetting(Hub):
             self.addCleanup(p.stop)
 
     def put(self, value):
-        st, body = self.req("PUT", "/api/settings", {"readListsFrom": value})
+        st, body = self.req("PUT", "/api/settings", {self.setting: value})
         return st, body.get("message", "")
 
     def test_the_choices(self):
-        self.assertEqual(dashboard.lists_from(), "files")
+        self.assertEqual(self.reads(), "files")
         self.assertEqual(self.put("side"), (409, "Saving to a database as well is off."))
         self.assertEqual(self.put("files")[0], 200)
         dashboard.save_settings({"experimental": True, "database": True})
         self.assertEqual(self.put("nonsense")[0], 400)
         self.assertEqual(self.put("side")[0], 200)
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
         with mock.patch.object(db_lists, "switch", return_value="Not now."):
             self.assertEqual(self.put("database"), (409, "Not now."))
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
         with mock.patch.object(db_lists, "switch", return_value="") as switch:
             self.assertEqual(self.put("database")[0], 200)
-            self.assertEqual(dashboard.load_settings()["readListsFrom"], "side")    # until its checks went well
+            self.assertEqual(dashboard.load_settings()[self.setting], "side")    # until its checks went well
             switch.call_args[0][2]()
-        self.assertEqual(dashboard.load_settings()["readListsFrom"], "database")
-        self.assertEqual(dashboard.lists_from(), "side")            # nothing says the checks were made
+        self.assertEqual(dashboard.load_settings()[self.setting], "database")
+        self.assertEqual(self.reads(), "side")            # nothing says the checks were made
         with mock.patch.object(db_lists, "switched", return_value=True):
-            self.assertEqual(dashboard.lists_from(), "database")
+            self.assertEqual(self.reads(), "database")
         dashboard.save_settings({"database": False})
-        self.assertEqual(dashboard.lists_from(), "files")
+        self.assertEqual(self.reads(), "files")
 
     def test_a_request_refused_for_something_else_changes_nothing(self):
         dashboard.save_settings({"experimental": True, "database": True})
@@ -677,14 +681,14 @@ class TheSetting(Hub):
 
     def test_the_writing_switched_off_asks_for_the_checks_again(self):
         folder = dashboard.DASHBOARD_DIR
-        dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "database"})
-        db_lists._put_status(folder, switched={"at": 1.0, "copy": "x"})
+        dashboard.save_settings({"experimental": True, "database": True, self.setting: "database"})
+        db_lists._put_status(folder, self.key, switched={"at": 1.0, "copy": "x"})
         dashboard.switch_database()
-        self.assertEqual(dashboard.lists_from(), "database")
+        self.assertEqual(self.reads(), "database")
         dashboard.save_settings({"database": False})
         dashboard.switch_database()
         dashboard.save_settings({"database": True})
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
 
     def test_page_or_po_only(self):
         dashboard.save_settings({"experimental": True, "database": True})
@@ -692,13 +696,13 @@ class TheSetting(Hub):
         self.assertEqual(self.put("side")[0], 403)
 
     def test_the_health_line(self):
-        self.assertEqual(self.req("GET", "/api/health")[1]["database"]["lists"], {"from": "files"})
+        self.assertEqual(self.req("GET", "/api/health")[1]["database"][self.key], {"from": "files"})
 
     def test_a_check_asked_for_answers_with_the_lists_too(self):
         dashboard.save_settings({"experimental": True, "database": True})
         with mock.patch.object(state_db, "check_now", return_value=True):
             st, body = self.req("POST", "/api/database", {"do": "check"})
-        self.assertEqual((st, body["database"]["lists"]), (200, {"from": "files"}))
+        self.assertEqual((st, body["database"][self.key]), (200, {"from": "files"}))
 
 
 class Later(unittest.TestCase):

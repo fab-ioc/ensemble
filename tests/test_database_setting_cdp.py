@@ -136,8 +136,8 @@ async function main() {
   await size(1280, 1000, false);
 
   // #494: where the lists are read from, on a wide page and on two phones.
-  const rd = () => evalIn(`(() => { const s = document.getElementById('pref-read-lists'), st = document.getElementById('pref-read-lists-st'),
-      a = document.getElementById('pref-read-lists-log'), all = [s, st, a, document.getElementById('pref-read-hint')].filter(e => e.getClientRects().length), cs = getComputedStyle(s);
+  const rd = (key = 'lists') => evalIn(`(() => { const s = document.getElementById('pref-read-${key}'), st = document.getElementById('pref-read-${key}-st'),
+      a = document.getElementById('pref-read-${key}-log'), all = [s, st, a, document.getElementById('pref-read-hint')].filter(e => e.getClientRects().length), cs = getComputedStyle(s);
     return { value: s.value, disabled: s.disabled, shown: !st.hidden, warn: st.classList.contains('warn'), text: st.querySelector('p').textContent,
       log: a.getClientRects().length > 0, height: s.getBoundingClientRect().height, font: parseFloat(cs.fontSize), focus: document.activeElement === s,
       right: Math.max(...all.map(e => e.getBoundingClientRect().right)), over: all.some(e => e.scrollWidth > e.clientWidth + 1),
@@ -160,6 +160,21 @@ async function main() {
     for (const k of ['equal', 'differs', 'refused']) { out.rdPhone[w + ' ' + k] = await lists(k); await shot('read-phone-' + w + '-' + k); }
   }
   await size(1280, 1000, false);
+  // #495: the Inbox's own row, with its own state and words, beside the lists'.
+  const boxes = async (k, l) => { await see({ ...A.states.same, lists: A.lists[l], inbox: A.lists[k] }); return { inbox: await rd('inbox'), lists: await rd() }; };
+  out.inbox = {};
+  for (const [k, l] of [['files', 'equal'], ['new', 'files'], ['equal', 'files'], ['differs', 'equal'], ['switching', 'database'], ['database', 'differs']]) { out.inbox[k] = await boxes(k, l); await shot('inbox-' + k); }
+  out.inboxLog = await evalIn(`fetch(document.getElementById('pref-read-inbox-log').href).then(async r => [r.status, await r.text()])`);
+  for (const w of [360, 390]) {
+    await size(w, 844, true);
+    await sleep(300);
+    for (const k of ['equal', 'differs', 'refused']) { out.rdPhone['inbox ' + w + ' ' + k] = (await boxes(k, 'files')).inbox; await shot('inbox-phone-' + w + '-' + k); }
+  }
+  await size(1280, 1000, false);
+  await plant({ ...A.states.same, lists: A.lists.files, inbox: A.lists.equal });
+  await evalIn(`(() => { const s = document.getElementById('pref-read-inbox'); s.focus(); s.value = 'side'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await until(`!RD_ROWS.some(r => r.choosing) && document.getElementById('pref-read-inbox-st').textContent.includes('The same as the files')`);
+  out.inboxPicked = { ...await rd('inbox'), lists: (await rd()).value, saved: await (await fetch(A.base + '/test/reads?inbox')).json() };
   out.log = await evalIn(`fetch(document.getElementById('pref-read-lists-log').href).then(async r => [r.status, r.headers.get('content-type'), await r.text()])`);
   // Chosen: posted as it is picked. Database refused by the hub: the reason is said, the row goes back.
   const pick = v => evalIn(`(() => { const s = document.getElementById('pref-read-lists'); s.focus(); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
@@ -311,6 +326,9 @@ class DatabaseSettingTests(unittest.TestCase):
                     return self._send_json(200, calls)
                 if self.path == "/test/saved":
                     return self._send_json(200, dashboard.load_settings()["database"])
+                if self.path == "/test/reads?inbox":
+                    st = dashboard.load_settings()
+                    return self._send_json(200, [st["readListsFrom"], st["readInboxFrom"]])
                 if self.path == "/test/reads":
                     return self._send_json(200, dashboard.load_settings()["readListsFrom"])
                 return super().do_GET()
@@ -472,6 +490,29 @@ class DatabaseSettingTests(unittest.TestCase):
         self.assertIn("Read from the database since", self.got["afterCheck"]["text"])
         st, kind, text = self.got["log"]
         self.assertEqual((st, kind, text.endswith("None.\n")), (200, "text/plain; charset=utf-8", True))
+
+    def test_the_inbox_has_its_own_row(self):
+        got, same = self.got["inbox"], "4,812 chats compared since 20 Dec"
+        for k, value, warn, log, text, beside in (
+                ("files", "files", False, False, None, "side"),
+                ("new", "side", False, False, "Nothing was compared yet. That begins with the next Inbox the hub makes.", "files"),
+                ("equal", "side", False, False, f"The same as the files: {same}, no differences.", "files"),
+                ("differs", "side", True, True, f"2 differences in {same}. The hub shows the files' answer, so nothing on "
+                 "screen is wrong. The PO has the list.", "side"),
+                ("switching", "database", False, False, "Making a full copy of the hub’s data first. The files are read "
+                 "until that is done.", "database"),
+                ("database", "database", False, False, "Read from the database since today at 09:12. A full copy of the "
+                 "hub's data was made first.", "side")):
+            with self.subTest(k):
+                r = got[k]["inbox"]
+                self.assertEqual((r["value"], r["disabled"], r["shown"]), (value, False, text is not None))
+                if text:
+                    self.assertEqual((r["warn"], r["log"], r["text"], r["gap"]), (warn, log, text, 8))
+                self.assertEqual(got[k]["lists"]["value"], beside)
+        p = self.got["inboxPicked"]
+        self.assertEqual((p["value"], p["focus"], p["lists"], p["saved"]), ("side", True, "files", ["files", "side"]))
+        st, text = self.got["inboxLog"]
+        self.assertEqual((st, "in the Inbox" in text), (200, True))
 
     def test_the_row_fits_a_phone(self):
         for k, r in self.got["rdPhone"].items():
