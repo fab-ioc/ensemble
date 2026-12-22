@@ -15626,7 +15626,8 @@ def _hub_row(m: dict) -> bool:
     (session.html withHubRows): a restart notice, a PO's message, a card,
     a slash command the person ran and its output (#253), an outside
     sender's line its agent was not running for (#357), a Slack item (#431),
-    a note of an issue's comment (#451)."""
+    a note of an issue's comment (#451). A kind of row added here must be
+    among those :func:`channel_hub_rows` asks the database for."""
     return ((m.get("kind") == "notice" and m.get("noticeKind") == "restart")
             or (m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
                 and not m.get("typed"))
@@ -15652,7 +15653,8 @@ def channel_hub_rows(out: dict, room: dict) -> dict:
     out["hubFrom"] = since
     out["hubRows"] = chatroom.messages_where(
         room.get("messages"), lambda m: _hub_row(m) and float(m.get("ts") or 0) >= since,
-        "ts>=? OR ts IS NULL", (since,))
+        f"(ts>=? OR ts IS NULL) AND ({chatroom.ROWS_NOTICES} OR {chatroom.ROWS_SAID} OR {chatroom.ROWS_CARDS})",
+        (since,))
     return out
 
 

@@ -173,11 +173,16 @@ class Messages(collections.abc.Sequence):
                 self._from_files(e)
         return None
 
-    def _rows(self, where: str = "", args: tuple = (), tail: str = "ORDER BY seq") -> list[dict] | None:
-        """The messages ``where`` finds; None when the files gave them all."""
-        return self._ask(lambda store: [json.loads(b) for b, in store.conn.execute(
-            f"SELECT body FROM messages WHERE chat=? AND seq<? {where and 'AND (' + where + ')'} {tail}",
-            (self.room_id, self.total, *args))])
+    def _rows(self, where: str, args: tuple = ()) -> list[dict] | None:
+        """The messages ``where`` finds, in their order; None when the files
+        gave them all. SQLite hands them over in one step: Python's lock is
+        let go and waited for at each, up to 5 ms beside a busy thread, and
+        280 rows one by one took a second there. A line of the log holds no
+        line break."""
+        return self._ask(lambda store: [json.loads(b) for b in (store.conn.execute(
+            f"SELECT group_concat(body, char(10)) FROM (SELECT body FROM messages"
+            f" WHERE chat=? AND seq<? AND ({where}) ORDER BY seq)",
+            (self.room_id, self.total, *args)).fetchone()[0] or "").split("\n") if b])
 
     def __len__(self) -> int:
         return self.total
@@ -255,17 +260,23 @@ def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = 
     got = db_lists._settled(trusted)
     head, log = (p.format(room_id) for p in state_db.FILES["chat"])
     with _reading(*got) as store:
-        conn = store.conn
-        st = store.held_one(head)
-        if st is None or f":{revision}".endswith(f":{st[1]}:{st[0]}") is False:
-            raise Moved("the chat was just saved")
-        if store.held_one(log) != state_db._stat(Path(got[1]) / log):
-            raise Moved("the chat's messages were just saved")
-        if conn.execute("SELECT 1 FROM files WHERE path IN (?, ?) AND raw IS NOT NULL", (head, log)).fetchone() \
-                or conn.execute("SELECT 1 FROM messages WHERE chat=? AND id IS NULL LIMIT 1", (room_id,)).fetchone():
-            raise NotNow("a line of the chat's messages is damaged")
-        seq, last = conn.execute("SELECT seq, id FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 1",
-                                 (room_id,)).fetchone() or (-1, "")
+        # One statement, for the reason in Messages._rows.
+        mtime, size, log_mtime, log_size, damaged, seq, last = store.conn.execute(
+            """SELECT h.mtime, h.size, l.mtime, l.size,
+                      h.raw IS NOT NULL OR l.raw IS NOT NULL
+                          OR EXISTS (SELECT 1 FROM messages WHERE chat=? AND id IS NULL),
+                      m.seq, m.id
+               FROM (SELECT 1) LEFT JOIN files h ON h.path=? LEFT JOIN files l ON l.path=?
+                    LEFT JOIN messages m ON m.chat=? AND m.seq=(SELECT max(seq) FROM messages WHERE chat=?)""",
+            (room_id, head, log, room_id, room_id)).fetchone()
+    if mtime is None or not f":{revision}".endswith(f":{size}:{mtime}"):
+        raise Moved("the chat was just saved")
+    if (None if log_mtime is None else (log_mtime, log_size)) != state_db._stat(Path(got[1]) / log):
+        raise Moved("the chat's messages were just saved")
+    if damaged:
+        raise NotNow("a line of the chat's messages is damaged")
+    if seq is None:
+        seq, last = -1, ""
     if seq + 1 != count:
         raise Moved(f"the database has {seq + 1} messages of the chat, the hub {count}")
     return Messages(room_id, got, count, last, files)

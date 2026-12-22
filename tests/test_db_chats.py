@@ -115,6 +115,43 @@ class Reading(Chats):
             dashboard.room_older_page(page, "m300", 30, "", "")
         self.assertLessEqual(sum(read), 30 + MANY // 50 + 30)
 
+    def test_the_hubs_rows_of_a_long_page(self):
+        """The speed check of #496 found every message since the page's oldest
+        entry read and parsed, one step of SQLite each."""
+        out = {"items": [{"timestamp": self.files()[20]["ts"]}]}
+        want = dashboard.channel_hub_rows(dict(out), {"messages": self.files()})["hubRows"]
+        self.assertEqual({m.get("kind") for m in want}, {"pomsg", "notice", "chat"})
+        read, steps = [], []
+        rows, ask = db_chats.Messages._rows, db_chats.Messages._ask
+
+        def counted(m, *a, **k):
+            got = rows(m, *a, **k)
+            read.append(len(got))
+            return got
+
+        class Rows(list):
+            def fetchone(self):
+                return self[0]
+
+        def stepped(m, look):
+            def through(store):
+                class Conn:
+                    def execute(self, *a):
+                        got = Rows(store.conn.execute(*a))
+                        steps.append(len(got))
+                        return got
+                return look(mock.Mock(conn=Conn()))
+            return ask(m, through)
+        page = self.page()
+        with mock.patch.object(db_chats.Messages, "_rows", counted), \
+                mock.patch.object(db_chats.Messages, "_ask", stepped):
+            got = dashboard.channel_hub_rows(dict(out), {"messages": page})["hubRows"]
+        self.assertEqual(got, want)
+        # The rows shown, and the few whose text only quotes the word.
+        self.assertLessEqual(sum(read), len(want) + MANY // 50)
+        self.assertEqual(steps, [1])
+        self.assertEqual(self.fell(), 0)
+
     def test_the_pages_are_the_files(self):
         def both(ask):
             self.mode = "files"
