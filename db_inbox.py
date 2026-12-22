@@ -1,0 +1,227 @@
+"""The Inbox and "needs you" read from the database (#495, P547 step 10).
+
+The code that decides what waits for the person (``attention.py``, ``asks.py``,
+``inbox.py``) asks here for the three things it reads of the hub's state:
+
+* :func:`room_index`: every room, as ``chatroom.room_index`` gives them;
+* :func:`room`: one of them;
+* :func:`ledger`: the points, answers and approvals of a chat.
+
+From the files they are what they always were. From the database a room holds
+only the messages those rules look at (:class:`Short`, ``inbox_facts.py``),
+so the answer is the same and a long chat costs no more than a short one.
+Which way is ``Settings > Experimental > Where the hub reads from``, the
+Inbox's own row; the switch, its checks and the way back to the files at any
+trouble are the lists' (``db_lists.py``). ``docs/database.md`` says more.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+
+import chatroom
+import db_lists
+import inbox_facts
+import points
+import state_db
+from db_lists import NotNow
+
+KEY = "inbox"
+LOG_NAME = "inbox-differences.jsonl"
+PAUSE_S = 2.0           # after a miss the files answer this long: a build asks hundreds of times
+mode = lambda: "files"  # noqa: E731 — where to read from now; the hub sets it (dashboard.inbox_from)
+
+_PAUSED = {"until": 0.0}
+
+
+class Short(list):
+    """The messages of a room that the Inbox's rules look at, in their order.
+    ``total``: how many the room has; ``holds(mid)``: whether it has that one."""
+
+    def __init__(self, msgs, total: int, room_id: str, inline):
+        super().__init__(msgs)
+        self.total, self.room_id = total, room_id
+        self.inline = {m.get("id") for m in inline if isinstance(m, dict)}
+
+    def holds(self, mid: str) -> bool:
+        if mid in self.inline:
+            return True
+        try:
+            with db_lists._LOCK:
+                h = db_lists._held(db_lists._settled(False))
+                return bool(h.store.conn.execute("SELECT 1 FROM messages WHERE chat=? AND id=?",
+                                                 (self.room_id, mid)).fetchone())
+        except (NotNow, sqlite3.Error, OSError, RuntimeError):
+            whole = chatroom.get_room(self.room_id, copy_room=False) or {}
+            return any(m.get("id") == mid for m in whole.get("messages") or [])
+
+
+class _Kept:
+    """What was read for the Inbox from the open database (db_lists._Held)."""
+
+    def __init__(self, held):
+        self.held, self.repairs = held, None
+        self.rooms: dict[str, tuple] = {}       # room id -> (its card in held.cards, its index entry)
+        self.version = None                     # PRAGMA data_version of the stats below
+        self.stats: dict[str, tuple] = {}       # ledger path -> (mtime, size)
+        self.ledgers: dict[str, tuple] = {}     # room id -> (that stat, the ledger or None)
+
+
+_KEPT: _Kept | None = None
+
+
+def _kept(got: tuple) -> _Kept:
+    """Under db_lists._LOCK."""
+    global _KEPT
+    h = db_lists._held(got)
+    if _KEPT is None or _KEPT.held is not h:
+        _KEPT = _Kept(h)
+    if _KEPT.repairs != state_db.repairs():     # a repair changes no time or size
+        _KEPT.repairs = state_db.repairs()
+        _KEPT.rooms.clear()
+        _KEPT.ledgers.clear()
+    return _KEPT
+
+
+def _let_go() -> None:
+    global _KEPT
+    _KEPT = None
+
+
+state_db.LET_GO.append(_let_go)
+
+
+def _messages(conn, room_id: str, facts) -> Short:
+    """The room's messages the rules look at, of the moment of its facts."""
+    s = facts.state["inbox"]
+    since, before = inbox_facts.wanted(s)
+    rows = s["n"] - len(facts.inline)           # the first of the messages in the room file
+    found = []
+    if facts.logged:
+        for at in before:
+            if at < rows:
+                found += conn.execute("SELECT body FROM messages WHERE chat=? AND seq=?", (room_id, at)).fetchall()
+        found += conn.execute("SELECT body FROM messages WHERE chat=? AND seq>=? AND seq<? ORDER BY seq",
+                              (room_id, since, rows)).fetchall()
+    msgs = [state_db._parsed(b) for b, in found]
+    msgs += [facts.inline[at - rows] for at in before if at >= rows]
+    msgs += facts.inline[max(0, since - rows):]
+    return Short([m for m in msgs if isinstance(m, dict)], facts.state["turns"], room_id, facts.inline)
+
+
+def _entry(k: _Kept, room_id: str) -> dict | None:
+    """The room as chatroom.room_index has it, its messages the short list."""
+    card = k.held.cards.get(room_id)
+    if card is None:
+        k.rooms.pop(room_id, None)
+        return None
+    hit = k.rooms.get(room_id)
+    if hit and hit[0] is card:
+        return hit[1]
+    revision, room, facts = card
+    room = {f: v for f, v in room.items() if f != chatroom.CARD_KEY}
+    room["messages"] = _messages(k.held.store.conn, room_id, facts)
+    entry = {"id": room["id"], "signature": revision, "room": room}
+    k.rooms[room_id] = (card, entry)
+    return entry
+
+
+def _read(what, *, trusted: bool = True):
+    """``what(kept)`` on the database as it is now. Raises NotNow."""
+    got = db_lists._settled(trusted)
+    with db_lists._LOCK:
+        try:
+            return what(_kept(got))
+        except (sqlite3.Error, OSError, RuntimeError) as e:
+            raise db_lists._failed(e) from e
+
+
+def _index(k: _Kept) -> list[dict]:
+    db_lists._refresh(k.held)
+    for gone in k.rooms.keys() - k.held.cards.keys():
+        del k.rooms[gone]
+    return [e for e in [_entry(k, rid) for rid in list(k.held.cards)] if e]
+
+
+def _one(k: _Kept, room_id: str) -> dict | None:
+    db_lists._refresh(k.held)
+    e = _entry(k, room_id)
+    return e and chatroom._public(e["room"])
+
+
+def _ledger(k: _Kept, room_id: str) -> dict | None:
+    """The ledger as points.load gives it; None when the database has none
+    that can be read as it is (none, damaged, only the version before it)."""
+    conn = k.held.store.conn
+    version = conn.execute("PRAGMA data_version").fetchone()[0]
+    if version != k.version:
+        k.stats = {p: (m, s) for p, m, s in conn.execute("SELECT path, mtime, size FROM files WHERE area='points'")}
+        k.version = version
+    path = f"points/{room_id}.json"
+    stat, hit = k.stats.get(path), k.ledgers.get(room_id)
+    if stat is None:
+        k.ledgers.pop(room_id, None)
+        return None
+    if hit and hit[0] == stat:
+        return hit[1]
+    conn.execute("BEGIN")
+    try:
+        if k.held.store.held_one(path) != stat:     # written since: this one is not kept
+            k.version = None
+            stat = None
+        body = k.held.store.content(path)
+    finally:
+        conn.execute("COMMIT")
+    try:
+        d = json.loads(body.decode("utf-8")) if body else None
+    except (ValueError, RecursionError):
+        d = None
+    led = points._clean(d, room_id) if points._valid(d) else None
+    k.ledgers[room_id] = (stat, led)
+    return led
+
+
+def _file_ledger(room_id: str) -> dict:
+    return points.load(room_id, shared=True) if points.exists(room_id) else {}
+
+
+# ---------------------------------------------------------------------------
+# What attention.py, asks.py and inbox.py ask
+# ---------------------------------------------------------------------------
+
+def _answer(from_database, from_files):
+    if mode() == "database" and time.monotonic() >= _PAUSED["until"]:
+        try:
+            return _read(from_database)
+        except NotNow as e:
+            _PAUSED["until"] = time.monotonic() + PAUSE_S
+            db_lists.fell_back(str(e), KEY)
+    return from_files()
+
+
+def room_index() -> list[dict]:
+    """Every room: ``id``, ``signature`` (another one when it changed) and
+    ``room``, to read and never change."""
+    return _answer(lambda k: [_as_card(e) for e in _index(k)], chatroom.room_index)
+
+
+def _as_card(e: dict) -> dict:
+    """The files' index holds a finished task without its messages (a card);
+    only one whose folder is missing is still looked at then."""
+    r = e["room"]
+    if r.get("folderMissing") and r["messages"] and chatroom.archivable(r):
+        return {**e, "room": {**r, "messages": []}}
+    return e
+
+
+def room(room_id: str) -> dict | None:
+    """One room, to read and never change."""
+    return _answer(lambda k: _one(k, room_id), lambda: chatroom.get_room_snapshot(room_id)[0])
+
+
+def ledger(room_id: str) -> dict:
+    """A chat's points ledger, to read and never change; ``{}`` without one."""
+    got = _answer(lambda k: _ledger(k, room_id), lambda: _file_ledger(room_id))
+    return _file_ledger(room_id) if got is None else got

@@ -45,6 +45,7 @@ import feedback
 import file_refs
 import link_check
 import link_notes
+import inbox_facts
 import list_facts
 import db_lists
 import file_owner
@@ -15958,7 +15959,7 @@ def _keeps_room_whole(room: dict) -> bool:
 
 chatroom.ARCHIVE_VETO.append(_keeps_room_whole)
 chatroom.CARD_FACTS.append(_message_facts)
-state_db.FACTS = (list_facts.VERSION, list_facts.fold)
+state_db.FACTS = inbox_facts.FACTS
 
 
 # Per room, by its revision (#256): what the task list works out of a room

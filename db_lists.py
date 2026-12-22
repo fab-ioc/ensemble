@@ -27,6 +27,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import app_version
 import chatroom
@@ -58,6 +59,14 @@ class NotNow(Exception):
 _LOCK = threading.RLock()       # one reader at a time: one connection, one set of cards
 
 
+class Facts(NamedTuple):
+    """What the database holds of a room's messages (state_db.FACTS)."""
+
+    state: dict
+    logged: bool        # its messages are rows of the database
+    inline: list        # and these are in the room file, after them
+
+
 class _Held:
     """The open connection and the rooms read so far."""
 
@@ -67,7 +76,7 @@ class _Held:
         self.version = None                                     # PRAGMA data_version of the cards
         self.repairs = state_db.repairs()                       # when they were read
         self.stats: dict[str, tuple] = {}                       # room id -> (stat of its file, of its log)
-        self.cards: dict[str, tuple[str, dict]] = {}            # room id -> (revision, card)
+        self.cards: dict[str, tuple[str, dict, Facts]] = {}     # room id -> (revision, card, its facts)
 
 
 _HELD: _Held | None = None
@@ -125,9 +134,9 @@ def _failed(e: Exception) -> NotNow:
     return NotNow(f"the database was not read ({type(e).__name__}: {e})")
 
 
-def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict] | None:
+def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict, Facts] | None:
     """A room as chatroom._read and _make_card give it, with its revision as
-    chatroom._entry writes it; None where chatroom has no room to give."""
+    chatroom._entry writes it and the facts of its messages; None where chatroom has no room to give."""
     row = store.conn.execute("SELECT head FROM chats WHERE id=?", (room_id,)).fetchone()
     try:
         room = json.loads(row[0].removeprefix("\ufeff")) if row else None
@@ -149,14 +158,15 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
             inline = [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
         else:
             inline = []
-        state = list_facts.fold(state, inline)
+        state = state_db.FACTS[1](state, inline)
     else:
-        state = list_facts.fold(None, inline if isinstance(inline, list) else [])
+        inline = inline if isinstance(inline, list) else []
+        logged, state = False, state_db.FACTS[1](None, inline)
     room.pop("messageLog", None)
     signature = f"{stat[1]}:{stat[0]}"
     revision = f'{room["_revision"]}:{signature}' if room.get("_revision") else signature
     room[chatroom.CARD_KEY] = list_facts.facts(state, room)
-    return revision, room
+    return revision, room, Facts(state, logged, inline)
 
 
 def _refresh(h: _Held) -> None:
@@ -205,8 +215,8 @@ def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
             raise _failed(e) from e
         entries = list(h.cards.values())
     if revisions is not None:
-        revisions.update((r["id"], rev) for rev, r in entries)
-    out = [chatroom._public(r) for _rev, r in entries]
+        revisions.update((r["id"], rev) for rev, r, _facts in entries)
+    out = [chatroom._public(r) for _rev, r, _facts in entries]
     out.sort(key=lambda r: r.get("updatedAt", 0), reverse=True)
     return out
 
@@ -280,7 +290,12 @@ def _short(at: str, value) -> str:
 class Compare:
     """The files' lists against the database's. ``from_files(revisions)``
     gives the rooms as the hub lists them today, ``projects(database)`` the
-    project list from either side, ``tell(text)`` tells the PO (True when told)."""
+    project list from either side, ``tell(text)`` tells the PO (True when told).
+    Another thing read from the database has its own (``db_chats.Compare``),
+    with its own ``key`` in the status file and its own log."""
+
+    key = "lists"
+    log_name = LOG_NAME
 
     def __init__(self, from_files, projects, tell):
         self.from_files, self.projects, self.tell = from_files, projects, tell
@@ -302,11 +317,11 @@ class Compare:
             except NotNow:
                 pass                            # nothing to compare with now
             except Exception as e:              # noqa: BLE001 — the lists never fail for it
-                print(f"[lists] not compared: {e!r}", flush=True)
+                print(f"[{self.key}] not compared: {e!r}", flush=True)
             finally:
                 self.next = time.monotonic() + COMPARE_EVERY_S
                 self.lock.release()
-        threading.Thread(target=run, name="lists-compare", daemon=True).start()
+        threading.Thread(target=run, name=f"{self.key}-compare", daemon=True).start()
 
     def now(self) -> list[dict]:
         """Compare in this thread; the differences found (tests, a switch)."""
@@ -379,36 +394,38 @@ class Compare:
         if folder is None:
             return                          # switched off: the next look finds them again
         if new:
-            _log(folder, [{"at": now, **d} for d in new])
+            _log(folder, [{"at": now, **d} for d in new], self.log_name)
             self.logged.update((d["what"], d.get("room"), d.get("revision"), d["field"]) for d in new)
             self.counts["differences"] += len(new)
         if not new and self.saved and time.monotonic() - self.saved < STATUS_EVERY_S:
             return
         self.saved = time.monotonic()
-        told = bool((_lists_status(folder).get("side") or {}).get("told"))
+        told = bool((_lists_status(folder, self.key).get("side") or {}).get("told"))
         if new and not told:
-            d = new[0]
-            what = f"task `{d['room']}`" if d["what"] == "task" else "the project list"
-            told = bool(self.tell(
-                f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
-                f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
-                f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings."))
+            told = bool(self.tell(self._first(new[0], folder)))
         counts, self.counts = self.counts, dict.fromkeys(self.counts, 0)
 
         def add(d: dict) -> dict:           # to what stands now: a choice made meanwhile stays
             side = d.get("side") or {"since": now, "compared": 0, "differences": 0}
             return {**d, "side": {**side, "at": now, **({"told": True} if told else {}),
                                   **{k: side.get(k, 0) + n for k, n in counts.items()}}}
-        state_db.change_status(folder, "lists", add)
+        state_db.change_status(folder, self.key, add)
+
+    def _first(self, d: dict, folder: Path) -> str:
+        """What the PO is told of the first difference."""
+        what = f"task `{d['room']}`" if d["what"] == "task" else "the project list"
+        return (f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
+                f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
+                f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings.")
 
     def status(self, folder: Path) -> dict:
         """The counts so far, for the setting's line."""
-        side = (state_db.read_status(folder).get("lists") or {}).get("side") or {}
+        side = _lists_status(folder, self.key).get("side") or {}
         return {**side, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
 
 
-def _log(folder: Path, lines: list[dict]) -> None:
-    path = folder / LOG_NAME
+def _log(folder: Path, lines: list[dict], name: str = LOG_NAME) -> None:
+    path = folder / name
     try:
         kept = path.read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError):
@@ -419,10 +436,10 @@ def _log(folder: Path, lines: list[dict]) -> None:
     tmp.replace(path)
 
 
-def differences_text(folder: Path) -> str:
+def differences_text(folder: Path, name: str = LOG_NAME, of: str = "task and project lists") -> str:
     """The log as a person reads it, newest first: what the page's link opens."""
     try:
-        kept = (folder / LOG_NAME).read_text(encoding="utf-8", errors="replace").splitlines()
+        kept = (folder / name).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         kept = []
     out = []
@@ -430,11 +447,11 @@ def differences_text(folder: Path) -> str:
         try:
             d = json.loads(raw)
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["at"]))
-            what = f"task {d['room']}" if d["what"] == "task" else "project list"
+            what = f"{d['what']} {d['room']}" if d.get("room") else "project list"
             out.append(f"{when}  {what}, {d['field'] or 'all of it'}\n    files:    {d['files']}\n    database: {d['database']}\n")
         except (ValueError, KeyError, TypeError, OverflowError, OSError):
             continue                        # a line cut short
-    head = "Differences between the files and the database in the task and project lists, newest first.\n"
+    head = f"Differences between the files and the database in the {of}, newest first.\n"
     return head + "\n" + ("\n".join(out) if out else "None.\n")
 
 
@@ -443,31 +460,37 @@ def differences_text(folder: Path) -> str:
 # ---------------------------------------------------------------------------
 
 _SWITCH_LOCK = threading.Lock()
-_SWITCHING: dict | None = None      # {"step": ...} while the checks before the switch run
+_CHECKS = threading.Lock()          # one switch at a time makes its copy and its checks
+_SWITCHING: dict[str, dict] = {}    # key -> {"step": ...} while the checks before its switch run
 _FELL = {"at": 0.0, "why": "", "said": 0.0, "count": 0}
+_FELLS: dict[str, dict] = {}        # the same for what is not the lists, by key
 
 
-def fell_back(why: str) -> None:
+def _fell(key: str) -> dict:
+    return _FELL if key == "lists" else _FELLS.setdefault(key, {"at": 0.0, "why": "", "said": 0.0, "count": 0})
+
+
+def fell_back(why: str, key: str = "lists") -> None:
     """One answer came from the files although the setting says the database."""
-    now = time.time()
-    _FELL.update(at=now, why=why, count=_FELL["count"] + 1)
-    if now - _FELL["said"] >= SAY_EVERY_S:
-        _FELL["said"] = now
-        print(f"[lists] read from the files: {why}", flush=True)
+    now, f = time.time(), _fell(key)
+    f.update(at=now, why=why, count=f["count"] + 1)
+    if now - f["said"] >= SAY_EVERY_S:
+        f["said"] = now
+        print(f"[{key}] read from the files: {why}", flush=True)
 
 
-def _lists_status(folder: Path) -> dict:
-    return state_db.read_status(folder).get("lists") or {}
+def _lists_status(folder: Path, key: str = "lists") -> dict:
+    return state_db.read_status(folder).get(key) or {}
 
 
-def _put_status(folder: Path, **fields) -> None:
-    state_db.change_status(folder, "lists",
+def _put_status(folder: Path, key: str = "lists", **fields) -> None:
+    state_db.change_status(folder, key,
                            lambda d: {k: v for k, v in {**d, **fields}.items() if v is not None})
 
 
-def switched(folder: Path) -> bool:
+def switched(folder: Path, key: str = "lists") -> bool:
     """Whether the checks before the switch were passed on this hub."""
-    return bool(_lists_status(folder).get("switched"))
+    return bool(_lists_status(folder, key).get("switched"))
 
 
 def refusal(folder: Path) -> str:
@@ -480,7 +503,7 @@ def refusal(folder: Path) -> str:
     last = h.get("lastCheck")
     if h["state"] == "checking":
         return "The database is being compared with the files. Try again when that is done."
-    if not last or last.get("facts") != list_facts.VERSION:
+    if not last or last.get("facts") != state_db.FACTS[0]:
         state_db.check_now()
         return "The database was not compared with the files yet. That runs now; try again when it is done."
     if last["differences"]:
@@ -492,52 +515,53 @@ def refusal(folder: Path) -> str:
 
 
 def switch(folder: Path, compare: Compare, done) -> str:
-    """Read the lists from the database, once a full copy of the hub's data is
+    """Read the lists (what ``compare.key`` names) from the database, once a full copy of the hub's data is
     made, the round trip gives every byte back and side by side finds no
     difference; ``done()`` then changes the setting. Runs in the background;
     returns why it did not begin."""
-    global _SWITCHING
+    key = compare.key
     with _SWITCH_LOCK:
-        if _SWITCHING:
+        if key in _SWITCHING:
             return ""                       # asked twice: one does it
         why = refusal(folder)
         if why:
-            _put_status(folder, refused={"at": time.time(), "why": why})
+            _put_status(folder, key, refused={"at": time.time(), "why": why})
             return why
-        mark = _SWITCHING = {"step": "copy"}
-    _put_status(folder, refused=None)
-    threading.Thread(target=_switch, args=(folder, compare, done, mark), name="lists-switch", daemon=True).start()
+        mark = _SWITCHING[key] = {"step": "copy"}
+    _put_status(folder, key, refused=None)
+    threading.Thread(target=_switch, args=(folder, compare, done, mark), name=f"{key}-switch", daemon=True).start()
     return ""
 
 
 def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
-    global _SWITCHING
+    key = compare.key
     try:
-        copy = state_db.full_copy(folder)
-        mark["step"] = "check"
-        why = _roundtrip(folder)
-        if not why and (found := compare.now()):
-            d = found[0]
-            why = f"Side by side found {len(found)} difference{'s' * (len(found) != 1)} (first: {d['field']})."
-        why = why or refusal(folder)
+        with _CHECKS:
+            copy = state_db.full_copy(folder)
+            mark["step"] = "check"
+            why = _roundtrip(folder)
+            if not why and (found := compare.now()):
+                d = found[0]
+                why = f"Side by side found {len(found)} difference{'s' * (len(found) != 1)} (first: {d['field']})."
+            why = why or refusal(folder)
     except NotNow as e:
         why = f"{e}."
     except Exception as e:                  # noqa: BLE001 — no switch, and the reason on the page
         why = f"The check before the switch failed ({e})."
     with _SWITCH_LOCK:
-        if _SWITCHING is not mark:
+        if _SWITCHING.get(key) is not mark:
             return                          # the person chose otherwise meanwhile
         try:
             if why:
-                _put_status(folder, refused={"at": time.time(), "why": why})
+                _put_status(folder, key, refused={"at": time.time(), "why": why})
             else:
-                _put_status(folder, switched={"at": time.time(), "copy": str(copy)})
+                _put_status(folder, key, switched={"at": time.time(), "copy": str(copy)})
                 done()
         except Exception as e:              # noqa: BLE001
-            print(f"[lists] not switched to the database: {e!r}", flush=True)
+            print(f"[{key}] not switched to the database: {e!r}", flush=True)
         finally:
-            _SWITCHING = None
-    print(f"[lists] not switched to the database: {why}" if why else "[lists] read from the database now", flush=True)
+            _SWITCHING.pop(key, None)
+    print(f"[{key}] not switched to the database: {why}" if why else f"[{key}] read from the database now", flush=True)
 
 
 def _roundtrip(folder: Path) -> str:
@@ -561,27 +585,27 @@ def _roundtrip(folder: Path) -> str:
     return ""
 
 
-def leave(folder: Path) -> None:
+def leave(folder: Path, *keys: str) -> None:
     """The person chose the files or side by side, or the writing was switched
     off: a switch under way is dropped, and the next one makes its own copy
-    and checks."""
-    global _SWITCHING
+    and checks. ``keys``: what is read from the files again."""
     with _SWITCH_LOCK:
-        _SWITCHING = None
-        if _lists_status(folder):
-            _put_status(folder, switched=None, refused=None)
+        for key in keys or ("lists",):
+            _SWITCHING.pop(key, None)
+            if _lists_status(folder, key):
+                _put_status(folder, key, switched=None, refused=None)
 
 
 def health(folder: Path, mode: str, compare: Compare) -> dict:
     """How the lists are read, for /api/health and the setting's line."""
-    d = _lists_status(folder)
+    d, fell = _lists_status(folder, compare.key), _fell(compare.key)
     out = {"from": mode}
-    s = _SWITCHING
+    s = _SWITCHING.get(compare.key)
     if s:
         out["switching"] = s["step"]
     if mode == "side":
         out["side"] = compare.status(folder)
-        out["log"] = str(folder / LOG_NAME)
+        out["log"] = str(folder / compare.log_name)
     if d.get("refused") and not s and mode != "database" and time.time() - d["refused"]["at"] < REFUSED_S:
         out["refused"] = d["refused"]
     if mode == "database":
@@ -591,7 +615,7 @@ def health(folder: Path, mode: str, compare: Compare) -> dict:
             out["filesNow"] = ("saving to the database stopped" if stop["state"] == "stopped" else
                                "the last comparison found differences" if (stop.get("lastCheck") or {}).get("differences")
                                else "the database is not up to date yet")
-        out["fellBack"] = _FELL["count"]
-        if _FELL["why"]:
-            out["lastFall"] = {"at": _FELL["at"], "why": _FELL["why"]}
+        out["fellBack"] = fell["count"]
+        if fell["why"]:
+            out["lastFall"] = {"at": fell["at"], "why": fell["why"]}
     return out
