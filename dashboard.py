@@ -77,6 +77,8 @@ from backends.shared import (
 # Images pasted into a chat box, kept for the agent.
 import attachments
 import bounded
+import capture_jobs
+import capture_tools
 import captures
 import change_watch
 import changes
@@ -7172,6 +7174,10 @@ def switch_database(*, by_person: bool = False) -> None:
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
+    try:
+        capture_jobs.switch(experimental.enabled(), DASHBOARD_DIR)
+    except Exception as e:      # noqa: BLE001 — the hub does without
+        print(f"[captures] not switched: {e!r}", flush=True)
 
 
 def _lists_switched() -> None:
@@ -9658,8 +9664,10 @@ _FILE_NAME_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1,
 _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
 # Video captures (#510, captures.py; docs/captures.md).
-CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video"})
-CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete"))
+CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video",
+                          "/api/captures/tools"})
+CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete",
+                                                             "read", "tools"))
 _CAPTURE_BODY_MAX = 64 * 1024
 _UPLOAD_DRAIN_MAX = 4 * file_history.MAX_FILE_BYTES   # a refused body past this is not read at all
 
@@ -25709,7 +25717,8 @@ class Handler(BaseHTTPRequestHandler):
         capture in no project is the person's alone. /piece?id=&n= takes the
         piece itself as its body, the others JSON: /start {name, project,
         type}, /finish {id, pieces, length, partial}, /change {id, project,
-        name}, /delete {id, what: "video" | "all"}."""
+        name}, /delete {id, what: "video" | "all"}, /read {id} (its transcript
+        again after a failure), /tools {do: "setup" | "cancel"}."""
         raw = self.headers.get("Content-Length")
         ln = int(raw) if raw is not None and str(raw).strip().isdigit() else -1
         got = [0]
@@ -25764,22 +25773,31 @@ class Handler(BaseHTTPRequestHandler):
         elif op == "finish":
             res = captures.finish(DASHBOARD_DIR, cid, projects, data.get("pieces"), data.get("length"),
                                   data.get("partial") is True)
+            capture_jobs.look()
         elif op == "change":
             to = {k: data[k] for k in ("project", "name") if k in data}
             if not to:
                 raise captures.Refused(400, "nothing_to_change", "Say the project or the name.")
             res = captures.change(DASHBOARD_DIR, cid, projects, **to)
+        elif op == "read":
+            capture_jobs.retry(DASHBOARD_DIR, cid)
+            res = captures.status(DASHBOARD_DIR, cid, projects)
+        elif op == "tools":
+            return {"ok": True, "tools": capture_jobs.tools_do(DASHBOARD_DIR, data.get("do"))}
         elif data.get("what") == "video":
-            res = captures.delete_video(DASHBOARD_DIR, cid, projects)
+            with capture_jobs.let_go(cid):
+                res = captures.delete_video(DASHBOARD_DIR, cid, projects)
         elif data.get("what") == "all":
-            return captures.delete(DASHBOARD_DIR, cid)
+            with capture_jobs.let_go(cid):
+                return captures.delete(DASHBOARD_DIR, cid)
         else:
             raise captures.Refused(400, "bad_what", "what: video or all")
-        return {"ok": True, "capture": res}
+        return {"ok": True, "capture": capture_jobs.shown(DASHBOARD_DIR, res)}
 
     def _captures_get(self, p: str, u) -> None:
         """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
-        /api/captures/status?id=[&pieces=], /api/captures/video?id=. For the
+        /api/captures/status?id=[&pieces=], /api/captures/video?id=,
+        /api/captures/tools: what reads them, there or not. For the
         page only, as the writes."""
         q = parse_qs(u.query, keep_blank_values=True)
 
@@ -25791,15 +25809,19 @@ class Handler(BaseHTTPRequestHandler):
             if p.endswith("/video"):
                 self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
                 return
+            if p.endswith("/tools"):
+                self._send_json(200, {"ok": True, "tools": capture_tools.state(DASHBOARD_DIR)})
+                return
             projects = {x["id"] for x in load_projects()}
             if p.endswith("/status"):
-                res = {"ok": True, "capture": captures.status(DASHBOARD_DIR, arg("id"), projects, arg("pieces"))}
+                res = {"ok": True, "capture": capture_jobs.shown(
+                    DASHBOARD_DIR, captures.status(DASHBOARD_DIR, arg("id"), projects, arg("pieces")))}
             else:
                 # A project asked for by an empty id is not a request for all.
                 if "project" in q and not arg("project"):
                     raise captures.Refused(400, "bad_project", "Say which project, or unassigned=1.")
                 which = arg("project") if "project" in q else "" if arg("unassigned") == "1" else None
-                res = {"ok": True, "captures": captures.rows(DASHBOARD_DIR, projects, which)}
+                res = {"ok": True, "captures": capture_jobs.shown(DASHBOARD_DIR, captures.rows(DASHBOARD_DIR, projects, which))}
         except captures.Refused as e:
             self._send_json(e.status, e.payload())
             return
@@ -28909,7 +28931,7 @@ def main():
     digest.start_scheduler()
     # The database beside the files (#491), when its setting is on, and the
     # indexer helper (#493).
-    index_reader.HUB = True
+    index_reader.HUB = capture_jobs.HUB = True
     switch_database()
     # The scheduler helper (#499), when its setting is on: it asks for the
     # jobs of the loops started here, which then leave them to it.
@@ -28959,6 +28981,7 @@ def main():
     except KeyboardInterrupt:
         print()
         index_reader.end()
+        capture_jobs.switch(False, DASHBOARD_DIR)
         scheduler_hub.end()
         db_lists.close()
         db_chats.close()

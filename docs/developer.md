@@ -38,6 +38,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `usage.py`, `usage_statusline.py` | Plan allowance readings for Claude and Codex |
 | `backup.py`, `git_lock.py` | Backup of the projects folder to git, and a remote if one is set; the leftover git locks it may clear |
 | `captures.py` | Video captures (experimental): recordings of a browser tab, received in pieces and stored outside every project ([captures.md](captures.md)) |
+| `capture_jobs.py`, `capture_worker.py`, `capture_tools.py` | Transcript and pictures of a video capture: the hub's side; the program that makes them, which nothing imports; the setup of its optional environment ([captures.md](captures.md)) |
 | `legacy_install.py` | Moving from claude-dashboard: copies its state into `~/.ensemble` at startup |
 | `history.py` | A documents project's file history |
 | `task_numbers.py`, `message_refs.py`, `workspace_search.py`, `peer_process.py` | Task numbers (`#18`, `ED-18`), links to messages, Workspace search, caller detection |
@@ -53,6 +54,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `restart_guard.py` | Linux: moves a project's long-running processes out of the hub's cgroups before its unit stops |
 | `requirements.txt` | `pywinpty` / `ptyprocess` |
 | `requirements-front-door.txt` | The front door's packages, pinned with hashes |
+| `requirements-captures.txt` | The speech tools' packages, pinned with hashes; installed only when a person asks |
 | `ensemble_app.py`, `app_launch.py`, `app_version.py`, `app_update.py`, `app_setup.py` | The built app: its entry, start, version, Update now from GitHub Releases, agent check and start at sign-in |
 | `packaging/`, `.github/workflows/release.yml` | The PyInstaller build, the Windows installer (Inno Setup) and the release workflow |
 | `LICENSE` | MIT |

@@ -1,8 +1,9 @@
-# Video captures: storage and its addresses
+# Video captures: storage, transcripts and their addresses
 
 Experimental: with the Experimental switch off, every address here answers as
 an address that does not exist. `captures.py` stores the recordings of a browser
-tab; nothing on a page uses it yet.
+tab, and a separate program makes a transcript and pictures of each. Nothing on a
+page uses any of it yet.
 
 A capture is one folder under `~/.ensemble/captures/`, never in a project's
 folder: a project's backup commits and pushes its files, and a deleted video
@@ -33,6 +34,75 @@ A hub makes a new page key at each start, so a page that was open over a restart
 is refused (`403`, "Reload the dashboard page") until it has the new cookie. A
 recording page must not reload: it loads `/ui-key` in a hidden frame, as the other
 pages do, which gives it the cookie, then goes on.
+
+## Transcript and pictures
+
+A finished recording is read by `capture_worker.py`, a program of its own at the
+lowest priority; the hub (`capture_jobs.py`) only starts and watches it. One
+recording at a time, oldest first, by itself once the speech tools are there.
+There is no queue: a finished capture with a video, no transcript and no failure
+is waiting, so a restarted hub goes on, from the last part of about five minutes
+that was done. After six starts that got nowhere it stops trying. Nothing leaves
+the machine.
+
+In the capture's folder:
+
+| File | What |
+|---|---|
+| `transcript.txt` | A line each: `[00:01:23] Others: ...` or `Me: ...` |
+| `transcript.json` | `version`, `language`, `made`, and `lines`: `start` and `end` in seconds, `who` (`others`, `me`), `text`. Written last: there only when everything is |
+| `pictures/0001-00-01-23.jpg` ... | One for each slide or screen shown, named by when it first came |
+| `pictures/pictures.json` | `pictures`: `file`, `time`, and `again`, the times it was shown again |
+| `transcript-work/` | What is done so far; removed at the end |
+
+The left channel is the tab (`others`), the right the microphone (`me`). With one
+channel, a silent right one or the same sound on both, all is `others`. What the
+microphone only heard from the loudspeakers is left out of `me`. A word or two of
+mine said while the others speak over loudspeakers can go with it, and so can a
+short sentence both say at the same moment.
+
+Pictures: one look a second. What moves nearly all the time, such as a webcam, is
+not looked at. A slide shown for less than two or three seconds can be missed.
+
+Each capture has a `reading`, with its `state`:
+
+| `state` | What |
+|---|---|
+| `none` | Nothing to read: not finished, or no video |
+| `needs_tools` | Waits for the speech tools; `tools` is their state |
+| `waiting` | Its turn comes |
+| `working` | `step` (`pictures`, `transcript`) and `at`, 0 to 1 within that step |
+| `done` | The transcript is there |
+| `failed` | `code` and `reason`, a sentence for a person. `POST /api/captures/read` `{id}` tries again |
+
+Deleting a capture or its video ends the program first when it is reading that one,
+and takes `transcript-work/` along: it holds the recording's sound.
+Experimental switched off ends it too; it goes on when switched on again.
+
+## The speech tools
+
+faster-whisper, PyAV, Pillow, a Python of their own and the speech model
+(large-v3-turbo): about 2 GB in `~/.ensemble/capture-tools/`, outside Ensemble's
+own requirements. Nothing is downloaded until a person asks. `capture_tools.py`
+makes the folder, the same way from the source and in the packaged apps, with
+every download pinned by its hash (`requirements-captures.txt`). To remove the
+tools, delete the folder.
+
+- `GET /api/captures/tools`: `state` is `ready`, `missing`, `no_model` (only the
+  model is missing), `installing` (`step`: `program`, `libraries`, `model`; `at`),
+  `failed` (`code`, `reason`) or `unsupported` (`reason`). `failed` with the code
+  `broken`: a library of the tools no longer loads; the recordings wait, and
+  `"setup"` makes the libraries anew. `download` is the size
+  in bytes of all there is to download, whether part of it is here or not.
+- `POST /api/captures/tools` `{do}`: `"setup"` starts it, or goes on where one
+  stopped; `"cancel"` ends it and keeps what is downloaded.
+
+They need Linux or Windows (x86-64 or ARM), or a Mac with Apple silicon and macOS
+14, and 4 GB free during the setup, less what is there already. What goes wrong is written to
+`logs/captures.log`, never a word of a transcript.
+
+`tools/make_test_capture.py` makes a fake recording, with speech on both sides,
+slides and a moving webcam, and a file that says what is in it.
 
 ## The rest
 
