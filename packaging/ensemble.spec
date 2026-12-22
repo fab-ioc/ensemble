@@ -48,7 +48,12 @@ except ImportError as e:
                      "pip install --require-hashes -r requirements-front-door.txt first") from e
 FRONT_DOOR = ["front_door_app", "uvicorn.loops.asyncio", "uvicorn.lifespan.off", "uvicorn.logging",
               "anyio._backends._asyncio"]
-hiddenimports = FRONT_DOOR + ["webpush", "_cffi_backend", "cryptography.hazmat.bindings._rust"]
+# Their licence texts, which their licences ask to go along with a copy.
+import front_door  # noqa: E402
+from PyInstaller.utils.hooks import copy_metadata  # noqa: E402
+for name in front_door.PACKAGES:
+    datas += copy_metadata(name)
+hiddenimports = ["webpush", "_cffi_backend", "cryptography.hazmat.bindings._rust"] + FRONT_DOOR
 
 binaries = []
 if sys.platform == "win32":
