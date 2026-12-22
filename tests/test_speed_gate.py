@@ -134,7 +134,8 @@ class AskedLess(unittest.TestCase):
             self.assertTrue(v["pass"])
             row = v["rows"][0]
             self.assertGreater(row["p95Branch"], 1.45 * row["p95Main"])
-            self.assertEqual(row["fewer"]["msMain"], row["fewer"]["msBranch"])
+            for x in row["fewer"]["ranks"][:2]:
+                self.assertAlmostEqual(x["msMain"], x["msBranch"], delta=1)
             self.assertIn("asked less often", row["verdict"])
         for v in self.verdicts(branch, main, fewer=0):   # without the rule: blocked
             self.assertFalse(v["pass"])
@@ -149,8 +150,8 @@ class AskedLess(unittest.TestCase):
         main = [20] * 300 + [100 * 1.03 ** i for i in range(100)]
         branch = [x * 1.6 for x in main[1::2]]
         for v in self.verdicts(branch, main):
-            f = v["rows"][0]["fewer"]
-            self.assertLess(f["msBranch"], 1.4 * f["msMain"])
+            for x in v["rows"][0]["fewer"]["ranks"]:
+                self.assertLess(x["msBranch"], 1.4 * x["msMain"])
             self.assertFalse(v["pass"])
         for v in self.verdicts(branch, main, quick_ratio=9):
             self.assertTrue(v["pass"])
@@ -160,6 +161,20 @@ class AskedLess(unittest.TestCase):
         for v in self.verdicts(branch):
             self.assertLess(v["rows"][0]["fewer"]["quick"], 1.3)
             self.assertFalse(v["pass"])
+
+    def test_quick_ones_gone_and_the_middle_ones_slower_fails(self):
+        # The slowest 25 are the same, the 50 after them 40 ms slower.
+        main = [10 + i / 10 for i in range(325)] + [60] * 50 + [100] * 5 + [400] * 20
+        branch = main[:325:3] + [100] * 50 + main[375:]
+        for v in self.verdicts(branch, main):
+            f = v["rows"][0]["fewer"]
+            self.assertAlmostEqual(f["ranks"][0]["msMain"], f["ranks"][0]["msBranch"])
+            self.assertLess(f["quick"], 1.3)
+            self.assertFalse(v["pass"])
+            self.assertIn("equal numbers of slow reads too: no. 41", v["fails"][0])
+        with mock.patch.object(G, "DEPTHS", (.05,)):         # main's p95 rank alone misses it
+            for v in self.verdicts(branch, main):
+                self.assertTrue(v["pass"])
 
     def test_asked_as_often_or_more_is_judged_as_before(self):
         most = self.MAIN[::4] + self.MAIN[1::4] + self.MAIN[2::4]  # 0.75 of main's reads
@@ -190,7 +205,8 @@ class AskedLess(unittest.TestCase):
     def test_the_table_shows_both_figures_and_the_counts(self):
         one, two = self.verdicts(self.QUICK_GONE)
         t = G.table(one, "")
-        self.assertIn("slowest read no. 21: main 245 ms, branch 245 ms (1.00x); quickest reads (p10)", t)
+        self.assertIn("no. 21 245/245 ms (1.00x), no. 41 46/46 ms (1.00x), no. 81 ", t)
+        self.assertIn("; quickest reads (p10) ", t)
         self.assertIn("reads over 100/140/200 ms: main 40/40/29, branch 40/40/29", t)
         self.assertIn("main 80/80/58, branch 80/80/58", G.table(two, ""))
         same = G.table(self.verdicts(self.MAIN)[0], "")

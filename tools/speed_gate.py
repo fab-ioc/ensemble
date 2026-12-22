@@ -38,9 +38,9 @@ its p95 is higher though no read is slower. So when the branch asked an
 endpoint under ``--fewer`` (0.65) times as often as main, and still at least
 ``--min-n`` times, a p95 over the limit fails only if one of these holds too:
 
-- equal numbers of slow reads: the branch's read of the same rank from the top
-  as main's p95 (main asked 430 times: the 22nd slowest of each) is over the
-  same limit, main's p95 being the base; or
+- equal numbers of slow reads: at main's slowest 5, 10 or 20% (DEPTHS; main
+  asked 430 times: the 22nd, 44th and 87th slowest of each), the branch's read
+  of the same rank from the top is over main's by the same limits; or
 - the quickest reads are slower too: the branch's p10 is more than
   ``--quick-ratio`` (1.3) times main's. Then every read may be slower, and
   equal ranks would hide it: with half the reads there are half the slow ones.
@@ -73,16 +73,22 @@ sessions), 1.5 times 39 to 52%.
 
 Why 0.65 and 1.3 (#514, the 40 calibration runs): the same code asks an
 endpoint that is judged at least 0.66 times as often from one run to the next,
-so noise does not bring the second rule in. With 45% of /api/room's reads taken
-out at random and the rest twice as slow, the p95 rule blocks 92%, equal ranks
-alone 35%, both conditions 89% (1.5 times: 45, 2 and 37%). With 45% taken out
-among the quicker three quarters and nothing slower, the p95 rule blocks 30%
-falsely, this one 6%.
+so noise does not bring the second rule in. Measured on /api/room with 45% of
+the reads taken out, blocks by the p95 rule alone and by this one:
+
+- out at random, the rest twice as slow 91 and 89%, 1.5 times 44 and 36%;
+- out among the quicker three quarters, the rest 1.5 times slower 95 and 85%,
+  nothing slower (false blocks) 30 and 7%;
+- 30% of the reads left 150 ms slower: 66 and 66% (random), 94 and 93% (quick).
+
+Main's p95 rank alone, without p10, blocked 35% of the first; without the 10
+and 20% ranks, 27 and 75% of the last.
 
 What it misses: small slowdowns, and
 - on an endpoint asked much less often, a slowdown of only its slower reads
-  while there are also fewer of those: the page then waits for no more slow
-  reads than on main, but each takes longer;
+  while there are also fewer of those: reads taken out at random and those over
+  the median twice as slow is blocked 50% of the time, 93% by the p95 alone
+  (/api/room/channel 37 and 88%);
 - since the chat listens too (#490) /api/live and /api/ptys are asked about 40
   times in a replay, so they are judged on answers over 5 s only; /api/room and
   /api/room/channel (228 and 244 times) are still judged on their p95;
@@ -174,6 +180,7 @@ POLLS = ("GET /api/room",)            # a replay that ran asks these min-n times
 LISTENED = {"GET /api/room": 80, "GET /api/sessions": 15, "GET /api/projects": 15, "GET /api/attention": 15}
 
 
+DEPTHS = (.05, .1, .2)                # equal ranks: main's slowest 5, 10 and 20% of an endpoint asked less often
 OVER_MS = (100, 140, 200)             # the table counts the reads over these, for an endpoint asked less often
 
 
@@ -275,8 +282,9 @@ def _last_line(p: Path) -> str:
 
 
 def load(out: Path) -> dict:
-    """A replay's summary, each endpoint with its answers over 2 s ("tail", ms),
-    and all its hub times ("times", ms, quickest first). The max rule counts the tail: also how long the page's requests that never
+    """A replay's summary, each endpoint with all its hub times ("times", ms,
+    quickest first) and its answers over 2 s ("tail", ms). The max rule counts
+    the tail, so it also holds how long the page's requests that never
     got an answer had waited when the run ended. One the replay's own reload
     cut off had waited until the reload: Chrome never reports its end."""
     s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
@@ -335,20 +343,33 @@ def _fewer(mr: dict, br: dict, a):
     m, b = mr.get("times"), br.get("times")
     if not m or not b or len(b) < a.min_n or len(b) >= len(m) * a.fewer:
         return None
-    # How many of main's reads are at its p95 or slower (perf_po_chat.pct's index).
-    rank = len(m) - int(round(.95 * (len(m) - 1)))
-    return {"rank": rank, "msMain": m[-rank], "msBranch": b[-rank],
+    # How many of main's reads are at its p95 (p90, p80) or slower: perf_po_chat.pct's index.
+    ranks = [len(m) - int(round((1 - d) * (len(m) - 1))) for d in DEPTHS]
+    if ranks[0] > len(b):
+        return None
+    return {"ranks": [{"rank": k, "msMain": m[-k], "msBranch": b[-k]} for k in ranks if k <= len(b)],
             "quick": max(perf_po_chat.pct(b, .1), .1) / max(perf_po_chat.pct(m, .1), .1),
             "overMain": [sum(x > ms for x in m) for ms in OVER_MS],
             "overBranch": [sum(x > ms for x in b) for ms in OVER_MS]}
 
 
-def _excused(row: dict, slow_rank: bool, a) -> tuple:
+def _both(f: dict, g: dict) -> dict:
+    """_fewer of two checks as one: times and ratios averaged geometrically, counts added."""
+    return {"ranks": [{"rank": x["rank"], "msMain": _gm(max(x["msMain"], .1), max(y["msMain"], .1)),
+                       "msBranch": _gm(max(x["msBranch"], .1), max(y["msBranch"], .1)),
+                       "diff": (x["msBranch"] - x["msMain"] + y["msBranch"] - y["msMain"]) / 2}
+                      for x, y in zip(f["ranks"], g["ranks"])],
+            "quick": _gm(f["quick"], g["quick"]),
+            **{k: [p + q for p, q in zip(f[k], g[k])] for k in ("overMain", "overBranch")}}
+
+
+def _excused(f: dict, ratio: float, a) -> tuple:
     """A p95 over the limit, after _fewer: (the verdict when it does not count,
     or "", what makes it count)."""
-    f = row["fewer"]
-    if slow_rank:
-        return "", f"; equal numbers of slow reads too: {f['msBranch']:.0f} ms (main {f['msMain']:.0f} ms)"
+    for x in f["ranks"]:
+        if x["msBranch"] > x["msMain"] * ratio and x.get("diff", x["msBranch"] - x["msMain"]) > a.floor_ms:
+            return "", (f"; equal numbers of slow reads too: no. {x['rank']} from the top "
+                        f"{x['msBranch']:.0f} ms (main {x['msMain']:.0f} ms)")
     if f["quick"] > a.quick_ratio:
         return "", f"; its quickest reads are slower too: p10 {f['quick']:.2f}x main's"
     return "ok: asked less often, and equal numbers of slow reads are within the limit", ""
@@ -380,7 +401,7 @@ def judge(main: dict, branch: dict, a) -> dict:
             if fewer:
                 row["fewer"] = fewer
             if br["p95"] > limit:
-                row["verdict"], more = _excused(row, fewer["msBranch"] > limit, a) if fewer else ("", "")
+                row["verdict"], more = _excused(fewer, a.ratio, a) if fewer else ("", "")
                 if not row["verdict"]:
                     why.append(f"p95 {br['p95']:.0f} ms > {limit:.0f} ms (main {mr['p95']:.0f} ms){more}")
         over_b, over_m = _over(br, a.max_ms), _over(mr, a.max_ms)
@@ -443,13 +464,9 @@ def confirm(first: tuple, second: tuple, a) -> dict:
             row["ratio"] = round(ratio, 2)
             f = [z["fewer"] for z in (x, y) if "fewer" in z]
             if len(f) == 2:
-                row["fewer"] = {"rank": f[0]["rank"] if f[0]["rank"] == f[1]["rank"] else [z["rank"] for z in f],
-                                **{k: math.sqrt(max(f[0][k], .1) * max(f[1][k], .1)) for k in ("msMain", "msBranch", "quick")},
-                                **{k: [p + q for p, q in zip(f[0][k], f[1][k])] for k in ("overMain", "overBranch")}}
-                slow_rank = (row["fewer"]["msBranch"] / row["fewer"]["msMain"] > a.confirm_ratio
-                             and sum(z["msBranch"] - z["msMain"] for z in f) / 2 > a.floor_ms)
+                row["fewer"] = _both(*f)
             if ratio > a.confirm_ratio and diff > a.floor_ms:
-                row["verdict"], more = _excused(row, slow_rank, a) if "fewer" in row else ("", "")
+                row["verdict"], more = _excused(row["fewer"], a.confirm_ratio, a) if "fewer" in row else ("", "")
                 if not row["verdict"]:
                     why.append(f"p95 {ratio:.2f}x main's over both checks (> {a.confirm_ratio:g}x), +{diff:.0f} ms{more}")
         slow = [z["verdict"] for z in (x, y) if "answers over" in z["verdict"]]
@@ -483,9 +500,9 @@ def table(v: dict, label: str) -> str:
         if w:
             def counts(k):
                 return "/".join(str(n) for n in w[k])
-            rank = w["rank"] if isinstance(w["rank"], int) else " and ".join(str(n) for n in w["rank"])
-            L.append(f"  asked less often: slowest read no. {rank}: main {f(w['msMain'])} ms, branch {f(w['msBranch'])} ms "
-                     f"({w['msBranch'] / max(w['msMain'], .1):.2f}x); quickest reads (p10) {w['quick']:.2f}x")
+            L.append("  asked less often: equal ranks from the top, main/branch: " + ", ".join(
+                f"no. {x['rank']} {f(x['msMain'])}/{f(x['msBranch'])} ms ({x['msBranch'] / max(x['msMain'], .1):.2f}x)"
+                for x in w["ranks"]) + f"; quickest reads (p10) {w['quick']:.2f}x")
             L.append(f"  reads over {'/'.join(map(str, OVER_MS))} ms: main {counts('overMain')}, "
                      f"branch {counts('overBranch')}")
     L.append("PASS" if v["pass"] else "FAIL")
@@ -565,7 +582,8 @@ def gate(a) -> int:
 
 def _thresholds(a) -> dict:
     return {"ratio": a.ratio, "floorMs": a.floor_ms, "confirmRatio": a.confirm_ratio, "minN": a.min_n,
-            "fewer": a.fewer, "quickRatio": a.quick_ratio, "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes, "settle": a.settle, "idle": a.idle}
+            "fewer": a.fewer, "quickRatio": a.quick_ratio,
+            "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes, "settle": a.settle, "idle": a.idle}
 
 
 def _blocks(first: tuple, second: tuple, a) -> bool:
@@ -648,7 +666,7 @@ def main() -> int:
     ap.add_argument("--min-n", type=int, default=100, help="p95 judged only for endpoints asked this often")
     ap.add_argument("--fewer", type=float, default=.65,
                     help="an endpoint asked under this times as often as on main is also judged on equal numbers of slow reads")
-    ap.add_argument("--quick-ratio", type=float, default=1.3, help="... unless its p10 is over main's times this")
+    ap.add_argument("--quick-ratio", type=float, default=1.3, help="on such an endpoint, a p10 over main's times this makes a p95 over the limit count again")
     ap.add_argument("--max-ms", type=float, default=5000, help="answers over this ...")
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")
