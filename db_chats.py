@@ -36,6 +36,9 @@ KEY = "chats"
 LOG_NAME = "chats-differences.jsonl"
 CHUNK = 200                 # rows read at a time by one who goes through a chat
 KEEP_OPEN = 4               # connections kept for the next request
+KNOWN_MAX = 8               # chats known to be the files', the last ones asked for
+KNOWN_ASKED = 8             # what was picked out of one: this many answers,
+KNOWN_ROWS = 400            # none longer than this
 
 
 class Moved(NotNow):
@@ -57,6 +60,7 @@ def close() -> None:
     with _LOCK:
         _ROUND += 1
         free, _FREE[:] = list(_FREE), []
+        _KNOWN.clear()
     for _w, store in free:
         store.close()
 
@@ -65,8 +69,9 @@ state_db.LET_GO.append(close)
 
 
 @contextlib.contextmanager
-def _reading(writer, folder: Path):
-    """A connection of that writer's database, on one moment of it."""
+def _reading(writer, folder: Path, moment: bool = True):
+    """A connection of that writer's database, on one moment of it; without
+    ``moment`` each statement is of its own: enough for one who runs one."""
     store, stale = None, []
     with _LOCK:
         turn = _ROUND
@@ -84,11 +89,13 @@ def _reading(writer, folder: Path):
             raise NotNow("the database is not being written")
         if store is None:
             store = state_db.Store(Path(folder) / state_db.DB_NAME, read_only=True)
-        store.conn.execute("BEGIN")
+        if moment:
+            store.conn.execute("BEGIN")
         try:
             yield store
         finally:
-            store.conn.execute("COMMIT")
+            if moment:
+                store.conn.execute("COMMIT")
         good = True
     except NotNow:
         good = store is not None and not store.conn.in_transaction
@@ -109,6 +116,33 @@ def _reading(writer, folder: Path):
 # A chat's messages
 # ---------------------------------------------------------------------------
 
+class _Known:
+    """A chat found the same as its files, and the rows picked out of it since
+    (``where``). Good while ``key`` is what there is now: the same database,
+    no repair since, the room's revision, the log's time and size, the hub's
+    count. A page asks for its chat every 2 s: with nothing new in it, SQLite
+    is not asked again (each step there waits for Python's lock, up to 5 ms
+    beside a busy thread)."""
+
+    __slots__ = ("key", "last", "rows")
+
+    def __init__(self, key: tuple, last: str):
+        self.key, self.last = key, last
+        self.rows: dict[tuple, list[dict]] = {}
+
+    def keep(self, asked: tuple, rows: list[dict]) -> None:
+        if len(rows) <= KNOWN_ROWS:
+            with _LOCK:
+                while len(self.rows) >= KNOWN_ASKED:
+                    del self.rows[next(iter(self.rows))]
+                self.rows[asked] = rows
+
+
+_KNOWN: dict[str, _Known] = {}      # room id -> as last found, the longest not asked for first
+
+LAST = "(SELECT id FROM messages WHERE chat=? AND seq=?)"     # of the last message, as it is where it was
+
+
 class Messages(collections.abc.Sequence):
     """A chat's messages as they were when it was opened, oldest first, read
     as they are asked for. A message's place in the chat is its row's ``seq``;
@@ -119,8 +153,8 @@ class Messages(collections.abc.Sequence):
     be another message's after it: who looks for one and then reads by it does
     both in one :meth:`moment`."""
 
-    def __init__(self, room_id: str, got: tuple, total: int, last: str, files):
-        self.room_id, self.total = room_id, total
+    def __init__(self, room_id: str, got: tuple, total: int, last: str, files, known: _Known | None = None):
+        self.room_id, self.total, self._known = room_id, total, known
         self._got, self._last, self._files = got, last, files
         self._all: list[dict] | None = None
         self._why: Exception | None = None              # why the files gave them
@@ -131,9 +165,10 @@ class Messages(collections.abc.Sequence):
         return getattr(self._mine, "store", None)
 
     def _check(self, store) -> None:
-        at = store.conn.execute("SELECT id FROM messages WHERE chat=? AND seq=?",
-                                (self.room_id, self.total - 1)).fetchone()
-        if self.total and (at is None or at[0] != self._last):
+        self._same(store.conn.execute(f"SELECT {LAST}", (self.room_id, self.total - 1)).fetchone()[0])
+
+    def _same(self, last: str | None) -> None:
+        if self.total and last != self._last:
             raise Moved("messages of the chat were taken back while it was read")
 
     def _from_files(self, why: Exception) -> None:
@@ -170,13 +205,14 @@ class Messages(collections.abc.Sequence):
                 reading.__exit__(None, None, None)
 
     def _ask(self, read):
-        """``read(store)``; None when the files gave the messages (``_all``)."""
+        """``read(store)``; None when the files gave the messages (``_all``).
+        It runs one statement and looks at the last message's id in it
+        (:meth:`_same`): a moment and a check of its own are three more steps."""
         if self._all is None:
             try:
                 if self._store is not None:
                     return read(self._store)
-                with _reading(*self._got) as store:
-                    self._check(store)
+                with _reading(*self._got, moment=False) as store:
                     return read(store)
             except (NotNow, sqlite3.Error, ValueError) as e:
                 self._from_files(e)
@@ -188,10 +224,14 @@ class Messages(collections.abc.Sequence):
         let go and waited for at each, up to 5 ms beside a busy thread, and
         280 rows one by one took a second there. A line of the log holds no
         line break."""
-        return self._ask(lambda store: [json.loads(b) for b in (store.conn.execute(
-            f"SELECT group_concat(body, char(10)) FROM (SELECT body FROM messages"
-            f" WHERE chat=? AND seq<? AND ({where}) ORDER BY seq)",
-            (self.room_id, self.total, *args)).fetchone()[0] or "").split("\n") if b])
+        def read(store):
+            bodies, last = store.conn.execute(
+                f"SELECT (SELECT group_concat(body, char(10)) FROM (SELECT body FROM messages"
+                f" WHERE chat=? AND seq<? AND ({where}) ORDER BY seq)), {LAST}",
+                (self.room_id, self.total, *args, self.room_id, self.total - 1)).fetchone()
+            self._same(last)
+            return [json.loads(b) for b in (bodies or "").split("\n") if b]
+        return self._ask(read)
 
     def __len__(self) -> int:
         return self.total
@@ -248,16 +288,26 @@ class Messages(collections.abc.Sequence):
     def index_of(self, mid: str, below: int | None = None) -> int | None:
         """The place of a message, None when it is not in the chat (or not
         above ``below``)."""
-        # A few rows at most hold an id, so the index gives them all.
-        got = self._ask(lambda store: [seq for seq, b in store.conn.execute(
-            "SELECT seq, body FROM messages WHERE chat=? AND id=?", (self.room_id, mid))
-            if seq < (self.total if below is None else below) and json.loads(b).get("id") == mid])
+        def read(store):
+            # A few rows at most hold an id, so the index gives them all.
+            found, last = store.conn.execute(
+                f"SELECT (SELECT json_group_array(json_array(seq, body)) FROM messages WHERE chat=? AND id=?), {LAST}",
+                (self.room_id, mid, self.room_id, self.total - 1)).fetchone()
+            self._same(last)
+            return [seq for seq, b in json.loads(found)
+                    if seq < (self.total if below is None else below) and json.loads(b).get("id") == mid]
+        got = self._ask(read)
         return chatroom.message_index(self._all, mid, below) if got is None else min(got, default=None)
 
     def where(self, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
         """The messages ``keep`` says yes to, of the first ``below``, looked
         for only ``among`` the rows this SQL finds."""
-        got = self._rows(among, args) if below is None else self._rows(f"seq<? AND ({among})", (below, *args))
+        asked = (among, args, below)
+        got = self._known.rows.get(asked) if self._known and self._all is None else None
+        if got is None:
+            got = self._rows(among, args) if below is None else self._rows(f"seq<? AND ({among})", (below, *args))
+            if got is not None and self._known:
+                self._known.keep(asked, got)
         return [m for m in (self._all[:below] if got is None else got) if keep(m)]
 
 
@@ -266,9 +316,38 @@ def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = 
     ``revision`` is the room's (chatroom.room_revision), ``count`` how many
     messages it has there. ``files()`` gives the messages from the files, for
     :class:`Messages`. Raises NotNow."""
-    got = db_lists._settled(trusted)
+    log = state_db.FILES["chat"][1].format(room_id)
+    whose = db_lists.asked(trusted)         # (writer, repairs)
+    got = (whose[0], whose[0].dir)
+    try:
+        on_disk = state_db._stat(Path(got[1]) / log)
+    except OSError as e:
+        raise NotNow(f"the chat's messages file was not looked at ({type(e).__name__}: {e})") from e
+    key = (*whose, revision, on_disk, count)
+    with _LOCK:
+        known = _KNOWN.get(room_id)
+        if known is not None and known.key == key:
+            _KNOWN[room_id] = _KNOWN.pop(room_id)
+            return Messages(room_id, got, count, known.last, files, known)
+    try:
+        last = _found(room_id, got, revision, on_disk, count)
+    except Moved:                           # what was saved may be on its way there
+        got = db_lists._settled(trusted)
+        last = _found(room_id, got, revision, on_disk, count)
+    known = _Known(key, last)
+    with _LOCK:
+        _KNOWN.pop(room_id, None)
+        while len(_KNOWN) >= KNOWN_MAX:
+            del _KNOWN[next(iter(_KNOWN))]
+        _KNOWN[room_id] = known
+    return Messages(room_id, got, count, last, files, known)
+
+
+def _found(room_id: str, got: tuple, revision: str, on_disk: tuple | None, count: int) -> str:
+    """The id of the chat's last message, when its rows are of those files
+    and as many as the hub has. Raises NotNow."""
     head, log = (p.format(room_id) for p in state_db.FILES["chat"])
-    with _reading(*got) as store:
+    with _reading(*got, moment=False) as store:
         # One statement, for the reason in Messages._rows.
         mtime, size, log_mtime, log_size, damaged, seq, last = store.conn.execute(
             """SELECT h.mtime, h.size, l.mtime, l.size,
@@ -280,10 +359,6 @@ def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = 
             (room_id, head, log, room_id, room_id)).fetchone()
     if mtime is None or not f":{revision}".endswith(f":{size}:{mtime}"):
         raise Moved("the chat was just saved")
-    try:
-        on_disk = state_db._stat(Path(got[1]) / log)
-    except OSError as e:
-        raise NotNow(f"the chat's messages file was not looked at ({type(e).__name__}: {e})") from e
     if (None if log_mtime is None else (log_mtime, log_size)) != on_disk:
         raise Moved("the chat's messages were just saved")
     if damaged:
@@ -292,7 +367,7 @@ def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = 
         seq, last = -1, ""
     if seq + 1 != count:
         raise Moved(f"the database has {seq + 1} messages of the chat, the hub {count}")
-    return Messages(room_id, got, count, last, files)
+    return last
 
 
 # ---------------------------------------------------------------------------

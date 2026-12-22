@@ -5,6 +5,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import io
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -14,6 +15,7 @@ from unittest import mock
 import dashboard
 import db_chats
 import db_lists
+import durable
 import points
 import state_db
 import threads
@@ -308,6 +310,123 @@ class Reading(Chats):
         [t.join() for t in ts]
         self.assertEqual((wrong, self.fell()), ([], 0))
         self.assertLessEqual(len(db_chats._FREE), db_chats.KEEP_OPEN)
+
+
+class Again(Chats):
+    """A chat with nothing new is not looked up again (the speed check of
+    #496: 19 ms a read against 12); whatever changed is never shown as it was."""
+
+    def setUp(self):
+        super().setUp()
+        self.room(A, log_of(MANY), updatedAt=time.time())
+        self.trusted()
+        self.cards()
+
+    def cards(self):
+        """What a poll of the chat picks out; the same as the files have."""
+        keep = lambda m: isinstance(m.get("asks"), list)       # noqa: E731
+        got = chatroom.messages_where(self.page(), keep, chatroom.ROWS_CARDS)
+        self.assertEqual(got, [m for m in self.files() if keep(m)])
+        return got
+
+    @contextlib.contextmanager
+    def asked(self):
+        """How often a connection of the database was taken."""
+        reading, n = db_chats._reading, []
+
+        def counted(*a, **k):
+            n.append(1)
+            return reading(*a, **k)
+        with mock.patch.object(db_chats, "_reading", counted):
+            yield n
+
+    def saved(self, log):
+        self.room(A, log, updatedAt=time.time())
+        state_db.note("chat", A, whole=True)
+
+    def test_nothing_new_asks_nothing(self):
+        with self.asked() as n:
+            for _ in range(3):
+                self.cards()
+        self.assertEqual((n, self.fell()), ([], 0))
+
+    def test_what_changed_is_read_again(self):
+        def edited(s):
+            return s.replace("Which 409?", "Which 40 9?")
+
+        def same_size(s):
+            return s.replace("Which 409?", "Which 904?")
+        whole = log_of(MANY)
+        self.assertEqual(len(same_size(whole)), len(whole))
+        added = line(MANY, asks=[{"question": "New?", "options": [{"label": "a"}]}])
+        for name, log in (("edited", edited(whole)), ("edited to the same size", same_size(whole)),
+                          ("added", whole + added), ("taken back", "".join(whole.splitlines(True)[:-60])),
+                          ("as it was", whole)):
+            with self.subTest(name):
+                self.saved(log)
+                with self.asked() as n:
+                    self.cards()        # it compares with the files
+                self.assertTrue(n)
+        self.assertEqual(self.fell(), 0)
+
+    def test_a_save_still_on_its_way_is_waited_for(self):
+        """The database is asked before the wait, and once more after it."""
+        self.saved(log_of(MANY) + line(MANY, text="new"))
+        self.assertEqual(self.page()[-1]["text"], "new")
+        self.assertEqual(self.fell(), 0)
+
+    def test_a_repair_and_a_check_that_found_differences(self):
+        with mock.patch.object(state_db, "_REPAIRS", state_db.repairs() + 1), self.asked() as n:
+            self.cards()
+        self.assertTrue(n)
+        with mock.patch.object(state_db, "may_read", lambda: False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertIs(type(dashboard.chat_snapshot(A)[2]), list)
+        self.assertEqual(self.fell(), 1)
+
+    def test_the_database_let_go_of(self):
+        db_chats.close()
+        with self.asked() as n:
+            self.cards()
+        self.assertTrue(n)
+
+    def test_little_is_kept(self):
+        for i in range(db_chats.KNOWN_ASKED + 3):
+            chatroom.messages_where(self.page(), lambda m: True, "seq=?", (i,))
+        chatroom.messages_where(self.page(), lambda m: True, "seq>=?", (0,))
+        rows = db_chats._KNOWN[A].rows
+        self.assertEqual(len(rows), db_chats.KNOWN_ASKED)
+        self.assertLessEqual(max(map(len, rows.values())), db_chats.KNOWN_ROWS)
+        with mock.patch.object(db_chats, "KNOWN_MAX", 1):
+            self.room(B, line(1), updatedAt=time.time())
+            state_db.note("chat", B, whole=True)
+            self.assertEqual(len(self.page(B)), 1)
+        self.assertEqual(list(db_chats._KNOWN), [B])
+
+
+class KeptText(Chats):
+    """The settings and the database's status are asked for on every read."""
+
+    def test_opened_again_only_when_changed(self):
+        p = self.dir / "small.json"
+        durable.write_text(p, "one")
+        self.assertEqual(durable.read_kept(p), "one")
+        p.write_text("two", encoding="utf-8")           # the same size, perhaps the same tick
+        self.assertEqual(durable.read_kept(p), "two")
+        os.utime(p, (time.time() - 60,) * 2)
+        self.assertEqual(durable.read_kept(p), "two")
+        with mock.patch.object(type(p), "read_text", side_effect=AssertionError("opened")):
+            self.assertEqual(durable.read_kept(p), "two")
+        durable.write_text(p, "six")
+        self.assertEqual(durable.read_kept(p), "six")
+        p.unlink()
+        with self.assertRaises(FileNotFoundError):
+            durable.read_kept(p)
+
+    def test_a_damaged_status_gives_the_copy_before_it(self):
+        p = self.dir / "d" / state_db.STATUS_NAME
+        durable.write_text(p, '{"a": 1}')
+        durable.write_text(p, "{cut", keep_prev=True)
+        self.assertEqual(state_db.read_status(p.parent), {"a": 1})
 
 
 class NotNow(Chats):

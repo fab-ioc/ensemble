@@ -2579,7 +2579,8 @@ def load_settings() -> dict:
     out = dict(_SETTINGS_DEFAULTS)
     try:
         with _SETTINGS_LOCK:
-            saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            text = durable.read_kept(SETTINGS_FILE)
+        saved = json.loads(text)
         if isinstance(saved, dict):
             for k, v in saved.items():
                 if k in _SETTINGS_DEFAULTS:

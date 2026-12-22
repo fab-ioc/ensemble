@@ -220,6 +220,13 @@ read from, and that the last message is at its place. When a save came in
 between it is tried once more, and then the files answer. Changes to a chat
 always read the files.
 
+A page asks for its chat every 2 seconds. While the chat's files, the database and
+its count of repairs are what they were, SQLite is not asked again: the last
+chats found the same are remembered, with the few rows picked out of each (the
+hub's own, the question cards). Anything new is read with one statement. The
+settings and the database's status are opened again only when their files changed
+(`durable.read_kept`).
+
 **Side by side** compares a chat after it was shown: its messages (after the
 first time only the new ones) and, in a chat with threads, the ledger and the
 threads' record. Choosing *Database* compares every chat first. How
