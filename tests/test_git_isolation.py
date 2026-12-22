@@ -8,6 +8,7 @@ re-initialises that gitdir as bare and the config lands in the repo's shared
 .git/config. And the guard in conftest.py: a test that writes the guarded
 config fails, by name, and the config is put back.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

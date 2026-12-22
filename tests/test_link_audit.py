@@ -6,6 +6,7 @@ node. The resolver's side of the audit (how many links find their file) is
 in the task's report: it needs the real folders, so it is no test."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

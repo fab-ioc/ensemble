@@ -1,4 +1,5 @@
 """An ask reference pasted into a balloon renders as a card link."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import unittest

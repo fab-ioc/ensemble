@@ -9,6 +9,7 @@ file; a thread closed since is said, its main chat standing in.
 tests/test_file_threads.py), so this is the page's side only."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

@@ -7,6 +7,7 @@ else's issue is a card for the CEO, their comments notes; *Plan it* types the
 issue once, *Not now* nothing, and the card's answer wakes nobody."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import types

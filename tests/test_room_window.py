@@ -3,6 +3,7 @@ it scrolls up; the room is never sent whole to the chat page.
 
     PYTHONPATH="<repo>;<repo>/tests" py -m unittest test_room_window
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import threading

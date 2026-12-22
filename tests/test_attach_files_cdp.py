@@ -6,6 +6,7 @@ kind, name and size; Send delivers a message ending with a "[file] <path>"
 line each, and the balloon shows them as file chips with their size."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

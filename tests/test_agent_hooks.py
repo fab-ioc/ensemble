@@ -4,6 +4,7 @@ endpoint and state (``agent_hooks.py``), and ``attention`` preferring what the
 agent said over what its screen looks like — with the screen as the fallback."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import http.client
 import http.server
 import json

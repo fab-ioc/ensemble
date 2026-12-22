@@ -9,6 +9,7 @@
   so _task_index may take a look a second old;
 * the per-message regex helpers are memoised and hand out fresh lists.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile

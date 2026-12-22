@@ -18,6 +18,7 @@ The node tests run fileview.html's own functions; the Chrome test opens the
 fixture on an isolated hub by a relative chat-link address, an absolute one and
 inside a same-origin frame (the Dock panel), at 1440x900 and 390x844 (touch).
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

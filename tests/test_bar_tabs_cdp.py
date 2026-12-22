@@ -16,6 +16,7 @@ conversation has two threads, and tasks), Garden (a PO) and a task in no project
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

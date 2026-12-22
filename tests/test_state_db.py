@@ -1,6 +1,7 @@
 """#491 (P547 step 6): the database beside the hub's files. Files to database to
 files gives the same bytes; every save reaches it; a failure of it stops it and
 never a save; the check finds a difference; and the way back works."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

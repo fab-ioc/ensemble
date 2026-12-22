@@ -19,6 +19,7 @@ Skipped without Node and Chrome, or without a non-loopback IPv4 address.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import ipaddress
 import json
 import shutil

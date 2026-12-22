@@ -4,6 +4,7 @@ dashboard's Changes tool, "Go back to here" lists what will change and
 restores it, and Undo puts the work back."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

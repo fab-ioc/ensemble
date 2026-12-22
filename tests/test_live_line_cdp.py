@@ -7,6 +7,7 @@ found again, a browser without SharedWorker.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import collections
 import contextlib
 import sys

@@ -13,6 +13,7 @@ other's posts as from that hub's PO, with documents copied.
 Every id, name and text here is made up: the repo is public."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

@@ -29,6 +29,7 @@ holds the three cards of tests.test_asks.THREE, a task chat one card.
 Screenshots go to $ENSEMBLE_SHOTS when it is set."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

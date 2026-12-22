@@ -19,6 +19,7 @@ the hub from the moment they send it until they acknowledge its answer.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import importlib
 import io
 import json

@@ -6,6 +6,7 @@ the readable name over the path, the letters found marked where they were
 found (#447's drawing)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

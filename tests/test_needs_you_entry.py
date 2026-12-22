@@ -16,6 +16,7 @@ The real page is driven in tests/test_middle.py (#needs in Chrome).
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import re
 import shutil

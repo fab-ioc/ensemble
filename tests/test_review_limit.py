@@ -3,6 +3,7 @@ dashboard.review_rounds / review_limit / Handler._review_limit_check,
 ensemble_tools._review_done / _report / _update_task reviewLimit."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import unittest
 from pathlib import Path

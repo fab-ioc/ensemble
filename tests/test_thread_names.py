@@ -4,6 +4,7 @@ thread record, never by rewriting a message; an empty name is the automatic
 title (its first words) again."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import json
 import sys

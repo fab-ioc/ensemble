@@ -12,6 +12,7 @@ brief, reasoning, commentary, a Get-Content of SKILL.md, an Ensemble batch
 and the final answer.
 """
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import sys
 import tempfile

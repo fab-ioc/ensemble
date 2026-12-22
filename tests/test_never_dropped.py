@@ -18,6 +18,7 @@ What was seen, and is checked here from fixtures shaped like the real records
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import threading

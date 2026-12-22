@@ -1,4 +1,5 @@
 """Point matching, conservative project lookup and old closed points."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import subprocess

@@ -6,6 +6,7 @@ box's answer recorded on its card and typed to the agent as the card's
 Comment would be, taken back when the send is refused, and Undo."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile

@@ -11,6 +11,7 @@ and answered, as a running PO would. Then the thread holds the comments and
 the main chat does not."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

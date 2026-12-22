@@ -3,6 +3,7 @@ reads Claude Code's sign-in token (ED-179), so with no current file the reading
 is unknown — never 0%, never "free" to allocation."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import builtins
 import io
 import json

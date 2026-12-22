@@ -1,6 +1,7 @@
 """The built app (#183): its version, the update from GitHub Releases (which
 release, the checksum, the swap and its rollback), how the hub's scripts run
 when built, and the first-run agent check."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import hashlib
 import json
 import os

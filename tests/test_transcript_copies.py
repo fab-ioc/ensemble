@@ -6,6 +6,7 @@ stale one, so the PO's chat showed none of its turns and every message was
 typed again."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import tempfile

@@ -1,4 +1,5 @@
 """ED-227: a starting hub answers at once and says what it is doing."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import http.client
 import json
 import threading

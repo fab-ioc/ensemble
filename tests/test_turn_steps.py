@@ -1,6 +1,7 @@
 """A PO's mid-turn lines fold into the reply that ends the turn (#402, issue 61)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import unittest
 

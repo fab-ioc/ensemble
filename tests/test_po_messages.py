@@ -7,6 +7,7 @@ stopped PO is resumed for a message that wakes, with its line as the first
 input (a PO with nothing to resume is flagged and told when it runs)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import time

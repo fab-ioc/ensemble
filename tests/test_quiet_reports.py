@@ -2,6 +2,7 @@
 dashboard._type_input_now, and ensemble_tools._report's quiet update."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import types
 import unittest
