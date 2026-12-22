@@ -243,6 +243,17 @@ def _make_card(room: dict) -> dict:
     return card
 
 
+def held_once(room: dict) -> dict:
+    """``room`` with the values the hub holds of it already, where they are
+    the same: the database's card of a room and the files' are then one in
+    memory (#497). Read them, never change them."""
+    # Without _INDEX_LOCK: the caller has the database's lock, and an entry is
+    # replaced as a whole, never changed.
+    known = (_INDEX.get(room.get("id")) or {}).get("room") or {}
+    return {k: known[k] if isinstance(v, (str, list, dict)) and k != "messages" and known.get(k) == v else v
+            for k, v in room.items()}
+
+
 def _cards_path() -> Path:
     return ROOMS_DIR / CARDS_FILE_NAME
 

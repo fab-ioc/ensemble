@@ -1,0 +1,232 @@
+"""Chats left in their logs while every read is on the database (#497)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
+import copy
+import json
+import threading
+import unittest
+from unittest import mock
+
+import chat_log
+import chatroom
+import dashboard
+from tests import test_message_log as with_lists
+
+
+class _Lean:
+    """The rooms of a hub whose reads are all on the database."""
+
+    def setUp(self):
+        for where, name, value in ((chatroom, "LEAN", lambda: True), (chatroom, "_LEAN_WAS", {"on": True})):
+            p = mock.patch.object(where, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        super().setUp()
+
+
+class SameLog(_Lean, with_lists.MessageLog):
+    """What holds for a chat kept as a list holds for one left in its log."""
+
+
+class SameFailures(_Lean, with_lists.FailedReadsAndWrites):
+    pass
+
+
+class SameOldFormat(_Lean, with_lists.OldFormat):
+    pass
+
+
+class LikeTheList(_Lean, with_lists._Rooms):
+    def chat(self, n=60):
+        rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]
+        for i in range(n):
+            chatroom.post_message(rid, "claude" if i % 2 else "user", f"words {i} é \U0001F600 \"report\"")
+        msgs = chatroom.get_room(rid, public=False)["messages"]
+        self.assertIsInstance(msgs, chat_log.LogMessages)
+        plain = [json.loads(x) for x in self.log_lines(rid)]
+        self.assertGreaterEqual(len(plain), n)
+        return rid, msgs, plain
+
+    def test_every_way_to_read_it(self):
+        _rid, msgs, plain = self.chat()
+        n = len(plain)
+        with mock.patch.object(chat_log, "CHUNK", 700):       # several reads a chat
+            self.assertEqual((len(msgs), list(msgs), list(reversed(msgs))), (n, plain, plain[::-1]))
+        for s in (slice(None), slice(3, 9), slice(-4, None), slice(None, -50), slice(9, 3), slice(0, 10 ** 9),
+                  slice(None, None, 7), slice(None, None, -1)):
+            self.assertEqual(list(msgs[s]), plain[s], s)
+        for i in (0, 5, n - 1, -1, -n):
+            self.assertEqual(msgs[i], plain[i])
+        for i in (n, -n - 1):
+            self.assertRaises(IndexError, lambda i=i: msgs[i])
+        self.assertTrue(msgs == plain and plain == msgs and bool(msgs))
+        self.assertFalse(msgs == plain[:-1])
+        self.assertIn(plain[7], msgs)
+        self.assertEqual(json.loads(json.dumps({"m": msgs}, default=chat_log.plain)), {"m": plain})
+        self.assertRaises(TypeError, json.dumps, {1, 2}, default=chat_log.plain)
+
+    def test_an_added_message_is_read_with_the_logs(self):
+        _rid, msgs, plain = self.chat(8)
+        new = {"id": "new", "kind": "report", "text": "x"}
+        for m in (msgs.copy(), copy.copy(msgs), copy.deepcopy(msgs)):
+            m.append(new)
+            want = plain + [new]
+            n = len(plain)
+            self.assertEqual((list(m), m[-1], m[n - 1:], list(reversed(m))), (want, new, want[n - 1:], want[::-1]))
+            self.assertEqual(chatroom.messages_with(m, "report", lambda x: x.get("kind") == "report"), [new])
+            self.assertEqual(chatroom.message_index(m, "new"), n)
+            self.assertIsNone(chatroom.message_index(m, "new", below=n))
+        self.assertEqual(list(msgs), plain)         # only the copies have it
+
+    def test_any_other_change_is_of_this_holder_only(self):
+        _rid, msgs, plain = self.chat(8)
+        for change in (lambda x: x.pop(2), lambda x: x.insert(1, {"id": "i"}), lambda x: x.__setitem__(0, {"id": "s"}),
+                       lambda x: x.__delitem__(slice(0, 3)), lambda x: x.extend([{"id": "e"}])):
+            m, want = msgs.copy(), list(plain)
+            change(m)
+            change(want)
+            self.assertEqual(list(m), want)
+            self.assertEqual((len(m), m[0], list(reversed(m))), (len(want), want[0], want[::-1]))
+        self.assertEqual(list(msgs), plain)
+
+    def test_what_is_looked_for_is_what_a_list_gives(self):
+        rid, _msgs, _plain = self.chat(4)
+        for k in range(3):
+            chatroom.post_message(rid, "claude", f"r{k}", kind="report") if k % 2 else chatroom.add_notice(rid, f"n{k}")
+        msgs = chatroom.get_room(rid, public=False)["messages"]
+        plain = [json.loads(x) for x in self.log_lines(rid)]
+        yes = lambda m: True        # noqa: E731
+        notices = [m for m in plain if m.get("kind") == "notice"]
+        self.assertTrue(notices)
+        for _again in range(2):     # where they are is remembered
+            got = chatroom.messages_where(msgs, lambda m: m.get("kind") == "notice", chatroom.ROWS_NOTICES)
+            self.assertEqual(got, notices)
+            for below in (0, 1, len(plain) - 1, len(plain) + 5):
+                self.assertEqual(
+                    chatroom.messages_where(msgs, lambda m: m.get("kind") == "notice", chatroom.ROWS_NOTICES, (), below),
+                    [m for m in plain[:below] if m.get("kind") == "notice"])
+        self.assertEqual(list(chatroom.newest_with(msgs, "notice", lambda m: m.get("kind") == "notice")), notices[::-1])
+        ids = [plain[1]["id"], plain[-1]["id"], "none"]
+        self.assertEqual(chatroom.messages_where(msgs, yes, chatroom.ROWS_IDS, (json.dumps(ids),)), [plain[1], plain[-1]])
+        self.assertEqual(chatroom.message_by_id(msgs, plain[2]["id"]), plain[2])
+        self.assertEqual(chatroom.read_once({"messages": msgs, "id": "x"}), {"messages": plain, "id": "x"})
+
+    def test_only_new_lines_are_looked_at_again(self):
+        rid, msgs, _plain = self.chat(30)
+        find = lambda m: chatroom.messages_with(m, "senderLabel", lambda x: True)    # noqa: E731
+        self.assertEqual(find(msgs), [])
+        chatroom.post_message(rid, "claude", "later")
+        now = chatroom.get_room(rid, public=False)["messages"]
+        read = []
+        raw = chat_log._Lines.raw
+        with mock.patch.object(chat_log._Lines, "raw", lambda s, a, b: read.append((a, b)) or raw(s, a, b)):
+            self.assertEqual(find(now), [])
+        self.assertEqual(read, [(len(msgs), len(now))])
+
+
+class WhileItChanges(_Lean, with_lists._Rooms):
+    chat = LikeTheList.chat
+
+    def test_a_chat_read_before_a_post_stays_as_it_was(self):
+        rid, msgs, plain = self.chat(5)
+        chatroom.post_message(rid, "claude", "later")
+        self.assertEqual(list(msgs), plain)
+        now = chatroom.get_room(rid, public=False)["messages"]
+        self.assertEqual([m["text"] for m in now][-1], "later")
+        self.assertIs(now._lines, msgs._lines)      # the lines are not looked for again
+
+    def test_a_chat_read_before_a_message_was_taken_back_stays_as_it_was(self):
+        rid, _msgs, _plain = self.chat(5)
+        gone = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]
+        msgs = chatroom.get_room(rid, public=False)["messages"]
+        plain, it = list(msgs), iter(msgs)
+        first = next(it)
+        self.assertTrue(chatroom.withdraw_message(rid, gone["id"]))
+        self.assertEqual(list(msgs), plain)
+        self.assertEqual([first, *it], plain)
+        self.assertEqual(msgs[-1]["id"], gone["id"])
+        now = chatroom.get_room(rid, public=False)["messages"]
+        self.assertNotIn(gone["id"], [m["id"] for m in now])
+        self.assertEqual(len(now), len(plain) - 1)
+
+    def test_a_chat_read_before_its_task_was_deleted(self):
+        rid, msgs, plain = self.chat(5)
+        self.assertTrue(chatroom.delete_room(rid))
+        self.assertEqual(list(msgs), plain)
+
+    def test_a_room_file_that_cannot_be_written(self):
+        rid, msgs, plain = self.chat(5)
+        write = chatroom.durable.write_tmp
+
+        def full(path, *a, **k):
+            if str(path).endswith(".json.tmp"):
+                raise OSError("disk full")
+            return write(path, *a, **k)
+        with mock.patch.object(chatroom.durable, "write_tmp", full), self.assertRaises(OSError):
+            chatroom.post_message(rid, "claude", "lost")
+        self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), plain)
+        chatroom.post_message(rid, "claude", "again")
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid, public=False)["messages"]][-2:],
+                         [plain[-1]["text"], "again"])
+        self.restart()
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid, public=False)["messages"]][-1], "again")
+
+    def test_a_log_another_program_cut_short(self):
+        rid, msgs, plain = self.chat(5)
+        path = self.path / "messages" / f"{rid}.jsonl"
+        path.write_bytes(b"".join(x + b"\n" for x in self.log_lines(rid)[:2]))
+        self.assertEqual(list(msgs), plain[:2])      # what is there, never an error
+
+    def test_read_while_it_is_written(self):
+        rid, _m, _p = self.chat(3)
+        wrong, stop = [], threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                msgs = chatroom.get_room(rid, public=False)["messages"]
+                got = [m["id"] for m in msgs]
+                if len(got) != len(msgs) or len(set(got)) != len(got) or got != [m["id"] for m in reversed(msgs)][::-1]:
+                    wrong.append(got)
+        ts = [threading.Thread(target=reader) for _ in range(3)]
+        [t.start() for t in ts]
+        try:
+            for i in range(25):
+                mid = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, f"x{i}")["message"]["id"]
+                if i % 3 == 0:
+                    self.assertTrue(chatroom.withdraw_message(rid, mid))
+        finally:
+            stop.set()
+            [t.join() for t in ts]
+        self.assertEqual(wrong, [])
+
+
+class TheSetting(with_lists._Rooms):
+    def test_only_with_all_three_reads_on_the_database(self):
+        for off in ("lists_from", "inbox_from", "chats_from", None):
+            with mock.patch.multiple(dashboard, **{f: (lambda v=("both" if f == off else "database"): v)
+                                                  for f in ("lists_from", "inbox_from", "chats_from")}):
+                self.assertEqual(dashboard.chats_leave_memory(), off is None)
+
+    def test_switched_while_the_hub_runs(self):
+        rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]
+        chatroom.post_message(rid, "claude", "one")
+        for on, kind in ((True, chat_log.LogMessages), (False, list)):
+            with mock.patch.object(chatroom, "LEAN", lambda on=on: on):
+                chatroom.room_index()
+                msgs = chatroom.get_room(rid, public=False)["messages"]
+                self.assertIs(type(msgs), kind)
+                chatroom.post_message(rid, "claude", f"with {on}")
+                self.assertIs(type(chatroom.get_room(rid, public=False)["messages"]), kind)
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid)["messages"]][-3:], ["one", "with True", "with False"])
+
+    def test_a_card_is_held_once(self):
+        rid = chatroom.create_room("t", [{"agent": "claude"}], spec="long words")["id"]
+        held = chatroom._INDEX.get(rid) or chatroom.room_index() and chatroom._INDEX[rid]
+        room = {k: copy.deepcopy(v) for k, v in held["room"].items() if k != "messages"}
+        room["title"] = "newer"
+        got = chatroom.held_once(room)
+        self.assertEqual(got, room)
+        self.assertIs(got["participants"], held["room"]["participants"])
+
+
+if __name__ == "__main__":
+    unittest.main()

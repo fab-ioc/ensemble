@@ -180,6 +180,7 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
         inline = inline if isinstance(inline, list) else []
         logged, state = False, state_db.FACTS[1](None, inline)
     room.pop("messageLog", None)
+    room = chatroom.held_once(room)
     signature = f"{stat[1]}:{stat[0]}"
     revision = f'{room["_revision"]}:{signature}' if room.get("_revision") else signature
     room[chatroom.CARD_KEY] = list_facts.facts(state, room)

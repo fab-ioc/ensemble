@@ -7920,6 +7920,19 @@ def chats_leave_memory() -> bool:
 
 
 chatroom.LEAN = chats_leave_memory
+GIVE_BACK_S = 60.0
+
+
+def _give_back_loop() -> None:
+    """Only a hub that keeps no whole chat hands freed memory back: on the
+    files it stays as it was (#497)."""
+    while True:
+        time.sleep(GIVE_BACK_S)
+        try:
+            if chats_leave_memory():
+                hub_metrics.give_back()
+        except Exception as e:      # noqa: BLE001 — the next round tries again
+            print(f"[memory] not given back: {e!r}", flush=True)
 
 
 def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -> tuple[dict | None, str, list]:
@@ -28934,6 +28947,8 @@ def main():
     file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
     start_name_notes()
     checkpoint_scheduler()
+
+    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
 
     # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
     usage.start_scheduler()

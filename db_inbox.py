@@ -194,6 +194,9 @@ def _ledger(k: _Kept, room_id: str) -> dict | None:
     except (ValueError, RecursionError):
         d = None
     led = points._clean(d, room_id) if points._valid(d) else None
+    held = points._CACHE.get(room_id)
+    if held and held[1] == led:     # the hub holds the same one: only read, so one is enough (#497)
+        led = held[1]
     k.ledgers[room_id] = (stat, led)
     return led
 
