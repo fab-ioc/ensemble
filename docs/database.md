@@ -202,6 +202,43 @@ answers from those against the answers from the whole chat.
 - **Not in the database:** the agents' own transcripts. A one-agent chat's cards
   that are only in its transcript are read from there, as before.
 
+### Chats
+
+*Chats* is a row of its own there (`readChatsFrom`), with the same three choices,
+the same way to *Database* and the same falling back. `db_chats.py` reads them.
+
+A chat's page, one message, an older page and what a link to a message needs are
+read by their place in the chat, so a long chat costs no more than a short one.
+A chat of a finished task is not read whole. A chat an agent works in is in the
+hub's memory anyway: its status (what waits for you, its points) comes from
+there, and the messages sent to the page from the database. The threads are not
+stored: they are worked out as before, from the messages, the points' ledger and
+the threads' record as the database holds them.
+
+Every read checks that the chat's files have the time and size their rows were
+read from, and that the last message is at its place. When a save came in
+between it is tried once more, and then the files answer. Changes to a chat
+always read the files.
+
+A page asks for its chat every 2 seconds. While the chat's files, the database and
+its count of repairs are what they were, SQLite is not asked again: the last
+chats found the same are remembered, with the few rows picked out of each (the
+hub's own, the question cards). Anything new is read with one statement. The
+settings and the database's status are opened again only when their files changed
+(`durable.read_kept`).
+
+**Side by side** compares a chat after it was shown: its messages (after the
+first time only the new ones) and, in a chat with threads, the ledger and the
+threads' record. Choosing *Database* compares every chat first. How
+many could not be compared (a damaged line, no log of its own; the files answer
+for them) is in the hub's log and as `switched.notCompared` in
+`GET /api/health`. An older message that goes wrong in the database alone is not
+seen by side by side after the first time; the nightly check, which compares
+everything, finds it. The differences
+are in `chats-differences.jsonl`, shown by *See them*
+(`GET /api/database/differences?of=chats`). `GET /api/health` has it under
+`database.chats`, with the fields above.
+
 ## When something goes wrong
 
 **The writing fails** (disk full, a damaged database, a file that cannot be
@@ -281,5 +318,5 @@ in it, and logs, caches and video captures are not either (move `captures/` over
 
 `tests/test_state_db.py` covers all of this, `tests/test_db_lists.py` and
 `tests/test_list_facts.py` the reading of the lists, `tests/test_db_inbox.py` and
-`tests/test_inbox_facts.py` that of the Inbox. Before a change to `state_db.py` is
+`tests/test_inbox_facts.py` that of the Inbox, `tests/test_db_chats.py` that of the chats. Before a change to `state_db.py` is
 released, run `ensemble db roundtrip` on a copy of a real state as well.

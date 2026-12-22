@@ -3,9 +3,11 @@ what the files give; side by side logs what differs; the switch is refused
 unless everything was found the same; anything wrong goes back to the files."""
 import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
+import importlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -233,7 +235,7 @@ class Rooms(Lists):
         for f in (code, self.root):
             os.utime(f, (old, old))
         state_db.note_projects()
-        self.assertIsNotNone(state_db.reader(10))       # it looked: the row below stays as it is written
+        self.assertTrue(state_db._WRITER.flush())       # else it may be put right after the next line
         self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-Bad"])
         self.assertEqual(self.check()["differences"], 2)
@@ -451,6 +453,49 @@ class SideBySide(Lists):
         self.assertEqual(self.compare.status(self.dir)["compared"], 2)
         self.compare.now()                              # only what changed, and the projects
         self.assertEqual(self.compare.status(self.dir)["compared"], 3)
+
+    def in_background(self):
+        self.compare.next = 0.0
+        self.compare.soon()
+        self.assertTrue(until(lambda: self.compare.next and not self.compare.lock.locked(), 20))
+
+    def test_a_chat_without_its_facts_does_not_look_clean(self):
+        self.room(A, line(1))
+        self.trusted()
+        self.sql("DELETE FROM facts WHERE chat=?", A)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.in_background()
+            self.in_background()
+        self.assertEqual(said.getvalue().count("[lists] not compared: what the lists say from the messages"), 1)
+        self.assertEqual([(d["what"], d["field"]) for d in self.log()], [("database", "(not read)")])
+        side = self.compare.status(self.dir)
+        self.assertEqual((side["compared"], side["differences"], len(self.po)), (0, 1, 1))
+        with self.assertRaises(db_lists.NotRead):               # a switch says the reason
+            self.compare.now()
+
+    def test_a_lock_that_passes_is_no_difference(self):
+        self.room(A, line(1))
+        self.trusted()
+        for text in ("database is locked", "database table is locked"):
+            db_lists.close()
+            with mock.patch.object(db_lists, "_refresh", side_effect=sqlite3.OperationalError(text)):
+                self.in_background()
+                with self.assertRaisesRegex(db_lists.NotNow, "busy") as got:
+                    self.compare.now()
+            self.assertNotIsInstance(got.exception, db_lists.NotRead)
+        self.assertEqual((self.log(), self.po), ([], []))
+        self.in_background()                                    # and then it is compared
+        self.assertEqual((self.compare.equal.keys(), self.log()), ({A}, []))
+        with mock.patch.object(db_lists, "_refresh", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.in_background()
+        self.assertEqual((len(self.log()), len(self.po)), (1, 1))        # any other error is one
+
+    def test_the_comparisons_the_text_names_are_there(self):
+        named = re.findall(r"``(\w+)\.Compare``", db_lists.Compare.__doc__)
+        self.assertEqual(set(named), {"db_inbox", "db_chats"})
+        for name in named:
+            self.assertTrue(issubclass(importlib.import_module(name).Compare, db_lists.Compare), name)
 
     def test_a_difference_is_logged_once_and_told_once(self):
         self.room(A, line(1))

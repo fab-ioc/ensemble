@@ -1373,7 +1373,8 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
             if turns:                   # an empty read is read again next time
                 _SCANNED[(room_id, sid)] = st
         msgs = room.get("messages") or []
-        mark = (len(msgs), msgs[-1].get("id", "") if msgs else "", len(led["points"]))
+        last = msgs[-1:]                # a slice: the only message may be taken back meanwhile
+        mark = (len(msgs), last[0].get("id", "") if last else "", len(led["points"]))
         if _SCANNED.get((room_id, "~room")) != mark:
             changed |= _scan_messages(led, room)
             _SCANNED[(room_id, "~room")] = mark

@@ -243,6 +243,9 @@ def _dir() -> Path:
 _ROOM_ID = re.compile(r"room-[0-9a-f]+")
 _SIDE: dict[str, tuple] = bounded.BoundedDict(20_000, name="threads.side")        # room id -> (mtime_ns, side)
 SAVES: dict[str, int] = {}
+# Set by the hub (#496): room id -> (its ledger, its record) from the database
+# for a build, None when the files answer. What changes them reads the files.
+RECORDS = None
 
 
 def _path(room_id: str) -> Path:
@@ -272,62 +275,69 @@ def load_side(room_id: str) -> dict:
             d = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             d = None
-        side = _empty_side()
-        if isinstance(d, dict):
-            side["since"] = _num(d.get("since"))
-            side["tasksSince"] = _num(d.get("tasksSince"))
-            for k in ("seen", "anchors"):
-                if isinstance(d.get(k), dict):
-                    side[k] = d[k]
-            # #319: threads put away ({tid: when}) and deleted ({tid: {at, mids}}).
-            if isinstance(d.get("archived"), dict):
-                side["archived"] = {t: _num(v) for t, v in d["archived"].items() if isinstance(t, str)}
-            if isinstance(d.get("deleted"), dict):
-                side["deleted"] = {t: {"at": _num(v.get("at")),
-                                       "mids": [m for m in v.get("mids") or [] if isinstance(m, str)]}
-                                   for t, v in d["deleted"].items()
-                                   if isinstance(t, str) and isinstance(v, dict)}
-            # Issue 51: the names the person gave threads ({tid: name}; ""
-            # is the automatic title again, over a name given at creation).
-            if isinstance(d.get("names"), dict):
-                side["names"] = {t: v for t, v in d["names"].items()
-                                 if isinstance(t, str) and isinstance(v, str)}
-            # #379 review 2: the hub's notices about a card ({balloon: {key,
-            # card}}), kept past the sends' own record (pruned after a day).
-            if isinstance(d.get("notices"), dict):
-                side["notices"] = {m: {"key": v["key"], "card": v["card"]} for m, v in d["notices"].items()
-                                   if isinstance(m, str) and isinstance(v, dict)
-                                   and isinstance(v.get("key"), str) and isinstance(v.get("card"), str)}
-            # #411 review 1: the reports and hub lines put in a thread
-            # ({balloon: thread}), there for good.
-            if isinstance(d.get("placed"), dict):
-                side["placed"] = {m: t for m, t in d["placed"].items()
-                                  if isinstance(m, str) and isinstance(t, str) and t}
-            # #412: the outside senders' threads ({key: {title, sender, at, mids}}).
-            if isinstance(d.get("outside"), dict):
-                side["outside"] = {k: {"title": str(v.get("title") or ""), "sender": str(v.get("sender") or ""),
-                                       "at": _num(v.get("at")),
-                                       "root": v.get("root") if isinstance(v.get("root"), str) else "",
-                                       "mids": [m for m in v.get("mids") or [] if isinstance(m, str)]}
-                                   for k, v in d["outside"].items()
-                                   if isinstance(k, str) and OUTSIDE_KEY.fullmatch(k) and isinstance(v, dict)}
-            # #452: the threads the person made afterwards from main-chat
-            # messages ({thread: {title, at, from, mids, cards, stay}}).
-            if isinstance(d.get("made"), dict):
-                side["made"] = {t: _made_rec(v) for t, v in d["made"].items()
-                                if isinstance(t, str) and t.startswith("m:") and isinstance(v, dict)}
-            # #482: the PO's messages it moved itself ({id: thread, "" the
-            # main chat}) and the placement notices typed ({id: when}).
-            if isinstance(d.get("moved"), dict):
-                side["moved"] = {m: t for m, t in d["moved"].items()
-                                 if isinstance(m, str) and isinstance(t, str)}
-            if isinstance(d.get("warned"), dict):
-                side["warned"] = {m: _num(v) for m, v in d["warned"].items() if isinstance(m, str)}
-            for k in ("also", "sent"):
-                if isinstance(d.get(k), list):
-                    side[k] = [x for x in d[k] if isinstance(x, dict)]
+        side = clean_side(d)
         _SIDE[room_id] = (mt, side)
         return json.loads(json.dumps(side))
+
+
+def clean_side(d) -> dict:
+    """A room's record as its file (or the database) holds it, with only what
+    this version knows."""
+    side = _empty_side()
+    if isinstance(d, dict):
+        side["since"] = _num(d.get("since"))
+        side["tasksSince"] = _num(d.get("tasksSince"))
+        for k in ("seen", "anchors"):
+            if isinstance(d.get(k), dict):
+                side[k] = d[k]
+        # #319: threads put away ({tid: when}) and deleted ({tid: {at, mids}}).
+        if isinstance(d.get("archived"), dict):
+            side["archived"] = {t: _num(v) for t, v in d["archived"].items() if isinstance(t, str)}
+        if isinstance(d.get("deleted"), dict):
+            side["deleted"] = {t: {"at": _num(v.get("at")),
+                                   "mids": [m for m in v.get("mids") or [] if isinstance(m, str)]}
+                               for t, v in d["deleted"].items()
+                               if isinstance(t, str) and isinstance(v, dict)}
+        # Issue 51: the names the person gave threads ({tid: name}; ""
+        # is the automatic title again, over a name given at creation).
+        if isinstance(d.get("names"), dict):
+            side["names"] = {t: v for t, v in d["names"].items()
+                             if isinstance(t, str) and isinstance(v, str)}
+        # #379 review 2: the hub's notices about a card ({balloon: {key,
+        # card}}), kept past the sends' own record (pruned after a day).
+        if isinstance(d.get("notices"), dict):
+            side["notices"] = {m: {"key": v["key"], "card": v["card"]} for m, v in d["notices"].items()
+                               if isinstance(m, str) and isinstance(v, dict)
+                               and isinstance(v.get("key"), str) and isinstance(v.get("card"), str)}
+        # #411 review 1: the reports and hub lines put in a thread
+        # ({balloon: thread}), there for good.
+        if isinstance(d.get("placed"), dict):
+            side["placed"] = {m: t for m, t in d["placed"].items()
+                              if isinstance(m, str) and isinstance(t, str) and t}
+        # #412: the outside senders' threads ({key: {title, sender, at, mids}}).
+        if isinstance(d.get("outside"), dict):
+            side["outside"] = {k: {"title": str(v.get("title") or ""), "sender": str(v.get("sender") or ""),
+                                   "at": _num(v.get("at")),
+                                   "root": v.get("root") if isinstance(v.get("root"), str) else "",
+                                   "mids": [m for m in v.get("mids") or [] if isinstance(m, str)]}
+                               for k, v in d["outside"].items()
+                               if isinstance(k, str) and OUTSIDE_KEY.fullmatch(k) and isinstance(v, dict)}
+        # #452: the threads the person made afterwards from main-chat
+        # messages ({thread: {title, at, from, mids, cards, stay}}).
+        if isinstance(d.get("made"), dict):
+            side["made"] = {t: _made_rec(v) for t, v in d["made"].items()
+                            if isinstance(t, str) and t.startswith("m:") and isinstance(v, dict)}
+        # #482: the PO's messages it moved itself ({id: thread, "" the
+        # main chat}) and the placement notices typed ({id: when}).
+        if isinstance(d.get("moved"), dict):
+            side["moved"] = {m: t for m, t in d["moved"].items()
+                             if isinstance(m, str) and isinstance(t, str)}
+        if isinstance(d.get("warned"), dict):
+            side["warned"] = {m: _num(v) for m, v in d["warned"].items() if isinstance(m, str)}
+        for k in ("also", "sent"):
+            if isinstance(d.get(k), list):
+                side[k] = [x for x in d[k] if isinstance(x, dict)]
+    return side
 
 
 def _made_rec(v: dict) -> dict:
@@ -648,7 +658,7 @@ def room_slack(room: dict | None) -> dict[str, list[dict]]:
     comment thread. Their own threads, like a card's: room notices, not
     balloons."""
     out: dict[str, list[dict]] = {}
-    for m in (room or {}).get("messages") or []:
+    for m in _d.chatroom.messages_where((room or {}).get("messages"), lambda m: True, _d.chatroom.ROWS_NOTICES):
         if (not isinstance(m, dict) or m.get("kind") != "notice" or m.get("noticeKind") != "slack"
                 or not m.get("id") or not SLACK_KEY.fullmatch(str(m.get("outsideThread") or ""))
                 or (m.get("slack") or {}).get("kind") not in SLACK_ITEMS):
@@ -714,7 +724,7 @@ def room_cards(room: dict | None) -> list[dict]:
     """The room's question cards for :func:`assign`, oldest first: id, time,
     text, the points the PO named (``ensemble_ask points``) and questions."""
     out = []
-    for m in (room or {}).get("messages") or []:
+    for m in _d.chatroom.messages_where((room or {}).get("messages"), lambda m: True, _d.chatroom.ROWS_CARDS):
         if not isinstance(m, dict) or not isinstance(m.get("asks"), list) or not m.get("id"):
             continue
         if m.get("askAudience") == "po":
@@ -2060,12 +2070,14 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         if hit is not None and hit[0] == sig:
             return hit[1]
     t0 = time.time()
-    led = points.load(room_id)
-    # The record's signature as of the names this build applies (issue 51
-    # review 1): a rename saved while it runs then differs, and the index
-    # served meanwhile (:func:`_names_now`) takes the new name.
+    # The record's signature as of the names this build applies, taken before
+    # they are read (issue 51 review 1): a rename saved while it runs then
+    # differs, and the index served meanwhile (:func:`_names_now`) takes the
+    # new name.
     names_sig = _side_sig(room_id)
-    side = load_side(room_id)
+    held = RECORDS(room_id) if RECORDS else None
+    led = held[0] if held else points.load(room_id)
+    side = held[1] if held else load_side(room_id)
     key = "thread:" + room_id
     waited = [0.0]
     def announce(phase, done=0, total=0):
@@ -2677,7 +2689,8 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     # runs, and a room poll pops its messages (a delta) or cuts them to a
     # window: an index built from that filed no card in a thread, and the
     # chat drew a thread's cards in the main chat, the Inbox landing there.
-    room = {**room, "messages": list(room.get("messages") or [])}
+    msgs = room.get("messages") or []
+    room = {**room, "messages": msgs if hasattr(msgs, "where") else list(msgs)}
 
     def run():
         t0 = time.time()
@@ -2920,7 +2933,7 @@ def channel_view(room_id: str, room: dict, n: int = CHANNEL_MAX, upto: str = "",
         if upto in idx["by_mid"]:
             upto_at = "balloon"
         else:
-            m = next((m for m in reversed(room.get("messages") or []) if m.get("id") == upto), None)
+            m = _d.chatroom.message_by_id(room.get("messages"), upto)
             if m is not None:
                 upto_ts, upto_at = _num(m.get("ts")) or 0.0, "room"
                 if upto in (idx.get("cards") or {}):
@@ -3111,7 +3124,7 @@ def thread_view(room_id: str, room: dict, tid: str = "", mid: str = "", n: int =
     # around it is placed by its time, as the channel's is (#262).
     upto_ts = 0.0
     if upto and upto not in idx["by_mid"] and upto in (th.get("cards") or ()):
-        m = next((m for m in reversed(room.get("messages") or []) if m.get("id") == upto), None)
+        m = _d.chatroom.message_by_id(room.get("messages"), upto)
         upto_ts = (_num(m.get("ts")) or 0.0) if m is not None else 0.0
     start, end = _span(idx, members, n, upto, before, frm, after, to, upto_ts) if n else (0, len(members))
     out = {"sig": _sig_text(idx), "latestMid": members[-1] if members else "",
@@ -3125,8 +3138,12 @@ def thread_view(room_id: str, room: dict, tid: str = "", mid: str = "", n: int =
     mine = set(th.get("cards") or ()) | set(th.get("slack") or ())     # #431: its Slack items
     if mine:
         # #451: the notes under an issue's card (issues.py) are in its thread.
-        out["hubRows"] = [m for m in room.get("messages") or []
-                          if m.get("id") in mine or (m.get("issueOf") in mine and m.get("kind") == "notice")]
+        rooms = _d.chatroom
+        out["hubRows"] = rooms.messages_where(
+            room.get("messages"),
+            lambda m: m.get("id") in mine or (m.get("issueOf") in mine and m.get("kind") == "notice"),
+            f"""({rooms.ROWS_NOTICES} AND instr(body, '"issueOf":')) OR {rooms.ROWS_IDS}""",
+            (json.dumps(sorted(mine)),))
     return out
 
 

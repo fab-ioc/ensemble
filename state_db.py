@@ -1006,7 +1006,11 @@ _STATUS_LOCK = threading.Lock()
 
 
 def read_status(state_dir: Path) -> dict:
-    d = durable.read_json(Path(state_dir) / STATUS_NAME)
+    path = Path(state_dir) / STATUS_NAME
+    try:
+        d = json.loads(durable.read_kept(path))
+    except (OSError, ValueError):
+        d = durable.read_json(path)     # the copy before it
     return d if isinstance(d, dict) else {}
 
 

@@ -48,6 +48,7 @@ import changes
 import chat_store
 import db_inbox
 import functools
+import json
 import re
 import os
 import threading
@@ -1176,7 +1177,7 @@ def _open_cards(rid: str, room: dict, led: dict | None) -> list[dict]:
     pts = led.get("points") or []
     by_id = {p.get("id"): p for p in pts}
     typed = _typed_times(rid, led)
-    out = []
+    out, senders = [], None
     for mid, (ts, qs, by_point) in cards.items():
         if mid in typed and typed[mid][-1] >= float(ts or 0):
             continue
@@ -1187,7 +1188,12 @@ def _open_cards(rid: str, room: dict, led: dict | None) -> list[dict]:
             pids = sorted(pid for pid, ns in (by_point or {}).items() if n in ns)
             refs = _d.points.task_refs(q)
             task = refs[0] if refs else next((by_id[p]["task"] for p in pids if (by_id.get(p) or {}).get("task")), "")
-            who = next((m.get("from") for m in room.get("messages") or [] if m.get("id") == mid), "")
+            if senders is None:         # of every card, looked for once (#496: a look per card was 0.4 s in a long chat)
+                senders = {}
+                for m in _d.chatroom.messages_where(room.get("messages"), lambda m: m.get("id") in cards,
+                                                    _d.chatroom.ROWS_IDS, (json.dumps(list(cards)),)):
+                    senders.setdefault(m.get("id"), m.get("from"))
+            who = senders.get(mid) or ""
             if not who:
                 who = next((p.get("identity") for p in room.get("participants") or []
                             if p.get("kind") == "agent" and not str(p.get("role") or "").lower().startswith("reviewer")), "")

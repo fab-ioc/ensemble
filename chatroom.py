@@ -33,6 +33,7 @@ the doorbell live in ``dashboard.py`` (which injects a ``ring`` callback).
 """
 from __future__ import annotations
 
+import contextlib
 import bounded
 import json
 import copy
@@ -377,14 +378,54 @@ def room_revision(room_id: str) -> str:
         return (_INDEX.get(room_id) or {}).get("signature", "")
 
 
-def get_room_snapshot(room_id: str) -> tuple[dict | None, str]:
+def get_room_snapshot(room_id: str, *, copy_room: bool = True, messages: bool = True) -> tuple[dict | None, str]:
     """Read the room and its cursor under the same index lock. The room is
     its own copy but for the message dicts, which are the indexed ones (read
     them, never change them): deep-copying a 10 MB chat on every poll cost
-    ~40 ms, ~130 ms at five times the history (#228)."""
+    ~40 ms, ~130 ms at five times the history (#228). ``copy_room`` False:
+    only the outer dict is its own. ``messages`` False: a finished task's
+    room as its card (:func:`get_room`)."""
     with _INDEX_LOCK:
-        room = get_room(room_id, copy_room=False)
-        return (_listed_copy(room) if room is not None else None), room_revision(room_id)
+        room = get_room(room_id, copy_room=False, messages=messages)
+        return (_listed_copy(room) if room is not None and copy_room else room), room_revision(room_id)
+
+
+# A chat's messages are a list, or db_chats.Messages (#496), which reads only
+# what is asked for: these ask either. The SQL says which rows of the database
+# may hold what is looked for. The hub writes a message with json.dumps, so a
+# quoted word followed by a colon is a key (in a text the quotes are escaped).
+ROWS_CARDS = """instr(body, '"asks":')"""
+ROWS_NOTICES = "kind='notice'"
+ROWS_SAID = "kind='pomsg'"
+ROWS_IDS = "id IN (SELECT value FROM json_each(?))"     # with json.dumps(list of ids)
+
+
+def messages_where(messages, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
+    """The messages ``keep`` says yes to, of the first ``below``; ``among``
+    and ``args`` are the SQL of the rows that may be such."""
+    if hasattr(messages, "where"):
+        return messages.where(keep, among, args, below)
+    return [m for m in (messages or [] if below is None else messages[:below]) if keep(m)]
+
+
+def message_index(messages, mid: str, below: int | None = None) -> int | None:
+    """The place of a message in the chat, None when it is not there (or not
+    above ``below``)."""
+    if hasattr(messages, "index_of"):
+        return messages.index_of(mid, below)
+    return next((i for i, m in enumerate(messages or []) if m.get("id") == mid and (below is None or i < below)), None)
+
+
+def moment(messages):
+    """A ``with`` around looking for a message's place and reading by it: a
+    message taken back in between would leave another one there."""
+    return messages.moment() if hasattr(messages, "moment") else contextlib.nullcontext()
+
+
+def message_by_id(messages, mid: str) -> dict | None:
+    with moment(messages):
+        at = message_index(messages, mid)
+        return None if at is None else messages[at]
 
 
 def _now() -> float:
