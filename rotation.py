@@ -2731,38 +2731,89 @@ def status() -> dict:
             "projects": out, "tasks": tasks}
 
 
+def usage_blocked(max_age: float = 0) -> dict[str, dict]:
+    return {it["roomId"]: it for it in _d.attention.snapshot(max_age=max_age)["items"]
+            if it.get("state") == "blocked" and it.get("cause") == "usage_limit"}
+
+
+def tick_named(ids: list[str], data: dict) -> None:
+    """What the scheduler helper found (scheduler.py): ``ids`` are the POs
+    (``po:<project>``) and owners (``<room>/<identity>``) with something to do.
+    They are checked here, and so is every rotation under way, whose progress
+    only this process knows. The rest was looked at there: ``readings`` is what
+    a look notes, for :func:`status` and the next look. ``limits``: the look
+    could not read who is at a usage limit, so every PO's is read here.
+    ``owners`` None: it could not read those either, and none is forgotten."""
+    at = float(data["at"])
+    for key, got in data["readings"].items():
+        states, k = (_STATE, key[3:]) if key.startswith("po:") else (_TASK_STATE, key)
+        st = states.setdefault(k, {"phase": "watching"})
+        # A check or a rotation here since the look began knows better.
+        if (st.get("phase", "watching") == "watching"
+                and at > max(float(st.get("lastCheck") or 0), float(st.get("lastRotation") or 0))):
+            if st.get("sessionId") != got.get("sessionId"):
+                st.pop("firstTokens", None)
+            st.update(got, lastCheck=at)
+    named = set(ids) | {f"po:{k}" for k, st in list(_STATE.items()) if st.get("phase", "watching") != "watching"}
+    named |= {k for k, st in list(_TASK_STATE.items()) if st.get("phase", "watching") != "watching"}
+    pos = {p["id"]: p for p in _d.load_projects() if (p.get("poRoomId") or "").strip()}
+    blocked = {}
+    if data.get("limits") or any(k.startswith("po:") for k in named):
+        # The limit is read here again before a PO is switched for it.
+        try:
+            blocked = usage_blocked()
+        except Exception as e:
+            _log(f"attention check failed: {str(e)[:200]}")
+    named |= {f"po:{pid}" for pid, p in pos.items() if p["poRoomId"].strip() in blocked}
+    for p in [pos[k[3:]] for k in sorted(named) if k.startswith("po:") and k[3:] in pos]:
+        _check_po(p, blocked)
+    if task_threshold() > 0:
+        for gone in [k for k, st in list(_TASK_STATE.items())
+                     if data["owners"] is not None and k not in data["owners"] and float(st.get("lastCheck") or 0) < at]:
+            _TASK_STATE.pop(gone, None)
+        running = {f"{rid}/{ident}" for rid, ident in running_owners()}
+        for key in sorted(k for k in named if not k.startswith("po:") and k in running):
+            _check_owner(*key.split("/", 1))
+
+
+def _check_po(p: dict, blocked: dict) -> None:
+    rid = p["poRoomId"].strip()
+    try:
+        if rid in blocked:
+            failover_po(p, blocked[rid])
+        if threshold() > 0 and rid not in blocked:
+            check(p)
+    except Exception as e:
+        _log(f"{rid}: PO check failed: {str(e)[:200]}")
+
+
+def _check_owner(rid: str, ident: str) -> None:
+    try:
+        check_task(rid, ident)
+    except Exception as e:          # one task must not stop the others
+        _log(f"{rid}/{ident}: check failed: {str(e)[:200]}")
+
+
 def _tick() -> None:
     # Hard failover is independent of the conversation-length setting. The
     # attention detector, not a usage percentage or an idle terminal, supplies
     # the reliable trigger.
     try:
-        blocked = {it["roomId"]: it for it in _d.attention.snapshot(max_age=0)["items"]
-                   if it.get("state") == "blocked" and it.get("cause") == "usage_limit"}
+        blocked = usage_blocked()
     except Exception as e:
         # An attention read must not stop ordinary PO or task-owner rotation.
         _log(f"attention check failed: {str(e)[:200]}")
         blocked = {}
     for p in _d.load_projects():
-        rid = (p.get("poRoomId") or "").strip()
-        if not rid:
-            continue
-        try:
-            if rid in blocked:
-                failover_po(p, blocked[rid])
-            if threshold() > 0 and rid not in blocked:
-                check(p)
-        except Exception as e:
-            _log(f"{rid}: PO check failed: {str(e)[:200]}")
+        if (p.get("poRoomId") or "").strip():
+            _check_po(p, blocked)
     if task_threshold() > 0:
         owners = running_owners()
         keys = {f"{rid}/{ident}" for rid, ident in owners}
         for gone in [k for k in _TASK_STATE if k not in keys]:
             _TASK_STATE.pop(gone, None)     # stopped, paused, or finished
         for rid, ident in owners:
-            try:
-                check_task(rid, ident)
-            except Exception as e:          # one task must not stop the others
-                _log(f"{rid}/{ident}: check failed: {str(e)[:200]}")
+            _check_owner(rid, ident)
 
 
 def start_scheduler() -> None:
@@ -2771,11 +2822,13 @@ def start_scheduler() -> None:
     def loop():
         while True:
             time.sleep(TICK_S)
-            if _d.restart_drain.holding():
-                continue                    # no handover while a restart drains
+            # No handover while a restart drains; the scheduler helper has the clock.
+            if _d.restart_drain.holding() or not _d.scheduler_hub.begin("rotation"):
+                continue
             try:
                 _tick()
             except Exception as e:          # keep the loop alive
                 _log(f"scheduler error: {str(e)[:200]}")
+            _d.scheduler_hub.done("rotation")
 
     threading.Thread(target=loop, daemon=True, name="po-rotation").start()
