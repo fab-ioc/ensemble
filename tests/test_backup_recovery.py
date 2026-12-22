@@ -267,7 +267,7 @@ class WhoIsTold(unittest.TestCase):
         # The page sent POST while the hub answers PUT: the button got a 404.
         page = (Path(self.d.__file__).parent / "index.html").read_text(encoding="utf-8")
         self.assertIn("api('/api/backup/now', { method: 'PUT'", page)
-        put = inspect.getsource(self.d.Handler.do_PUT)
+        put = inspect.getsource(self.d.Handler._do_PUT)
         self.assertIn('p == "/api/backup/now"', put)
 
     def test_the_upkeep_po(self):
