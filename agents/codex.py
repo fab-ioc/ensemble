@@ -256,6 +256,25 @@ def _rollout_table(root: Path, fresh_s: float = 0.0) -> dict[str, tuple[float, i
     return t.files(fresh_s=fresh_s)
 
 
+def _indexed(path: Path) -> AgentSession | None:
+    """The rollout as the indexer helper read it (#493), and what was added
+    since; None without the helper."""
+    import index_reader     # not at the top: the helper itself imports this module
+    if index_reader.serving() is None:
+        return None
+    try:
+        stt = path.stat()
+        look = index_reader.look(path, stt)
+        if look is None:
+            return None
+        r = Rollout(look.facts)
+        for d in look.tail():
+            r.take(d)
+        return r.session(path, stt.st_mtime)
+    except OSError:
+        return None
+
+
 def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
     """One rollout file as an AgentSession, remembered per file on its size and
     modification time: the task list asks for every rollout on every refresh,
@@ -272,6 +291,10 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
         hit = _ROLLOUT_CACHE.get(str(path))
         if hit and hit[0] == sig:
             return copy.copy(hit[1]) if hit[1] is not None else None
+        res = _indexed(path)
+        if res is not None:
+            _ROLLOUT_CACHE[str(path)] = (sig, res)
+            return copy.copy(res)
         # What an earlier hub read of this file, while it is unchanged (ED-200).
         kept = filefacts.get("rollout", path, (sig[1], sig[0]))
         if isinstance(kept, dict):

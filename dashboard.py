@@ -196,6 +196,7 @@ import listdelta
 import workspace_search
 import global_search
 import index_reader
+import indexer
 # Headless PTY runtime — dashboard-owned agent processes streamed to the browser.
 from backends import ptyrun, ptyhost
 # Only a hub (main) starts real agents; an in-process test hub cannot (#257).
@@ -1245,6 +1246,16 @@ _PER_FILE_MAX = 20_000
 _CWD_CACHE: dict[str, str] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.cwd")
 
 
+def _index_look(path, stt=None):
+    """What the indexer helper read of a transcript (#493), None without it."""
+    if index_reader.serving() is None:
+        return None
+    try:
+        return index_reader.look(path, stt or os.stat(path))
+    except OSError:
+        return None
+
+
 def cwd_of(path: Path) -> str:
     key = str(path)
     known = _CWD_CACHE.get(key)
@@ -1252,6 +1263,10 @@ def cwd_of(path: Path) -> str:
         return known
     # A transcript's folder is its first line that names one: once found, its
     # later growth cannot change it, so an earlier hub's answer stands (ED-200).
+    look = _index_look(path)
+    if look is not None and look.facts.get("cwd"):
+        _CWD_CACHE[key] = look.facts["cwd"]
+        return look.facts["cwd"]
     cwd = filefacts.get("cwd", key, None)
     if isinstance(cwd, str) and cwd:
         _CWD_CACHE[key] = cwd
@@ -1303,6 +1318,20 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
     cached = _COST_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime and jsonl_path in _SAID_AT:
         return cached[1]
+    look = _index_look(jsonl_path, stt)
+    if look is not None and "by" in look.facts:
+        cost = transcript_facts.Cost(look.facts["by"], look.facts["said"])
+        try:
+            more = look.more() if look.size > look.off else {}
+            if more is not None:
+                cost.seen = set(more.get("seen") or ())
+                for d in look.tail():
+                    cost.take(d)
+                _COST_CACHE[jsonl_path] = (mtime, cost.result())
+                _SAID_AT[jsonl_path] = cost.said_at()
+                return _COST_CACHE[jsonl_path][1]
+        except OSError:
+            pass
     # What an earlier hub read of this file, while it is unchanged (ED-200).
     sig = filefacts.sig_of(stt)
     kept = filefacts.get("cost", jsonl_path, sig)
@@ -2143,6 +2172,11 @@ def first_last_user(path: Path, max_len: int = 200):
         return "", "", 0
     size, ident = stt.st_size, (stt.st_ino, stt.st_dev)
     st = _FLU_CACHE.get(key)
+    indexed = False
+    if st is None and max_len == indexer.WORDS_MAX:
+        look = _index_look(path, stt)       # read on from where the helper got to
+        if look is not None and "words" in look.facts:
+            st, indexed = [look.off, *look.facts["words"], max_len, ident], True
     if st is None:
         # Where an earlier hub got to in this file (ED-200).
         kept = filefacts.get("flu", key, None)
@@ -2166,7 +2200,7 @@ def first_last_user(path: Path, max_len: int = 200):
             _flu_take(st, raw, max_len)
         st[0] += len(done)
     _FLU_CACHE[key] = st
-    if st[0] != was or key not in _FLU_KEPT:
+    if not indexed and (st[0] != was or key not in _FLU_KEPT):
         _FLU_KEPT.add(key)
         filefacts.put("flu", key, None, st[:5] + [list(st[5])])
     res = list(st)
@@ -2315,6 +2349,9 @@ _SETTINGS_DEFAULTS = {
     # The hub's saves go to a database beside the files too (#491,
     # state_db.py); counts only while experimental.enabled().
     "database": False,
+    # The indexer helper (#493, index_reader.py) goes with "database"; false
+    # here keeps it off alone.
+    "indexer": True,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -7027,6 +7064,22 @@ def switch_database(*, by_person: bool = False) -> None:
                         DASHBOARD_DIR, tell_po_database, by_person=by_person)
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
+    switch_indexer()
+
+
+def switch_indexer() -> None:
+    """The indexer helper (#493, index_reader.py) runs while the database
+    setting is on; ``"indexer": false`` in settings.json keeps it off alone.
+    Never raises."""
+    try:
+        st = load_settings()
+        codex = agents.get_agent("codex")
+        index_reader.switch(st.get("database") is True and st.get("indexer") is not False and experimental.enabled(),
+                            {"state": str(DASHBOARD_DIR), "claude": str(PROJ_DIR),
+                             "codex": str(codex.sessions_dir()) if codex is not None else "",
+                             "jiraBase": JIRA_BASE or "", "jiraPrefixes": sorted(JIRA_PREFIXES)})
+    except Exception as e:      # noqa: BLE001 — the hub reads the transcripts itself
+        print(f"[indexer] not switched: {e!r}", flush=True)
 
 
 def append_review_log(room: dict, entry: str) -> Path:
@@ -13909,7 +13962,10 @@ def _find_room_read(room_id: str) -> dict | None:
 
 
 def warm_search() -> int:
-    """The rooms search reads, read ahead behind the pages (#256)."""
+    """The rooms search reads, read ahead behind the pages (#256). Not when
+    the indexer helper is on: it keeps their words, not this process (#493)."""
+    if index_reader.on():
+        return 0
     return global_search.warm_rooms(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read,
                                     between=lambda: yield_to_pages(quiet_s=0.5))
 
@@ -13947,6 +14003,12 @@ def _find_deep(q: str, tag: str, seq: int) -> tuple[int, dict]:
     if hit and time.time() - hit[0] < _FIND_DEEP_TTL:
         return 200, hit[1]
     files = _find_files()
+    # The indexer helper (#493) knows which of them cannot hold the words.
+    may = index_reader.transcripts(files, global_search.parse_query(q))
+    if may is not None:
+        files = may
+        if not files:
+            return 200, {"found": [], "files": 0, "timedOut": False, "seconds": 0.0}
     with tempfile.NamedTemporaryFile(prefix="ensemble-find-", suffix=".json", delete=False) as pf:
         progress_path = pf.name
     req = json.dumps({"q": q, "files": files, "deadline": global_search.DEADLINE_S,
@@ -14055,13 +14117,19 @@ def global_find(q: str, deep: bool = False, tag: str = "", seq: int = 0) -> tupl
     keys = task_numbers.project_keys(projects)
     pname = {p.get("id"): p.get("name") or "" for p in projects}
     po_of = {p["poRoomId"]: p for p in projects if p.get("poRoomId")}
-    entries = global_search.room_entries(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read)
+
+    def refs_of(entries: list[dict]) -> dict[str, list[str]]:
+        return {e["id"]: [f"#{e['no']}"] + ([f"{keys[e['projectId']]}-{e['no']}"] if keys.get(e["projectId"]) else [])
+                for e in entries if e["no"]}
+    # The indexer helper's index (#493), else the rooms' words kept here.
+    served = index_reader.search_rooms(chatroom.ROOMS_DIR, groups, _find_room_extra, _find_room_read, refs_of)
+    if served is not None:
+        global_search.forget_rooms()
+        entries, tasks, messages = served
+    else:
+        entries = global_search.room_entries(chatroom.ROOMS_DIR, _find_room_extra, _find_room_read)
+        tasks, messages = global_search.search_rooms(entries, groups, refs_of(entries))
     by_id = {e["id"]: e for e in entries}
-    refs: dict[str, list[str]] = {}
-    for e in entries:
-        if e["no"]:
-            refs[e["id"]] = [f"#{e['no']}"] + ([f"{keys[e['projectId']]}-{e['no']}"] if keys.get(e["projectId"]) else [])
-    tasks, messages = global_search.search_rooms(entries, groups, refs)
     rows = _find_session_rows()
     row_of = {r.get("sessionId"): r for r in rows if r.get("sessionId") and not r.get("roomId")}
     sessions = global_search.search_rows(list(row_of.values()), groups)
@@ -14491,7 +14559,21 @@ _JIRA_USER_TURN_MAX_CHARS = 600
 _JIRA_USER_TURN_MAX_TICKETS = 3
 
 
-def _jira_scan(jsonl_path, reader) -> list[str]:
+def _jira_scan(jsonl_path, reader, kept: str) -> list[str]:
+    """``kept``: the name the indexer helper keeps the same tickets under."""
+    try:
+        look = _index_look(jsonl_path)
+        if look is not None and look.facts.get("jk") == indexer.jira_key((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES):
+            more = look.more() if look.size > look.off else {}
+            if more is not None:
+                reader.found = set(look.facts[kept])
+                if kept == "jc":
+                    reader.calls = set(more.get("calls") or ())
+                for d in look.tail():
+                    reader.take(d)
+                return sorted(reader.found)
+    except OSError:
+        pass
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -14521,7 +14603,7 @@ def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     cached = _JIRA_USER_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES))
+    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES), "ju")
     _JIRA_USER_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -14566,7 +14648,8 @@ def scan_jira_created_in_transcript(jsonl_path) -> list[str]:
     cached = _JIRA_CREATED_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    result = _jira_scan(jsonl_path, transcript_facts.JiraCreated((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES))
+    result = _jira_scan(jsonl_path, transcript_facts.JiraCreated((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES),
+                        "jc")
     _JIRA_CREATED_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -21369,7 +21452,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "pid": os.getpid(), "slow": slow_requests(),
                                   "chatRepairs": chat_repairs,
                                   "chatCatchups": chat_catchups,
-                                  "database": state_db.health(DASHBOARD_DIR)})
+                                  "database": state_db.health(DASHBOARD_DIR),
+                                  "indexer": index_reader.health()})
             return
         if p == "/startup":
             self._send_startup_page()
@@ -22583,7 +22667,7 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings(data)
             else:
                 save_settings(data)
-            if "database" in data or "experimental" in data:
+            if "database" in data or "experimental" in data or "indexer" in data:
                 switch_database(by_person=data.get("database") is True)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
@@ -28266,6 +28350,7 @@ def main():
             time.sleep(3600)
     except KeyboardInterrupt:
         print()
+        index_reader.end()
         state_db.stop()
 
 
