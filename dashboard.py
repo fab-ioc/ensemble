@@ -7736,18 +7736,19 @@ def _projects_folders_sig(codes: list[str], out: list[dict]) -> tuple:
 PROJECTS_FOLDERS_RECHECK_S = 5.0
 
 
-def load_projects(texts=None) -> list[dict]:
+def load_projects(texts=None, whose=None) -> list[dict]:
     """The registered projects (:func:`_load_projects_uncached`), read again
     only when one of the files it read has changed, or a folder it looked at
     (a code folder there or not, a repository made). Every per-room lookup
     (the PO of a task, its project) read and parsed them all: ~30 s of the
     hub's lock in 15 min (#256). ``texts``: what gives the files' bytes in
-    place of the disk (listed_projects); a change always reads the disk."""
+    place of the disk (listed_projects); a change always reads the disk.
+    ``whose``: which database gives them (db_lists.asked); another one, or the
+    same after a check put it right, is read again."""
     slot = "database" if texts else "hit"
-    repairs = state_db.repairs() if texts else 0        # a check that put it right: read again
     with _PROJECTS_CACHE_LOCK:
         hit = _PROJECTS_CACHE.get(slot)
-    if hit and hit["repairs"] == repairs and _projects_files_sig(hit["dirs"]) == hit["files"]:
+    if hit and hit["whose"] == whose and _projects_files_sig(hit["dirs"]) == hit["files"]:
         now = time.monotonic()
         if now - hit["checked"] < PROJECTS_FOLDERS_RECHECK_S:
             return copy.deepcopy(hit["out"])
@@ -7759,7 +7760,7 @@ def load_projects(texts=None) -> list[dict]:
     out = _load_projects_uncached(dirs, codes, texts)
     files = _projects_files_sig(dirs)
     entry = {"files": files, "folders": _projects_folders_sig(codes, out), "dirs": dirs,
-             "codes": codes, "out": copy.deepcopy(out), "checked": time.monotonic(), "repairs": repairs}
+             "codes": codes, "out": copy.deepcopy(out), "checked": time.monotonic(), "whose": whose}
     with _PROJECTS_CACHE_LOCK:
         _PROJECTS_CACHE[slot] = entry if _settled(files) else None
     return out
@@ -7804,12 +7805,13 @@ def lists_from() -> str:
 
 def _projects_from_database(trusted: bool = True) -> list[dict]:
     """load_projects with the files' text from the database. Raises NotNow."""
+    whose = db_lists.asked(trusted)         # also before a list kept from an earlier time
     names = {str(PROJECTS_FILE): PROJECTS_FILE.name, str(_closed_file()): _closed_file().name}
 
     def texts() -> dict[str, bytes]:
         got = db_lists.project_texts(_project_files(), tuple(names.values()), trusted=trusted)
         return {**got, **{p: got[n] for p, n in names.items() if n in got}}
-    return load_projects(texts)
+    return load_projects(texts, whose)
 
 
 def listed_projects() -> list[dict]:

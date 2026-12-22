@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import unittest
@@ -294,6 +295,63 @@ class Projects(Lists):
             self.assertEqual([r["id"] for r in dashboard._rooms_with_messages()], [A])
         self.assertEqual(db_lists._FELL["count"], 3)
 
+    def wrong_and_kept(self):
+        """A wrong project in the database, already in the kept list."""
+        p = self.project("One")
+        self.room(A, line(1))
+        self.trusted()
+        keep = mock.patch.object(dashboard, "_settled", lambda sig: True)
+        keep.start()
+        self.addCleanup(keep.stop)
+        with contextlib.closing(sqlite3.connect(self.dir / state_db.DB_NAME)) as c, c:
+            c.execute("UPDATE project_files SET body=?", (p.read_bytes().replace(b"proj-One", b"proj-Bad"),))
+        dashboard._PROJECTS_CACHE.clear()
+        self.assertEqual([x["id"] for x in dashboard._projects_from_database()], ["proj-Bad"])
+        self.assertIsNotNone(dashboard._PROJECTS_CACHE.get("database"))
+
+    def test_a_kept_list_is_not_given_when_the_check_stopped_the_writing(self):
+        self.wrong_and_kept()
+        with mock.patch.object(dashboard, "lists_from", lambda: "database"), contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(state_db.Writer, "_refuse_lost", side_effect=state_db.LostFiles("a log is empty")):
+                state_db.check_now()
+                self.assertTrue(until(lambda: state_db._WRITER is None))
+            self.assertEqual([x["id"] for x in dashboard.listed_projects()], ["proj-One"])
+        self.assertEqual(db_lists._FELL["count"], 1)
+
+    def test_a_kept_list_is_not_given_before_it_is_put_right(self):
+        self.wrong_and_kept()
+        seen = []
+        refuse = state_db.Writer._refuse_lost
+
+        def between(w, paths):                              # the check is recorded, the repair not made
+            seen.append([x["id"] for x in dashboard.listed_projects()])
+            return refuse(w, paths)
+        with mock.patch.object(dashboard, "lists_from", lambda: "database"), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(state_db.Writer, "_refuse_lost", between):
+            before = state_db.repairs()
+            state_db.check_now()
+            self.assertTrue(until(lambda: state_db.repairs() > before))
+        self.assertEqual(seen[-1], ["proj-One"])
+
+    def test_a_repair_is_counted_when_the_files_are_in(self):
+        self.room(A, line(1))
+        self.trusted()
+        with contextlib.closing(sqlite3.connect(self.dir / state_db.DB_NAME)) as c, c:
+            c.execute("UPDATE chats SET head=replace(head, 'claude', 'clouds')")
+        take, held, counts = state_db.Store.take, [2], []
+        before = state_db.repairs()
+
+        def busy(store, *a):                                # another program has the file open
+            counts.append(state_db.repairs())
+            if held[0]:
+                held[0] -= 1
+                raise PermissionError("held open")
+            return take(store, *a)
+        with mock.patch.object(state_db.Store, "take", busy), contextlib.redirect_stdout(io.StringIO()):
+            state_db.check_now()
+            self.assertTrue(until(lambda: state_db.repairs() > before))
+        self.assertEqual(counts, [before] * 3)
+
     def test_all_rooms_are_the_same_with_their_messages(self):
         now = time.time()
         self.room(A, line(1) + line(2), updatedAt=now)
@@ -576,7 +634,7 @@ class Later(unittest.TestCase):
         with mock.patch.object(index_reader.changes, "note") as note, index_reader.list_reading():
             for key, had in (("same", {"a": 1}), ("other", {"a": 2})):
                 self.assertTrue(index_reader.later(("k", key), lambda: {"a": 1}, had, f"session-{key}"))
-            self.assertTrue(until(lambda: not index_reader._LATER))
+            self.assertTrue(until(lambda: not index_reader._READING))
         self.assertEqual([c.args for c in note.call_args_list], [("sessions", "session-other")])
 
     def test_only_while_a_list_is_built_and_once_per_file(self):
@@ -590,8 +648,25 @@ class Later(unittest.TestCase):
         self.assertFalse(index_reader.later(("k", "x"), lambda: None))
         with contextlib.redirect_stdout(io.StringIO()):
             go.set()
-            self.assertTrue(until(lambda: not index_reader._LATER))
+            self.assertTrue(until(lambda: not index_reader._READING))
         self.assertEqual(ran, [1])
+
+    def test_a_file_that_grows_while_it_is_read_is_read_again(self):
+        reading, go, size = threading.Event(), threading.Event(), [5]
+
+        def work():
+            n = size[0]
+            reading.set()
+            go.wait(10)
+            return n
+        with mock.patch.object(index_reader.changes, "note") as note, index_reader.list_reading():
+            index_reader.later(("k", "grows"), work, 5, "s")
+            self.assertTrue(reading.wait(10))
+            size[0] = 10                                    # the last answer, and a list built just then
+            index_reader.later(("k", "grows"), work, 5, "s")
+            go.set()
+            self.assertTrue(until(lambda: not index_reader._READING))
+        self.assertEqual([c.args for c in note.call_args_list], [("sessions", "s")])
 
 
 if __name__ == "__main__":

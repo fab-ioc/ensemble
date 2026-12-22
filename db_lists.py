@@ -43,6 +43,7 @@ STATUS_EVERY_S = 600.0      # the compared count goes to the status file this of
 SAY_EVERY_S = 60.0
 REFUSED_S = 86400.0         # the page says this long why the database was refused
 ROUNDTRIP_S = 900.0
+UNCHECKED = "the last check of the database found differences, or none was made yet"
 _SECRET = re.compile(r"token|secret|password|api_?key", re.I)
 
 
@@ -81,6 +82,18 @@ def close() -> None:
             h.store.close()
 
 
+def asked(trusted: bool = True) -> tuple:
+    """Which database would answer now: its writer, and how often a check put
+    it right. What was read from another one is not its answer. Raises NotNow
+    when none may be read (``trusted`` as in :func:`_settled`)."""
+    w, repairs = state_db._WRITER, state_db.repairs()
+    if w is None or not w.ready:
+        raise NotNow("the database is not being written")
+    if trusted and not state_db.may_read():
+        raise NotNow(UNCHECKED)
+    return w, repairs
+
+
 def _settled(trusted: bool) -> tuple:
     """The writer and its folder, everything saved so far in the database.
     ``trusted``: only while its last check found no difference. Called without
@@ -89,7 +102,7 @@ def _settled(trusted: bool) -> tuple:
     if got is None:
         raise NotNow("the database is not being written, or was not up to date in time")
     if trusted and not state_db.may_read():
-        raise NotNow("the last check of the database found differences, or none was made yet")
+        raise NotNow(UNCHECKED)
     return got
 
 

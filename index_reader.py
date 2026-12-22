@@ -226,6 +226,7 @@ def health() -> dict:
 _LIST = threading.local()           # .on: this thread builds a list that reads no whole transcript
 _LATER: dict[tuple, object] = {}    # what to read in the background: key -> work
 _LATER_LOCK = threading.Lock()
+_READING = False                    # a thread reads what is in _LATER
 
 
 @contextlib.contextmanager
@@ -242,11 +243,13 @@ def list_reading():
 def later(key: tuple, work, had=None, session: str = "") -> bool:
     """Whether ``work`` (a whole read of a transcript, which keeps its answer)
     is done behind the list being built; the caller then answers ``had``, what
-    it knew. Another answer is counted: that list is out of date."""
+    it knew. Another answer is counted: that list is out of date. Asked while
+    ``work`` is being done, it is done once more: the file may have grown."""
+    global _READING
     if not getattr(_LIST, "on", False):
         return False
     with _LATER_LOCK:
-        begin = not _LATER
+        begin, _READING = not _READING, True
         _LATER.setdefault(key, (work, had, session))
     if begin:
         threading.Thread(target=_read_later, name="transcripts-later", daemon=True).start()
@@ -254,21 +257,19 @@ def later(key: tuple, work, had=None, session: str = "") -> bool:
 
 
 def _read_later() -> None:
+    global _READING
     while True:
         with _LATER_LOCK:
-            key = next(iter(_LATER), None)
-        if key is None:
-            return
+            if not _LATER:          # under the lock: the next one begins a new thread
+                _READING = False
+                return
+            key = next(iter(_LATER))
+            work, had, session = _LATER.pop(key)
         try:
-            work, had, session = _LATER[key]
             if work() != had:
                 changes.note("sessions", session)
         except Exception as e:      # noqa: BLE001 — the earlier answer stays
             print(f"[indexer] {key}: not read: {e!r}", flush=True)
-        with _LATER_LOCK:
-            _LATER.pop(key, None)
-            if not _LATER:          # under the lock: the next one begins a new thread
-                return
 
 
 # ---- A transcript's facts ------------------------------------------------------------
