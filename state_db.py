@@ -1027,7 +1027,8 @@ def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
     than its rows, unless ``force``."""
     state_dir = Path(state_dir)
     if hub_answers(state_dir):
-        raise RuntimeError("the hub is running: stop it first")
+        raise RuntimeError("the hub is running: stop it first (something answers on the port in "
+                           f"{state_dir / 'server.port'}, or on the usual one)")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     made, kept = state_dir / f"rebuild-{stamp}", state_dir / "backups" / f"before-rebuild-{stamp}"
     try:
