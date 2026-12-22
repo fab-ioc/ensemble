@@ -45,6 +45,7 @@ from __future__ import annotations
 AFTER_S = 600          # down this long (awake, in hours) before the person is told
 EVERY_S = 1800         # told again at most this often while it stays down
 SEEN = "Seen"
+SEEN_DETAIL = "Nothing else happens; the hub keeps checking."
 
 
 def step(rec: dict, ok: bool, now: float, *, in_hours: bool, max_gap: float,
@@ -118,14 +119,14 @@ def is_card(m: dict) -> bool:
 
 
 def tell(d, rec: dict, room_id: str, sender: str, subject: str, kind: str, text: str,
-         question: str, now: float) -> dict | None:
+         question: str, now: float, detail: str = SEEN_DETAIL) -> dict | None:
     """Post the person's card for ``kind`` (down | again | up) in ``room_id``,
     closing the subject's earlier card if the person left it open. ``d``: the
-    dashboard module (its chatroom, asks and points). Returns the card's
-    message, or None when the room is gone."""
+    dashboard module (its chatroom, asks and points). ``detail``: the line
+    under Seen. Returns the card's message, or None when the room is gone."""
     close(d, rec, now)
     asks = d.asks.validated([{"question": question, "options": [
-        {"label": SEEN, "detail": "Nothing else happens; the hub keeps checking."}]}])
+        {"label": SEEN, "detail": detail}]}])
     msg = d.chatroom.post_hub_card(room_id, sender, text, asks,
                                    {"healthCard": {"subject": subject, "kind": kind}})
     if not msg:

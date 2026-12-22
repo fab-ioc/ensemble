@@ -35,9 +35,9 @@ The repository keeps these root modules in place because tests, packaging and im
 | `attention.py` | Needs you: blocked, stalled, dead or waiting tasks |
 | `agent_hooks.py`, `agent_hook.py` | What each Claude agent says it is doing, through its Claude Code hooks; `attention.py` reads it before the agent's screen. Also since when it works or is idle, its last step and its to-do item (`doing`), which the pages show where the agent wrote no note |
 | `usage.py`, `usage_statusline.py` | Plan allowance readings for Claude and Codex |
+| `backup.py`, `git_lock.py` | Backup of the projects folder to git, and a remote if one is set; the leftover git locks it may clear |
 | `captures.py` | Video captures (experimental): recordings of a browser tab, received in pieces and stored outside every project ([captures.md](captures.md)) |
 | `capture_jobs.py`, `capture_worker.py`, `capture_tools.py` | Transcript and pictures of a video capture: the hub's side; the program that makes them, which nothing imports; the setup of its optional environment ([captures.md](captures.md)) |
-| `backup.py` | Backup of `~/EnsembleProjects` to a git remote |
 | `legacy_install.py` | Moving from claude-dashboard: copies its state into `~/.ensemble` at startup |
 | `history.py` | A documents project's file history |
 | `task_numbers.py`, `message_refs.py`, `workspace_search.py`, `peer_process.py` | Task numbers (`#18`, `ED-18`), links to messages, Workspace search, caller detection |

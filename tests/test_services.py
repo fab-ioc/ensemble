@@ -812,6 +812,7 @@ class PersonNotices(Hub):
         self.assertIn("**Sample is down** since 10:00", cards[0]["text"])
         self.assertIn("Slack said no", cards[0]["text"])
         self.assertEqual([o["label"] for o in cards[0]["asks"][0]["options"]], ["Seen"])
+        self.assertEqual(cards[0]["asks"][0]["options"][0]["detail"], "Nothing else happens; the hub keeps checking.")
         self.fail_every_minute(MON_10 + 660, 28)
         self.assertEqual(len(self.cards(rid)), 1, "not again before 30 more minutes")
         service_hub.run_check("sample", MON_10 + 600 + 1800)
