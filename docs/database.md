@@ -8,7 +8,8 @@ holds the same as the files.
 
 It is off by default: Hub Settings, *Experimental*, *Save to a database as well*
 (the setting `database`, `PUT /api/settings`), which counts only while the
-experimental features are on. A person sets it, or the PO. The line under the
+experimental features are on. The same setting starts
+[the indexer helper](indexer.md), which has a file of its own. A person sets it, or the PO. The line under the
 switch says how the writing stands, with *Check now*, or *Start again* after a
 stop.
 
