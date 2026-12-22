@@ -5,6 +5,7 @@ import inspect
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -197,7 +198,7 @@ class Locks(Base):
 
     def test_a_long_add_is_not_cut_off(self):
         self.slow_add()
-        with mock.patch.object(backup._git, "__defaults__", (1.5,)):    # the short steps' limit
+        with mock.patch.dict(backup._git.__kwdefaults__, timeout=1.5):   # the short steps' limit
             r = backup.run_backup(self.root)
         self.assertTrue(r["ok"], r["msg"])
         self.assertIn("Proj/big.slow", _git(self.root, "ls-files").stdout)
@@ -212,6 +213,128 @@ class Locks(Base):
         self.assertFalse(r["ok"])
         self.assertIn("timed out", r["msg"])
         self.assertFalse(self.lock.exists())
+
+
+@unittest.skipUnless(shutil.which("git"), "git not installed")
+class KeptOut(Base):
+    """The size, nested repository and link rules hold at every depth, for what
+    is staged already too, and nothing GitHub would refuse is committed."""
+    DEEP = "Proj/" + "/".join(f"d{i}" for i in range(2, 13))        # 12 folders down
+
+    def setUp(self):
+        super().setUp()
+        for name, mb in (("MAX_FILE_MB", 1), ("REFUSED_MB", 3)):
+            p = mock.patch.object(backup, name, mb)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def big(self, rel, mb=2):
+        f = self.root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(os.urandom(1024) * 1024 * mb)
+        return f
+
+    def tracked(self):
+        return _git(self.root, "ls-files", "-z").stdout.split("\0")
+
+    def run_ok(self):
+        r = backup.run_backup(self.root)
+        self.assertTrue(r["ok"], r["msg"])
+        return r
+
+    def test_the_rules_hold_12_folders_down(self):
+        self.big(self.DEEP + "/run.cq4")
+        (self.root / self.DEEP / "small.txt").write_text("s", encoding="utf-8")
+        inner = self.root / self.DEEP / "clone"
+        inner.mkdir()
+        _git(inner, "init", "-q")                   # no commit: it would sink the add
+        (inner / "a.txt").write_text("a", encoding="utf-8")
+        found = [[self.DEEP + "/clone"], [self.DEEP + "/run.cq4"], []]
+        if POSIX:
+            os.symlink(self.tmp, self.root / self.DEEP / "link")
+            found[2] = [self.DEEP + "/link"]
+        self.assertEqual(list(backup.scan(self.root)), found)
+        self.assertEqual(self.run_ok()["skipped"], 2)
+        self.assertEqual([p for p in self.tracked() if p.startswith(self.DEEP)], [self.DEEP + "/small.txt"])
+
+    def test_a_big_file_staged_but_in_no_commit_is_taken_out(self):
+        for first in (True, False):                 # before any commit, and after one
+            with self.subTest(first=first):
+                if first:
+                    backup.ensure_repo(self.root)
+                rel = f"{self.DEEP}/run [{first}]*.cq4"
+                f = self.big(rel)
+                self.assertEqual(_git(self.root, "add", "-A").returncode, 0)
+                f.write_bytes(b"y" * 5 * 1024 * 1024)       # still written to: git rm wants -f
+                self.assertIn(rel, self.tracked())
+                self.run_ok()
+                self.assertNotIn(rel, self.tracked())
+                self.assertIn("Proj/notes.md", self.tracked())
+                self.assertEqual(f.stat().st_size, 5 * 1024 * 1024)
+                self.assertNotIn(".cq4", _git(self.root, "log", "--all", "--name-only", "--format=").stdout)
+
+    def test_a_staged_file_that_is_small_now_is_kept(self):
+        self.run_ok()
+        f = self.big("Proj/log.txt")
+        _git(self.root, "add", "-A")
+        f.write_text("short", encoding="utf-8")
+        self.run_ok()
+        self.assertIn("Proj/log.txt", self.tracked())
+
+    def test_what_the_scan_missed_is_left_out_and_excluded(self):
+        self.big("Proj/grew.log")
+        inner = self.root / "Proj" / "clone"
+        inner.mkdir()
+        _git(inner, "init", "-q")
+        _git(inner, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c")
+        with mock.patch.object(backup, "scan", return_value=([], [], [])):
+            self.assertEqual(self.run_ok()["skipped"], 2)
+            self.assertEqual(self.run_ok()["skipped"], 0)       # not added again
+        self.assertEqual([p for p in self.tracked() if "grew" in p or "clone" in p], [])
+
+    def test_a_committed_file_stays_tracked_until_it_is_too_big_to_push(self):
+        f = self.big("Proj/data.bin", 1)
+        self.run_ok()
+        head = _git(self.root, "rev-parse", "HEAD").stdout
+        self.big("Proj/data.bin", 2)                # over the limit, but in a commit
+        self.assertTrue(self.run_ok()["committed"])
+        self.assertIn("Proj/data.bin", self.tracked())
+        self.assertNotEqual(_git(self.root, "rev-parse", "HEAD").stdout, head)
+        head = _git(self.root, "rev-parse", "HEAD").stdout
+        self.big("Proj/data.bin", 4)
+        self.write("notes.md", "changed")
+        r = backup.run_backup(self.root)
+        self.assertFalse(r["ok"])
+        self.assertFalse(r["committed"])
+        self.assertIn("nothing committed: GitHub refuses a file over 3 MB, and these are: Proj/data.bin (4 MB)", r["msg"])
+        self.assertEqual(_git(self.root, "rev-parse", "HEAD").stdout, head)
+        f.unlink()
+        self.assertTrue(self.run_ok()["committed"])     # moved away: the backup goes on
+
+    def test_git_that_cannot_say_what_is_staged_stops_the_backup(self):
+        self.run_ok()
+        self.write("notes.md", "two")
+        real = backup._git
+
+        def broken(root, *args, **kw):
+            r = real(root, *args, **kw)
+            return subprocess.CompletedProcess(r.args, 128, "", "planted") if args[0] == "cat-file" else r
+        with mock.patch.object(backup, "_git", broken):
+            r = backup.run_backup(self.root)
+        self.assertFalse(r["ok"] or r["committed"])
+        self.assertIn("planted", r["msg"])
+
+    @unittest.skipUnless(sys.platform == "linux", "only here is a name any bytes")
+    def test_a_name_that_is_not_utf8(self):
+        d = os.fsencode(self.root / "Proj")
+        for name in (b"big-\xff.bin", b"staged-\xff.bin"):
+            with open(os.path.join(d, name), "wb") as fh:
+                fh.write(b"x" * 2 * 1024 * 1024)
+        backup.ensure_repo(self.root)
+        _git(self.root, "add", "-A")
+        self.run_ok()
+        self.assertNotIn(".bin", "".join(self.tracked()))
+        self.assertEqual(self.run_ok()["skipped"], 2)
 
 
 class Notices(Base):

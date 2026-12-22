@@ -152,6 +152,9 @@ _NO_WALK = {".git", ".history", ".claude", ".codex", ".ensemble", "AppData", ".l
 # A file above this is not a document: a build, a binary, a market-data
 # capture. GitHub refuses files over 100 MB and warns from 50.
 MAX_FILE_MB = 20
+# What GitHub refuses. A commit that holds a larger file can never be pushed,
+# nor can any commit after it, so it is not made.
+REFUSED_MB = 100
 
 
 def _exclude_pattern(rel: str) -> str:
@@ -160,11 +163,12 @@ def _exclude_pattern(rel: str) -> str:
     return "/" + out
 
 
-def scan(root: Path, max_depth: int = 8, max_file_mb: int | None = None) -> tuple[list[str], list[str], list[str]]:
+def scan(root: Path, max_file_mb: int | None = None) -> tuple[list[str], list[str], list[str]]:
     """Walk ``root`` and return ``(nested, oversize, links)``: git repositories
     below it (a folder with its own .git), files above ``max_file_mb`` and
     links (symlinks, junctions, mount points), all as slash-separated paths
-    relative to root. ``git add -A`` fails on a repo that has no commit yet and
+    relative to root, at every depth (a limit of 8 folders let 34 GB of run data
+    through). ``git add -A`` fails on a repo that has no commit yet and
     records a useless pointer for one that has, so the backup keeps them out; a
     task's code lives in its own remote anyway. git for Windows walks into a
     junction and adds what it points to (a test home linked to the real one,
@@ -178,15 +182,14 @@ def scan(root: Path, max_depth: int = 8, max_file_mb: int | None = None) -> tupl
     for cur, dirs, files in os.walk(root_s):
         rel = os.path.relpath(cur, root_s)
         at = "" if rel == "." else rel.replace(os.sep, "/") + "/"
-        depth = 0 if rel == "." else rel.count(os.sep) + 1
-        if depth and (".git" in dirs or ".git" in files):
+        if at and (".git" in dirs or ".git" in files):
             nested.append(at[:-1])
             dirs[:] = []
             continue
         # os.walk goes into a junction: each name is asked first.
         here = {n for n in dirs + files if fslinks.is_link(os.path.join(cur, n))}
         links += sorted(at + n for n in here)
-        dirs[:] = [] if depth >= max_depth else [d for d in dirs if d not in _NO_WALK and d not in here]
+        dirs[:] = [d for d in dirs if d not in _NO_WALK and d not in here]
         for f in files:
             if f in here:
                 continue
@@ -198,36 +201,39 @@ def scan(root: Path, max_depth: int = 8, max_file_mb: int | None = None) -> tupl
     return nested, oversize, links
 
 
-def nested_repos(root: Path, max_depth: int = 8) -> list[str]:
-    return scan(root, max_depth)[0]
+def nested_repos(root: Path) -> list[str]:
+    return scan(root)[0]
 
 
 def _add_excludes(root: Path, lines: list[str]) -> str | None:
     """Append the lines missing from .git/info/exclude; the error text if any."""
     ex = root / ".git" / "info" / "exclude"
     try:
-        have = ex.read_text(encoding="utf-8") if ex.is_file() else ""
+        # surrogateescape: a file name on Linux need not be UTF-8.
+        have = ex.read_text(encoding="utf-8", errors="surrogateescape") if ex.is_file() else ""
         missing = [p for p in lines if p not in have.splitlines()]
         if missing:
             ex.parent.mkdir(parents=True, exist_ok=True)
             ex.write_text(have + ("" if not have or have.endswith("\n") else "\n")
-                          + "\n".join(missing) + "\n", encoding="utf-8")
+                          + "\n".join(missing) + "\n", encoding="utf-8", errors="surrogateescape")
     except OSError as e:
         return f"exclude not written: {e}"
     return None
 
 
-def _git(root: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+def _git(root: Path, *args: str, timeout: float = 120, stdin: str | None = None,
+         errors: str = "replace") -> subprocess.CompletedProcess:
     """Run git in ``root``. One that passes ``timeout`` is asked to stop, so
     that it removes its lock files, and killed only when it does not (Windows
     can only kill; git_lock clears what that leaves)."""
     # utf-8 + errors=replace: on Windows the default cp1252 decode fails silently
     # inside subprocess's reader thread and yields stdout=None.
     cmd = ["git", "-C", str(root), *args]
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, encoding="utf-8", errors=errors, creationflags=_NO_WINDOW)
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = p.communicate(stdin, timeout=timeout)
     except BaseException:
         p.terminate()
         try:
@@ -240,6 +246,57 @@ def _git(root: Path, *args: str, timeout: float = 120) -> subprocess.CompletedPr
                 pass
         raise
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _staged(root: Path) -> list[tuple[str, str, int]]:
+    """``(status, path, bytes)`` of what the next commit would add (``A``) or
+    change, as git holds it; a repository's pointer counts as -1 bytes. Raises
+    OSError when git cannot say."""
+    d = _git(root, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-color",
+             "--ignore-submodules=none", timeout=LONG_S, errors="surrogateescape")
+    if d.returncode != 0:
+        raise OSError("git diff failed: " + (d.stderr or "").strip()[:200])
+    parts = (d.stdout or "").split("\0")
+    found = []                                      # (status, path, mode, object)
+    for head, path in zip(parts[::2], parts[1::2]):
+        _old, mode, _was, obj, status = head.split(" ")
+        if status in ("A", "M", "T"):
+            found.append((status, path, mode, obj))
+    blobs = sorted({obj for _s, _p, mode, obj in found if mode != "160000"})
+    if not blobs:
+        return [(s, p, -1) for s, p, _m, _o in found]
+    c = _git(root, "cat-file", "--batch-check=%(objectname) %(objectsize)", timeout=LONG_S,
+             stdin="\n".join(blobs) + "\n")
+    if c.returncode != 0:
+        raise OSError("git cat-file failed: " + (c.stderr or "").strip()[:200])
+    size = dict(line.split(" ", 1) for line in c.stdout.splitlines())
+    if not all(size.get(obj, "").isdigit() for obj in blobs):
+        raise OSError("git cannot read a file that is about to be committed")
+    return [(s, p, -1 if mode == "160000" else int(size[obj])) for s, p, mode, obj in found]
+
+
+def _untrack(root: Path, paths: list[str]) -> str:
+    """Take ``paths`` out of the index; the files stay. The error text if any."""
+    for i in range(0, len(paths), 100):
+        # Literal: a name with * or ? must not match other paths. -f: git else
+        # refuses one whose staged content is neither the file's nor HEAD's.
+        rm = _git(root, "--literal-pathspecs", "rm", "-r", "-f", "--cached", "-q", "--ignore-unmatch", "--",
+                  *paths[i:i + 100], timeout=LONG_S)
+        if rm.returncode != 0:
+            return (rm.stderr or "").strip()[:200] or "git rm failed"
+    return ""
+
+
+def _unstage_kept_out(root: Path) -> list[tuple[str, int]]:
+    """Take out of the index what is staged, in no commit yet, and to be kept
+    out: files over the limit and pointers to nested repositories. An exclude
+    line does not do that. Returns what went. Raises OSError on failure."""
+    cap = MAX_FILE_MB * 1024 * 1024
+    out = [(p, n) for s, p, n in _staged(root) if s == "A" and (n < 0 or n > cap)]
+    err = _untrack(root, [p for p, _n in out])
+    if err:
+        raise OSError("not taken out of the index: " + err)
+    return out
 
 
 def _is_own(root: Path) -> bool:
@@ -337,18 +394,34 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
                 result["msg"] += err + "; "
         # What an earlier backup took in through a link (a folder replaced by
         # one) leaves the index too; the files themselves stay where they are.
-        for i in range(0, len(links), 100):
-            # Literal: a name with * or ? must not match other paths.
-            rm = _git(root, "--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--",
-                      *links[i:i + 100], timeout=LONG_S)
-            if rm.returncode != 0:
-                # add -A would stage what is behind the link: no backup this time.
-                result["msg"] += "links not taken out of the index: " + (rm.stderr or "").strip()[:200]
-                return result
-        result["skipped"] = len(nested) + len(oversize)
+        err = _untrack(root, links)
+        if err:
+            # add -A would stage what is behind the link: no backup this time.
+            result["msg"] += "links not taken out of the index: " + err
+            return result
+        # Staged by a run that was cut off, or before the limit saw it. Here, so
+        # that add does not read a large file again only for it to go.
+        _unstage_kept_out(root)
         add = _git(root, "add", "-A", timeout=LONG_S)
         if add.returncode != 0:
             result["msg"] += "git add failed: " + (add.stderr or "").strip()[:200]
+            return result
+        # What the scan did not see: a file that grew since, a path too long
+        # for it on Windows. Excluded too, or every run would add it again.
+        late = _unstage_kept_out(root)
+        if late:
+            err = _add_excludes(root, [_exclude_pattern(p) + ("/" if n < 0 else "") for p, n in late])
+            if err:
+                result["msg"] += err + "; "
+        result["skipped"] = len(nested) + len(oversize) + len(late)
+        # Only a file that is in the backup already can still be this large.
+        refused = [(p, n) for _s, p, n in _staged(root) if n > REFUSED_MB * 1024 * 1024]
+        if refused:
+            result["msg"] += (f"nothing committed: GitHub refuses a file over {REFUSED_MB} MB, and these are: "
+                              + ", ".join(f"{p.encode('utf-8', 'replace').decode()} ({n / 1024 / 1024:.0f} MB)"
+                                          for p, n in refused[:3])
+                              + (f" and {len(refused) - 3} more" if len(refused) > 3 else "")
+                              + ". Make it smaller or move it out of the projects folder")
             return result
         st = _git(root, "status", "--porcelain", timeout=LONG_S)
         if (st.stdout or "").strip():
