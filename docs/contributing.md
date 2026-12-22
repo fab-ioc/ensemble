@@ -4,7 +4,7 @@ To use Ensemble, install the app from the [README](../README.md#install). This p
 
 ## Run it from a clone
 
-You need Git, Python 3 (the release builds use 3.13) and at least one agent CLI (`claude` or `codex`), signed in. The scripts install the two Python packages the hub needs (`requirements.txt`) for your user when they are missing.
+You need Git, Python 3 (the release builds use 3.13) and at least one agent CLI (`claude` or `codex`), signed in. The scripts install the two Python packages the hub needs (`requirements.txt`) for your user when they are missing. The [front door](front-door.md), off by default, needs a few more (`requirements-front-door.txt`).
 
 ```sh
 git clone https://github.com/fab-ioc/ensemble.git

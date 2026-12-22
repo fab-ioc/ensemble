@@ -78,6 +78,27 @@ _SUM = _checksum(SETTINGS)
 _ROOTS = _real_roots()
 _SEEN = {root: _entries(root) for root in _ROOTS}
 
+# ENSEMBLE_FRONT_DOOR=1 runs the whole suite against the new front door (ED-500):
+# the hubs a test makes in this process too, not only those started as a program.
+if os.environ.get("ENSEMBLE_FRONT_DOOR") == "1":
+    import dashboard  # noqa: E402
+    import front_door  # noqa: E402
+    _plain = dashboard.HubServer
+    dashboard.HubServer = front_door.choose(_plain)
+    assert dashboard.HubServer is not _plain, "the front door's packages are missing"
+    # Most tests put the hub's Handler on a plain ThreadingHTTPServer: that is a
+    # hub too, so it gets the front door. Any other server stays what it is.
+    import http.server  # noqa: E402
+
+    class _Served(http.server.ThreadingHTTPServer):
+        def __new__(cls, address=None, handler=None, *args, **kwargs):
+            if (cls is _Served and isinstance(handler, type)
+                    and issubclass(handler, dashboard.Handler)):
+                return dashboard.HubServer(address, handler, *args, **kwargs)
+            return super().__new__(cls)
+
+    http.server.ThreadingHTTPServer = dashboard.ThreadingHTTPServer = _Served
+
 
 def _wrote_the_persons_hub() -> list:
     wrong = []
