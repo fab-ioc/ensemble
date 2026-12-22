@@ -322,6 +322,22 @@ class AFailure(Folder):
         self.assertTrue(w.flush())
         self.assertIs(state_db._WRITER, w)
 
+    def test_the_status_says_when_the_po_was_told(self):
+        for answer in (True, False):
+            with self.subTest(told=answer):
+                state_db.switch(True, self.dir, lambda text: self.told.append(text) or answer, by_person=True)
+                self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+                n = len(self.told)
+                state_db._stopped(state_db._WRITER, "planted")
+                self.assertTrue(until(lambda: len(self.told) > n))
+                self.assertEqual(until(lambda: self.status()["stopped"].get("told"), 5 if answer else 0.3), answer)
+
+    def test_the_mark_goes_on_the_stop_it_was_about(self):
+        state_db.update_status(self.dir, stopped={"at": 2.0, "reason": "a later one"})
+        state_db._mark_told(self.dir, "stopped", 1.0)
+        state_db._mark_told(self.dir, "lastCheck", 1.0)             # none yet
+        self.assertEqual(self.status()["stopped"], {"at": 2.0, "reason": "a later one"})
+
     def test_stopped_lasts_over_a_restart_until_a_person_starts_it(self):
         self.on()
         state_db._stopped(state_db._WRITER, "planted")
@@ -675,6 +691,29 @@ class TheCheck(Folder):
         self.assertEqual(len(log), 4)
         self.assertEqual(self.check()["differences"], 0)            # put right from the files
         self.assertTrue(state_db.may_read())
+
+    def test_the_status_line_has_the_chats_and_whether_the_po_has_the_list(self):
+        self.fill()
+        for answer in (True, False):
+            with self.subTest(told=answer):
+                state_db.stop()
+                state_db.switch(True, self.dir, lambda text: self.told.append(text) or answer)
+                self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+                self.assertTrue(state_db._WRITER.flush())
+                got = self.check()
+                self.assertEqual((got["differences"], got["chats"]), (0, 4))
+                self.assertNotIn("told", got)
+                self.sql("UPDATE records SET body='{}' WHERE path='boards.json'")
+                got = self.check()
+                self.assertEqual((got["differences"], got["chats"]), (1, 4))
+                self.assertEqual(got.get("told", False), answer)
+        self.assertIn(f"[{state_db.DIFFERENCES_NAME}]({self.dir / state_db.DIFFERENCES_NAME})", self.told[0])
+
+    def test_checking_from_the_moment_it_is_asked_for(self):
+        w = self.on()
+        self.assertEqual(state_db.health(self.dir)["state"], "on")
+        with mock.patch.object(w, "want_check", True):
+            self.assertEqual(state_db.health(self.dir)["state"], "checking")
 
     def test_once_a_night(self):
         w = self.on()

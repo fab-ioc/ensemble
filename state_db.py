@@ -701,6 +701,7 @@ class Writer:
             raise RuntimeError(f"the database is damaged: {damage}")
         paths = sorted(self.store.held().keys() | scan(self.dir).keys())
         same, moving, differences = 0, 0, []
+        chats = sum(p.startswith("rooms/") and p.count("/") == 1 for p in paths)
         for path in paths:
             if self.closing:
                 return
@@ -713,14 +714,17 @@ class Writer:
             else:
                 differences.append({"path": path, "what": what})
             self._rest(t)
-        record_check(self.dir, began, same, moving, differences, time.monotonic() - t0)
+        record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, chats)
         if differences:
             self._refuse_lost(d["path"] for d in differences)
             self._take([(d["path"], True) for d in differences])
-            _say(self, f"Comparing the database with the files found {len(differences)} "
+            told = _say(self, f"Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
-                       f"{differences[0]['what']}). This hub stays on its files, which are unharmed; the database "
+                       f"{differences[0]['what']}; all of them are in "
+                       f"[{DIFFERENCES_NAME}]({self.dir / DIFFERENCES_NAME})). This hub stays on its files, which are unharmed; the database "
                        "was put right from them, and is compared again tonight.")
+            if told:
+                _mark_told(self.dir, "lastCheck", began)
         self.phase = "on"
 
     # -- for the hub
@@ -761,14 +765,23 @@ def update_status(state_dir: Path, **fields) -> dict:
         return d
 
 
+def _mark_told(state_dir: Path, key: str, at: float) -> None:
+    """The PO was told of this stop or this check: the setting's status line says so."""
+    with _STATUS_LOCK:
+        d = read_status(state_dir)
+        if (d.get(key) or {}).get("at") == at:      # not switched off, stopped or checked again meanwhile
+            d[key]["told"] = True
+            durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+
+
 def record_check(state_dir: Path, began: float, same: int, moving: int, differences: list[dict],
-                 seconds: float) -> None:
+                 seconds: float, chats: int = 0) -> None:
     if differences:
         with open(Path(state_dir) / DIFFERENCES_NAME, "a", encoding="utf-8", newline="\n") as f:
             f.writelines(json.dumps({"at": began, **d}) + "\n" for d in differences)
     clean = None if differences else read_status(state_dir).get("cleanSince") or began
     update_status(state_dir, cleanSince=clean, lastCheck={
-        "at": began, "seconds": round(seconds, 1), "same": same, "notCompared": moving,
+        "at": began, "seconds": round(seconds, 1), "same": same, "notCompared": moving, "chats": chats,
         "differences": len(differences), "shown": differences[:SHOWN_DIFFERENCES]})
 
 
@@ -795,13 +808,15 @@ def note(area: str, room_id: str = "", whole: bool = False) -> None:
         _stopped(w, f"{type(e).__name__}: {e}")
 
 
-def _say(w: Writer, text: str) -> None:
+def _say(w: Writer, text: str) -> bool:
+    """Tell the PO; whether they were told."""
     print(f"[database] {text}", flush=True)
     if w.tell_person:
         try:
-            w.tell_person(text)
+            return bool(w.tell_person(text))
         except Exception as e:      # noqa: BLE001
             print(f"[database] the PO was not told: {e!r}", flush=True)
+    return False
 
 
 def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
@@ -814,8 +829,9 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
     with w.cond:
         w.closing = True
         w.cond.notify_all()
+    at = time.time()
     try:
-        update_status(w.dir, stopped={"at": time.time(), "reason": reason, **({"lost": True} if lost else {})},
+        update_status(w.dir, stopped={"at": at, "reason": reason, **({"lost": True} if lost else {})},
                       cleanSince=None)
     except OSError as e:
         print(f"[database] the status was not written: {e!r}", flush=True)
@@ -825,7 +841,14 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
             if lost else
             f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
             "the database stays off on this hub until it is started again.")
-    threading.Thread(target=_say, name="state-database-stopped", daemon=True, args=(w, text)).start()
+
+    def tell() -> None:
+        if _say(w, text):
+            try:
+                _mark_told(w.dir, "stopped", at)
+            except OSError as e:
+                print(f"[database] the status was not written: {e!r}", flush=True)
+    threading.Thread(target=tell, name="state-database-stopped", daemon=True).start()
 
 
 def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, files_right: bool = False) -> None:
@@ -975,6 +998,8 @@ def health(state_dir: Path) -> dict:
     """How it stands, for /api/health and the setting's status line."""
     w, status = _WRITER, read_status(state_dir)
     state = "copying" if _COPYING else w.phase if w else "stopped" if status.get("stopped") else "off"
+    if state == "on" and w.want_check:
+        state = "checking"          # asked for just now, about to begin
     out = {"state": state}
     if state != "off":
         out.update({k: status[k] for k in ("stopped", "lastCheck", "cleanSince", "catchUp", "copy") if k in status})
