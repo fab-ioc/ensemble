@@ -36,6 +36,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -349,7 +350,18 @@ def markdown(s: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+HUB_DOWN = 3    # exit code: the hub itself stopped, or never came up
+
+
+def _hub_down(why: str):
+    print(why, flush=True)
+    sys.exit(HUB_DOWN)
+
+
 def main() -> int:
+    # A plain kill cleans up as Ctrl-C does (the finally below), also when it
+    # was started in the background, where a shell makes it ignore Ctrl-C.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--snapshot", default=str(perf_snapshot.default_dest()))
     ap.add_argument("--fresh", action="store_true", help="copy the live state again first")
@@ -386,15 +398,18 @@ def main() -> int:
         t0, base = time.time(), f"http://127.0.0.1:{a.port}"
         while time.time() - t0 < 180:
             if hub.poll() is not None:
-                sys.exit(f"the hub stopped: see {out / 'hub.log'}")
+                _hub_down(f"the hub stopped: see {out / 'hub.log'}")
             if "perf_hub: ready" in (out / "hub.log").read_text(encoding="utf-8", errors="replace"):
-                cfg = json.loads(urllib.request.urlopen(base + "/api/config", timeout=30).read())
+                try:
+                    cfg = json.loads(urllib.request.urlopen(base + "/api/config", timeout=30).read())
+                except (OSError, ValueError) as e:
+                    _hub_down(f"the hub does not answer /api/config: {e}")
                 if Path(cfg.get("stateDir", "")).resolve() != (home / ".ensemble").resolve():
                     sys.exit(f"the hub on {a.port} is not this run's: {cfg.get('stateDir')}")
                 break
             time.sleep(0.5)
         else:
-            sys.exit("the hub did not come up in 3 minutes")
+            _hub_down("the hub did not come up in 3 minutes")
         print(f"hub up in {time.time() - t0:.0f} s; replaying {a.minutes} min of {a.room}", flush=True)
         args = {**chrome_profile.node_args(), "tmp": str(out), "base": base, "out": str(out),
                 "project": a.project, "room": a.room, "minutes": a.minutes, "seed": a.seed,
@@ -408,6 +423,8 @@ def main() -> int:
                               stderr=subprocess.STDOUT)
         if node.returncode:
             print(f"the browser script failed: see {out / 'driver.log'}", flush=True)
+        if hub.poll() is not None:
+            _hub_down(f"the hub stopped during the replay: see {out / 'hub.log'}")
     finally:
         # The hub and the stand-in agents' terminals under it.
         if os.name == "nt":
@@ -422,6 +439,8 @@ def main() -> int:
         if not a.keep:
             _unlink_home(home)
     s = analyse(out, a.minutes)
+    s["driverExit"] = node.returncode
+    (out / "summary.json").write_text(json.dumps(s, indent=1), encoding="utf-8")
     print(markdown(s))
     print(f"(details in {out})")
     return 1 if s["fails"] or node.returncode else 0

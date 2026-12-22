@@ -1,8 +1,13 @@
 """The speed check before a merge (#486): what it blocks and what it lets
 through, judged on two replays' summaries (no hub runs here)."""
 import argparse
+import json
+import os
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -51,10 +56,18 @@ class Judge(unittest.TestCase):
         self.assertTrue(v["pass"])
         self.assertFalse(v["rows"][0]["judged"])
 
-    def test_both_sides_need_the_count(self):
+    def test_a_slow_branch_asked_less_often_is_judged(self):
         m = summary(("GET /api/room", 400, 100, 900))
-        b = summary(("GET /api/room", 99, 900, 900))
-        self.assertTrue(G.judge(m, b, opts())["pass"])
+        b = summary(("GET /api/room", 90, 4800, 4900))
+        self.assertFalse(G.judge(m, b, opts())["pass"])
+        self.assertFalse(G.confirm((m, b), (m, b), opts())["pass"])
+        self.assertTrue(G.judge(b, m, opts())["pass"])       # main's count decides
+
+    def test_a_poll_the_branch_never_asks_is_named(self):
+        m = summary(("GET /api/room", 400, 100, 900))
+        v = G.judge(m, summary(), opts())
+        self.assertEqual(v["rows"][0]["verdict"], "not asked on the branch")
+        self.assertIn("not asked", G.table(v, ""))
 
     def test_two_answers_over_5s_fail(self):
         m = summary(("GET /api/inbox", 49, 300, 4000))
@@ -146,6 +159,98 @@ class Refs(unittest.TestCase):
                 G._check_port(port)
 
 
+FAKE = """
+import json, os, sys
+from pathlib import Path
+arg = lambda k: sys.argv[sys.argv.index(k) + 1]
+out = Path(arg("--out")); side = out.name.split("-")[1]; mode = os.environ["FAKE_" + side.upper()]
+if mode == "port": sys.exit("port 8794 is taken")
+if mode == "down": print("the hub stopped"); sys.exit(3)
+n, p95 = (1, 10) if mode == "empty" else (400, 200 if mode == "slow" else 100)
+eps = [{"endpoint": "GET /api/" + e, "n": n, "p50": 30, "p95": p95, "max": 300} for e in ("room", "sessions")]
+(out / "summary.json").write_text(json.dumps({"requests": 2 * n, "endpoints": eps, "driverExit": int(mode == "nopage")}))
+(out / "requests.jsonl").write_text("")
+sys.exit(1)
+"""
+
+
+class Gate(unittest.TestCase):
+    """The whole check with a stand-in replay: what each side's fate exits."""
+    def run_gate(self, main="ok", branch="ok"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        (out / "fake.py").write_text(FAKE)
+        argv = ["speed_gate.py", "main", "branch", "--out", str(out / "run")]
+        with mock.patch.multiple(G, REPLAY=out / "fake.py", _snapshot=mock.DEFAULT, _check_port=mock.DEFAULT,
+                                 resolve=lambda r: r, merged=lambda m, b: "tree", export=lambda sha, d: d), \
+                mock.patch.dict(os.environ, FAKE_MAIN=main, FAKE_BRANCH=branch), \
+                mock.patch.object(G.signal, "signal"), \
+                mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            code = G.main()
+        return code, json.loads((out / "run" / "gate.json").read_text())
+
+    def test_same_passes_and_slow_blocks(self):
+        code, g = self.run_gate()
+        self.assertEqual((code, g["pass"], len(g["checks"])), (0, True, 1))
+        code, g = self.run_gate(branch="slow")
+        self.assertEqual((code, g["pass"], len(g["checks"])), (1, False, 2))
+
+    def test_the_branchs_hub_down_blocks(self):
+        code, g = self.run_gate(branch="down")
+        self.assertEqual((code, g["pass"], g["error"]), (1, False, "the hub stopped"))
+
+    def test_faults_of_the_check_do_not_block(self):
+        for main, branch, why in (("ok", "port", "port 8794 is taken"), ("ok", "nopage", "did not run to its end"),
+                                  ("down", "ok", "the hub stopped"), ("empty", "empty", "asked too little"),
+                                  ("nopage", "ok", "did not run to its end")):
+            with self.subTest(main=main, branch=branch):
+                code, g = self.run_gate(main, branch)
+                self.assertEqual((code, g["pass"]), (2, None))
+                self.assertIn(why, g["error"])
+
+
+class Load(unittest.TestCase):
+    def test_a_request_never_answered_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "summary.json").write_text(json.dumps({"requests": 1, "endpoints": []}))
+            (out / "requests.jsonl").write_text("")
+            (out / "page.jsonl").write_text("".join(json.dumps(
+                {"at": at, "m": "GET", "p": "/api/room", "q": "", "ms": None, "open": True, "endAt": 60}) + "\n"
+                for at in (10, 20, 59)))
+            s = G.load(out)
+        self.assertEqual(s["endpoints"][0]["tail"], [40000, 50000])
+        self.assertFalse(G.judge(summary(("GET /api/room", 400, 100, 900)), s, opts())["pass"])
+
+
+class Merged(unittest.TestCase):
+    """The branch is measured as main will be with it merged."""
+    def test_merge_and_conflict(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=d,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+
+            def commit(name, text):
+                (Path(d) / name).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            base = commit("a", "1")
+            main = commit("b", "main")
+            git("checkout", "-q", base)
+            branch = commit("c", "branch")
+            git("checkout", "-q", base)
+            clash = commit("b", "other")
+            with mock.patch.object(G, "ROOT", Path(d)):
+                tree = G.merged(main, branch)
+                self.assertEqual(git("ls-tree", "--name-only", tree).split(), ["a", "b", "c"])
+                with self.assertRaisesRegex(G.CouldNotMeasure, "conflicts"):
+                    G.merged(main, clash)
+
+
 class CouldNotRun(unittest.TestCase):
     """A fault of the check exits 2, never 1 (which blocks the merge)."""
     def exit_of(self, error):
@@ -159,10 +264,10 @@ class CouldNotRun(unittest.TestCase):
         self.assertEqual(self.exit_of(OSError("disk full")), 2)
 
     def test_stop_ends_the_replay_and_what_it_started(self):
-        # A parent that ends on the interrupt, its child ("the hub") that ignores it.
+        # A parent that ends on the kill, its child ("the hub") that ignores it.
         code = ("import subprocess,sys,time\n"
                 "c = subprocess.Popen([sys.executable, '-c', 'import signal,time;"
-                "signal.signal(signal.SIGINT, signal.SIG_IGN); print(1, flush=True); time.sleep(60)'])\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(60)'])\n"
                 "print(c.pid, flush=True); time.sleep(60)")
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              text=True, start_new_session=True)
@@ -172,6 +277,27 @@ class CouldNotRun(unittest.TestCase):
         self.assertEqual(p.stdout.read(), "")                # end of file: the child is gone too
         p.stdout.close()
         self.assertEqual(len(lines), 2)
+
+    def test_a_killed_check_takes_its_replay_down(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, fake = Path(d), Path(d) / "fake.py"
+            fake.write_text("import os, sys, time\nfrom pathlib import Path\n"
+                            f"Path({str(out / 'pid')!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+            code = (f"import sys; sys.path.insert(0, {str(Path(G.__file__).parent)!r})\n"
+                    f"import speed_gate as G\nfrom pathlib import Path\nG.REPLAY = Path({str(fake)!r})\n"
+                    "G._snapshot = G._check_port = lambda *a, **k: None\nG.resolve = lambda r: r\n"
+                    "G.merged = lambda m, b: 'tree'\nG.export = lambda s, d: d\n"
+                    f"sys.argv = ['speed_gate.py', 'main', 'branch', '--out', {str(out / 'run')!r}]\nsys.exit(G.main())")
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(p.kill)
+            end = time.time() + 20
+            while time.time() < end and not ((out / "pid").exists() and (out / "pid").read_text()):
+                time.sleep(.05)
+            pid = int((out / "pid").read_text())
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(20), 2)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
 
 if __name__ == "__main__":

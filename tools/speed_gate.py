@@ -8,10 +8,12 @@ makes the hub slower than main.
 
 What one check does:
 
-1. the two refs, each exported with ``git archive`` into the run's folder
-   (no worktree, no checkout: the repo is only read);
+1. main, and main with the branch merged (``git merge-tree``: what the merge
+   would give, so a branch may be behind main; a conflict is exit 2), each
+   exported with ``git archive`` into the run's folder (no worktree, no
+   checkout, no ref: the repo only gains loose objects);
 2. the PO chat replay (tools/perf_po_chat.py, ``--minutes 6``) on a fresh
-   throwaway hub for each: main first, then the branch, back to back, the
+   throwaway hub for each: main first, then the merge, back to back, the
    same snapshot, the same port, the same page script (this checkout's). Each
    hub is the ref's own dashboard.py started by the ref's own
    tools/perf_hub.py, on a copy of the snapshot's state, with its own HOME;
@@ -20,20 +22,22 @@ What one check does:
 
 The branch fails a check when, for one endpoint:
 
-- asked at least ``--min-n`` (100) times on both sides (the chat and board
-  polls), its p95 is more than ``--ratio`` (1.4) times main's and more than
+- asked at least ``--min-n`` (100) times on main (the chat and board polls;
+  main's count alone, as a slow branch is asked less often), its p95 is more than ``--ratio`` (1.4) times main's and more than
   ``--floor-ms`` (20 ms) above it; or
 - it has ``--max-count`` (2) or more answers over ``--max-ms`` (5 s) on the
   branch, and more than on main (today's slow answers are the baseline, not
-  a failure). Endpoints that wait on another server
+  a failure). A request still unanswered at the end counts with the time it
+  had waited. Endpoints that wait on another server
   (perf_po_chat.EXTERNAL) are not judged.
 
 A failed check runs once more, the other way round (branch first, then
 main), and blocks only when the two checks together still show it: the
 endpoint's two p95 ratios (branch over main), averaged geometrically, over
 ``--confirm-ratio`` (1.45) and more than 20 ms above main on average; or 2+
-answers over 5 s (more than main) in both checks. A replay that could not
-run (the hub did not come up, no requests) is an error, not a pass.
+answers over 5 s (more than main) in both checks. A replay that did not run
+to its end, or a main that was not asked its polls 100 times, is an error,
+not a pass.
 
 Why these thresholds and not "a quarter slower" (calibration, #486): the
 same code replayed twice gives each endpoint's p95 within about 20% of the
@@ -41,13 +45,25 @@ other (one standard deviation of the log ratio: 0.2 to 0.28), run after run
 and also with both hubs running at the same moment, so the noise is in the
 hub run itself, not the machine. At a quarter, 20 checks of main against
 main failed 13 times and, with the rerun, 27% of gates blocked falsely. With
-these: a rerun in 23% of checks, a false block in 3.7% (under 1 in 20), and an
-endpoint twice as slow blocked 96% of the time, the whole hub 1.5 times slower
-83%, one endpoint 1.5 times slower 55%.
+these: a rerun in 23% of checks and a false block in 3.7% (under 1 in 20).
+Caught, with the recorded times scaled: the whole hub 1.5 times slower 84%,
+1.25 times 37%; one endpoint twice as slow 86 to 97% (room, channel, refs,
+sessions), 1.5 times 39 to 52%.
+
+What it misses: small slowdowns, and
+- the fast polls (/api/live, /api/ptys, /api/room/thread: p95 around 20 to 30
+  ms) must get more than 20 ms slower: twice as slow is caught 62, 59 and 12%
+  of the time. /api/room/thread is also asked under 100 times, so not judged,
+  in 18 of 40 replays;
+- one answer over 5 s on an endpoint, even in both checks, does not block:
+  main alone has one in 12 of 40 replays, and blocking on it made 6.0% false
+  blocks and 41% reruns.
 
 Exit: 0 passes, 1 blocks, 2 could not measure (a ref that does not exist,
-a port taken, a hub that did not start on main, any error of the check
-itself). A hub that does not start on the branch blocks (1).
+a merge conflict, a port taken, a hub that did not start on main, a page that
+did not run to its end, a kill, any error of the check itself). The branch's
+hub stopping or not coming up blocks (1). The reason is printed and in
+gate.json ("pass": null when it could not measure).
 
 Time: about 6.5 minutes a side (hub start ~35 s, the 6 min replay,
 analysis), so 13 minutes for a check, 26 when it reruns (about 1 pass in 5
@@ -72,7 +88,10 @@ The merge template runs it from the main checkout, before the merge:
 
     cd <the project's main checkout> && python3 tools/speed_gate.py main <branch>
 
-and merges only on exit 0. Exit 1 prints the endpoints that got slower;
+and merges only on exit 0. Run it in the background and wait for its exit
+code: it takes up to 26 minutes, longer than an agent's foreground command may
+(10). One check at a time: a second one finds the port taken (exit 2). A kill
+(SIGTERM, SIGHUP, Ctrl-C) stops its hub and page too; SIGKILL does not. Exit 1 prints the endpoints that got slower;
 exit 2 means the check did not run (retry, or say so in the merge report).
 
 Calibration: ``--calibrate N REF`` runs 2N replays of REF one after the
@@ -108,8 +127,16 @@ import perf_snapshot  # noqa: E402
 RESERVED_PORTS = {8765, 8799}
 
 
+REPLAY = ROOT / "tools" / "perf_po_chat.py"
+POLLS = ("GET /api/room", "GET /api/sessions")    # a replay that ran asks these min-n times
+
+
 class CouldNotMeasure(Exception):
     pass
+
+
+class HubDown(CouldNotMeasure):
+    """The hub under test stopped or never came up: on the branch, that blocks."""
 
 
 def _git(*args: str) -> bytes:
@@ -121,6 +148,19 @@ def resolve(ref: str) -> str:
         return _git("rev-parse", "--verify", "--quiet", ref + "^{commit}").decode().strip()
     except subprocess.CalledProcessError:
         raise CouldNotMeasure(f"no such commit: {ref}") from None
+
+
+def merged(main_sha: str, branch_sha: str) -> str:
+    """What main becomes with the branch merged, as a tree (git merge-tree: no
+    checkout, no ref; it only adds objects to the repo). The branch may be
+    behind main: what main gained since counts on both sides."""
+    r = subprocess.run(["git", "merge-tree", "--write-tree", main_sha, branch_sha],
+                       cwd=str(ROOT), capture_output=True, text=True)
+    if r.returncode == 1:
+        raise CouldNotMeasure("the branch conflicts with main: bring main into it first")
+    if r.returncode:
+        raise CouldNotMeasure(f"git merge-tree failed: {r.stderr.strip()}")
+    return r.stdout.split()[0]
 
 
 def export(sha: str, dest: Path) -> Path:
@@ -136,7 +176,7 @@ def export(sha: str, dest: Path) -> Path:
 def replay(code: Path, out: Path, a) -> dict:
     """One replay on a fresh hub running ``code``; its summary."""
     out.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(ROOT / "tools" / "perf_po_chat.py"), "--code", str(code),
+    cmd = [sys.executable, str(REPLAY), "--code", str(code),
            "--snapshot", a.snapshot, "--minutes", str(a.minutes), "--port", str(a.port),
            "--out", str(out), "--room", a.room, "--project", a.project,
            "--settle", str(a.settle), "--idle", str(a.idle)]
@@ -152,33 +192,46 @@ def replay(code: Path, out: Path, a) -> dict:
             if isinstance(e, subprocess.TimeoutExpired):
                 raise CouldNotMeasure(f"the replay hung: see {out / 'replay.log'}") from None
             raise
+        _kill_group(p)                              # a page it left behind
+    if p.returncode == perf_po_chat.HUB_DOWN:
+        raise HubDown(_last_line(out / "replay.log"))
     if not (out / "summary.json").exists():
-        raise CouldNotMeasure(f"the replay did not finish: see {out / 'replay.log'}")
+        raise CouldNotMeasure(f"the replay did not finish: {_last_line(out / 'replay.log')} (see {out / 'replay.log'})")
     s = load(out)
-    if not s.get("requests"):
-        raise CouldNotMeasure(f"the replay made no requests: see {out / 'replay.log'}")
+    if s.get("driverExit") != 0:
+        raise CouldNotMeasure(f"the replay's page did not run to its end: see {out / 'driver.log'}")
     print(f"  {out.name}: {s['requests']} requests in {time.time() - t0:.0f} s", flush=True)
     return s
 
 
 def _stop(p: subprocess.Popen) -> None:
-    """End a replay with its hub and page: an interrupt first (it then stops
-    its hub and removes its state copy), the whole process group if it stays."""
-    p.send_signal(signal.SIGINT)
+    """End a replay with its hub and page: SIGTERM first (it then stops its
+    hub and removes its state copy), then whatever is left of its group."""
+    p.terminate()
     try:
-        p.wait(timeout=30)
+        p.wait(timeout=60)
     except subprocess.TimeoutExpired:
         pass
+    _kill_group(p)
+    p.wait()
+
+
+def _kill_group(p: subprocess.Popen) -> None:
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    p.wait()
+
+
+def _last_line(p: Path) -> str:
+    lines = p.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    return lines[-1][:300] if lines else "no output"
 
 
 def load(out: Path) -> dict:
-    """A replay's summary, each endpoint with its answers over 2 s ("tail", ms):
-    the max rule counts them."""
+    """A replay's summary, each endpoint with its answers over 2 s ("tail", ms),
+    which the max rule counts: also how long the page's requests that never
+    got an answer had waited when the run ended."""
     s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     tail = {}
     for line in (out / "requests.jsonl").open(encoding="utf-8"):
@@ -188,7 +241,15 @@ def load(out: Path) -> dict:
             continue
         if r["p"] not in perf_po_chat.NOT_TIMED and r["ms"] >= 2000:
             tail.setdefault(f"{r['m']} {r['p']}", []).append(round(r["ms"]))
-    for row in s.get("endpoints", []):
+    page = out / "page.jsonl"
+    for r in perf_po_chat._jsonl(page):
+        if r.get("open") and r.get("status") is None and r.get("endAt") is not None \
+                and r["p"] not in perf_po_chat.NOT_TIMED and (r["endAt"] - r["at"]) * 1000 >= 2000:
+            tail.setdefault(f"{r['m']} {r['p']}", []).append(round((r["endAt"] - r["at"]) * 1000))
+    known = {row["endpoint"] for row in s.get("endpoints", [])}
+    s.setdefault("endpoints", []).extend(
+        {"endpoint": ep, "n": 0, "p50": None, "p95": None, "max": None} for ep in tail if ep not in known)
+    for row in s["endpoints"]:
         row["tail"] = sorted(tail.get(row["endpoint"], []))
     return s
 
@@ -215,7 +276,11 @@ def judge(main: dict, branch: dict, a) -> dict:
                "p95Main": mr and mr["p95"], "p95Branch": br and br["p95"],
                "maxMain": mr and mr["max"], "maxBranch": br and br["max"], "judged": False, "verdict": ""}
         why = []
-        if mr and br and mr["n"] >= a.min_n and br["n"] >= a.min_n:
+        # Main's count decides: a branch so slow that its page asks less often
+        # is still judged.
+        if mr and mr["n"] >= a.min_n and not (br and br["n"]):
+            row["verdict"] = "not asked on the branch"
+        elif mr and mr["n"] >= a.min_n:
             row["judged"] = True
             limit = max(mr["p95"] * a.ratio, mr["p95"] + a.floor_ms)
             row["limit"] = round(limit, 1)
@@ -233,6 +298,14 @@ def judge(main: dict, branch: dict, a) -> dict:
             row["verdict"] = "ok"
         rows.append(row)
     return {"rows": rows, "fails": fails, "pass": not fails}
+
+
+def measured(main: dict, a) -> None:
+    """Main's replay must have asked the polls often enough to judge them."""
+    m = _rows(main)
+    few = [f"{ep} {m.get(ep, {}).get('n', 0)}" for ep in POLLS if m.get(ep, {}).get("n", 0) < a.min_n]
+    if few:
+        raise CouldNotMeasure(f"main's replay asked too little (under {a.min_n}): {', '.join(few)}")
 
 
 def confirm(first: tuple, second: tuple, a) -> dict:
@@ -305,14 +378,15 @@ def _check_port(port: int) -> None:
 
 def gate(a) -> int:
     main_sha, branch_sha = resolve(a.main), resolve(a.branch)
+    tree = merged(main_sha, branch_sha)
     _check_port(a.port)
     out = Path(a.out or Path.home() / "e265run" / time.strftime("gate-%Y%m%d-%H%M%S"))
     out.mkdir(parents=True, exist_ok=True)
     _snapshot(a, fresh_ok=True)
-    print(f"speed check: {a.main} {main_sha[:8]} against {a.branch} {branch_sha[:8]}, "
+    print(f"speed check: {a.main} {main_sha[:8]} against it with {a.branch} {branch_sha[:8]} merged, "
           f"{a.minutes:g} min a side, in {out}", flush=True)
     trees = {"main": export(main_sha, out / f"code-{main_sha[:12]}"),
-             "branch": export(branch_sha, out / f"code-{branch_sha[:12]}")}
+             "branch": export(tree, out / f"code-merged-{tree[:12]}")}
     t0 = time.time()
     checks, pairs = [], []
     for i, order in enumerate((("main", "branch"), ("branch", "main"))):
@@ -320,11 +394,15 @@ def gate(a) -> int:
         for side in order:
             try:
                 sums[side] = replay(trees[side], out / f"check{i + 1}-{side}", a)
-            except CouldNotMeasure:
                 if side == "main":
-                    raise
-                print(f"the branch's hub did not run: see {out / f'check{i + 1}-branch'}", flush=True)
-                (out / "gate.json").write_text(json.dumps({"pass": False, "error": "branch did not run"}))
+                    measured(sums[side], a)
+            except CouldNotMeasure as e:
+                blocks = side == "branch" and isinstance(e, HubDown)
+                (out / "gate.json").write_text(json.dumps(
+                    {"pass": False if blocks else None, "side": side, "error": str(e)}), encoding="utf-8")
+                if not blocks:
+                    raise CouldNotMeasure(f"{side}: {e}") from None
+                print(f"\nBLOCK: the branch's hub did not run: {e}", flush=True)
                 return 1
         pairs.append((sums["main"], sums["branch"]))
         v = judge(*pairs[0], a) if i == 0 else confirm(pairs[0], pairs[1], a)
@@ -398,6 +476,14 @@ def calibrate(a) -> int:
     return 0
 
 
+def _killed(sig, _frame):
+    """A kill ends the replay too, as Ctrl-C does (replay's except); once."""
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)
+    print("could not measure: the check was killed", file=sys.stderr, flush=True)
+    sys.exit(2)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("main", nargs="?", default="main", help="the base ref (default main)")
@@ -424,6 +510,8 @@ def main() -> int:
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")
     a = ap.parse_args()
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _killed)
     try:
         if a.judge:
             if len(a.judge) not in (2, 4):
