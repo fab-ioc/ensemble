@@ -60,7 +60,7 @@ are told there already.
 | `points` | point of a ledger | `body`, its text in the ledger |
 | `projects` | project | `body`, its text in the list |
 | `records` | any other file | `body`, the whole file; for a ledger, what is around its points |
-| `facts` | room file | what the lists say from its messages (`list_facts.py`), and the version of the code that worked it out |
+| `facts` | room file | what the lists say from its messages (`list_facts.py`) and which of them the Inbox looks at (`inbox_facts.py`), and the versions of the code that worked it out |
 | `project_files` | project's own `project.json` | its bytes, with the time and size they were read at |
 
 The texts are exact slices of the files, so putting them together again gives
@@ -167,6 +167,33 @@ code changed and the version did not.
 reason, for a day, `switched`, `filesNow` with why the files are read just now,
 `fellBack` and `lastFall`.
 
+### The Inbox and "needs you"
+
+*Inbox* is a row of its own, with the same three choices, checks and way back
+(the setting `readInboxFrom`; `database.inbox` in `GET /api/health`). It covers
+the open cards, the points and the asks of the Inbox, and the "needs you" of the
+board. The lists can come from the database while the Inbox comes from the
+files, or the other way round.
+
+The code that decides what waits for the person (`attention.py`, `asks.py`,
+`inbox.py`) is the same for both. It asks `db_inbox.py` for the rooms and their
+ledgers. From the database a room holds only the messages that code looks at:
+the last one, each agent's newest completed report, every message that may hold
+a question, and what counts since the person last wrote. A test holds the
+answers from those against the answers from the whole chat.
+
+- **Side by side** compares, for each chat that changed, the answers worked out
+  from both, and then its ledger of points. Differences go to
+  `inbox-differences.jsonl` (`GET /api/database/differences?of=inbox`).
+- **Falling back** is as above, but one Inbox asks for hundreds of rooms: after
+  a miss the files answer for the next 2 seconds.
+- **The facts** have their own version, `inbox_facts.VERSION`. Raise it when
+  `fold` keeps something else or `asks.py` finds questions another way;
+  `tests/test_inbox_facts.py` fails when the code changed and the version did
+  not.
+- **Not in the database:** the agents' own transcripts. A one-agent chat's cards
+  that are only in its transcript are read from there, as before.
+
 ## When something goes wrong
 
 **The writing fails** (disk full, a damaged database, a file that cannot be
@@ -244,5 +271,6 @@ unpack the archive into a new `~/.ensemble`. What was saved after the copy is no
 in it, and logs and caches are not either.
 
 `tests/test_state_db.py` covers all of this, `tests/test_db_lists.py` and
-`tests/test_list_facts.py` the reading of the lists. Before a change to `state_db.py` is
+`tests/test_list_facts.py` the reading of the lists, `tests/test_db_inbox.py` and
+`tests/test_inbox_facts.py` that of the Inbox. Before a change to `state_db.py` is
 released, run `ensemble db roundtrip` on a copy of a real state as well.
