@@ -83,6 +83,25 @@ class _Lines:
             self.places[words] = (n, places)
         return [i for i in places if i < n]
 
+    def such(self, name: str, test, n: int) -> tuple[list[int], set]:
+        """The places below ``n`` whose message ``test`` says yes to, and the
+        ids of all of those: each message is looked at once, ever. ``test``
+        goes by the message alone; ``name`` is its own."""
+        done, places, ids = self.places.get((name,)) or (0, array.array("L"), set())
+        if done < n:
+            places, ids = array.array("L", places), set(ids)
+            for a, b in parts(self, done, n):
+                got = self.read(a, b)
+                if self.frozen is not None:     # another log, maybe: nothing is remembered of it
+                    got = self.frozen[:n]
+                    return [i for i, m in enumerate(got) if test(m)], {m.get("id") for m in got}
+                for i, m in enumerate(got, a):
+                    ids.add(m.get("id"))
+                    if test(m):
+                        places.append(i)
+            self.places[(name,)] = (n, places, ids)
+        return [i for i in places if i < n], ids
+
     def some(self, places: list[int]) -> list[dict]:
         """The messages at these places, in order."""
         out, at = [], 0
@@ -233,6 +252,18 @@ class LogMessages(collections.abc.MutableSequence):
         n = min(total, self._n)
         got = self._lines.some(self._lines.holding(words, n)) if n else []
         return [m for m in got + self._tail[:total - n] if keep(m)]
+
+    def such(self, name: str, test) -> tuple[list[dict], set]:
+        """The messages ``test`` says yes to, and every message's id: a chat
+        that grew has only its new messages looked at (:meth:`_Lines.such`)."""
+        old, new = [], self._tail
+        ids: set = set()
+        if self._all is not None:
+            new = self._all
+        elif self._n:
+            places, ids = self._lines.such(name, test, self._n)
+            old = self._lines.some(places)
+        return old + [m for m in new if test(m)], ids | {m.get("id") for m in new}
 
     def __eq__(self, other):
         if not isinstance(other, (list, LogMessages)):

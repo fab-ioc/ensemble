@@ -87,6 +87,7 @@ from pathlib import Path
 
 import message_refs
 import changes
+import chat_log
 import chat_store
 
 _d = None  # the dashboard module, set by bind()
@@ -1199,6 +1200,29 @@ def _scan_turns(led: dict, sid: str, turns: list[dict]) -> bool:
     return changed
 
 
+def _since_scan(room_id: str, led: dict, room: dict, msgs) -> list:
+    """The messages :func:`_scan_messages` has something to find in, of a chat
+    left in its log (#497): not those it went through before with the same
+    points. From the person's message (or the hub's) before the first new
+    one, whose reply may be new, and from where a new point begins."""
+    pts, n = _live(led), len(msgs)
+    was = _SCANNED.get((room_id, "~upto"))
+    if was is None or not 0 < was[0] <= n or (msgs[was[0] - 1:was[0]] or [{}])[0].get("id") != was[1]:
+        return list(msgs)
+    floor = min((p["createdAt"] for i, p in pts.items() if i not in was[2]), default=float("inf")) - SLACK_S
+    agents = {p.get("identity", "") for p in _agents(room)}
+    out = []
+    for at, m in zip(range(n - 1, -1, -1), reversed(msgs)):
+        out.append(m)
+        try:
+            ts = float(m.get("ts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if at < was[0] and ts < floor and m.get("from", "") not in agents:
+            break
+    return out[::-1]
+
+
 def _scan_messages(led: dict, room: dict) -> bool:
     """The room's messages: a team's points and their answers, and in any
     room an answer an agent gave in a report or a message (``Re Pn:``)."""
@@ -1376,8 +1400,11 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
         last = msgs[-1:]                # a slice: the only message may be taken back meanwhile
         mark = (len(msgs), last[0].get("id", "") if last else "", len(led["points"]))
         if _SCANNED.get((room_id, "~room")) != mark:
-            changed |= _scan_messages(led, room)
+            in_log = isinstance(msgs, chat_log.LogMessages)
+            changed |= _scan_messages(led, {**room, "messages": _since_scan(room_id, led, room, msgs)} if in_log else room)
             _SCANNED[(room_id, "~room")] = mark
+            if in_log:
+                _SCANNED[(room_id, "~upto")] = (mark[0], mark[1], frozenset(_live(led)))
         if led.get("derived") != DERIVED and led["points"]:
             # A ledger from before follow-ups: the links it holds the words
             # for, once (the backlog the CEO cleared by hand until now).
