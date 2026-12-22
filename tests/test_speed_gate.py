@@ -287,6 +287,15 @@ class HeldToBefore(unittest.TestCase):
         for branch in (main, [x * 1.6 for x in main], main[:360:3] + main[360:]):
             self.assertEqual(self.verdicts(branch, main), self.without(branch, main))
 
+    def test_a_branch_that_asks_more_often_is_judged_on_its_speed(self):
+        often = self.MAIN + self.MAIN[::2]                          # 1.5 times the reads, none slower
+        for v in self.verdicts(often):
+            self.assertTrue(v["pass"], v["fails"])
+            self.assertEqual((v["rows"][0]["held"]["rank"], v["rows"][0]["held"]["rankBranch"]), (22, 33))
+            self.assertIn("no. 22 (the branch's no. 33) from the top", G.table(v, ""))
+        for v in self.verdicts([x * 1.6 for x in often]):
+            self.assertIn("no. 22 (the branch's no. 33) from the top", v["fails"][0])
+
     def test_a_main_that_asks_300_times_is_held_too(self):
         """Since #494 main asks about 300 times: more than half of what it did."""
         more = [15 + i / 10 for i in range(60)]
