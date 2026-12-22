@@ -135,7 +135,9 @@ class Messages(collections.abc.Sequence):
 
     @contextlib.contextmanager
     def moment(self):
-        """What is read inside is of one and the same moment of the chat."""
+        """What is read inside is of one and the same moment of the chat. Only
+        a database error halfway breaks that: the files answer from there on,
+        and a message taken back in those milliseconds moves a place by one."""
         if self._all is not None or self._store is not None:
             yield
             return

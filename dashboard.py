@@ -15585,8 +15585,10 @@ def lite_window(out: dict, n: int, budget: int) -> dict:
     older pages; no ``pmIndex`` (``window.pm`` false: the next poll asks for
     it with &pm=)."""
     every = out.get("messages") or []
+    with chatroom.moment(every):
+        latest, total = every[-n:] if n else [], len(every)
     shown, used = [], 0
-    for m in reversed(every[-n:] if n else []):
+    for m in reversed(latest):
         size = len(json.dumps(m))
         if len(shown) >= LITE_MIN_MESSAGES and used + size > budget:
             break
@@ -15594,7 +15596,7 @@ def lite_window(out: dict, n: int, budget: int) -> dict:
         used += size
     shown.reverse()
     out["messages"] = shown
-    out["window"] = {"total": len(every), "before": len(every) - len(shown), "pm": False}
+    out["window"] = {"total": total, "before": total - len(shown), "pm": False}
     return out
 
 
