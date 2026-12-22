@@ -258,6 +258,11 @@ def _answered(scope, began: float) -> float:
     return took
 
 
+def _timed(scope, began: float) -> None:
+    """An answer given here, in the readings today's server keeps of its own."""
+    hub_metrics.record(f"GET {scope['path']}", _answered(scope, began))
+
+
 class _Address:
     """What a Handler asks of its connection here: the hub's own address."""
 
@@ -314,10 +319,11 @@ class Native:
                 await self.answer(asked, scope, send, began)
             else:
                 await asked.send(send)
+                if self.answer is _events:
+                    _timed(scope, began)
         finally:
-            took = _answered(scope, began)
-            if self.answer is not _events:      # a stream counts to its first message
-                hub_metrics.record(f"GET {self.path.decode()}", took)
+            if self.answer is not _events:      # it says so itself, at its first message
+                _timed(scope, began)
 
 
 async def _health(asked, scope, send, began) -> None:
@@ -342,6 +348,7 @@ async def _events(asked, scope, send, began) -> None:
     if changes.full():
         h._send_json(503, {"error": "too_many_streams"})
         await asked.send(send)
+        _timed(scope, began)
         return
     again = changes.parse_rev(h.headers.get("Last-Event-ID"))
     first = changes.since(changes.parse_rev(asked.query("since")) if again is None else again)
@@ -361,7 +368,7 @@ async def _events(asked, scope, send, began) -> None:
         if h.server.stopping:
             changes.close_streams()
     await asked.send(send, more_body=True)
-    hub_metrics.record("GET /api/events", time.monotonic() - began)
+    _timed(scope, began)
     while data := await _read(link):
         await send({"type": "http.response.body", "body": data, "more_body": True})
     conn.drop_link()

@@ -342,6 +342,25 @@ class FrontDoorTests(unittest.TestCase):
             changes.note("chat", "room-0b0b0b0b")
             self.assertTrue(wait(lambda: changes.stream_count() == 0), "streams outlived their readers")
 
+    def test_each_answer_is_timed_once(self):
+        noted = []
+        with serving(self.door) as s, mock.patch.object(
+                front_door, "ON_ANSWER", lambda m, t, took: noted.append((m, t))):
+            ask(s, "GET", "/api/health")
+            ask(s, "GET", "/api/version?x=1")
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+            c.request("GET", "/api/events?since=0")
+            r = c.getresponse()
+            r.read1(4000)
+            # The live line counts to its first message, while it is still open.
+            want = [("GET", "/api/health"), ("GET", "/api/version?x=1"), ("GET", "/api/events?since=0")]
+            self.assertTrue(wait(lambda: noted == want), noted)
+            r.close()
+            c.close()
+            changes.note("chat", "room-0c0c0c0c")
+            self.assertTrue(wait(lambda: changes.stream_count() == 0))
+            self.assertEqual(noted, want)
+
     def test_an_idle_connection_is_closed(self):
         with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.4), serving(self.door) as s:
             silent = socket.create_connection(s.server_address[:2], timeout=5)
