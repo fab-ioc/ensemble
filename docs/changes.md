@@ -84,6 +84,8 @@ buffer is full) is disconnected, and reconnects from the last message it read.
 | `settings` | empty, project or Service | settings, themes, devices, a project's Slack channel, a Service |
 | `sessions` | room, session or empty | a terminal starts, stops or dies; an agent starts or ends a turn, or waits; a PO switch begins or ends; a restart is planned |
 | `work` | session or empty | an agent wrote into its transcript |
+| `said` | session, or empty | the transcript of an agent that runs now grew (seen within 0.3 s) |
+| `turn` | session or terminal, or empty | an agent that runs now works, waits or is idle: Claude's own word; a terminal that prints, is quiet for 2.5 s or for 60 s, or ended |
 | `attention` | empty | what needs the person changed with no save: a task has been silent too long, a limit has passed |
 | `usage` | empty | the plans' usage was read again (every 90 s) |
 | `pages` | empty | a page file on disk is another one: the page offers to reload |
@@ -92,7 +94,10 @@ buffer is full) is disconnected, and reconnects from the last message it read.
 (`sessions`) are saved by nobody in the hub. One thread, `change-watch`
 (`change_watch.py`), looks at them every 5 s (the page files every 15 s) for
 all pages, and only while a stream is open: a reader of `/api/changes` alone
-does not hear of them. Ages ("nothing for 12 min") are left out of what it
+does not hear of them. `said` and `turn` are for the chats (#490, P547 step 4):
+a second thread, `change-look`, looks at the running agents alone every 0.3 s,
+also only while a stream is open. It needs no hook, so it serves Codex as well.
+The board leaves both kinds alone and goes by `work` and `sessions`. Ages ("nothing for 12 min") are left out of what it
 compares, or a waiting task would count at every look.
 
 A message moves `chat` and `inbox`, and `tasks` only when it changes a field
@@ -175,6 +180,12 @@ another closes. A browser without SharedWorker (Android's Chrome, Safari before
 16), or a worker that is silent for 5 s when asked, gives each tab a line of its
 own, open only while the tab is shown.
 
+A chat in a frame of such a browser opens no line: it hears by the line of the
+page around it (`HubLine.via` is `host`).
+
+The worker outlives an update of the page. Its name carries a number
+(`WORKER`): raise it when the messages between worker and page change.
+
 A list registers itself at the end of `index.html`:
 
 ```js
@@ -198,3 +209,21 @@ A new list on the board: register it here with every kind that can change what
 it shows, and do not give it a timer. `HubLine.on(f)` hears the changes
 themselves, for a reader that fetches one thing by its id. Times that count on
 (`3m`) are repainted by the page itself (`tickList`, 2.5 s) without a request.
+
+## How a chat listens: `session.html`
+
+A chat (P547 step 4, #490) registers itself in `chatListen()`. It matches by id
+(`match`, instead of `kinds`): its room, its agents' sessions and terminals. It
+is read at once after such a change, at most every 0.5 s (a panel nobody types
+in: 2 s; one off screen: 60 s, and at once when it is shown). A change that
+names nothing, or only the project, can wait half a minute.
+
+- After its last change a chat is read twice more, 3.5 s and 11.5 s later
+  (`CHAT_SETTLE`): the hub works out sends and points from a transcript 2 to 3 s
+  apart and keeps some answers for 10 s. Then it asks nothing.
+- `chatCheck()` keeps asking while the clock alone can change what it shows: a
+  read that failed or a resume under way (2 s), a message still queued (5 s).
+- Once in 5 minutes it is read though nothing was said, like the board's lists.
+- Who works (`/api/ptys`, `/api/live`) is read when a `turn` says so, and drawn
+  again from the last answer at every other reading.
+- While the line is down it asks as before: every 2, 10 or 60 s.

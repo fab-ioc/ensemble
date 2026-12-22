@@ -14,8 +14,12 @@
 
    A browser without SharedWorker (Android's Chrome, Safari before 16) has a
    line for each tab, open only while the tab is shown: a browser allows about
-   six connections to one hub. */
+   six connections to one hub. A chat in a frame then listens on the line of
+   the page around it (P547 step 4, #490). */
 (() => {
+  // The worker outlives a page's update: raise this number when what it and the
+  // pages say to each other changes, so that no page talks to an older worker.
+  const WORKER = 'hub-line-2';
   const LOST_MS = 25000;                    // the hub says something every 15 s
   const RETRY_MS = 3000, RETRY_MAX_MS = 30000;
 
@@ -93,11 +97,13 @@
   const HIDDEN_MS = 60000;                  // a hidden tab's pace, for the lists that ask in one (#485)
   const S = { live: false, rev: 0, via: '' };
   const lists = [], readers = new Set();
-  let port = null, own = null, heardAt = 0, askedAt = 0;
+  const guests = new Set();                 // frames in this page that hear by its line
+  let port = null, own = null, host = null, leave = null, heardAt = 0, askedAt = 0, soon = 0;
 
   function hear(m) {
     heardAt = Date.now(); askedAt = 0;
     if (m.none) { goOwn(); return; }
+    for (const g of [...guests]) { try { g(m); } catch (e) { guests.delete(g); } }
     if (!m.up) { S.live = false; pump(); return; }
     // Not the next piece of what this page knows (its first message, a gap,
     // another hub): anything may have changed.
@@ -108,8 +114,8 @@
       for (const l of lists) {
         if (all) l.dirty = 2;
         else for (const c of m.changes) {
-          if (!l.kinds.includes(c.kind)) continue;
-          l.dirty = Math.max(l.dirty, l.slow && l.slow[c.kind] ? 1 : 2);
+          const n = l.match ? l.match(c) : !l.kinds.includes(c.kind) ? 0 : l.slow && l.slow[c.kind] ? 1 : 2;
+          if (n) l.dirty = Math.max(l.dirty, n);
         }
       }
       for (const f of readers) { try { f({ all, changes: m.changes }); } catch (e) { console.error(e); } }
@@ -117,16 +123,24 @@
     pump();
   }
 
+  // The page around this frame, when it has a line of the same hub.
+  function hostLine() {
+    try { return window.parent !== window && window.parent.HubLine && window.parent.HubLine.join ? window.parent.HubLine : null; }
+    catch (e) { return null; }
+  }
   function goOwn() {
-    if (own) return;
+    if (own || host) return;
     if (port) { try { port.postMessage({ bye: true }); port.close(); } catch (e) {} port = null; }
     S.via = 'tab';
     S.live = false;
+    host = hostLine();
+    if (host) { S.via = 'host'; askedAt = 0; leave = host.join(hear); return; }
     own = makeLine(hear);
     if (!document.hidden && typeof EventSource !== 'undefined') own.open(S.rev);
   }
   // Say hello, or ask whether the worker and its line are still there.
   function ask() {
+    if (host) { if (!leave) leave = host.join(hear); return; }
     if (own) { if (!document.hidden && typeof EventSource !== 'undefined') own.open(S.rev); return; }
     if (!port) return;
     askedAt = askedAt || Date.now();
@@ -135,7 +149,7 @@
   function connect() {
     if (typeof SharedWorker === 'undefined' || !SRC) { goOwn(); return; }
     try {
-      const w = new SharedWorker(SRC, 'hub-line');
+      const w = new SharedWorker(SRC, WORKER);
       w.onerror = goOwn;
       port = w.port;
       port.onmessage = ev => hear(ev.data || {});
@@ -144,16 +158,17 @@
     } catch (e) { goOwn(); }
   }
 
+  const val = x => typeof x === 'function' ? x() : x;
   // A list's turn. dirty: 2 changed, 1 changed in a way that can wait (slow).
   function due(l, now) {
-    const age = now - l.at;
+    const age = now - l.at, every = val(l.every);
     const busy = !!l.busy && !!l.busy();
-    if (document.hidden) return !!l.hidden && !!l.hidden() && age >= Math.max(l.every, HIDDEN_MS)
+    if (document.hidden) return !!l.hidden && !!l.hidden() && age >= Math.max(every, HIDDEN_MS)
       && (!S.live || l.dirty > 0 || busy);
-    if (!S.live) return age >= l.every;
-    if (l.dirty === 2) return age >= l.every;
+    if (!S.live) return age >= every;
+    if (l.dirty === 2) return age >= every;
     if (l.dirty === 1) return age >= Math.max(...Object.values(l.slow));
-    return age >= (typeof l.check === 'function' ? l.check() : l.check) || (busy && age >= l.every);
+    return age >= val(l.check) || (busy && age >= every);
   }
   async function run(l) {
     const had = l.dirty;
@@ -174,16 +189,22 @@
     const now = Date.now();
     const taken = () => S.live && lists.some(l => l.heavy && l.running && now - l.at < TURN_MS);
     for (const l of [...lists].sort((a, b) => a.at - b.at)) if (!l.running && !(l.heavy && taken()) && due(l, now)) run(l);
+    // A changed list whose time comes before the next look at the clock.
+    if (soon || !S.live || document.hidden) return;
+    const left = Math.min(...lists.filter(l => l.dirty === 2 && !l.running).map(l => val(l.every) - (now - l.at)));
+    if (left > 0 && left < 500) soon = setTimeout(() => { soon = 0; pump(); }, left);
   }
 
   window.HubLine = {
     get live() { return S.live; },
     get rev() { return S.rev; },
-    get via() { return S.via; },            // 'worker', or 'tab': a line of its own
+    get via() { return S.via; },            // 'worker', 'tab': a line of its own, 'host': the page's around it
     /* o.fetch(rev): reads and shows the list; false (or a promise of it) when
          it was not read, and it is then tried again. rev goes along as &rev=.
        o.kinds: the kinds of change it shows.
-       o.every: ms between two readings while the line is down, and the least
+       o.match(change): instead of kinds and slow, for a reader of one thing:
+         0 not its news, 1 can wait as long as slow says, 2 read it.
+       o.every: ms (or a function giving them) between two readings while the line is down, and the least
          between two while it is up.
        o.check: ms (or a function giving them) after which it is read though
          nothing was said, for what the hub does not count.
@@ -192,14 +213,21 @@
        o.busy(): true while it must be asked at the old pace all the same.
        o.hidden(): true to be read in a hidden tab too, once a minute. */
     list(o) { const l = { dirty: 0, running: false, at: Date.now(), ...o }; if (S.live) l.dirty = 2; lists.push(l); return l; },
+    // A frame in this page without a worker of its own: it hears what this page
+    // hears. Gives back the way out.
+    join(f) {
+      guests.add(f);
+      if (S.live) f({ up: true, from: S.rev, rev: S.rev, reset: false, changes: [] }); else f({ up: false });
+      return () => guests.delete(f);
+    },
     on(f) { readers.add(f); return () => readers.delete(f); },
   };
 
   connect();
   setInterval(() => {
     const now = Date.now();
-    if (!own && askedAt && now - askedAt > ANSWER_MS) goOwn();
-    else if (!own && !askedAt && now - heardAt > QUIET_MS) ask();
+    if (!own && !host && askedAt && now - askedAt > ANSWER_MS) goOwn();
+    else if (!own && !host && !askedAt && now - heardAt > QUIET_MS) ask();
     pump();
   }, 500);
   document.addEventListener('visibilitychange', () => {
@@ -209,6 +237,6 @@
     pump();
   });
   window.addEventListener('hub:online', ask);
-  window.addEventListener('pagehide', () => { if (port) port.postMessage({ bye: true }); else if (own) { own.close(); S.live = false; } });
+  window.addEventListener('pagehide', () => { if (leave) { leave(); leave = null; S.live = false; } else if (port) port.postMessage({ bye: true }); else if (own) { own.close(); S.live = false; } });
   window.addEventListener('pageshow', ev => { if (ev.persisted) { askedAt = 0; ask(); } });
 })();
