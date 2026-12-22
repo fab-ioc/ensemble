@@ -220,7 +220,9 @@ in: every 2 s; one off screen: 60 s, and at once when it is shown), so a reply i
 the middle of a run of changes can show up to a second later. One exception, in
 the chat in use: when nothing was said for 2 s, the first reading may be followed
 by one more after 0.5 s (`chatPace`), because a PO chat's first reading only
-starts the work on its threads. It does not come back while changes go on. A
+starts the work on its threads. It does not come back while changes go on. The
+second is counted from any reading, so a single reply just after one of the late
+readings below waits up to a second too (in a PO chat it can show after 1.5 s). A
 change that names nothing, or only the project, can wait half a minute.
 
 - After its last change a chat is read twice more, 3.5 s and 11.5 s later
