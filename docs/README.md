@@ -25,6 +25,7 @@ These pages follow the dashboard as you use it. Every picture shows a fictional 
 - [What changed since N](changes.md): `/api/changes` and `/api/events`
 - [The database beside the files](database.md): what it holds, its checks and the way back
 - [The indexer helper](indexer.md): the program that reads transcripts and chats for the session list and the search
+- [The scheduler helper](scheduler.md): the program that looks over the chats for the hub's timed jobs
 - [The hub's own readings](metrics.md): `/api/metrics` and `/api/debug/stacks`
 
 ![Paper-theme Recipe Box project in a demo hub](images/overview.png)

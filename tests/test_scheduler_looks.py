@@ -1,9 +1,9 @@
 """#499 (P547 phase 3): what the scheduler helper names is all there was to do.
 
-The tests of the idle, stall and points checks, run once more with each tick
-made the helper's way: its look over every room with all effects blocked
-(scheduler.py), then the hub's own tick for the rooms it named only. The
-share of rooms it names without a reason is off, so a miss shows.
+The tests of the idle, stall and points checks and of the plan picture, run once
+more with each tick made the helper's way: its look over every room with all
+effects blocked (scheduler.py), then the hub's own tick for the rooms it named
+only. The share of rooms it names without a reason is off, so a miss shows.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from unittest import mock
 
 import dashboard
 import idle
+import plan_picture
 import points
 import scheduler
 import stall
@@ -24,6 +25,7 @@ import test_idle
 import test_model_limit
 import test_own_work
 import test_permission_mode
+import test_plan_picture
 import test_points
 import test_provider_retry
 import test_wait_mark_not_silent
@@ -77,11 +79,12 @@ def look(job: str, now: float) -> set:
 class TheHelpersWay:
     def setUp(self):
         super().setUp()
-        for mod, job in ((idle, "idle"), (stall, "stall"), (points, "points")):
-            def tick(now=None, only=None, real=mod.tick, job=job):
+        for mod, name, job in ((idle, "tick", "idle"), (stall, "tick", "stall"), (points, "tick", "points"),
+                               (plan_picture, "maybe_tick", "plan")):
+            def tick(now=None, only=None, real=getattr(mod, name), job=job):
                 now = time.time() if now is None else now
                 return real(now, only=look(job, now) if only is None else only)
-            patch = mock.patch.object(mod, "tick", tick)
+            patch = mock.patch.object(mod, name, tick)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -97,6 +100,7 @@ def again(module) -> None:
 
 
 for _module in (test_idle, test_points, test_ask_to_po, test_model_limit, test_own_work, test_permission_mode,
+                test_plan_picture,
                 test_provider_retry, test_wait_mark_not_silent):
     again(_module)
 
