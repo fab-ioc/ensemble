@@ -4,6 +4,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import argparse
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -225,6 +226,85 @@ class AskedLess(unittest.TestCase):
         self.assertIn("main 80/80/58, branch 80/80/58", G.table(two, ""))
         same = G.table(self.verdicts(self.MAIN)[0], "")
         self.assertNotIn("asked less often", same)
+
+
+class HeldToBefore(unittest.TestCase):
+    """An endpoint main itself asks less often since it listens (ASKED, #490)
+    is held to the read its p95 was before: the 22nd slowest of chat reads."""
+    reads, verdicts = AskedLess.reads, AskedLess.verdicts
+    # 240 reads: 200 quick, 26 of 70 to 120 ms, 14 of 150 to 280 (the p95 is the 13th slowest).
+    MIDDLE = [70 + 2 * i for i in range(26)]
+    TOP = [150 + 10 * i for i in range(14)]
+    MAIN = [10 + i / 5 for i in range(200)] + MIDDLE + TOP
+    # The middling reads 1.6 times slower, the slowest and so the p95 hardly.
+    SLOWER = MAIN[:200] + [x * 1.6 for x in MIDDLE] + [x + 30 for x in TOP]
+
+    def without(self, branch, main=None, **kw):
+        with mock.patch.dict(G.ASKED, clear=True):
+            return self.verdicts(branch, main, **kw)
+
+    def test_a_slower_chat_read_the_p95_misses_fails(self):
+        for v in self.without(self.SLOWER):
+            self.assertTrue(v["pass"])
+        one, two = self.verdicts(self.SLOWER)
+        for v in (one, two):
+            self.assertEqual([f.split(":")[0] for f in v["fails"]], ["GET /api/room"])
+            self.assertIn("no. 22 from the top", v["fails"][0])
+            self.assertNotIn("p95 1", v["fails"][0])
+            self.assertEqual((v["rows"][0]["held"]["asked"], v["rows"][0]["held"]["rank"]), (430, 22))
+        self.assertIn("held to the 430 reads main asked before it listened: no. 22 from the top, "
+                      "main/branch: 106/170 ms (1.60x)", G.table(two, ""))
+
+    def test_every_read_slower_fails_and_the_p95_still_counts(self):
+        for v in self.verdicts([x * 1.6 for x in self.MAIN]):
+            self.assertIn("p95 ", v["fails"][0])
+            self.assertIn("no. 22 from the top", v["fails"][0])
+        only_top = self.MAIN[:226] + [x * 1.6 for x in self.TOP]    # does not move the 22nd
+        for v in self.verdicts(only_top):
+            self.assertFalse(v["pass"])
+            self.assertNotIn("no. 22", v["fails"][0])
+
+    def test_main_against_itself_passes(self):
+        rnd = random.Random(515)
+        for _ in range(50):
+            again = [x * rnd.uniform(.85, 1.15) for x in rnd.sample(self.MAIN, 230)]
+            for v in self.verdicts(again) + self.verdicts(self.MAIN, again):
+                self.assertTrue(v["pass"], v["fails"])
+                self.assertIn("held", v["rows"][0])
+
+    def test_no_stored_count_is_judged_as_before(self):
+        a = opts(ratio=1.4, floor_ms=20)
+        ep = "GET /api/room/channel"
+        pair = self.reads(self.MAIN, ep), self.reads(self.SLOWER, ep)
+        one, two = G.judge(*pair, a), G.confirm(pair, pair, a)
+        with mock.patch.dict(G.ASKED, clear=True):
+            self.assertEqual((one, two), (G.judge(*pair, a), G.confirm(pair, pair, a)))
+        self.assertTrue(one["pass"] and two["pass"])
+        self.assertNotIn("held", one["rows"][0])
+
+    def test_a_main_that_asks_as_often_as_then_is_judged_as_before(self):
+        main = AskedLess.MAIN                                       # 400 reads
+        for branch in (main, [x * 1.6 for x in main], main[:360:3] + main[360:]):
+            self.assertEqual(self.verdicts(branch, main), self.without(branch, main))
+
+    def test_the_floor_holds(self):
+        main = [x / 4 for x in self.MAIN]                           # no. 22: 27 ms
+        for v in self.verdicts([x / 4 for x in self.SLOWER], main):
+            self.assertTrue(v["pass"])
+
+    def test_the_two_checks_are_averaged_and_must_both_have_it(self):
+        a = opts(ratio=1.4, floor_ms=20)
+        main, slower = self.reads(self.MAIN), self.reads(self.SLOWER)
+        self.assertTrue(G.confirm((main, slower), (main, main), a)["pass"])
+        old = self.reads(AskedLess.MAIN)
+        self.assertNotIn("held", G.confirm((main, slower), (old, old), a)["rows"][0])
+
+    def test_too_few_reads_and_shorter_replays(self):
+        a = opts()
+        row = {"times": self.MAIN}
+        self.assertIsNone(G._held("GET /api/room", row, {"times": self.MAIN[-21:]}, a))
+        self.assertEqual(G._held("GET /api/room", row, {"times": self.MAIN[-22:]}, a)["rank"], 22)
+        self.assertEqual(G._held("GET /api/room", {"times": self.MAIN[:120]}, row, opts(minutes=3))["rank"], 12)
 
 
 class Confirm(unittest.TestCase):
