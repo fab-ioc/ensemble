@@ -16,6 +16,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -31,6 +32,7 @@ import captures  # noqa: E402
 import dashboard  # noqa: E402
 import experimental  # noqa: E402
 import prune  # noqa: E402
+import state_db  # noqa: E402
 import test_project_settings  # noqa: E402
 
 P = {"proj-1", "proj-2"}
@@ -193,6 +195,27 @@ class Finishing(Store):
         self.assertEqual(captures.video(self.dir, cid)[0].read_bytes(), b"aacc")
         self.refused("finished", self.put, cid, 1, b"bb")
 
+    def test_a_partial_finish_cut_short_asks_for_no_piece_it_would_refuse(self):
+        cid = self.new()
+        for n, b in ((0, b"aa"), (2, b"cc")):
+            self.put(cid, n, b)
+        self.assertEqual((self.status(cid)["takesPieces"], self.status(cid)["missing"]), (True, [1]))
+        with mock.patch.object(captures, "_join", side_effect=OSError("stop")):
+            self.refused("not_joined", self.finish, cid, partial=True)
+        s = self.status(cid, "3")
+        self.assertEqual((s["state"], s["takesPieces"], s["missing"], s["missingCount"], s["lost"], s["received"]),
+                         ("unfinished", False, [], 0, 1, 2))
+        self.refused("finished", self.put, cid, 1, b"bb")
+        self.finish(cid)
+        self.assertEqual(captures.video(self.dir, cid)[0].read_bytes(), b"aacc")
+        self.assertEqual((self.status(cid)["takesPieces"], self.status(cid)["missing"]), (False, []))
+
+    def test_a_piece_whose_folder_a_finish_took_away_is_told_so(self):
+        cid = self.new()
+        self.put(cid, 0, b"aa")
+        with mock.patch.object(captures, "_free", side_effect=lambda d: self.finish(cid, pieces=1) and 10 ** 12):
+            self.refused("finished", self.put, cid, 1, b"bb")
+
     def test_with_nothing_or_no_beginning_there_is_no_video(self):
         cid = self.new()
         self.refused("nothing_arrived", self.finish, cid, partial=True)
@@ -236,8 +259,35 @@ class ProjectsAndLists(Store):
         captures.delete(self.dir, cid)
         self.assertEqual(self.left(), [])
 
+    def test_details_that_do_not_read_once_are_never_saved_over(self):
+        done, live = self.new(name="Demo"), self.new()
+        for cid in (done, live):
+            self.put(cid, 0, b"abcd")
+        self.finish(done, pieces=1)
+        before = {c: (self.root / c / "meta.json").read_bytes() for c in (done, live)}
+        with mock.patch.object(captures.durable, "read_json", return_value=None):
+            for cid in (done, live):
+                for f, a, k in ((captures.change, (P,), {"name": "Two"}), (captures.finish, (P,), {"pieces": 1}),
+                                (captures.delete_video, (P,), {}), (captures.status, (P,), {}), (captures.video, (), {}),
+                                (captures.piece, (1, 1, io.BytesIO(b"x").read), {})):
+                    self.assertEqual(self.refused("not_read", f, self.dir, cid, *a, **k).status, 503)
+            self.assertEqual(len(captures.rows(self.dir, P)), 2)
+        self.assertEqual({c: (self.root / c / "meta.json").read_bytes() for c in before}, before)
+        self.assertEqual(captures.video(self.dir, done)[0].read_bytes(), b"abcd")
+        self.assertEqual(self.finish(live, pieces=1)["state"], "done")
+
 
 class Deleting(Store):
+    def test_the_hubs_full_copy_holds_nothing_of_a_capture(self):
+        (self.dir / "tasks.json").write_text("{}", encoding="utf-8")
+        cid = self.new()
+        self.put(cid, 0, b"abcd")
+        self.finish(cid, pieces=1)
+        with tarfile.open(state_db.full_copy(self.dir)) as t:
+            names = t.getnames()
+        self.assertTrue(any(n.endswith("tasks.json") for n in names), names)
+        self.assertFalse([n for n in names if "captures" in n or "cap-" in n], names)
+
     def test_the_video_alone_then_all_of_it(self):
         cid = self.new()
         self.put(cid, 0, b"abc")
@@ -366,6 +416,17 @@ class Addresses(test_project_settings.Hub):
         self.assertEqual(self.ask("POST", "/api/captures/start", [1])[0], 400)
         self.assertEqual(self.ask("POST", "/api/captures/delete", {"id": cid, "what": "all"})[0], 200)
         self.assertEqual(self.ask("GET", "/api/captures")[1]["captures"], [])
+
+    def test_a_piece_leaves_the_session_list_alone(self):
+        cid = self.ask("POST", "/api/captures/start", {})[1]["capture"]["id"]
+        with mock.patch.object(dashboard, "invalidate_session_listing") as dropped, \
+                mock.patch.object(dashboard.Handler, "_page_key_ok", return_value=True):
+            r = self.ask("POST", f"/api/captures/piece?id={cid}&n=0", {"any": "bytes"})
+            self.assertEqual(r[0], 200, r)
+            dropped.assert_not_called()
+            self.ask("POST", "/api/captures/change", {"id": cid, "name": "Two"})
+            dropped.assert_called()
+        self.assertEqual(captures.status(dashboard.DASHBOARD_DIR, cid, P)["received"], 1)
 
     def test_free_disk_space_never_lists_or_deletes_one(self):
         old = time.time() - 400 * 86400

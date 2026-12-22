@@ -20,7 +20,7 @@ from pathlib import Path
 
 LIVE = Path.home()
 # Never copied: what would tie a copy to the live hub or its agents.
-SKIP_TOP = {"logs", "pty-spool", "pty-preflight", "_launch", "_mcp", "bin", "rtk",
+SKIP_TOP = {"captures", "logs", "pty-spool", "pty-preflight", "_launch", "_mcp", "bin", "rtk",
             "pty-host.json", "pty-host-start.json", "running-rooms.json", "restart.lease", "hub.lock",
             "restart-drain.json", "restart-snapshot.last.json", "access-token.txt"}
 

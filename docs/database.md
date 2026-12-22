@@ -74,7 +74,7 @@ The first start after switching on makes a full copy of the state,
 `backups/before-database-<time>.tar.gz` (also `ensemble db copy`). If that
 fails, for example for want of space, a folder that cannot be read or a link to
 something that is not there, nothing is written to the database. Not in the copy:
-logs, caches (but for the turn index), the other `backups/`, the program's own
+logs, caches (but for the turn index), video captures, the other `backups/`, the program's own
 folders, the terminal host's `pty-host.json`, `pty-host-start.json`,
 `pty-test.html` and `pty-*` folders, and `hub.lock`. It does hold the hub's
 access token and settings, and is readable by its user only. Then
@@ -184,7 +184,7 @@ file is newer than its rows, because the database may have missed the last saves
 
 To go back to the full copy instead: stop the hub, move `~/.ensemble` aside, and
 unpack the archive into a new `~/.ensemble`. What was saved after the copy is not
-in it, and logs and caches are not either.
+in it, and logs, caches and video captures are not either (move `captures/` over by hand).
 
 `tests/test_state_db.py` covers all of this. Before a change to `state_db.py` is
 released, run `ensemble db roundtrip` on a copy of a real state as well.

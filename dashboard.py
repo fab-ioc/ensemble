@@ -25852,7 +25852,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_POST()
         finally:
-            invalidate_session_listing()
+            # A capture's pieces come every few seconds for hours, and change no session listing.
+            if urlparse(self.path).path != "/api/captures/piece":
+                invalidate_session_listing()
 
     def _push_post(self, p: str, data) -> None:
         """/api/notify/{status,subscribe,unsubscribe,remove,test,seen}: this

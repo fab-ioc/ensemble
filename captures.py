@@ -32,7 +32,8 @@ serve one upload (#503, #505).
   second copy of the video.
 * **States**: ``recording``; ``finishing``; ``done``; ``unfinished``: nothing
   has arrived for ``QUIET_S`` (the browser was closed), or a finish was cut
-  short. An unfinished one still takes pieces, and can be finished or deleted.
+  short. It can be finished or deleted, and takes pieces until a finish begins.
+* **Not in the hub's full copy** (``state_db.COPY_SKIP``): deleted is deleted.
 
 Callers pass the state folder and the set of project ids on the board; the
 routes, the access checks and the Experimental switch are dashboard.py's.
@@ -108,6 +109,16 @@ def _folder(state_dir, cid) -> Path:
 def _meta(d: Path) -> dict:
     m = durable.read_json(d / "meta.json")
     return m if isinstance(m, dict) else {}
+
+
+def _known(d: Path) -> dict:
+    """The details, for whatever acts on them: refused when they do not read. A
+    disk error read as "nothing known" would be saved over a finished video's."""
+    m = _meta(d)
+    if not m:
+        raise Refused(503, "not_read", "The recording's details could not be read just now. Nothing was changed: "
+                                       "try again.")
+    return m
 
 
 def _save(d: Path, meta: dict) -> None:
@@ -302,26 +313,29 @@ def rows(state_dir, projects: Collection[str], project: str | None = None) -> li
 
 
 def status(state_dir, cid, projects: Collection[str], pieces=None) -> dict:
-    """One capture and which pieces are missing: of the ``pieces`` the browser
-    says it made, else up to the last one that came."""
+    """One capture and which pieces are still to send: of the ``pieces`` the
+    browser says it made, else up to the last one that came. None once a finish
+    has begun (``takesPieces`` is false): only finishing or deleting is left."""
     d = _folder(state_dir, cid)
     have = _pieces(d)
+    meta = _known(d)
     row = _row(state_dir, d, projects, have)
-    if row["state"] == "done":
-        lost = _meta(d).get("lost") or []
-        return {**row, "received": 0, "next": 0, "missing": lost[:MISSING_MAX], "missingCount": len(lost)}
-    joined = {n for n, _ in _join_list(_meta(d))}
-    top = max([-1, *have, *joined]) + 1
+    if meta.get("state") in ("joining", "done"):
+        # Its pieces are settled (``lost`` counts the gaps): none is taken any more.
+        got = [n for n, _ in _join_list(meta)]
+        return {**row, "takesPieces": False, "received": len(got), "next": max(got, default=-1) + 1,
+                "missing": [], "missingCount": 0}
+    top = max(have, default=-1) + 1
     want = _count(pieces, "The number of pieces") if pieces not in (None, "") else top
-    missing = [n for n in range(want) if n not in have and n not in joined]
-    return {**row, "received": len(joined | set(have)), "next": top,
+    missing = [n for n in range(want) if n not in have]
+    return {**row, "takesPieces": True, "received": len(have), "next": top,
             "missing": missing[:MISSING_MAX], "missingCount": len(missing)}
 
 
 def video(state_dir, cid) -> tuple[Path, str]:
     """The finished video's path and type."""
     d = _folder(state_dir, cid)
-    meta = _meta(d)
+    meta = _known(d)
     f = _video(d, meta)
     if meta.get("state") != "done" or fslinks.is_link(f) or not f.is_file():
         raise Refused(404, "no_video", "This recording has no finished video.")
@@ -369,7 +383,7 @@ def start(state_dir, projects: Collection[str], name="", project="", kind="") ->
 def _taken(d: Path, n: int, size: int) -> bool:
     """Whether piece ``n`` is here already. Refused when it can no longer
     come, or when another one has its number."""
-    meta = _meta(d)
+    meta = _known(d)
     joined = dict(_join_list(meta))
     if n in joined:
         have = joined[n]
@@ -420,7 +434,8 @@ def piece(state_dir, cid, number, size: int, read: Callable[[int], bytes]) -> di
         except (ConnectionError, TimeoutError):
             raise Refused(400, "incomplete", f"Piece {n} did not arrive in full. Send it again.")
         except FileNotFoundError:
-            raise _gone()               # deleted meanwhile
+            _folder(state_dir, cid)     # deleted meanwhile, or else finished
+            raise Refused(409, "finished", "This recording is already finished.")
         except OSError as e:
             raise Refused(507, "not_saved", f"Piece {n} could not be saved ({e.strerror or e}). Send it again.")
         with _locked(state_dir, cid):
@@ -448,7 +463,7 @@ def finish(state_dir, cid, projects: Collection[str], pieces=None, length=None, 
     the browser made. With some missing it is refused with their numbers, unless
     ``partial``: finished from what arrived. Safe to repeat."""
     with _locked(state_dir, cid) as d:
-        meta = _meta(d)
+        meta = _known(d)
         if meta.get("state") == "done":
             _drop_parts(d)
             return _row(state_dir, d, projects)
@@ -532,7 +547,7 @@ def _join(d: Path, meta: dict) -> None:
 def change(state_dir, cid, projects: Collection[str], **to) -> dict:
     """Set the ``project`` ("" clears it) and/or the ``name``, in any state."""
     with _locked(state_dir, cid) as d:
-        meta = _meta(d)
+        meta = _known(d)
         if "project" in to:
             meta["project"] = _project(to["project"], projects)
         if "name" in to:
@@ -547,7 +562,7 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
 def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
     """Remove the video alone; what was made from it stays."""
     with _locked(state_dir, cid) as d:
-        meta = _meta(d)
+        meta = _known(d)
         if meta.get("state") != "done":
             raise Refused(409, "not_finished", "This recording is not finished: finish it first, or delete all of it.")
         try:
