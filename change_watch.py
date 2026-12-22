@@ -13,6 +13,7 @@ everything once; a look after a pause counts what changed in the pause.
 """
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -88,7 +89,16 @@ def _statuses() -> None:
         sid: status for sid, (status, _since) in _d.attention._claude_status_by_session().items()})
 
 
+# What an item says of the clock: its reason's "for 12 minutes" moves by itself.
+_TICKS = ("waitedSeconds", "silentSeconds")
+_NUMBER = re.compile(r"\d+")
+
+
 def _attention() -> None:
+    """What needs the person, without the ages in it: they would count at
+    every look while anything waits. The page reads those by itself."""
     snap = _d.attention.snapshot(EVERY_S / 2)
-    changes.note_new("attention", "watch:attention", {
-        k: v for k, v in snap.items() if k != "generatedAt"})
+    items = [{**{k: v for k, v in i.items() if k not in _TICKS},
+              "reason": _NUMBER.sub("", str(i.get("reason") or "")) if i.get("state") == "stalled" else i.get("reason")}
+             for i in snap.get("items") or []]
+    changes.note_new("attention", "watch:attention", [items, snap.get("reported"), snap.get("run")])

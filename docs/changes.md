@@ -26,7 +26,7 @@ on the disk. Three answers are kept for a while and may be older: see below.
 ## Fetching what changed: `&rev=N`
 
 `/api/sessions` (kept until something changes, and served once more while it is
-read again), `/api/attention` (1.5 s) and `/api/inbox` (2 s; both show the open
+read again), `/api/projects`, `/api/attention` (1.5 s) and `/api/inbox` (2 s; both show the open
 asks, kept 5 s) take `&rev=N`: the `rev` of the message the reader acts on. An
 answer worked out before change N, or from parts that may be older, is then
 worked out again. Without `rev` a kept answer does, as before. **A page that
@@ -46,14 +46,8 @@ What such an answer reads in the background is not waited for:
 - The threads of a PO chat that was opened: the Inbox uses the last index the
   chat built, and a new one is **not counted**. At worst a row names another
   thread until the next change.
-- A question the read finds to repeat an open card (`askRepeats`) adds no card
-  and is **not counted**: the line can stay drawn as a card of its own until the
-  chat's next change.
-- The chat's own answer stores the open cards too, without counting. A second
-  page that fetched during the read can then miss the `chat` change, when the
-  first fetched between the read's end and its comparison; `points` is normally
-  counted for the same room.
-- A task's branch changes, which come from git, are not counted.
+- A task's branch and commits, which come from git: another result is counted as
+  `tasks`. How many files are uncommitted is not counted.
 
 Any message counts as `inbox`, and each new N works the three answers out
 again (the task list takes about 0.5 s on a large hub). A page gathers the
@@ -89,6 +83,17 @@ buffer is full) is disconnected, and reconnects from the last message it read.
 | `threads` | room | a chat's threads |
 | `settings` | empty, project or Service | settings, themes, devices, a project's Slack channel, a Service |
 | `sessions` | room, session or empty | a terminal starts, stops or dies; an agent starts or ends a turn, or waits; a PO switch begins or ends; a restart is planned |
+| `work` | session or empty | an agent wrote into its transcript |
+| `attention` | empty | what needs the person changed with no save: a task has been silent too long, a limit has passed |
+| `usage` | empty | the plans' usage was read again (every 90 s) |
+| `pages` | empty | a page file on disk is another one: the page offers to reload |
+
+`work`, `attention`, `pages` and Claude's own word on who is working
+(`sessions`) are saved by nobody in the hub. One thread, `change-watch`
+(`change_watch.py`), looks at them every 5 s (the page files every 15 s) for
+all pages, and only while a stream is open: a reader of `/api/changes` alone
+does not hear of them. Ages ("nothing for 12 min") are left out of what it
+compares, or a waiting task would count at every look.
 
 A message moves `chat` and `inbox`, and `tasks` only when it changes a field
 of the task (it now waits for the user), though the board shows its time too: a
@@ -100,10 +105,11 @@ terminals: the terminals' host tells nobody.
 
 ## What is not counted
 
-- What an agent writes into its own transcript: another process writes it.
-- Files in project folders, usage readings, caches and logs.
-- State that depends on the clock alone (a task that has waited too long):
-  nothing is saved when it turns.
+- Files in project folders, git's uncommitted files, caches and logs.
+- The ages in a text: a page that shows them counts on by itself, or reads
+  again now and then.
+- What the watcher above looks at, while no page listens. Its first look after
+  a pause counts what changed in the pause.
 
 `tests/test_change_counter.py` lists each function that writes a file and
 counts nothing, with its reason, and fails for a new one that does neither. It
@@ -133,3 +139,33 @@ change is not counted. So that this also holds for the work around them:
 - put any other work that only serves the counting, such as comparing what
   was shown before and after, in `with changes.guarded():`. Never put the
   save itself in there: its errors must not be swallowed.
+
+## How the board listens: `static/hub-line.js`
+
+`HubLine` (P547 step 3, #488) holds one line for the whole browser. A
+SharedWorker, which is the same file, has the one `EventSource` and tells every
+tab; it lives as long as any tab does, so no tab takes the line over when
+another closes. A browser without SharedWorker (Android's Chrome, Safari before
+16), or a worker that is silent for 5 s when asked, gives each tab a line of its
+own, open only while the tab is shown.
+
+A list registers itself at the end of `index.html`:
+
+```js
+HubLine.list({ name: 'inbox', every: 10000, check: 120000, kinds: ['inbox', 'points'], fetch: rev => ibxPoll(rev) });
+```
+
+- While the line is up it is read when one of its `kinds` changed, never more
+  often than `every`, and once in `check` though nothing was said.
+- While the line is down (an error, or 25 s without a word) it is read each
+  `every`, the pace from before the line. The line is tried again after 3 s,
+  then 6, 12, 24 and 30 s, and at once when the tab is shown.
+- At the first message, a `reset` or a gap, every list is read once.
+- `fetch` returns false when it read nothing (a menu is open, a request is out):
+  the change stays noted and it is tried again.
+- A hidden tab hears but does not read, except a list that says `hidden`.
+
+A new list on the board: register it here with every kind that can change what
+it shows, and do not give it a timer. `HubLine.on(f)` hears the changes
+themselves, for a reader that fetches one thing by its id. Times that count on
+(`3m`) are repainted by the page itself (`tickList`, 2.5 s) without a request.

@@ -152,7 +152,7 @@
     if (!S.live) return age >= l.every;
     if (l.dirty === 2) return age >= l.every;
     if (l.dirty === 1) return age >= Math.max(...Object.values(l.slow));
-    return age >= l.check || (busy && age >= l.every);
+    return age >= (typeof l.check === 'function' ? l.check() : l.check) || (busy && age >= l.every);
   }
   async function run(l) {
     const had = l.dirty;
@@ -176,8 +176,8 @@
        o.kinds: the kinds of change it shows.
        o.every: ms between two readings while the line is down, and the least
          between two while it is up.
-       o.check: ms after which it is read though nothing was said, for what
-         the hub does not count.
+       o.check: ms (or a function giving them) after which it is read though
+         nothing was said, for what the hub does not count.
        o.slow: {kind: ms}: a change of this kind alone can wait that long.
        o.busy(): true while it must be asked at the old pace all the same.
        o.hidden(): true to be read in a hidden tab too, once a minute. */
