@@ -308,6 +308,8 @@ def _reading(d: Path, meta: dict) -> dict:
         return {"state": "done"}
     if meta.get("state") != "done" or not _video(d, meta).is_file():
         return {"state": "none"}
+    if fslinks.is_link(_video(d, meta)):        # ``video`` gives none either
+        return {"state": "none"}
     r = _reading_file(d)
     if r.get("state") == "failed":
         return {"state": "failed", "code": r.get("code"), "reason": r.get("reason")}
@@ -329,6 +331,8 @@ def note_reading(state_dir, cid, **what) -> None:
     a capture that is deleted meanwhile does not come back as a folder."""
     with _locked(state_dir, cid) as d:
         if what:
+            if not _video(d, _known(d)).is_file():
+                raise Refused(404, "no_video", "This recording has no finished video.")
             durable.write_text(d / READING, json.dumps({**what, "noted": time.time()}, ensure_ascii=False))
         else:
             with contextlib.suppress(FileNotFoundError):
@@ -648,13 +652,15 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
 
 
 def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
-    """Remove the video alone; what was made from it stays."""
+    """Remove the video alone; what was made from it stays, but for the work of
+    an unfinished transcript, which holds the recording's whole sound."""
     with _locked(state_dir, cid) as d:
         meta = _known(d)
         if meta.get("state") != "done":
             raise Refused(409, "not_finished", "This recording is not finished: finish it first, or delete all of it.")
         try:
-            fslinks.remove_tree(_video(d, meta))
+            for p in (d / "transcript-work", d / READING, _video(d, meta)):
+                fslinks.remove_tree(p)
         except OSError as e:
             raise Refused(409, "not_deleted", f"The video could not be deleted ({e.strerror or e}). Try again.")
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)

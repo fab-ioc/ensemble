@@ -57,7 +57,8 @@ In the capture's folder:
 
 The left channel is the tab (`others`), the right the microphone (`me`). With one
 channel, a silent right one or the same sound on both, all is `others`. What the
-microphone only heard from the loudspeakers is left out of `me`.
+microphone only heard from the loudspeakers is left out of `me`. A word or two of
+mine said while the others speak over loudspeakers can go with it.
 
 Pictures: one look a second. What moves nearly all the time, such as a webcam, is
 not looked at. A slide shown for less than two or three seconds can be missed.
@@ -73,7 +74,8 @@ Each capture has a `reading`, with its `state`:
 | `done` | The transcript is there |
 | `failed` | `code` and `reason`, a sentence for a person. `POST /api/captures/read` `{id}` tries again |
 
-Deleting a capture or its video ends the program first when it is reading that one.
+Deleting a capture or its video ends the program first when it is reading that one,
+and takes `transcript-work/` along: it holds the recording's sound.
 Experimental switched off ends it too; it goes on when switched on again.
 
 ## The speech tools
@@ -88,12 +90,12 @@ tools, delete the folder.
 - `GET /api/captures/tools`: `state` is `ready`, `missing`, `no_model` (only the
   model is missing), `installing` (`step`: `program`, `libraries`, `model`; `at`),
   `failed` (`code`, `reason`) or `unsupported` (`reason`). `download` is the size
-  in bytes, where there is something to download.
+  in bytes of all there is to download, whether part of it is here or not.
 - `POST /api/captures/tools` `{do}`: `"setup"` starts it, or goes on where one
   stopped; `"cancel"` ends it and keeps what is downloaded.
 
 They need Linux or Windows (x86-64 or ARM), or a Mac with Apple silicon and macOS
-14, and 4 GB free during the setup. What goes wrong is written to
+14, and 4 GB free during the setup, less what is there already. What goes wrong is written to
 `logs/captures.log`, never a word of a transcript.
 
 `tools/make_test_capture.py` makes a fake recording, with speech on both sides,

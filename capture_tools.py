@@ -40,12 +40,15 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import app_version
 import durable
 import fslinks
+import state_db
 
 FOLDER = "capture-tools"
 ENV_VERSION = 1                 # raised when an environment made before is of no use any more
-NEEDS_FREE = 4 * 1000 ** 3      # the downloads, unpacked, and what the hub keeps for itself
+ENV_NEEDS = 1_400_000_000       # disk: the Python and the libraries, downloaded and unpacked
+KEEP_FREE = 1_000_000_000       # disk: for everything else, the hub's own files among it
 DOWNLOAD = 2_000_000_000        # said before a person asks for it
 PYTHON = "3.12"
 USER_AGENT = "Ensemble-captures"
@@ -154,16 +157,41 @@ def note(state_dir, **what) -> None:
     durable.write_text(folder(state_dir) / "setup.json", json.dumps(what))
 
 
+@contextlib.contextmanager
+def _held(state_dir):
+    """One change of setup.json at a time, also from another process of the hub."""
+    end = time.monotonic() + 15
+    with open(folder(state_dir) / "setup.lock", "ab+", buffering=0) as f:
+        while not state_db._try_lock(f, shared=False):
+            if time.monotonic() > end:
+                raise OSError("setup.lock is held")
+            time.sleep(.02)
+        yield
+
+
 def ask(state_dir) -> None:
     """A person asked for the tools: the downloads may start."""
     folder(state_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
-    note(state_dir, state="asked", step="program", at=0)
+    with _held(state_dir):
+        if not asked(state_dir):
+            note(state_dir, state="asked", step="program", at=0)
+
+
+def note_asked(state_dir, **what) -> bool:
+    """``note``, unless it was called off meanwhile: False then, and nothing is
+    written, so a cancel is never undone."""
+    with _held(state_dir):
+        if not asked(state_dir):
+            return False
+        note(state_dir, **what)
+        return True
 
 
 def forget(state_dir) -> None:
     """Not asked for any more. What is downloaded already stays, to go on from."""
-    with contextlib.suppress(OSError):
-        os.unlink(folder(state_dir) / "setup.json")
+    if folder(state_dir).is_dir():
+        with _held(state_dir), contextlib.suppress(FileNotFoundError):
+            os.unlink(folder(state_dir) / "setup.json")
 
 
 # ---------------------------------------------------------------------------
@@ -238,9 +266,35 @@ def _uv(d: Path) -> Path:
     return exe
 
 
+def outside_env(*without: str) -> dict:
+    """The environment for a program that is not Ensemble's, without the
+    variables that begin so. The packaged Linux app points LD_LIBRARY_PATH at its own
+    libraries and keeps the person's beside it."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(without)}
+    theirs = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if theirs is not None:
+        env["LD_LIBRARY_PATH"] = theirs
+    elif app_version.packaged():
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def still_needs(state_dir) -> int:
+    """The free disk space to go on with: for what is not here yet."""
+    n = KEEP_FREE + (0 if _env_ready(state_dir) else ENV_NEEDS)
+    if not _model_ready(state_dir):
+        for name, (size, _) in MODEL.items():
+            have = 0
+            for p in (model(state_dir) / name, model(state_dir) / (name + ".part")):
+                with contextlib.suppress(OSError):
+                    have = max(have, p.stat().st_size)
+            n += max(0, size - have)
+    return n
+
+
 def _run(uv: Path, d: Path, *args: str) -> None:
     # Nothing of the person's own uv or Python setup, and all of it in this folder.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("UV_", "PYTHON", "VIRTUAL_ENV", "CONDA"))}
+    env = outside_env("UV_", "PYTHON", "VIRTUAL_ENV", "CONDA")
     env.update(UV_CACHE_DIR=str(d / "uv-cache"), UV_PYTHON_INSTALL_DIR=str(d / "python"), UV_NO_CONFIG="1",
                UV_NO_PROGRESS="1")
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -257,9 +311,10 @@ def _run(uv: Path, d: Path, *args: str) -> None:
 def make(state_dir) -> None:
     d = folder(state_dir)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if shutil.disk_usage(d).free < NEEDS_FREE:
-        raise Failed("disk_full", f"The speech tools need {NEEDS_FREE / 1e9:.0f} GB of free disk space while they are "
-                                  f"set up; {shutil.disk_usage(d).free / 1e9:.1f} GB is free.")
+    need, free = still_needs(state_dir), shutil.disk_usage(d).free
+    if free < need:
+        raise Failed("disk_full", f"The speech tools need {need / 1e9:.1f} GB of free disk space to be set up; "
+                                  f"{free / 1e9:.1f} GB is free.")
     if not _env_ready(state_dir):
         tell(step="program", at=0)
         uv = _uv(d)
@@ -301,12 +356,20 @@ def main(argv: list[str]) -> int:
             # A group of its own, to be ended as one; not a session of its own,
             # where Linux would no longer hold its low priority against the hub's.
             os.setpgrp()
+    if os.name == "nt":                 # no groups there: a job takes the installer along, however this ends
+        import workspace_search
+        with contextlib.suppress(OSError):
+            workspace_search._children_die_with_me()
     threading.Thread(target=_watch_hub, daemon=True).start()
     try:
         make(Path(argv[0]))
         return 0
     except Failed as e:
         tell(failed=e.code, reason=e.reason)
+    except urllib.error.HTTPError as e:
+        print(repr(e), file=sys.stderr, flush=True)
+        tell(failed="refused", reason=f"The server with the speech tools refused the download (error {e.code}). "
+                                      "Try again later.")
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         print(repr(e), file=sys.stderr, flush=True)
         tell(failed="no_network", reason="The speech tools could not be downloaded: no connection. Try again: it goes "

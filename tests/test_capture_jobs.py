@@ -199,6 +199,41 @@ class Jobs(test_captures.Store):
         self.assertEqual(self.reading(cid), {"state": "none"})
         self.refused("no_video", capture_jobs.retry, self.dir, cid)
 
+    def test_deleting_the_video_takes_the_sound_of_an_unfinished_transcript_along(self):
+        self.on()
+        cid = self.done("refuse")
+        self.until(lambda: self.reading(cid)["state"] == "failed")
+        work = self.root / cid / "transcript-work"
+        work.mkdir()
+        (work / "me.pcm").write_bytes(b"x" * 100)
+        with capture_jobs.let_go(cid):
+            captures.delete_video(self.dir, cid, P)
+        self.assertEqual(sorted(os.listdir(self.root / cid)), ["meta.json"])
+        self.refused("no_video", captures.note_reading, self.dir, cid, state="working")
+
+    def test_one_that_cannot_start_is_not_tried_in_a_loop(self):
+        cid = self.done()
+        tries = []
+
+        def refuse(*a):
+            tries.append(1)
+            raise captures.Refused(503, "busy", "Busy.")
+        with mock.patch.object(captures, "video", refuse):
+            self.on()
+            self.until(lambda: tries)
+            time.sleep(.3)
+        self.assertEqual(len(tries), 1)
+        capture_jobs.look()
+        self.until(lambda: self.reading(cid) == {"state": "done"})
+
+    @unittest.skipIf(os.name == "nt", "links need rights there")
+    def test_a_video_that_is_a_link_is_not_read(self):
+        cid = self.done()
+        v = self.root / cid / "video.webm"
+        v.rename(self.dir / "elsewhere")
+        v.symlink_to(self.dir / "elsewhere")
+        self.assertEqual(captures.unread(self.dir), [])
+
     def test_a_late_note_does_not_bring_a_deleted_capture_back(self):
         cid = self.done()
         captures.delete(self.dir, cid)
@@ -294,6 +329,58 @@ class Tools(unittest.TestCase):
             (d / "env.json").write_text(json.dumps({"version": 0}))
             self.assertEqual(state()["state"], "missing")
 
+    def test_a_cancel_is_not_undone_by_a_late_word_of_the_setup(self):
+        capture_tools.ask(self.dir)
+        real, inside, out = capture_tools.note, threading.Event(), []
+
+        def slow(*a, **k):
+            inside.set()
+            time.sleep(.3)              # the cancel comes in the middle of the write
+            real(*a, **k)
+        with mock.patch.object(capture_tools, "note", slow):
+            t = threading.Thread(target=lambda: out.append(capture_tools.note_asked(self.dir, state="asked", at=.5)))
+            t.start()
+            inside.wait(5)
+            capture_tools.forget(self.dir)
+            t.join()
+        self.assertFalse(capture_tools.asked(self.dir))
+        self.assertFalse(capture_tools.note_asked(self.dir, state="asked", at=.6))
+        self.assertFalse(capture_tools.asked(self.dir))
+
+    def test_going_on_needs_room_only_for_what_is_to_come(self):
+        whole = capture_tools.still_needs(self.dir)
+        self.assertAlmostEqual(whole / 1e9, 4, delta=.1)
+        m = capture_tools.model(self.dir)
+        m.mkdir(parents=True)
+        with open(m / "model.bin.part", "wb") as f:
+            f.truncate(1_500_000_000)
+        self.assertEqual(whole - capture_tools.still_needs(self.dir), 1_500_000_000)
+
+    def test_a_server_that_refuses_is_not_no_connection(self):
+        said = {}
+        no = capture_tools.urllib.error.HTTPError("http://x", 404, "Not Found", {}, None)
+        self.addCleanup(no.close)
+        with mock.patch.object(capture_tools, "make", side_effect=no), \
+                mock.patch.object(capture_tools, "tell", lambda **w: said.update(w)), \
+                mock.patch.object(capture_tools.os, "nice", create=True), \
+                mock.patch.object(capture_tools.os, "setpgrp", create=True), \
+                mock.patch.object(capture_tools, "_watch_hub"), \
+                mock.patch("workspace_search._children_die_with_me", create=True), \
+                contextlib.redirect_stderr(None):
+            self.assertEqual(capture_tools.main([str(self.dir)]), 1)
+        self.assertEqual(said["failed"], "refused")
+        self.assertIn("404", said["reason"])
+
+    def test_the_packaged_app_s_libraries_are_not_the_tools(self):
+        env = {"LD_LIBRARY_PATH": "/app", "PYTHONPATH": "/x"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(capture_tools.app_version, "packaged", return_value=True):
+            got = capture_tools.outside_env("PYTHON")
+            self.assertFalse({"LD_LIBRARY_PATH", "PYTHONPATH"} & set(got))
+            with mock.patch.dict(os.environ, LD_LIBRARY_PATH_ORIG="/mine"):
+                self.assertEqual(capture_tools.outside_env()["LD_LIBRARY_PATH"], "/mine")
+        with mock.patch.dict(os.environ, env), mock.patch.object(capture_tools.app_version, "packaged", return_value=False):
+            self.assertEqual(capture_tools.outside_env()["LD_LIBRARY_PATH"], "/app")
+
     def test_a_setup_that_fails_says_why(self):
         jobs = capture_jobs._Jobs(self.dir)
         capture_tools.ask(self.dir)
@@ -374,6 +461,27 @@ class Words(unittest.TestCase):
         others[0][1:3] = [4, 9.9]
         self.assertEqual(self.lines(others, self.say("me", 10.1, far)), [("others", far)])
 
+    def test_a_short_answer_right_after_their_question_stays(self):
+        ask = "Can we move the picnic to Friday?"
+        for mine in ("Yes, that works.", "No, sorry.", "Yes."):
+            for later in (.4, .9, 1.2):
+                with self.subTest(mine=mine, later=later):
+                    got = self.lines(self.say("others", 5, ask),
+                                     self.say("me", 5.1, ask) + self.say("me", 5 + 7 * .3 + later, mine))
+                    self.assertEqual(got, [("others", ask), ("me", mine)])
+
+    def test_a_short_word_both_said_is_mine_without_an_echo(self):
+        self.assertEqual(self.lines(self.say("others", 5, "Okay."), self.say("me", 5.4, "Okay.")),
+                         [("others", "Okay."), ("me", "Okay.")])
+        got = self.lines(self.say("others", 5, "I would say yes to that plan"), self.say("me", 5.9, "Yes."))
+        self.assertIn(("me", "Yes."), got)
+
+    def test_a_short_word_goes_where_the_loudspeakers_are_heard(self):
+        far = "We measured the pond twice last week."
+        got = self.lines(self.say("others", 5, far) + self.say("others", 12, "Okay."),
+                         self.say("me", 5.1, far) + self.say("me", 12.1, "Okay."))
+        self.assertEqual(got, [("others", far), ("others", "Okay.")])
+
     def test_the_same_words_later_are_mine(self):
         got = self.lines(self.say("others", 5, "On Monday then."), self.say("me", 9, "On Monday then."))
         self.assertEqual(got, [("others", "On Monday then."), ("me", "On Monday then.")])
@@ -386,6 +494,13 @@ class Words(unittest.TestCase):
         w = self.say("me", 8, "Yes.") + self.say("others", 1, "First.") + self.say("others", 20, "Last.")
         self.assertEqual([(x["start"], x["who"]) for x in capture_worker.transcript({"words": w})],
                          [(1, "others"), (8, "me"), (20, "others")])
+
+
+class Starts(unittest.TestCase):
+    def test_pictures_made_before_do_not_count_as_getting_somewhere(self):
+        with tempfile.TemporaryDirectory(prefix="ens-capture-starts-") as t:
+            (Path(t) / "pictures").mkdir()
+            self.assertIs(capture_worker.pictures(Path("none.webm"), Path(t), 1, 1.0), False)
 
 
 @unittest.skipUnless(np, "numpy is not here")

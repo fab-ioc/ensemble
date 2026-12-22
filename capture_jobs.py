@@ -72,9 +72,8 @@ class _Jobs:
         else:
             return False
         with self.alone() as mine:              # another process of this hub is at it
-            if mine:
-                work()
-        return mine
+            # A reading that could not start is looked at again later, not at once.
+            return mine and work() is not False
 
     @contextlib.contextmanager
     def alone(self):
@@ -90,31 +89,29 @@ class _Jobs:
         last: dict = {}
 
         def note(said: dict) -> bool:
-            if not capture_tools.asked(self.dir):
-                return False                    # called off meanwhile
-            capture_tools.note(self.dir, state="asked", step=said.get("step"), at=said.get("at"))
-            return True
+            return capture_tools.note_asked(self.dir, state="asked", step=said.get("step"), at=said.get("at"))
         code = self.run([*argv, str(self.dir)], note, last)
-        if self.stop.is_set() or not capture_tools.asked(self.dir):
+        if self.stop.is_set():
             return
         if code == 0 and capture_tools.ready(self.dir):
             capture_tools.forget(self.dir)
         else:
-            capture_tools.note(self.dir, state="failed", code=last.get("failed") or "ended",
-                               reason=last.get("reason") or "The setup ended unexpectedly. Details are in "
-                                                            "logs/captures.log.")
+            capture_tools.note_asked(self.dir, state="failed", code=last.get("failed") or "ended",
+                                     reason=last.get("reason") or "The setup ended unexpectedly. Details are in "
+                                                                  "logs/captures.log.")
 
-    def read(self, cid: str) -> None:
+    def read(self, cid: str) -> bool:
+        """False: it could not start now."""
         try:
             video = captures.video(self.dir, cid)[0].name
             starts = captures.reading_starts(self.dir, cid) + 1
             if starts > STARTS_MAX:
                 captures.note_reading(self.dir, cid, state="failed", code="gave_up", reason=(
                     f"It was started {STARTS_MAX} times and never got anywhere, so it is not tried again by itself."))
-                return
+                return True
             captures.note_reading(self.dir, cid, state="working", step="pictures", at=0, starts=starts)
         except captures.Refused:                # deleted, or being changed: looked at again
-            return
+            return False
         last: dict = {}
 
         def note(said: dict) -> bool:
@@ -127,11 +124,11 @@ class _Jobs:
                 return e.status != 404          # deleted: ended
             return True
         n = threads()
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHON", "HF_", "CT2_"))}
+        env = capture_tools.outside_env("PYTHON", "HF_", "CT2_")
         env.update(OMP_NUM_THREADS=str(n), HF_HUB_OFFLINE="1", OMP_WAIT_POLICY="PASSIVE", KMP_BLOCKTIME="0")
         with self.lock:
             if cid in self.away:
-                return
+                return True
             self.cid = cid
         try:
             code = self.run([str(capture_tools.python(self.dir)), "-I", "-X", "utf8", str(WORKER),
@@ -141,13 +138,14 @@ class _Jobs:
             with self.lock:
                 self.cid = ""
         if self.stop.is_set() or cid in self.away:
-            return
+            return True
         with contextlib.suppress(captures.Refused):
             if captures.has_transcript(self.dir, cid):
                 captures.note_reading(self.dir, cid)
             else:
                 captures.note_reading(self.dir, cid, state="failed", code=last.get("failed") or "ended",
                                       reason=last.get("reason") or _ended(code))
+        return True
 
     def run(self, argv: list[str], note, last: dict, env: dict | None = None) -> int | None:
         """One program from start to end. What it says goes to ``note`` every
@@ -274,8 +272,9 @@ def let_go(cid):
         mine = j.cid == cid
     try:
         end = time.monotonic() + 2 * NOTE_S + 3 * END_S
-        if mine and j.proc is not None:
-            _end(j.proc)
+        proc = j.proc
+        if mine and proc is not None:
+            _end(proc)
         while mine and j.cid == cid and time.monotonic() < end:
             time.sleep(.05)
         yield
@@ -303,6 +302,13 @@ def retry(state_dir, cid) -> None:
 
 
 def tools_do(state_dir, what) -> dict:
+    try:
+        return _tools_do(state_dir, what)
+    except OSError as e:
+        raise captures.Refused(503, "not_saved", f"That could not be saved ({e.strerror or e}). Try again.")
+
+
+def _tools_do(state_dir, what) -> dict:
     if what == "setup":
         why = capture_tools.unsupported()
         if why:
