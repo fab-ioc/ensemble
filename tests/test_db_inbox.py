@@ -470,6 +470,35 @@ class SideBySide(Inbox):
         self.assertIn(f"chat {A}", text)
         self.assertIn("Which size", text)
 
+    def test_a_database_that_cannot_be_read_does_not_look_clean(self):
+        self.world()
+        self.trusted()
+        self.sql("UPDATE facts SET state='{}' WHERE chat=?", A)
+        said = io.StringIO()
+
+        def look():
+            self.sides.next = 0.0
+            self.sides.soon()
+            self.assertTrue(until(lambda: self.sides.next and not self.sides.lock.locked(), 20))
+        with contextlib.redirect_stdout(said):
+            look()
+            look()
+        self.assertEqual(said.getvalue().count("[inbox] not compared: the database was not read"), 1)
+        self.assertEqual([(d["what"], d["field"]) for d in self.lines()], [("database", "(not read)")])
+        side = self.sides.status(self.dir)
+        self.assertEqual((side["compared"], side["differences"], len(self.po)), (0, 1, 1))
+        self.assertIn("could not compare", self.po[0])
+        self.assertIn("database, (not read)", db_lists.differences_text(self.dir, db_inbox.LOG_NAME, "Inbox"))
+        with self.assertRaises(db_lists.NotRead):               # a switch says the reason
+            self.sides.now()
+
+    def test_nothing_to_compare_with_now_says_nothing(self):
+        self.world()                                            # the database is off
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.sides.soon()
+            self.assertTrue(until(lambda: self.sides.next and not self.sides.lock.locked(), 20))
+        self.assertEqual((said.getvalue(), self.lines(), self.po), ("", [], []))
+
     def test_a_ledger_that_differs(self):
         self.world()
         self.trusted()

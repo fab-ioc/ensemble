@@ -137,6 +137,8 @@ A difference goes to `lists-differences.jsonl` in the state folder (the newest
 2000; a value under a name with token, secret, password or API key in it is
 hidden, but up to 80 characters of a message can be in it), which *See them*
 (`GET /api/database/differences`) shows as text. The PO is told of the first.
+A database that cannot be read (a damaged row) is one too, `(not read)`: nothing is
+compared until it can be read again.
 
 **Choosing Database** is refused while the writing is off, stopped, filling or
 checking, or when the last check found differences or was made by another version

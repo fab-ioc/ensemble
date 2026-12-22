@@ -53,6 +53,10 @@ class NotNow(Exception):
     """The database cannot answer this time; the text says why."""
 
 
+class NotRead(NotNow):
+    """It should have answered, and reading it failed: a damaged row, an error of sqlite."""
+
+
 # ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------
@@ -137,7 +141,7 @@ def _failed(e: Exception) -> NotNow:
         return e
     if isinstance(e, (sqlite3.Error, OSError, RuntimeError)):
         close()
-    return NotNow(f"the database was not read ({type(e).__name__}: {e})")
+    return NotRead(f"the database was not read ({type(e).__name__}: {e})")
 
 
 def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict, Facts] | None:
@@ -328,7 +332,7 @@ class Compare:
 
         def run():
             try:
-                self._once()
+                self._in_background()
             except NotNow:
                 pass                            # nothing to compare with now
             except Exception as e:              # noqa: BLE001 — the lists never fail for it
@@ -337,6 +341,22 @@ class Compare:
                 self.next = time.monotonic() + COMPARE_EVERY_S
                 self.lock.release()
         threading.Thread(target=run, name=f"{self.key}-compare", daemon=True).start()
+
+    def _in_background(self) -> None:
+        """One comparison. A database that cannot be read, twice, compares
+        nothing at all: that counts as a difference, or the count would look clean."""
+        for last in (False, True):
+            try:
+                self._once()
+                return
+            except NotRead as e:
+                if not last:
+                    time.sleep(0.3)
+                    continue
+                d = {"what": "database", "revision": str(e), "field": "(not read)", "files": "read", "database": str(e)}
+                if (d["what"], None, d["revision"], d["field"]) not in self.logged:
+                    print(f"[{self.key}] not compared: {e}", flush=True)
+                    self._record([d])
 
     def now(self) -> list[dict]:
         """Compare in this thread; the differences found (tests, a switch)."""
@@ -417,7 +437,8 @@ class Compare:
         self.saved = time.monotonic()
         told = bool((_lists_status(folder, self.key).get("side") or {}).get("told"))
         if new and not told:
-            told = bool(self.tell(self._first(new[0], folder)))
+            told = bool(self.tell(self._unread(new[0], folder) if new[0]["what"] == "database"
+                                  else self._first(new[0], folder)))
         counts, self.counts = self.counts, dict.fromkeys(self.counts, 0)
 
         def add(d: dict) -> dict:           # to what stands now: a choice made meanwhile stays
@@ -432,6 +453,10 @@ class Compare:
         return (f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
                 f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
                 f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings.")
+
+    def _unread(self, d: dict, folder: Path) -> str:
+        return (f"Reading side by side ({self.key}) could not compare: {d['database']}. The files are what is shown. "
+                f"Until it can be read nothing is compared; it is in {folder / self.log_name}.")
 
     def status(self, folder: Path) -> dict:
         """The counts so far, for the setting's line."""
@@ -462,7 +487,7 @@ def differences_text(folder: Path, name: str = LOG_NAME, of: str = "task and pro
         try:
             d = json.loads(raw)
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["at"]))
-            what = f"{d['what']} {d['room']}" if d.get("room") else "project list"
+            what = f"{d['what']} {d['room']}" if d.get("room") else "database" if d["what"] == "database" else "project list"
             out.append(f"{when}  {what}, {d['field'] or 'all of it'}\n    files:    {d['files']}\n    database: {d['database']}\n")
         except (ValueError, KeyError, TypeError, OverflowError, OSError):
             continue                        # a line cut short
