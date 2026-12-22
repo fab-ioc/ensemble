@@ -208,10 +208,10 @@
   // has none yet, hand it this browser's so a choice made before is kept.
   function sync() {
     var at = epoch, t = ticket();
-    fetch('/api/settings', { cache: 'no-store' })
+    return fetch('/api/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) {
-        if (!s || !fresh(t)) return;
+        if (!s || !fresh(t)) return false;   // not read: the caller may ask again
         // The page's own settings read from this answer (session.html's Chat as a log, #401).
         try { window.dispatchEvent(new CustomEvent('cd-settings', { detail: s })); } catch (e) {}
         // The hub's word for a board (static/noun.js): kept for the next load,
@@ -241,7 +241,8 @@
             saveAccent(mine).catch(function () {});
           }
         }
-      }).catch(function () {});
+        return true;
+      }).catch(function () { return false; });
   }
   // Start (an object) or end (null) a preview, on this page and every frame in
   // it: each repaints, and a page's own readers (Chat as a log, ...) hear

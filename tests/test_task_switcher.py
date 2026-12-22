@@ -585,7 +585,7 @@ class TaskSwitcher(unittest.TestCase):
         # The list's one click handler: a row that is not a PO opens with
         # openDetail, the middle on a desktop; its panel's bar is actionsCell.
         i = INDEX.index("// The task switcher's column")
-        wiring = INDEX[i:INDEX.index("\n// Poll while the tab is in front.", i)]
+        wiring = INDEX[i:INDEX.index("\n// Read while the tab is in front (HubLine.list).", i)]
         click = wiring[wiring.index("$('#sw-list').addEventListener('click'"):]
         click = click[:click.index("\n});")]
         self.assertIn("if (ev.target.closest('.sw-more[data-more=\"unassigned\"]')) { SW_UN.all = !SW_UN.all; swRender(); return; }", click)
@@ -611,7 +611,7 @@ class TaskSwitcher(unittest.TestCase):
     def test_the_page_wires_it_to_what_it_already_polls(self):
         # No poller of its own: the rows' poll and the bell's repaint it.
         i = INDEX.index("// The task switcher's column")
-        wiring = INDEX[i:INDEX.index("\n// Poll while the tab is in front.", i)]
+        wiring = INDEX[i:INDEX.index("\n// Read while the tab is in front (HubLine.list).", i)]
         self.assertNotIn("setInterval", wiring)
         self.assertNotIn("api(", wiring)
         self.assertIn("function renderRows() {\n  syncProjSwitch();\n  swRender();", INDEX)

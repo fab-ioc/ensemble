@@ -184,7 +184,7 @@
     return fetch('/api/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) {
-        if (!s || !fresh(t)) return false;   // not read: HubLine asks again
+        if (!s || !fresh(t)) return false;   // not read: the caller may ask again
         // The page's own settings read from this answer (session.html's Chat as a log, #401).
         try { window.dispatchEvent(new CustomEvent('cd-settings', { detail: s })); } catch (e) {}
         // The hub's word for a board (static/noun.js): kept for the next load,
@@ -243,7 +243,8 @@
     if (ev.key === 'cd-accent') { epoch++; applyAccent(); }
   });
   window.addEventListener('cd-preview', function () { apply(); applyAccent(); });
-  sync();   // again when a setting changed (HubLine.list, at the end of this page)
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) sync(); });
+  sync();
 })();
 </script>
 <link rel="icon" type="image/svg+xml" href="/static/icons/favicon.svg">
