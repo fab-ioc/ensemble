@@ -78,8 +78,30 @@ logs, caches (but for the turn index), the other `backups/`, the program's own
 folders, the terminal host's `pty-host.json`, `pty-host-start.json`,
 `pty-test.html` and `pty-*` folders, and `hub.lock`. It does hold the hub's
 access token and settings, and is readable by its user only. Then
-the database is filled from the files, at about half speed so that the hub stays
-quick.
+the past history is copied in.
+
+**The import of the past history** (#492) is the first filling of the database
+from every file held, at about half speed so that the hub stays quick. It runs
+on the database's own thread; no page and no save waits for it.
+
+- It starts only where there is room: twice the size of the files held (less
+  what the database takes already), the full copy when that is still to be made,
+  and 1 GB to spare. Without it no copy is made and nothing is written; the
+  reason goes to the PO.
+- It goes 20 files at a time, each lot in one transaction with the time and size
+  the files were read at. After a stop, a crash or a restart it goes on with the
+  files that are not in. If its full copy was deleted meanwhile, it makes a new
+  one first.
+- When everything is in, the check below runs at once. The PO gets one message:
+  how many files, how long, where the full copy is, and what the check found.
+  A hub that ended before the check does it at its next start.
+- A hub filled before there was a record of the import is only compared: no
+  check of the room, no second copy.
+
+It is done once. A database that was deleted or put aside is filled and compared
+again in the same way, with the same check of the room, and with a new full copy
+when the old one is gone. `checked` in its record means that it was compared, not
+that nothing was found: `lastCheck` and `cleanSince` say that.
 
 Switching off ends the writing and leaves the database where it is. Switching on
 again makes a new full copy, and reads what changed meanwhile. The newest three
@@ -108,7 +130,7 @@ whatever a running hub saves.
 
 **The check** makes every file again from the database and compares it, byte for
 byte, with the one on the disk, and the columns with the texts. It runs at the
-first tick after 03:00, and on `POST /api/database {"do": "check"}`. Differences
+end of the import, at the first tick after 03:00, and on `POST /api/database {"do": "check"}`. Differences
 are written to `state-database-differences.jsonl`, told to the PO, and put right
 from the files. `state_db.may_read()`, which a later step must ask before it
 reads the database, is false until a check finds none. A file no check could
@@ -117,7 +139,9 @@ first read must decide what `may_read()` says then.
 
 `GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
 `starting`, `catching up`, `on`, `checking`, `stopped`), `lastCheck` with the
-number of `chats` it compared and the files it could not (`notCompared`), `cleanSince`, `stopped` with its reason, `mayRead`.
+number of `chats` it compared and the files it could not (`notCompared`), `import`
+(`files`, `runs`, `seconds`, `began`, `finished`, `checked`, and while it runs how many are
+`done`), `copy` with its path, `cleanSince`, `stopped` with its reason, `mayRead`.
 `told` on `lastCheck` or `stopped` is there only when the PO was told of it. A
 check from before the writing was last started is left out. A stop that the full
 disk does not let into that file is kept in memory until the hub ends. Between starts it is kept in `state-database.json`.

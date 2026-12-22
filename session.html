@@ -3971,6 +3971,8 @@ const isPoMsg = m => !!m && m.kind === 'pomsg';
 // person, never theirs), or the line that the channel cannot be read or is
 // read again. The one line that wakes the PO is a hub input (kind slack).
 const isSlackRow = m => !!m && m.kind === 'notice' && m.noticeKind === 'slack';
+// P552: a task's own words on what it plans, does now and does next (ensemble_report progress).
+const isProgress = m => !!m && m.kind === 'report' && m.reportKind === 'progress';
 // #451: the hub's card for someone else's GitHub issue (Plan it / Not now), and a note of a comment on one.
 const isIssueCard = m => !!m && m.kind === 'hubcard' && m.from === 'ensemble' && !!m.issueCard && Array.isArray(m.asks);
 // #465: the hub's card that a Service is down or works again (one option, Seen): shown as an issue's card is.
@@ -7807,7 +7809,7 @@ function hubRowsIn(items, room, hub, top, bottom) {
     const first = items.find(m => m.ts), oldest = (room.messages || [])[0];
     if (first && oldest && first.ts < (oldest.ts || 0)) setTimeout(() => loadOlder(), 0);
   }
-  let rows = ((room && room.messages) || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || Array.isArray(m.asks) || (m.kind === 'notice' && (/^command(Output)?$/.test(m.noticeKind || '') || (m.noticeKind === 'external' && !m.typed))));
+  let rows = ((room && room.messages) || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || isProgress(m) || Array.isArray(m.asks) || (m.kind === 'notice' && (/^command(Output)?$/.test(m.noticeKind || '') || (m.noticeKind === 'external' && !m.typed))));
   if (hub && hub.size) {
     const ids = new Set(rows.map(m => m.id));
     rows = [...hub.values()].filter(m => !ids.has(m.id)).concat(rows).sort((a, b) => (a.ts || 0) - (b.ts || 0));
@@ -10146,7 +10148,7 @@ function refreshShow(room, ticket, sendsGen) {
     SOLO_ROT = SOLO_ROTS.slice(-1)[0] || null;
     // What the hub holds for it changed (sent, delivered, failed): draw again.
     // …or the hub put a row of its own in the room (it was restarted).
-    const hubRows = (room.messages || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || isCmdRow(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;
+    const hubRows = (room.messages || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m) || isCmdRow(m) || isProgress(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;
     const rowsChanged = hubRows !== HUB_ROWS_N;
     HUB_ROWS_N = hubRows;
     const slNow = slSig(room), slChanged = slNow !== SL_SIG;

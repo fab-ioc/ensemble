@@ -1828,7 +1828,7 @@ def first_prompt(project: dict, room: dict, old_sid: str, tokens,
         f"Keep {HANDOVER_NAME} current as you work — the next fresh session starts "
         f"from it too. Task reports and progress digests will wake you; the ensemble_* "
         f"tools show the tasks.",
-        _d.OWNER_OUTPUT_NOTE,
+        _d.PO_OUTPUT_NOTE,
         _d.ASK_NOTE,
         _d.LINK_NOTE,
         _d.TASK_NAME_NOTE,

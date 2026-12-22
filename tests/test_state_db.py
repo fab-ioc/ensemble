@@ -105,6 +105,7 @@ class Folder(unittest.TestCase):
         w = state_db._WRITER
         if w:
             self.assertTrue(w.flush())
+        self.told[:] = [t for t in self.told if not t.startswith("All past history")]    # TheImport has it
         return w
 
     def status(self) -> dict:
@@ -676,6 +677,200 @@ class LostFiles(Folder):
         self.assertEqual(self.status()["lastCheck"]["differences"], 1)
 
 
+class TheImport(Folder):
+    """All past history, once (#492)."""
+
+    def start(self):
+        state_db.switch(True, self.dir, self.told.append)
+        self.assertTrue(until(lambda: state_db._WRITER or self.status().get("stopped")))
+
+    def finish(self) -> dict:
+        self.start()
+        self.assertTrue(until(lambda: (self.status().get("import") or {}).get("checked")))
+        self.assertTrue(state_db._WRITER.flush())
+        return self.status()
+
+    def many(self, n=100):
+        for i in range(n):
+            self.put(f"rooms/room-{i:08x}.json", json.dumps({"id": f"room-{i:08x}", "title": str(i)}))
+
+    def cut_off(self, batches: int):
+        """The hub ends without a word after so many batches."""
+        real, done = state_db.Writer._take, []
+
+        def take(w, items):
+            if len(done) == batches:
+                w.closing = True
+                return
+            real(w, items)
+            done.append(len(items))
+        with mock.patch.object(state_db.Writer, "_take", take):
+            self.start()
+            thread = state_db._WRITER.thread
+            thread.join(10)
+        state_db.stop()
+
+    def test_it_is_compared_at_once_and_the_po_is_told(self):
+        self.fill()
+        self.assertFalse(state_db.may_read())
+        st = self.finish()
+        self.assertEqual((st["import"]["files"], st["import"]["runs"]), (len(state_db.scan(self.dir)), 1))
+        self.assertEqual((st["lastCheck"]["differences"], st["lastCheck"]["notCompared"]), (0, 0))
+        self.assertTrue(state_db.may_read())
+        self.assertEqual(len(self.told), 1)
+        self.assertIn(st["copy"]["path"], self.told[0])
+        self.assertIn("no differences", self.told[0])
+        state_db.stop()
+        self.assertEqual(self.finish()["import"], st["import"])     # once
+        self.assertEqual(len(self.told), 1)
+
+    def test_it_goes_on_where_it_was_cut_off(self):
+        self.many()
+        self.cut_off(2)
+        self.assertNotIn("finished", self.status()["import"])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM files"), [(40,)])
+        copy, taken, real = self.status()["copy"], [], state_db.Store.take
+
+        def take(store, state_dir, path, whole=True):
+            taken.append(path)
+            return real(store, state_dir, path, whole)
+        with mock.patch.object(state_db.Store, "take", take):
+            st = self.finish()
+        self.assertEqual((len(taken), st["import"]["runs"], st["copy"]), (60, 2, copy))
+        self.assertEqual(st["lastCheck"]["same"], 100)
+        self.assertIn("100 files", self.told[0])
+
+    def test_how_far_it_is(self):
+        self.many()
+        self.cut_off(1)
+        going, wait = threading.Event(), threading.Event()
+        real = state_db.Writer._take
+
+        def take(w, items):
+            going.set()
+            wait.wait(10)
+            real(w, items)
+        with mock.patch.object(state_db.Writer, "_take", take):
+            self.start()
+            self.assertTrue(going.wait(10))
+            got = state_db.health(self.dir)
+            self.assertEqual((got["state"], got["import"]["done"], got["import"]["files"]), ("filling", 20, 100))
+            self.assertFalse(got["mayRead"])
+            wait.set()
+            self.assertTrue(until(lambda: (self.status()["import"]).get("checked")))
+
+    def test_ended_before_the_comparison_it_is_compared_at_the_next_start(self):
+        self.fill()
+        with mock.patch.object(state_db.Writer, "_check", lambda w: None):
+            self.start()
+            self.assertTrue(until(lambda: self.status().get("import", {}).get("finished")))
+            state_db.stop()
+        self.assertEqual(self.told, [])
+        self.assertIn("lastCheck", self.finish())
+        self.assertEqual(len(self.told), 1)
+
+    def test_a_difference_keeps_the_hub_on_its_files(self):
+        self.fill()
+        real = state_db.Writer._import_seconds
+
+        def spoil(w, imp, since):
+            w.store.conn.execute("UPDATE records SET body='{}' WHERE path='boards.json'")
+            real(w, imp, since)
+        with mock.patch.object(state_db.Writer, "_import_seconds", spoil):
+            st = self.finish()
+        self.assertEqual(st["lastCheck"]["differences"], 1)
+        self.assertFalse(state_db.may_read())
+        self.assertEqual(len(self.told), 1)
+        self.assertIn("1 difference ", self.told[0])
+        self.assertIn(st["copy"]["path"], self.told[0])
+
+    def test_no_room_no_import(self):
+        self.fill()
+        usage = mock.Mock(free=2 ** 30)
+        with mock.patch.object(state_db.shutil, "disk_usage", return_value=usage):
+            self.start()
+            self.assertTrue(until(lambda: self.told))
+        self.assertIn("not enough free space to copy the past history in", self.told[0])
+        self.assertFalse(self.db().exists())
+        self.assertFalse((self.dir / "backups").exists())
+        self.assertEqual(state_db.start_again(self.dir, self.told.append), "")
+        self.assertTrue(until(lambda: (self.status().get("import") or {}).get("checked")))
+
+    def test_no_import_goes_on_without_its_full_copy(self):
+        self.many()
+        self.cut_off(1)
+        old = Path(self.status()["copy"]["path"])
+        old.unlink()
+        self.assertTrue(Path(self.finish()["copy"]["path"]).is_file())
+
+    def test_a_hub_already_filled_by_step_6_is_only_compared(self):
+        self.fill()
+        st = self.finish()
+        state_db.stop()
+        state_db.update_status(self.dir, **{"import": None})
+        taken = []
+        with mock.patch.object(state_db.Store, "take", lambda *a: taken.append(a)):
+            got = self.finish()
+        self.assertEqual((taken, got["copy"], got["import"]["runs"]), ([], st["copy"], 1))
+        self.assertEqual(len(self.told), 2)
+
+    def little_room(self):
+        return mock.patch.object(state_db.shutil, "disk_usage", return_value=mock.Mock(free=1000))
+
+    def filled_and_gone(self) -> Path:
+        self.fill()
+        copy = Path(self.finish()["copy"]["path"])
+        state_db.stop()
+        for end in ("", "-wal", "-shm"):
+            Path(f"{self.db()}{end}").unlink(missing_ok=True)
+        self.told.clear()
+        return copy
+
+    def test_a_filled_hub_needs_no_room_and_no_second_copy(self):
+        self.fill()
+        copy = Path(self.finish()["copy"]["path"])
+        for before in ({}, {"import": None}):       # as it is, and as #491 left it
+            with self.subTest(before):
+                state_db.stop()
+                state_db.update_status(self.dir, **before)
+                copy.unlink(missing_ok=True)
+                with self.little_room():
+                    st = self.finish()
+                self.assertNotIn("stopped", st)
+                self.assertFalse(copy.exists())
+        self.assertNotIn(str(copy), self.told[-1])  # no link to a file that is gone
+
+    def test_a_new_database_is_filled_and_compared_again(self):
+        copy = self.filled_and_gone()
+        copy.unlink()
+        st = self.finish()
+        self.assertEqual(st["import"]["runs"], 1)
+        self.assertTrue(Path(st["copy"]["path"]).is_file())
+        self.assertEqual(len(self.told), 1)
+        self.assertIn(st["copy"]["path"], self.told[0])
+
+    def test_a_new_database_needs_room_too(self):
+        self.filled_and_gone()
+        with self.little_room():
+            self.start()
+            self.assertTrue(until(lambda: self.told))
+        self.assertIn("not enough free space", self.told[0])
+        self.assertFalse(self.db().exists())
+
+    def test_a_damaged_database_needs_room_too(self):
+        self.fill()
+        self.finish()
+        state_db.stop()
+        self.db().write_bytes(b"not a database" * 999)
+        state_db.update_status(self.dir, stopped={"at": 1.0, "reason": "damaged"})
+        self.told.clear()
+        with self.little_room():
+            self.assertEqual(state_db.start_again(self.dir, self.told.append), "")
+            self.assertTrue(until(lambda: self.told))
+        self.assertIn("not enough free space", self.told[0])
+        self.assertFalse(self.db().exists())
+
+
 class TheCheck(Folder):
     def test_a_file_held_open_is_not_compared(self):
         self.fill()
@@ -708,7 +903,6 @@ class TheCheck(Folder):
     def test_it_finds_and_mends_what_differs(self):
         self.fill()
         self.on()
-        self.assertFalse(state_db.may_read())
         self.assertEqual(self.check()["differences"], 0)
         self.assertTrue(state_db.may_read())
         self.sql("UPDATE records SET body='{}' WHERE path='boards.json'")
@@ -734,6 +928,7 @@ class TheCheck(Folder):
                 state_db.switch(True, self.dir, lambda text: self.told.append(text) or answer)
                 self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
                 self.assertTrue(state_db._WRITER.flush())
+                self.told.clear()
                 got = self.check()
                 self.assertEqual((got["differences"], got["chats"]), (0, 4))
                 self.assertNotIn("told", got)
