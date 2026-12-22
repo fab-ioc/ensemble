@@ -4,8 +4,9 @@ A chat's record is its room (``chatroom.py``) and what the hub keeps beside
 it: its points, its threads, its sends, the queue of messages between POs and
 the mark of the cards' repeat rule. Every save of them ends in :func:`saved`,
 once the file is on disk and the module's own caches hold it: it moves the
-change counter (``changes.py``), and it is the one place where a later step
-writes the same record elsewhere (P547 step 6: a database).
+change counter (``changes.py``) and tells the database beside the files
+(``state_db.py``, #491), which then reads the file. When that is off, or
+fails, the save is the same.
 
 * The room is written by ``chatroom._write``. Code outside ``chatroom.py``
   changes one with ``chatroom.change_room``, ``patch_room``,
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import changes
 import durable
+import state_db
 
 # What each record beside the room moves in the change counter.
 KINDS = {
@@ -44,6 +46,7 @@ def saved(area: str, room_id: str, record, kinds: tuple | None = None) -> None:
     fails the save."""
     for kind in KINDS[area] if kinds is None else kinds:
         changes.note(kind, room_id)
+    state_db.note(area, room_id)
 
 
 def save(area: str, room_id: str, path: Path, record, *, text: str | None = None,

@@ -102,6 +102,7 @@ import quiet_reports
 import stall
 import changes
 import durable
+import state_db
 
 # Windows: the model call must not open a console window (a console-less host,
 # pythonw.exe, would otherwise give it one and lose the keyboard focus to it).
@@ -991,6 +992,11 @@ def start_scheduler() -> None:
                 points.maybe_tick()
             except Exception as e:
                 _log(f"points check error: {str(e)[:200]}")
+            # The nightly comparison of the database with the files (state_db.py).
+            try:
+                state_db.maybe_tick()
+            except Exception as e:
+                _log(f"database check error: {str(e)[:200]}")
             # The plan picture follows its tasks' states (plan_picture.py).
             try:
                 _d.plan_picture.maybe_tick()

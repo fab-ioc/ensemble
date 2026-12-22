@@ -55,6 +55,12 @@ def _workspace_search(argv: list[str]) -> None:
     sys.exit(workspace_search.main())
 
 
+def _state_db(argv: list[str]) -> None:
+    # The database beside the files: its check and the way back (docs/database.md).
+    import state_db
+    sys.exit(state_db.main(argv[1:]))
+
+
 def _global_search(argv: list[str]) -> None:
     import global_search
     global_search.main()
@@ -100,6 +106,7 @@ SCRIPTS = {
     "usage_statusline": _usage_statusline,
     "workspace_search": _workspace_search,
     "global_search": _global_search,
+    "state_db": _state_db,
 }
 
 

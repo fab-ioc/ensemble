@@ -50,6 +50,7 @@ import changes
 import chat_store
 import durable
 import filetable
+import state_db
 
 ROOMS_DIR = DASHBOARD_DIR / "rooms"
 HUMAN_IDENTITY = "user"
@@ -569,11 +570,13 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
             # A part of a line may be there: the next write rewrites the log.
             _LOGGED.discard(room_id)
             _truncate(path, size)
+            state_db.note("chat", room_id, whole=True)
             raise
 
         def undo():
             if not _truncate(path, size):
                 _LOGGED.discard(room_id)
+            state_db.note("chat", room_id, whole=True)
         return undo
     raw, disk = _on_disk(room_id)
     if disk is not None:
@@ -595,6 +598,7 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
     restore = old is not None and disk is not None and "messageLog" in disk
     durable.write_tmp(tmp, _log_text(new))
     _replace(tmp, path)
+    state_db.note("chat", room_id, whole=True)
     _DAMAGED.pop(room_id, None)
 
     def undo():
@@ -607,6 +611,7 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
                 _replace(tmp, path)
             except OSError as e:
                 print(f"[rooms] {room_id}: the log was not put back: {e!r}", flush=True)
+        state_db.note("chat", room_id, whole=True)
     return undo
 
 
