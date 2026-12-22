@@ -36,7 +36,19 @@ try:
 except ImportError as e:
     raise SystemExit(f"ensemble.spec: notifications would not work ({e}); "
                      "pip install -r requirements.txt first") from e
-hiddenimports = ["webpush", "_cffi_backend", "cryptography.hazmat.bindings._rust"]
+# The front door (front_door.py), off unless the setting says so. A build
+# without its packages would start today's server for ever, so it stops here.
+# All pure Python: nothing to sign, nothing per architecture. The analysis
+# follows front_door_app's own imports; uvicorn also names modules by string,
+# and anyio loads its asyncio side by name.
+try:
+    import front_door_app  # noqa: E402,F401
+except ImportError as e:
+    raise SystemExit(f"ensemble.spec: the front door would not work ({e}); "
+                     "pip install --require-hashes -r requirements-front-door.txt first") from e
+FRONT_DOOR = ["front_door_app", "uvicorn.loops.asyncio", "uvicorn.lifespan.off", "uvicorn.logging",
+              "anyio._backends._asyncio"]
+hiddenimports = FRONT_DOOR + ["webpush", "_cffi_backend", "cryptography.hazmat.bindings._rust"]
 
 binaries = []
 if sys.platform == "win32":
@@ -55,7 +67,10 @@ a = Analysis(
     # PIL: the Mac build has Pillow only to turn icon-512.png into the app's
     # icon; its wheels are one architecture each, so bundled it breaks the
     # universal2 app. The hub runs without it (icon_colour reads PNGs itself).
-    excludes=["tkinter", "test", "unittest.test", "PIL"],
+    excludes=["tkinter", "test", "unittest.test", "PIL",
+              # Optional extras of uvicorn and anyio, should this Python have them:
+              # compiled, and the front door uses none.
+              "uvloop", "httptools", "watchfiles", "trio"],
     optimize=0,
 )
 pyz = PYZ(a.pure)

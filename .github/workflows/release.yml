@@ -56,7 +56,9 @@ jobs:
           python-version: "3.13"
           architecture: x64
       - name: Install the build tools
-        run: python -m pip install pyinstaller==6.22.3 -r requirements.txt
+        run: |
+          python -m pip install pyinstaller==6.22.3 -r requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-front-door.txt
       - name: Build Ensemble.exe
         run: pyinstaller --noconfirm packaging/ensemble.spec
       - name: Smoke test (the hub starts and serves its pages)
@@ -95,6 +97,8 @@ jobs:
           Get-Content (Join-Path $home_ ".ensemble\logs\ensemble.log") -ErrorAction SilentlyContinue | Select-Object -Last 40
           if (-not $ok) { throw "the built hub did not answer /api/version with $env:VERSION" }
           if ($noNotify) { throw "the built hub cannot send notifications (cryptography is not in the build)" }
+      - name: Smoke test, the front door on (and off again)
+        run: python tests/release_front_door_smoke.py --exe dist/Ensemble/Ensemble.exe
       - name: Zip (the update) and installer
         shell: pwsh
         run: |
@@ -126,6 +130,8 @@ jobs:
           venv/bin/python -m pip install pyinstaller==6.22.3 pillow -r requirements.txt
           # cryptography and cffi (notifications) as universal2: pip took the arm64 ones.
           sh packaging/mac-universal2-wheels.sh venv/bin/python
+          # The front door: pure Python, the same wheels on every system.
+          venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-front-door.txt
       - name: Build Ensemble.app
         run: |
           venv/bin/pyinstaller --noconfirm packaging/ensemble.spec
@@ -167,6 +173,8 @@ jobs:
           tail -40 "$HOME/Library/Logs/ensemble.log" || true
           [ -n "$ok" ] || { echo "::error::the built hub did not answer /api/version with $VERSION"; exit 1; }
           [ -z "${no_notify:-}" ] || exit 1
+      - name: Smoke test, the front door on (and off again)
+        run: venv/bin/python tests/release_front_door_smoke.py --exe dist/Ensemble.app/Contents/MacOS/Ensemble
       - name: The bundle's (ad-hoc) signature verifies
         # A signature that does not verify reads as "Ensemble is damaged and
         # can't be opened", with no way past it. PyInstaller signs the bundle;
@@ -409,7 +417,9 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install the build tools
-        run: python -m pip install pyinstaller==6.22.3 -r requirements.txt
+        run: |
+          python -m pip install pyinstaller==6.22.3 -r requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-front-door.txt
       - name: Build Ensemble
         run: pyinstaller --noconfirm packaging/ensemble.spec
       - name: Smoke test (the hub starts and serves its pages)
@@ -437,6 +447,8 @@ jobs:
           tail -40 "$HOME/.ensemble/logs/ensemble.log" || true
           [ -n "$ok" ] || { echo "::error::the built hub did not answer /api/version with $VERSION"; exit 1; }
           [ -z "${no_notify:-}" ] || exit 1
+      - name: Smoke test, the front door on (and off again)
+        run: python tests/release_front_door_smoke.py --exe dist/Ensemble/Ensemble
       - name: Tarball (update and install) and the one-line install
         run: |
           mkdir -p release

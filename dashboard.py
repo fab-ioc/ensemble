@@ -20720,7 +20720,8 @@ def health_payload() -> dict:
         chat_catchups = dict(_CHAT_CATCHUPS)
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
-            "database": state_db.health(DASHBOARD_DIR), "indexer": index_reader.health()}
+            "database": state_db.health(DASHBOARD_DIR), "indexer": index_reader.health(),
+            "frontDoor": front_door.health()}
 
 
 class Handler(BaseHTTPRequestHandler):
