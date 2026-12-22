@@ -100,6 +100,7 @@ import points
 import po_messages
 import quiet_reports
 import stall
+import changes
 import durable
 
 # Windows: the model call must not open a console window (a console-less host,
@@ -184,6 +185,7 @@ def _save_baseline(pid: str, entry: dict) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(all_, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        changes.note("tasks", pid)
     except OSError as e:
         _log(f"cannot save the digest baseline: {e}")
 

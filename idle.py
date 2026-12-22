@@ -55,6 +55,7 @@ import json
 import threading
 import time
 from pathlib import Path
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -125,6 +126,7 @@ def _save(state: dict) -> None:
             durable.write_tmp(tmp, json.dumps(state, indent=2, ensure_ascii=False))
             tmp.replace(f)
             _UNSAVED = None
+            changes.note_new("tasks", f, state)
             return
         except OSError as e:
             if attempt == 2:

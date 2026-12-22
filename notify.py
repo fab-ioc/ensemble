@@ -50,6 +50,7 @@ path or a token.
 """
 from __future__ import annotations
 
+import changes
 import bounded
 import concurrent.futures
 import hashlib
@@ -373,6 +374,7 @@ def _devices() -> list[dict]:
 
 def _save_devices(devs: list[dict]) -> None:
     _write("devices.json", {"devices": devs}, private=True)
+    changes.note("settings")
 
 
 def device_id(endpoint: str) -> str:

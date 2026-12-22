@@ -16,6 +16,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `session.html` | A task's or PO's chat page |
 | `fileview.html` | The file viewer that links open in |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
+| `changes.py` | The change counter: every save counted, "what changed since N" ([changes.md](changes.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
 | `ensemble_tools.py` | The `ensemble_*` MCP tools and their role checks |
 | `digest.py` | The PO's progress check |

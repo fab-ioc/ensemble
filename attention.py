@@ -75,6 +75,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import changes
 import threading
 import time
 
@@ -2062,6 +2063,7 @@ def on_pty_death(rec: dict) -> None:
     """
     meta = rec.get("meta") or {}
     rid, identity = meta.get("room", ""), meta.get("identity", "")
+    changes.note("sessions", rid)
     if not rid or not identity:
         return
     try:

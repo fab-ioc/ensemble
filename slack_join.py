@@ -51,6 +51,7 @@ import threading
 import time
 import uuid
 
+import changes
 import durable
 import experimental
 import slack_channel as sc
@@ -196,6 +197,7 @@ def _jsave(d: dict) -> bool:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(d, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        changes.note("inbox")
         return True
     except OSError as e:
         _log(f"cannot save the join requests: {e}")

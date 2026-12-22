@@ -71,6 +71,7 @@ from backends.shared import (
 # Images pasted into a chat box, kept for the agent.
 import attachments
 import bounded
+import changes
 import hub_metrics
 hub_metrics.limit_malloc_arenas()     # first, before the hub starts its threads (#485)
 import project_icon
@@ -2284,6 +2285,7 @@ def save_labels(labels: dict[str, str]) -> None:
     tmp = LABELS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(labels, indent=2, sort_keys=True))
     tmp.replace(LABELS_FILE)
+    changes.note("tasks")
 
 
 def load_archived() -> set[str]:
@@ -2301,6 +2303,7 @@ def save_archived(arch: set[str]) -> None:
     tmp = ARCHIVED_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(sorted(arch), indent=2))
     tmp.replace(ARCHIVED_FILE)
+    changes.note("tasks")
 
 
 # User-facing preferences. Persisted to settings.json; the whitelist of keys
@@ -3532,6 +3535,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
+    changes.note("settings")
     # The pool Codex is judged by follows the model chosen here.
     usage.remark_codex()
     if agents_switched:
@@ -7851,6 +7855,7 @@ def save_projects(projects: list[dict]) -> None:
     tmp = PROJECTS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(projects, indent=2))
     tmp.replace(PROJECTS_FILE)
+    changes.note("tasks")
 
 
 # ---- A new code project's folder from its name ----
@@ -8119,6 +8124,7 @@ def register_project(path: str, name: str = "", kind: str = "code",
             (Path(norm) / "project.json").write_text(
                 json.dumps({k: proj[k] for k in ("id", "name", "createdAt", "key")}, indent=2),
                 encoding="utf-8")
+            changes.note("tasks", proj["id"])
         except OSError:
             pass
     return True, proj, "ok"
@@ -8762,6 +8768,7 @@ def _new_po_project(name: str, kind: str, path: str,
                         pj.write_bytes(kept_json)
                     else:
                         pj.unlink()
+                    changes.note("tasks", proj["id"])
             except (OSError, json.JSONDecodeError):
                 pass
             if was_there:
@@ -9630,6 +9637,7 @@ def _set_project_metas(project_id: str, fields: dict) -> tuple[bool, str]:
             _replace_retrying(tmp, pj)
         except OSError as e:
             return False, f"cannot write {pj}: {e}"
+    changes.note("tasks", project_id)
     return True, "ok"
 
 
@@ -10656,6 +10664,7 @@ def save_closed_projects(m: dict[str, dict]) -> None:
     _CLOSED_CACHE.pop("hit", None)
     with _PROJECTS_CACHE_LOCK:
         _PROJECTS_CACHE.pop("hit", None)
+    changes.note("tasks")
 
 
 def closed_room_filter(closed: dict[str, dict] | None = None):
@@ -11828,6 +11837,7 @@ def save_session_projects(m: dict[str, str]) -> None:
     tmp = SESSION_PROJECTS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(m, indent=2, sort_keys=True))
     tmp.replace(SESSION_PROJECTS_FILE)
+    changes.note("tasks")
 
 
 def assign_session_project(sid: str, project_id: str) -> None:
@@ -13090,6 +13100,7 @@ def save_parents(p: dict[str, str]) -> None:
     tmp = PARENTS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(p, indent=2, sort_keys=True))
     tmp.replace(PARENTS_FILE)
+    changes.note("tasks")
 
 
 def load_jira_links() -> dict[str, list[str]]:
@@ -13111,6 +13122,7 @@ def save_jira_links(links: dict[str, list[str]]) -> None:
     tmp = JIRA_LINKS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(links, indent=2, sort_keys=True))
     tmp.replace(JIRA_LINKS_FILE)
+    changes.note("tasks")
 
 
 def load_jira_unlinks() -> dict[str, list[str]]:
@@ -13132,6 +13144,7 @@ def save_jira_unlinks(unlinks: dict[str, list[str]]) -> None:
     tmp = JIRA_UNLINKS_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(unlinks, indent=2, sort_keys=True))
     tmp.replace(JIRA_UNLINKS_FILE)
+    changes.note("tasks")
 
 
 def load_favorite_themes() -> list[str]:
@@ -13149,6 +13162,7 @@ def save_favorite_themes(favs: list[str]) -> None:
     tmp = FAVORITE_THEMES_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(favs, indent=2))
     tmp.replace(FAVORITE_THEMES_FILE)
+    changes.note("settings")
 
 
 def _cwd_key(cwd: str) -> str:
@@ -13176,6 +13190,7 @@ def set_chat_scheme(cwd: str, on: bool) -> bool:
     tmp = CHAT_SCHEME_FILE.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(sorted(cwds), indent=2))
     tmp.replace(CHAT_SCHEME_FILE)
+    changes.note("settings")
     return key in cwds
 
 
@@ -13319,6 +13334,7 @@ def _make_home(project: dict, home: str = "") -> None:
                                   "code": os.path.normpath(ppath) if ppath else "",
                                   "createdAt": project.get("createdAt") or int(time.time())},
                                  indent=2), encoding="utf-8")
+        changes.note("tasks", project.get("id", ""))
 
 
 def _drop_home(project: dict, existed: bool) -> None:
@@ -13331,6 +13347,7 @@ def _drop_home(project: dict, existed: bool) -> None:
         pj = home / "project.json"
         if pj.is_file() and json.loads(pj.read_text(encoding="utf-8")).get("id") == project.get("id"):
             pj.unlink()
+            changes.note("tasks", project.get("id", ""))
     if not existed:
         with contextlib.suppress(OSError):
             home.rmdir()
@@ -13401,6 +13418,7 @@ def write_roadmap(project: dict, text: str, base_version: str) -> tuple[bool, di
             except OSError:
                 pass
             return False, {"error": f"could not write {fp}: {e}"}
+        changes.note("tasks", project.get("id", ""))
         return True, {"projectId": project.get("id", ""), "path": str(fp),
                       **_roadmap_state(fp)}
 
@@ -14277,6 +14295,7 @@ def delete_session(sid: str) -> dict:
         arch.discard(sid)
         save_archived(arch)
         deleted["archived"] = True
+    changes.note("sessions", sid)
     return deleted
 
 
@@ -17466,6 +17485,8 @@ def _prune_auto_tick(now: float | None = None) -> bool:
                                                    "tasks": len(res["done"])}), encoding="utf-8")
         except OSError:
             pass
+        else:
+            changes.note("settings")
     return PRUNE_JOB.start("auto", go)
 
 
@@ -17677,6 +17698,8 @@ class OneProxyPerPty:
         with self._lock:
             if self._gen == gen:
                 self._list = (time.monotonic(), [dict(x) for x in out])
+        # A terminal that ended by itself is seen here: the host tells nobody.
+        changes.note_new("sessions", "ptys", sorted((x["id"], bool(x.get("alive"))) for x in out))
         return out
 
     def _keep(self, proxy):
@@ -17700,6 +17723,7 @@ class OneProxyPerPty:
             self._list = None
             self._gen += 1
             self._gone.discard(proxy.id)
+        changes.note("sessions", (proxy.meta or {}).get("room", ""))
         return self._keep(proxy)
 
     def get(self, pty_id):
@@ -17724,6 +17748,26 @@ class OneProxyPerPty:
             with self._lock:
                 self._list = None
                 self._gen += 1
+            changes.note("sessions")
+
+
+def _count_local_ptys() -> None:
+    """In-process terminals (no host): a start and a stop counted here, as
+    OneProxyPerPty does for the host's. Not in backends/ptyrun.py, whose text
+    is the running host's version."""
+    start, stop = ptyrun.create, ptyrun.kill
+
+    def create(*args, **kwargs):
+        sess = start(*args, **kwargs)
+        changes.note("sessions", (sess.meta or {}).get("room", ""))
+        return sess
+
+    def kill(pty_id):
+        try:
+            return stop(pty_id)
+        finally:
+            changes.note("sessions")
+    ptyrun.create, ptyrun.kill = create, kill
 
 
 def attach_pty_host() -> None:
@@ -17746,6 +17790,7 @@ def attach_pty_host() -> None:
                      f"{' (it was already running)' if _BOOT_HOST_EXISTED else ' (started now)'}")
     except Exception as exc:
         ptyrun.use_local()
+        _count_local_ptys()
         _PTY_HOST_MODE = "local"
         # The host may still run every agent (another version, not answering):
         # an empty local list says nothing, so nothing is brought back (finding 2).
@@ -20728,7 +20773,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile = _HeadSink(self.wfile)
 
     def do_HEAD(self):
-        if urlparse(self.path).path == "/api/pty/stream":
+        if urlparse(self.path).path in ("/api/pty/stream", "/api/events"):
             self._send_json(405, {"error": "stream_only"})
             return
         self.do_GET()
@@ -21335,6 +21380,16 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/metrics":
             # #485: the hub's own readings (docs/metrics.md); cheap at any time.
             self._send_json(200, hub_metrics.snapshot())
+            return
+        if p in ("/api/changes", "/api/events"):
+            # P547: what changed since a revision (docs/changes.md); the
+            # second stays open and says so as it happens.
+            told = changes.parse_rev(parse_qs(u.query).get("since", [""])[0])
+            if p == "/api/changes":
+                self._send_json(200, changes.since(told))
+            else:
+                again = changes.parse_rev(self.headers.get("Last-Event-ID"))
+                self._handle_events(told if again is None else again)
             return
         if p == "/api/debug/stacks":
             # #485: every thread's stack, for a hub that froze. This machine only.
@@ -24772,6 +24827,28 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- headless PTY streaming (xterm.js drill-down) ----------
 
+    def _handle_events(self, told: int | None) -> None:
+        """SSE: what changed since ``told``, then each change as it happens.
+        This thread answers once and ends; changes.py keeps the socket."""
+        if changes.full():
+            self._send_json(503, {"error": "too_many_streams"})
+            return
+        first = changes.since(told)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        # No length: the stream ends with its connection (end_headers says so).
+        self.end_headers()
+        self.wfile.write(changes.message(first))
+        self.wfile.flush()
+        sock = self.connection.dup()
+        if not changes.add_stream(sock, first["rev"]):
+            sock.close()                # filled up meanwhile: the page connects again
+            return
+        self.server.hand_over(self.connection)
+        if self.server.stopping:
+            changes.close_streams()     # it stopped as this one was added
+
     def _handle_pty_stream(self, pty_id: str) -> None:
         """SSE: stream a PTY's output to an xterm.js terminal. Sends the current
         screen snapshot first, then live chunks (base64, since terminal bytes
@@ -27769,6 +27846,7 @@ class HubServer(ThreadingHTTPServer):
         # The connections being served (#231): a kept-alive one waits for its
         # next request on a thread of its own until KEEPALIVE_IDLE_S.
         self.open_handlers: set = set()
+        self.handed_over: set = set()
         self.stopping = False
         super().__init__(*args, **kwargs)
 
@@ -27801,8 +27879,22 @@ class HubServer(ThreadingHTTPServer):
                         pass
         return n
 
+    def hand_over(self, connection) -> None:
+        """This connection goes on without its handler (/api/events holds a
+        copy of the socket): when the handler ends, it is closed, not shut
+        down, which would end the copy too."""
+        self.handed_over.add(connection)
+
+    def shutdown_request(self, request):
+        if request in self.handed_over:
+            self.handed_over.discard(request)
+            self.close_request(request)
+            return
+        super().shutdown_request(request)
+
     def shutdown(self):
         self.stopping = True
+        changes.close_streams()
         super().shutdown()
         self.close_idle()
 
@@ -27814,6 +27906,7 @@ class HubServer(ThreadingHTTPServer):
 
     def server_close(self):
         self.stopping = True
+        changes.close_streams()
         super().server_close()
         self.close_idle()
 

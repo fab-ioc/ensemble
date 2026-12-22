@@ -86,6 +86,7 @@ from datetime import datetime
 from pathlib import Path
 
 import message_refs
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -583,6 +584,8 @@ def _save(room_id: str, led: dict) -> None:
     SAVES[room_id] = SAVES.get(room_id, 0) + 1
     global SAVED
     SAVED += 1
+    changes.note("points", room_id)
+    changes.note("inbox", room_id)      # the open asks live in this ledger
     try:
         _CACHE[room_id] = (p.stat().st_mtime_ns, json.loads(body))
     except OSError:

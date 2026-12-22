@@ -79,6 +79,7 @@ import time
 import unicodedata
 import uuid
 
+import changes
 import durable
 import experimental
 import slack_reader
@@ -244,6 +245,7 @@ def _save(project_id: str, st: dict) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(st, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        changes.note_new("settings", f, st, id=project_id)
     except OSError as e:
         _log(f"cannot save what was read: {e}")
 

@@ -46,6 +46,7 @@ import uuid
 from pathlib import Path
 
 from backends.base import DASHBOARD_DIR
+import changes
 import durable
 import filetable
 
@@ -746,6 +747,27 @@ def _write(room: dict, *, removed: int = 0) -> None:
             del history[:-64]
         else:
             _CHANGES.pop(room["id"], None)
+    _note_write(old, room)
+
+
+# What a chat alone moves in its room: a write of only these leaves the task as it was.
+_CHAT_FIELDS = frozenset(("messages", "updatedAt", "_revision", "hopCount", "reads", "interrupts",
+                          "seenAt", "dealtAt", "dealtSince"))
+# What the inbox and the attention list read of a room, besides its messages.
+_INBOX_FIELDS = ("seenAt", "dealtAt", "dealtSince", "lastReport", "lastRealReport", "status",
+                 "waitingFor", "waitMark", "paceHold")
+
+
+def _note_write(old: dict | None, room: dict) -> None:
+    """Count a write (changes.py): always the chat, and the task and the inbox
+    when a field of theirs is another than before."""
+    rid, was = room["id"], old or {}
+    changes.note("chat", rid)
+    if old is None or any(was.get(k) != room.get(k)
+                          for k in (was.keys() | room.keys()) - _CHAT_FIELDS):
+        changes.note("tasks", rid)
+    if old is None or any(was.get(k) != room.get(k) for k in _INBOX_FIELDS):
+        changes.note("inbox", rid)
 
 
 # ---------------------------------------------------------------------------
@@ -1309,6 +1331,8 @@ def delete_room(room_id: str) -> bool:
                 path.unlink()
             except (FileNotFoundError, OSError):
                 pass
+        for kind in ("chat", "tasks", "inbox"):
+            changes.note(kind, room_id)
         return True
 
 

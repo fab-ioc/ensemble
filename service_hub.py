@@ -70,6 +70,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import changes
 import threading
 import time
 from pathlib import Path
@@ -226,6 +227,8 @@ def _write_json(path: Path, value) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+    if path != _lines_file():           # which line is whose: no page shows it
+        changes.note_new("settings", path, value, id=path.parent.parent.name)
 
 
 def _save_state(name: str, st: dict) -> None:

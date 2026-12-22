@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from pathlib import Path
+import changes
 import durable
 
 _d = None
@@ -163,6 +164,8 @@ def _save(data):
         tmp = path.with_suffix(".tmp")
         durable.write_tmp(tmp, json.dumps(data, indent=2))
         tmp.replace(path)
+    changes.note("inbox")
+    changes.note("sessions")
 
 
 def _key(room_id, part):

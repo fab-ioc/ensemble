@@ -18,6 +18,7 @@ the message once and writes the same bytes to every socket.
 from __future__ import annotations
 
 import collections
+import hashlib
 import json
 import threading
 import time
@@ -58,6 +59,21 @@ def note(kind: str, id: str = "") -> int:
         if _STREAMS:
             _COND.notify_all()
         return _REV
+
+
+_LAST: dict[str, bytes] = {}    # what each note_new key held, as a digest
+
+
+def note_new(kind: str, key, value, id: str = "") -> None:
+    """:func:`note`, but only when ``value`` is another than at the last call
+    with this ``key``: for what is written or read on a timer, changed or not,
+    so an idle hub's counter stands still."""
+    now = hashlib.sha1(json.dumps(value, sort_keys=True, default=str).encode("utf-8", "replace")).digest()
+    with _COND:
+        if _LAST.get(str(key)) == now:
+            return
+        _LAST[str(key)] = now
+    note(kind, id)
 
 
 def revision() -> int:

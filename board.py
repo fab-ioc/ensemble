@@ -9,6 +9,7 @@ import threading
 import time
 
 import po_usage
+import changes
 import durable
 
 _d = None
@@ -121,6 +122,7 @@ def _save(state):
     tmp = path.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(state))
     tmp.replace(path)
+    changes.note("tasks")
 
 
 def _ended_at(room, last_active, last_merge, now):
