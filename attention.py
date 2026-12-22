@@ -878,8 +878,8 @@ def _report_to_check(room: dict, msgs: list, po: str | None = None) -> dict | No
     agents = {p.get("identity") for p in room.get("participants", [])
               if p.get("kind") == "agent"}
     reports = [r for r in (room.get("lastReport"), room.get("lastRealReport")) if isinstance(r, dict)]
-    for m in reversed(msgs):
-        if m.get("kind") != "report" or m.get("from", "") not in agents:
+    for m in _d.chatroom.newest_with(msgs, "report", lambda m: m.get("kind") == "report"):
+        if m.get("from", "") not in agents:
             continue
         if m.get("reportKind", "") != "completed":
             continue

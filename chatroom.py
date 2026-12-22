@@ -410,8 +410,9 @@ ROWS_NOTICES = "kind='notice'"
 ROWS_SAID = "kind='pomsg'"
 ROWS_IDS = "id IN (SELECT value FROM json_each(?))"     # with json.dumps(list of ids)
 
-# The same for a line of the log (chat_log.LogMessages.picked).
-_IN_LINE = {ROWS_CARDS: ['"asks":'], ROWS_NOTICES: ['"kind": "notice"'], ROWS_SAID: ['"kind": "pomsg"']}
+# The same for a line of the log (chat_log.LogMessages.holding): the words such
+# a line has, as json.dumps writes them.
+_IN_LINE = {ROWS_CARDS: ('"asks"',), ROWS_NOTICES: ('"notice"',), ROWS_SAID: ('"pomsg"',)}
 
 
 def messages_where(messages, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
@@ -420,10 +421,35 @@ def messages_where(messages, keep, among: str, args: tuple = (), below: int | No
     if hasattr(messages, "where"):
         return messages.where(keep, among, args, below)
     if isinstance(messages, chat_log.LogMessages):
-        words = [json.dumps(i) for i in json.loads(args[0])] if among == ROWS_IDS else _IN_LINE.get(among)
-        if words is not None:
-            return [m for _i, m in messages.picked(words, keep, below)]
+        if among in _IN_LINE:
+            return messages.holding(_IN_LINE[among], keep, below)
+        if among == ROWS_IDS:
+            return [m for _i, m in messages.picked([json.dumps(i) for i in json.loads(args[0])], keep, below)]
     return [m for m in (messages or [] if below is None else messages[:below]) if keep(m)]
+
+
+def messages_with(messages, word: str, keep) -> list[dict]:
+    """The messages ``keep`` says yes to, all of which hold ``word`` as a key
+    or a whole value: with the chat left in its log only their lines are read
+    (``word`` is one of a few, never an id)."""
+    if isinstance(messages, chat_log.LogMessages):
+        return messages.holding((json.dumps(word),), keep)
+    return [m for m in messages or [] if keep(m)]
+
+
+def newest_with(messages, word: str, keep):
+    """The same, the newest first, for one who stops at what it looked for."""
+    if isinstance(messages, chat_log.LogMessages):
+        return reversed(messages.holding((json.dumps(word),), keep))
+    return (m for m in reversed(messages or []) if keep(m))
+
+
+def read_once(room: dict) -> dict:
+    """The room for one who goes through its messages several times: they are
+    a plain list, read once and let go with it."""
+    if isinstance(room.get("messages"), chat_log.LogMessages):
+        return {**room, "messages": list(room["messages"])}
+    return room
 
 
 def message_index(messages, mid: str, below: int | None = None) -> int | None:

@@ -6572,10 +6572,11 @@ def _outside_lines(room_id: str, identity: str) -> list[dict]:
              "label": str(m.get("senderLabel")),
              "ts": float(m.get("typedAt") or m.get("ts") or 0),
              "thread": str(m.get("outsideThread") or "")}
-            for m in room.get("messages") or []
-            if m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
-            and m.get("typed") and m.get("senderLabel")
-            and (not identity or not m.get("agent") or m.get("agent") == identity)]
+            for m in chatroom.messages_with(
+                room.get("messages"), "senderLabel",
+                lambda m: (m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
+                           and m.get("typed") and m.get("senderLabel")
+                           and (not identity or not m.get("agent") or m.get("agent") == identity)))]
 
 
 def _outside_turn(lines: list[dict], text: str, at: float | None, label: str = "",

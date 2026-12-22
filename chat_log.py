@@ -35,13 +35,14 @@ class _Lines:
     """Where the messages of one log are. ``frozen``: the messages, once the
     log is about to be another."""
 
-    __slots__ = ("path", "starts", "ends", "size", "frozen", "__weakref__")
+    __slots__ = ("path", "starts", "ends", "size", "frozen", "places", "__weakref__")
 
     def __init__(self, path: Path):
         self.path = path
         self.starts, self.ends = array.array("Q"), array.array("Q")
         self.size = 0                       # the log's, when these were its lines
         self.frozen: list[dict] | None = None
+        self.places: dict[tuple, tuple] = {}    # words -> (lines looked at, those that hold one)
         with _LOCK:
             for gone in [p for p, held in _LIVE.items() if not held]:
                 del _LIVE[gone]
@@ -65,6 +66,40 @@ class _Lines:
             self._changed()
             return None
         return [data[self.starts[i] - first:self.ends[i] - first] for i in range(a, b)]
+
+    def holding(self, words: tuple, n: int) -> list[int]:
+        """The places below ``n`` whose line holds one of ``words``: kept, so
+        a line is looked at once (a log only grows; another is other _Lines).
+        For words that are always the same, never an id."""
+        done, places = self.places.get(words) or (0, array.array("L"))
+        if done < n:
+            find, more = [w.encode("utf-8") for w in words], array.array("L", places)
+            for a, b in parts(self, done, n):
+                lines = self.raw(a, b)
+                if lines is None:
+                    return list(range(n))       # frozen: every message is looked at
+                more.extend(i for i, x in enumerate(lines, a) if any(w in x for w in find))
+            places = more
+            self.places[words] = (n, places)
+        return [i for i in places if i < n]
+
+    def some(self, places: list[int]) -> list[dict]:
+        """The messages at these places, in order."""
+        out, at = [], 0
+        while at < len(places):         # those near one another are read together
+            end, first = at + 1, self.starts[places[at]]
+            while end < len(places) and self.ends[places[end]] - first <= CHUNK // 16:
+                end += 1
+            a = places[at]
+            lines = self.raw(a, places[end - 1] + 1)
+            try:
+                out += ([self.frozen[i] for i in places[at:end] if i < len(self.frozen)] if lines is None
+                        else [json.loads(lines[i - a]) for i in places[at:end]])
+            except ValueError:
+                self._changed()
+                out += [self.frozen[i] for i in places[at:end] if i < len(self.frozen)]
+            at = end
+        return out
 
     def read(self, a: int, b: int) -> list[dict]:
         lines = self.raw(a, b)
@@ -97,6 +132,16 @@ class _Lines:
             got = self.read(0, len(self.starts))
             if self.frozen is None:
                 self.frozen = got
+
+
+def parts(lines: _Lines, a: int, n: int):
+    """(a, b) of the messages from ``a`` to ``n``, about CHUNK bytes at a time."""
+    while a < n:
+        b, stop = a + 1, lines.starts[a] + CHUNK
+        while b < n and lines.ends[b] <= stop:
+            b += 1
+        yield a, b
+        a = b
 
 
 def freeze(path: Path) -> None:
@@ -137,21 +182,11 @@ class LogMessages(collections.abc.MutableSequence):
             raise IndexError(i)
         return self._tail[at - self._n] if at >= self._n else self._lines.read(at, at + 1)[0]
 
-    def _parts(self):
-        """(a, b) of the log's messages, about CHUNK bytes at a time."""
-        ends, a = self._lines.ends, 0
-        while a < self._n:
-            b, stop = a + 1, self._lines.starts[a] + CHUNK
-            while b < self._n and ends[b] <= stop:
-                b += 1
-            yield a, b
-            a = b
-
     def __iter__(self):
         if self._all is not None:
             yield from self._all
             return
-        for a, b in self._parts():
+        for a, b in parts(self._lines, 0, self._n):
             yield from self._lines.read(a, b)
         yield from list(self._tail)
 
@@ -177,19 +212,27 @@ class LogMessages(collections.abc.MutableSequence):
         if self._all is not None:
             return [(i, m) for i, m in enumerate(self._all[:total]) if keep(m)]
         out, find = [], [w.encode("utf-8") for w in words]
-        for a, b in self._parts():
-            if a >= total:
-                break
-            lines = self._lines.raw(a, min(b, total))
+        for a, b in parts(self._lines, 0, min(total, self._n)):
+            lines = self._lines.raw(a, b)
             if lines is None:
-                got = list(enumerate(self._lines.frozen[a:min(b, total)], a))
+                got = list(enumerate(self._lines.frozen[a:b], a))
             else:
                 try:
                     got = [(i, json.loads(x)) for i, x in enumerate(lines, a) if any(w in x for w in find)]
                 except ValueError:
-                    got = list(enumerate(self._lines.read(a, min(b, total)), a))
+                    got = list(enumerate(self._lines.read(a, b), a))
             out += [(i, m) for i, m in got if keep(m)]
         return out + [(i, m) for i, m in enumerate(self._tail, self._n) if i < total and keep(m)]
+
+    def holding(self, words: tuple, keep, below: int | None = None) -> list[dict]:
+        """As :meth:`picked`, without the places, for words that are always the
+        same: where they are is remembered, so asking again reads those lines only."""
+        total = len(self) if below is None else max(0, min(below, len(self)))
+        if self._all is not None:
+            return [m for m in self._all[:total] if keep(m)]
+        n = min(total, self._n)
+        got = self._lines.some(self._lines.holding(words, n)) if n else []
+        return [m for m in got + self._tail[:total - n] if keep(m)]
 
     def __eq__(self, other):
         if not isinstance(other, (list, LogMessages)):

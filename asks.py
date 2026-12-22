@@ -1053,6 +1053,7 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
         return hit[1]
     if sids:
         _d.note_session_owners(room)
+    room = _d.chatroom.read_once(room)
     texts = {m.get("id"): m.get("text") or "" for m in room.get("messages") or []}
     stored = {m.get("id") for m in room.get("messages") or [] if isinstance(m.get("asks"), list)}
     cards, src = {}, {}     # src: the words of a card its Ask: lines make (not an ensemble_ask's)
