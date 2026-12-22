@@ -1247,10 +1247,13 @@ session with no room opens as a click does), and from a task link (`runTaskActio
 ⋯ holds the task's actions as the middle's does (`pdChatMenuItems`, without Open in new panel;
 its terminal items act on its own frame; *Show in Workspace* brings the task back to the middle,
 where its tools are, its panel closing, and its Files tool comes out: `openWorkspaceTab`); its
-chat is `session.html` embedded, polling its room
-every 10 s while nobody types in it (`data-chat-slow`) and every 30 s while it is off screen
+chat is `session.html` embedded, which
+listens (`chatListen`, `docs/changes.md`): it reads its room when the hub names it, at most every
+2 s while nobody types in it (`data-chat-slow`) and every 60 s while it is off screen
 (behind a tab, parked, hidden: the host's classes on the frame's ancestors, `chatOffScreen`),
-at once when it comes back or into focus; the middle's own chat polls every 2 s as before. The
+at once when it comes back or into focus; the middle's own chat at most once a
+second (after a quiet time one more reading may come 0.5 s after the first). While the
+live line is down they ask every 10, 60 and 2 s. The
 rooms open are remembered per browser (`cd-chat-panels`) and come back in their kept places
 after a reload (`pdRuntimeRestore`; a room no longer listed, or the task in the middle, is
 dropped; a runtime panel that came back in front of the conversation's stack goes behind the

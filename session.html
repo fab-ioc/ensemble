@@ -8,6 +8,7 @@
 <title>Ensemble — session</title>
 <script src="/static/noun.js"></script>
 <script src="/static/hub-resilience.js"></script>
+<script src="/static/hub-line.js"></script>
 <script src="/static/frame-guard.js"></script>
 <link rel="icon" type="image/svg+xml" href="/static/icons/favicon.svg">
 <link rel="icon" href="/static/icons/favicon.ico" sizes="16x16 32x32 48x48">
@@ -8089,7 +8090,7 @@ async function checkSolo() {
     checkSolo.noSidSig = sig; CHAT_DRAWN = true; renderBubbles(rows); return;
   }
   checkSolo.noSidSig = null;   // a session drew the chat: a later no-session state draws again
-  if (checkSolo.busy) return;   // one stat request at a time
+  if (checkSolo.busy) { checkSolo.again = true; return; }   // one stat request at a time
   checkSolo.busy = true;
   try {
     const s = await pollFetch('/api/session/' + encodeURIComponent(SOLO_SID) + '?stat=1').then(r => r.json());
@@ -8103,8 +8104,11 @@ async function checkSolo() {
       // re-renders only when the turn count changed (heavier, but reliable).
       renderSolo(SOLO_SID, SOLO_AGENT, false);
     }
-  } catch (e) {}
-  finally { checkSolo.busy = false; }
+  } catch (e) { CHAT_RETRY = true; }
+  finally {
+    checkSolo.busy = false;
+    if (checkSolo.again) { checkSolo.again = false; checkSolo(); }
+  }
 }
 let ROOM_OBJ = null;   // last room payload, so we can mount the terminal on demand to read a prompt
 let SOLO_AGAIN = false;   // a forced render was asked for while one was fetching
@@ -8206,13 +8210,17 @@ async function renderSolo(sid, agentId, force) {
     renderBubbles(items);
     if (!wantOk) soloWantFailed(w);
   } catch (e) {
-    if (SOLO_WANT) soloWantFailed(SOLO_WANT);
+    CHAT_RETRY = true;
+    const want = SOLO_WANT;
+    let own = false;   // a link's own retry is due: the stat check does not read the chat as well
+    if (want) { soloWantFailed(want); own = !want.loaded; }
     else if (GOTO && !CHAT_DRAWN) {
       // A link opened with the chat, which has never loaded: the stat poll will
       // not ask again for an unchanged transcript, so try again here, then say so.
-      if (++SOLO_FIRST_TRIES < 3) setTimeout(renderSolo, 2000 * SOLO_FIRST_TRIES, SOLO_SID, SOLO_AGENT, true);
+      if (++SOLO_FIRST_TRIES < 3) { own = true; setTimeout(renderSolo, 2000 * SOLO_FIRST_TRIES, SOLO_SID, SOLO_AGENT, true); }
       else { const mid = GOTO; GOTO = ''; gotoFail(mid, 'The linked message could not be loaded. Reload the page to try again.'); }
     }
+    if (!own) _soloStatKey = '';
   } finally {
     SOLO_FETCHING = false;
     if (SOLO_AGAIN) { SOLO_AGAIN = false; renderSolo(SOLO_SID, SOLO_AGENT, true); }
@@ -8728,8 +8736,9 @@ function thrApply(v, d) {
   out.items = items; out.sig = d.sig;
   return out;
 }
+let THR_NEXT = false;      // something changed while the channel was read: read once more
 async function renderThreaded(force) {
-  if (THR_FETCHING) { if (force) THR_AGAIN = true; return; }
+  if (THR_FETCHING) { if (force) THR_AGAIN = true; else THR_NEXT = true; return; }
   THR_FETCHING = true;
   const roomTs = roomLatestTs(ROOM_OBJ), gen = THR_GEN;
   let asked = false, uptoFor = '';
@@ -8835,13 +8844,16 @@ async function renderThreaded(force) {
     thrAnyWatch(d);
     showLatest();
   } catch (e) {
+    CHAT_RETRY = true;
     if (asked) THR_ASKED = '';      // a link's card: asked again on the next poll
     if (e?.name === 'AbortError') chatCatchup('poll-timeout', THR_LATEST_MID);
     globalThis.EnsembleProgress?.clear('thread-build');
     if (!THREAD_MODE && !CHAT_DRAWN) renderSolo(SOLO_SID, SOLO_AGENT, true);
   } finally {
     THR_FETCHING = false;
+    const next = THR_NEXT; THR_NEXT = false;
     if (THR_AGAIN) { THR_AGAIN = false; renderThreaded(true); }
+    else if (next) renderThreaded(false);
   }
 }
 // The pages held, drawn: the pages above, then the view the hub last sent.
@@ -9973,6 +9985,7 @@ function pollFetch(url, init, ms = 30000) {
   return fetch(url, Object.assign({}, init || {}, { signal: ctl.signal }));
 }
 let REFRESH_BUSY = false, REFRESH_AGAIN = false;
+let CHAT_RETRY = false;   // a read of the chat failed: asked again though nothing changed (chatCheck)
 let ROOM_ETAG = '';
 let ROOM_LAST = null;  // last received room; a deferred draw may still show the prior one
 let ROOM_LATEST_MID = '', ROOM_MISSING = null, ROOM_REPAIR_TIMER = 0;
@@ -10001,6 +10014,7 @@ setInterval(() => { if (ROOM_LATEST_MID && !document.hidden) roomWatch(ROOM_LATE
 async function refresh() {
   if (REFRESH_BUSY) { REFRESH_AGAIN = true; return; }
   REFRESH_BUSY = true;
+  CHAT_RETRY = false;
   try { await refreshRoom(); }
   finally {
     REFRESH_BUSY = false;
@@ -10091,11 +10105,12 @@ async function refreshRoom() {
     }
   }
   catch(e) {
+    CHAT_RETRY = true;
     if (e?.name === 'AbortError') chatCatchup('poll-timeout', ROOM_LATEST_MID || THR_LATEST_MID);
     if (!ROOM_OBJ) setText($('#hint'), 'Cannot load the conversation yet; retrying.');
     return;
   }
-  if (!room || room.error) { setText($('#title'), '(session not found)'); if (!ROOM_OBJ) setText($('#hint'), 'Cannot send: session not found.'); return; }
+  if (!room || room.error) { CHAT_RETRY = true; setText($('#title'), '(session not found)'); if (!ROOM_OBJ) setText($('#hint'), 'Cannot send: session not found.'); return; }
   // A press on the page: what the poll brought is shown once it is over (#198).
   if (typeof pgDefer === 'function' && pgDefer(() => refreshShow(room, ticket, sendsGen))) return;
   refreshShow(room, ticket, sendsGen);
@@ -10201,7 +10216,8 @@ function refreshShow(room, ticket, sendsGen) {
     roomWatch((room.messages || []).slice(-1)[0]?.id || '');
   }
   renderCmtTray();   // Submit follows the session starting or stopping; otherwise a no-op
-  updateAgentStatus();
+  if (HubLine.live && AGENTS_READ && AGENTS_READ.ok && AGENTS_READ.of === agentIds()) showAgentStatus(AGENTS_READ);
+  else updateAgentStatus();
 }
 
 // Live per-agent status: working (recent output) / idle / stopped. Drives both
@@ -10223,7 +10239,11 @@ function agentState(a, ptyMap, liveMap) {
   if (cs === 'idle') return { cls: 'idle', txt: 'idle' };
   return ptyState(ptyMap[a.ptyId]);
 }
+// The last answer about the agents' states, and which terminals it was read for.
+let AGENTS_READ = null;
+const agentIds = () => ROOM_AGENTS.map(a => a.ptyId + ' ' + a.sessionId).join();
 async function updateAgentStatus() {
+  const of = agentIds();
   let ptys = [], live = [], ok = true;
   // A read that failed is drawn as nothing, but says so (ok): no stop is
   // concluded from it (#361).
@@ -10233,6 +10253,11 @@ async function updateAgentStatus() {
   } catch(e) { return; }
   const map = {}; ptys.forEach(x => map[x.id] = x);
   const lmap = {}; (live || []).forEach(x => { if (x.sessionId) lmap[x.sessionId] = x.status; });
+  AGENTS_READ = { map, lmap, ok, of };
+  showAgentStatus(AGENTS_READ);
+  return ok;
+}
+function showAgentStatus({ map, lmap, ok }) {
   // Terminal-header dots (present only when terminals are built/shown).
   document.querySelectorAll('.adot').forEach(dot => {
     const s = onMentionState({ onMention: !!dot.dataset.onmention, ptyId: dot.dataset.pty }, map)
@@ -12843,7 +12868,8 @@ try { if (window.parent !== window) window.parent.postMessage({ type: 'chat-read
 if (window.parent === window) poColourFetch();
 else setTimeout(() => { if (!PO_PROJECTS) poColourFetch(); }, 1500);
 window.addEventListener('visibilitychange', () => { if (!document.hidden && window.parent === window) poColourFetch(); });
-setInterval(() => { if (window.parent === window && !document.hidden) poColourFetch(); }, 60000);
+// A chat on its own reads them again when a project changed.
+if (window.parent === window) HubLine.list({ name: 'po-colours', every: 60000, check: 300000, kinds: ['tasks', 'settings'], fetch: () => poColourFetch() });
 // #311: on a phone the PO chat shows one line naming what waits in the Inbox
 // (CSS shows it only there). The page writes the counts on this frame as
 // data-inbox-wait='{"q":3,"check":1,"wait":0}', so a reloaded frame reads them
@@ -14087,14 +14113,14 @@ function updPutBack(box) {
   STICK = nearEnd(box);
   showLatest();
 }
-// The poll also asks, every 30 s, whether the page on disk is still this one.
-// Embedded in the dashboard (#150): a chat off screen (the page's tab in the
-// background, or its panel behind another tab, parked or hidden: the host's
-// own classes on the frame's ancestors, same origin) polls the room every
-// 60 s as a keep-alive; a chat panel of its own that is not being typed in
-// (data-chat-slow on its frame, no focus here) every 10 s; the one in use
-// every 2 s. Coming back on screen, or into focus, it polls at once.
-let TICK = 0;
+// The chat listens (P547 step 4, #490; static/hub-line.js, docs/changes.md): it
+// is read when the hub names it, its sessions or its terminals, and a chat
+// nobody works in asks nothing. While the live line is down it asks as before:
+// the chat in use every 2 s; a chat panel of its own that is not being typed in
+// (data-chat-slow on its frame, no focus here) every 10 s; one off screen
+// (#150: the page's tab in the background, or its panel behind another tab,
+// parked or hidden: the host's own classes on the frame's ancestors, same
+// origin) every 60 s. Coming back on screen, or into focus, it reads at once.
 function chatOffScreen() {
   if (document.hidden) return true;
   try { const f = window.frameElement; if (f && f.closest('.dk-off, .dk-parking, .pd-off')) return true; } catch (e) { return false; }
@@ -14122,15 +14148,72 @@ try {
 function chatSlow() {
   try { const f = window.frameElement; return !!(f && f.hasAttribute('data-chat-slow')) && !document.hasFocus(); } catch (e) { return false; }
 }
-function tick() {
-  CHAT_LAST_TICK = Date.now();
-  TICK++;
-  ensUpd.poll();
-  if (chatOffScreen()) { if (TICK % 30) return; }
-  else if (chatSlow() && TICK % 5) return;
-  refresh();
+// The least time between two readings: while the line is up, after a change
+// (the first after a quiet second is read at once; agents that write without a
+// pause cost one reading a second); while it is down, the pace of asking.
+// chatPace() adds the one exception.
+function chatEvery() {
+  if (chatOffScreen()) return 60000;
+  return HubLine.live ? (chatSlow() ? 2000 : 1000) : chatSlow() ? 10000 : 2000;
 }
-function tickNow() { TICK = 0; refresh(); }
+// How long after its last reading the chat is read though nothing more was
+// said. The hub works out what a transcript means for the points and the sends
+// 2 to 3 s apart, and keeps some answers for 10 s, so a reading right after a
+// change can be too early for those: it is read twice more, then it is quiet.
+const CHAT_SETTLE = [3500, 11500], CHAT_SAFETY_MS = 300000;
+let CHAT_HEARD = Date.now(), CHAT_LIST = null;
+// The first reading after a quiet time may be followed by one more after half a
+// second: a PO chat's first only starts the work on its threads, and the next
+// one gets them. During a run of changes it does not come back.
+const CHAT_QUIET_MS = 2000;
+let CHAT_READS = 2;       // readings since the first news after a quiet time
+function chatHeard() {
+  const now = Date.now();
+  if (now - CHAT_HEARD >= CHAT_QUIET_MS) CHAT_READS = 0;
+  CHAT_HEARD = now;
+}
+function chatPace() {
+  const every = chatEvery();
+  return CHAT_READS === 1 && every === 1000 ? 500 : every;
+}
+function chatCheck() {
+  if (chatOffScreen()) return Infinity;       // read when it is shown
+  const at = CHAT_LIST.at, next = CHAT_SETTLE.find(ms => at < CHAT_HEARD + ms);
+  const wait = CHAT_RETRY || (ROOM_PENDING && ROOM_PENDING.state !== 'failed') ? 2000
+    : ((ROOM_OBJ && ROOM_OBJ.sends) || []).some(s => s.state === 'queued') ? 5000 : CHAT_SAFETY_MS;
+  return Math.max(chatEvery(), Math.min(wait, next ? CHAT_HEARD + next - at : Infinity));
+}
+// Whether a change is this chat's: 2 read it, 1 perhaps (it names nothing, or
+// the project): it can wait half a minute, 0 not.
+const CHAT_KINDS = ['chat', 'points', 'threads', 'tasks', 'sessions', 'said', 'turn'];
+function chatNews(c) {
+  // An agent the hub's quick look does not see (no terminal here, no status of
+  // its own): its transcript is counted every 5 s, as work.
+  if (c.kind === 'work' && c.id && ROOM_AGENTS.some(a => a.sessionId === c.id && !(AGENTS_READ
+      && (((AGENTS_READ.map[a.ptyId] || {}).alive) || AGENTS_READ.lmap[c.id])))) { chatHeard(); return 2; }
+  if (!CHAT_KINDS.includes(c.kind)) return c.kind === 'settings' ? 1 : 0;
+  const mine = c.id === ROOM || (c.id && ROOM_AGENTS.some(a => a.sessionId === c.id || a.ptyId === c.id));
+  if (!mine && !(c.id === '' && (c.kind === 'said' || c.kind === 'turn')))
+    return !c.id || (ROOM_OBJ && c.id === ROOM_OBJ.projectId) ? 1 : 0;
+  chatHeard();
+  return 2;
+}
+function chatListen() {
+  const slow = { unnamed: 30000 };
+  CHAT_LIST = HubLine.list({ name: 'chat', match: chatNews, slow, every: chatPace, check: chatCheck, hidden: () => true,
+    fetch: async () => { CHAT_READS++; await refresh(); return !CHAT_RETRY; } });
+  // Anything may have changed: the late reads are due as after a change.
+  HubLine.on(m => { if (m.all) CHAT_HEARD = Date.now(); });
+  // Who works: read with the chat while the line is down.
+  HubLine.list({ name: 'agents', slow, check: () => chatOffScreen() ? Infinity : CHAT_SAFETY_MS, every: () => HubLine.live ? chatEvery() : Infinity,
+    match: c => c.kind === 'turn' || c.kind === 'sessions' ? chatNews(c) : 0, fetch: () => updateAgentStatus() });
+  // Whether the page on disk is still this one; poll() has a 30 s gate of its own.
+  HubLine.list({ name: 'config', every: 30500, check: CHAT_SAFETY_MS, kinds: ['pages'], hidden: () => true, fetch: () => ensUpd.poll() });
+  setInterval(tick, 2000);
+}
+// Asks nothing: a gap in it says that the computer or the page slept.
+function tick() { CHAT_LAST_TICK = Date.now(); }
+function tickNow() { if (CHAT_LIST) { CHAT_LIST.dirty = 0; CHAT_LIST.at = Date.now(); } refresh(); }
 let CHAT_LAST_TICK = Date.now(), CHAT_WAS_HIDDEN = false;
 function chatResumed() {
   if (document.hidden) return;
@@ -14149,7 +14232,7 @@ window.addEventListener('focus', chatResumed);
 window.addEventListener('pageshow', e => { if (e.persisted) chatResumed(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) CHAT_WAS_HIDDEN = true; else chatResumed(); });
 if (!ROOM) { $('#title').textContent = '(no session id)'; }
-else { FileLinks.watch(); MdTables.watch(); refresh(); setInterval(tick, 2000); }
+else { FileLinks.watch(); MdTables.watch(); refresh(); chatListen(); }
 </script>
 </body>
 </html>
