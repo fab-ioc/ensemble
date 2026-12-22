@@ -50,6 +50,7 @@ import changes
 import chat_store
 import durable
 import filetable
+import state_db
 
 ROOMS_DIR = DASHBOARD_DIR / "rooms"
 HUMAN_IDENTITY = "user"

@@ -11,6 +11,7 @@ import time
 import po_usage
 import changes
 import durable
+import state_db
 
 _d = None
 _LOCK = threading.RLock()

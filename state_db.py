@@ -651,7 +651,7 @@ class Writer:
         record_check(self.dir, began, same, moving, differences, time.monotonic() - t0)
         if differences:
             self._take([(d["path"], True) for d in differences])
-            _say(self, f"The nightly comparison of the database with the files found {len(differences)} "
+            _say(self, f"Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}). This hub stays on its files, which are unharmed; the database "
                        "was put right from them, and is compared again tonight.")
@@ -712,7 +712,7 @@ def record_check(state_dir: Path, began: float, same: int, moving: int, differen
 
 _LOCK = threading.RLock()       # switching on and off
 _WRITER: Writer | None = None
-_COPYING = False
+_COPYING: object | None = None     # one start's own mark, while it makes the copy
 _NEXT_CHECK = 0.0
 
 
@@ -765,7 +765,7 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False) -> 
     state_dir = Path(state_dir)
     with _LOCK:
         if not on:
-            w, _WRITER = _WRITER, None
+            w, _WRITER, _COPYING = _WRITER, None, None
             if w:
                 w.close()
             if read_status(state_dir):
@@ -778,27 +778,30 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False) -> 
             if not by_person:
                 return
             update_status(state_dir, stopped=None)
-        _COPYING = True
-    threading.Thread(target=_begin, args=(state_dir, tell), name="state-database-start", daemon=True).start()
+        mark = _COPYING = object()
+    threading.Thread(target=_begin, args=(state_dir, tell, mark), name="state-database-start", daemon=True).start()
 
 
-def _begin(state_dir: Path, tell) -> None:
+def _begin(state_dir: Path, tell, mark: object) -> None:
     global _WRITER, _COPYING
     w = Writer(state_dir, tell)
     try:
         if not read_status(state_dir).get("copy"):
             made = full_copy(state_dir)
-            update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+            with _LOCK:
+                if _COPYING is not mark:
+                    return          # switched off meanwhile: the next switch-on makes its own copy
+                update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
         with _LOCK:
-            if not _COPYING:
-                return              # switched off meanwhile
-            _WRITER, _COPYING = w, False
+            if _COPYING is not mark:
+                return
+            _WRITER, _COPYING = w, None
             w.thread.start()
     except Exception as e:          # noqa: BLE001 — no copy: nothing is written to the database
         with _LOCK:
-            if not _COPYING:
+            if _COPYING is not mark:
                 return
-            _COPYING, _WRITER = False, w
+            _COPYING, _WRITER = None, w
         _stopped(w, f"the full copy of the state could not be made ({e})")
 
 
@@ -843,7 +846,7 @@ def stop() -> None:
     """The hub ends: what was told goes in first (a restart reads the rest)."""
     global _WRITER, _COPYING
     with _LOCK:
-        w, _WRITER, _COPYING = _WRITER, None, False
+        w, _WRITER, _COPYING = _WRITER, None, None
     if w:
         w.close()
 

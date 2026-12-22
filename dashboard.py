@@ -185,6 +185,8 @@ import task_brief
 import usage
 import warm_cache
 import durable
+# The hub's saves in a database beside its files (#491): docs/database.md.
+import state_db
 import startup
 import gzip
 import listdelta
@@ -7109,6 +7111,38 @@ def tell_po_review_limit(room: dict, rounds: int, limit: int) -> bool:
                                               f"{rounds} of {limit} rounds used; its owner's question follows"),
                            room["id"])
     return bool(res)
+
+
+DATABASE_REFUSAL = ("Saving to a database as well is experimental: it is for the people on this hub's list, "
+                    "with Experimental switched on in Settings.")
+
+
+def tell_po_database(text: str) -> bool:
+    """What the database beside the files found, or why it stopped
+    (state_db.py), as a note in the chat of the PO who works on Ensemble
+    here; it rides that PO's next wake. A hub without one shows it on its
+    health line alone. True when it was posted."""
+    repo = (load_settings().get("feedbackRepo") or feedback.DEFAULT_REPO).strip()
+    po_rid = ((issues.target_project(repo) or {}).get("poRoomId") or "").strip()
+    po_room = chatroom.get_room(po_rid) if po_rid else None
+    if po_room is None:
+        return False
+    res = chatroom.post_report(po_rid, digest.SENDER, chatroom.po_identity(po_room), f"**database**: {text}",
+                               {"reportKind": "database", "reporter": digest.SENDER}, wake=False)
+    if res:
+        quiet_reports.hold(po_rid, res["message"]["id"], quiet_reports.gist("database", text))
+    return bool(res)
+
+
+def switch_database(*, by_person: bool = False) -> None:
+    """The database writing follows its setting, which counts only while
+    Experimental is on. ``by_person``: switched on just now, which also
+    starts it again after a failure. Never raises."""
+    try:
+        state_db.switch(load_settings().get("database") is True and experimental.enabled(),
+                        DASHBOARD_DIR, tell_po_database, by_person=by_person)
+    except Exception as e:      # noqa: BLE001 — the hub runs on its files
+        print(f"[database] not switched: {e!r}", flush=True)
 
 
 def append_review_log(room: dict, entry: str) -> Path:
@@ -22734,6 +22768,8 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings(data)
             else:
                 save_settings(data)
+            if "database" in data or "experimental" in data:
+                switch_database(by_person=data.get("database") is True)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
@@ -25860,6 +25896,28 @@ class Handler(BaseHTTPRequestHandler):
             # #450: every file link in a text, as the page will draw it: ok, fixed or broken.
             self._send_json(*links_check_answer(data if isinstance(data, dict) else {}))
             return
+        if p == "/api/database":
+            # #491: {"do": "check"} compares the database with the files now;
+            # {"do": "start"} writes to it again after a failure.
+            why = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "forbidden", "message": why})
+                return
+            do = data.get("do") if isinstance(data, dict) else None
+            if do not in ("check", "start"):
+                self._send_json(400, {"error": "bad_do", "message": "do: check or start"})
+                return
+            if load_settings().get("database") is not True or not experimental.enabled():
+                why = "Saving to a database as well is off."
+            elif do == "start":
+                why = state_db.start_again(DASHBOARD_DIR, tell_po_database)
+            else:
+                why = "" if state_db.check_now() else "Nothing is being written to the database."
+            if why:
+                self._send_json(409, {"error": "not_done", "message": why})
+                return
+            self._send_json(200, {"ok": True, "database": state_db.health(DASHBOARD_DIR)})
+            return
         if p == "/api/move-check":
             # Run the move check again; {"repair": false} only looks.
             repair = not (isinstance(data, dict) and data.get("repair") is False)
@@ -28344,6 +28402,8 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
+    # The database beside the files (#491), when its setting is on.
+    switch_database()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
     service_hub.start_scheduler()
@@ -28387,6 +28447,7 @@ def main():
             time.sleep(3600)
     except KeyboardInterrupt:
         print()
+        state_db.stop()
 
 
 
