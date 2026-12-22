@@ -40,7 +40,9 @@ endpoint under ``--fewer`` (0.65) times as often as main, and still at least
 
 - equal numbers of slow reads: at main's slowest 5, 10 or 20% (DEPTHS; main
   asked 430 times: the 22nd, 44th and 87th slowest of each), the branch's read
-  of the same rank from the top is over main's by the same limits; or
+  of the same rank from the top is over main's by the same limits (a rank
+  deeper than the branch's number of reads is left out; without the first one
+  the p95 rule stands alone); or
 - the quickest reads are slower too: the branch's p10 is more than
   ``--quick-ratio`` (1.3) times main's. Then every read may be slower, and
   equal ranks would hide it: with half the reads there are half the slow ones.
@@ -666,7 +668,8 @@ def main() -> int:
     ap.add_argument("--min-n", type=int, default=100, help="p95 judged only for endpoints asked this often")
     ap.add_argument("--fewer", type=float, default=.65,
                     help="an endpoint asked under this times as often as on main is also judged on equal numbers of slow reads")
-    ap.add_argument("--quick-ratio", type=float, default=1.3, help="on such an endpoint, a p10 over main's times this makes a p95 over the limit count again")
+    ap.add_argument("--quick-ratio", type=float, default=1.3, help="on such an endpoint, a p10 over main's times this "
+                    "makes a p95 over the limit count again")
     ap.add_argument("--max-ms", type=float, default=5000, help="answers over this ...")
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")

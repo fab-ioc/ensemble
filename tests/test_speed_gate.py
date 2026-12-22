@@ -176,6 +176,20 @@ class AskedLess(unittest.TestCase):
             for v in self.verdicts(branch, main):
                 self.assertTrue(v["pass"])
 
+    def test_the_floor_holds_at_equal_ranks(self):
+        # The middle reads 1.75 times slower, but only 15 ms.
+        main = self.reads([10] * 300 + [20] * 75 + [100] * 5 + [400] * 20)
+        branch = self.reads([10] * 100 + [35] * 75 + [100] * 5 + [400] * 20)
+        for floor, passes in ((20, True), (10, False)):
+            a = opts(ratio=1.4, floor_ms=floor)
+            self.assertEqual(G.judge(main, branch, a)["pass"], passes)
+            self.assertEqual(G.confirm((main, branch), (main, branch), a)["pass"], passes)
+
+    def test_a_rank_deeper_than_the_branchs_reads_is_left_out(self):
+        row = lambda n: self.reads([10] * n)["endpoints"][0]  # noqa: E731
+        self.assertEqual([x["rank"] for x in G._fewer(row(1000), row(150), opts())["ranks"]], [51, 101])
+        self.assertIsNone(G._fewer(row(2200), row(100), opts()))
+
     def test_asked_as_often_or_more_is_judged_as_before(self):
         most = self.MAIN[::4] + self.MAIN[1::4] + self.MAIN[2::4]  # 0.75 of main's reads
         for reads in (self.MAIN, self.MAIN * 2, most):
