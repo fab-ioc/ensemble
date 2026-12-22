@@ -3,6 +3,7 @@ on ensemble_create_task / ensemble_update_task, the state on ensemble_report,
 the goal backfill, and the branch's commit times the stale mark is made from."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import tempfile

@@ -14,6 +14,7 @@ path it opens in its title; [text](path), a code span, a path with a line,
 a missing file and a code file keep their words. The names come in the same
 one request that asks whether the files are there, and a redraw asks nothing.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import html
 import json
 import re

@@ -4,6 +4,7 @@ agent writes it (either slash, a #, spaces, %-escapes, a line on its end, a
 is missing, and a moved or renamed one is offered."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile

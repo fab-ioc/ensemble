@@ -9,6 +9,7 @@ shows it in the colours thread and not in the tables thread.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

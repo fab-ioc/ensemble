@@ -3,6 +3,7 @@ young the session is, and the hub hands over by itself once it has gone
 ``MARGIN_TOKENS`` further."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import time
 import unittest

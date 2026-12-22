@@ -6,6 +6,7 @@ tasks' worktrees, folders and conversations go, the running task, Documents
 and the unmerged branch stay, and a pruned task keeps its slim record."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

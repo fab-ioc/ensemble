@@ -14,6 +14,7 @@ nothing the hook does can stand between the agent and its tool.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

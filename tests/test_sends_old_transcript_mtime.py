@@ -5,6 +5,7 @@ answers are shortened to avoid carrying unrelated conversation into a fixture.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 from pathlib import Path

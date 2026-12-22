@@ -1,5 +1,6 @@
 """P261: a path written from the folder holding the projects, or from the
 user's home, resolves as written; those folders are never walked by name."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import unittest
 from pathlib import Path

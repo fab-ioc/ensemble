@@ -9,6 +9,7 @@ the hub attaches a hidden console to itself at startup, before its first
 spawn, and every subprocess.run of a console program asks for no window."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import ast
 import inspect
 import subprocess

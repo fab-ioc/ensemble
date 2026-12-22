@@ -4,6 +4,7 @@ project's row how many threads its PO chat lists and a signature of them
 never building one."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 from unittest import mock
 

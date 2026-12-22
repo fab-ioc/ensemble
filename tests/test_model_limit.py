@@ -10,6 +10,7 @@ rule, and every resume the next morning ended on the same line.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import threading

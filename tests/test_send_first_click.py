@@ -1,4 +1,5 @@
 """Real CDP pointer sequences against an isolated dashboard hub."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import unittest
 from unittest import mock

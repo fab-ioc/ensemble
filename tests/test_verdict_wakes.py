@@ -3,6 +3,7 @@
 and comment verdicts, and a late changes-requested, still ring the PO."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import unittest
 from pathlib import Path

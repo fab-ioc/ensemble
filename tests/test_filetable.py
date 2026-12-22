@@ -1,5 +1,6 @@
 """#228: the file table re-lists only folders that moved and re-stats only
 recent or named files; a full walk catches the rest."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import tempfile
 import time

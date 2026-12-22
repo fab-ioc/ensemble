@@ -13,6 +13,7 @@ caller gets 403) runs on a spare-port hub; see the task's report.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

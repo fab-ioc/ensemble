@@ -8,6 +8,7 @@ real script through PowerShell (plain, inside a PTY, and through a .cmd
 wrapper the way npm's codex.cmd is reached) into a receiver that records the
 argv it was given.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import shutil
 import subprocess

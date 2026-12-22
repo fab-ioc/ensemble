@@ -14,6 +14,7 @@ card, thread, inbox) in that directory: the built look next to the drawing.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

@@ -22,6 +22,7 @@ Checked:
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 
 from tests import test_left_panel_threads_cdp as ldt

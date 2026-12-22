@@ -16,6 +16,7 @@ Motors has a PO chat with three threads and a file in its folder. Checked:
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

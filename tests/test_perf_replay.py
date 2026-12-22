@@ -1,6 +1,7 @@
 """The PO chat replay's budgets (#265 review 2): every endpoint's tail, a
 page request left without an answer, and a step that ends away from the chat
 are failures."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import sys
 import tempfile

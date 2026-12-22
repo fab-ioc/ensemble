@@ -9,6 +9,7 @@ at the end is followed; a picture arriving while scrolled up moves nothing.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

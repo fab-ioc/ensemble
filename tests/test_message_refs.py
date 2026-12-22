@@ -5,6 +5,7 @@ the hub finds that message in a room's messages or in a solo chat's transcript
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import time

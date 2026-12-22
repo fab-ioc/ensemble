@@ -1,6 +1,7 @@
 """Walk all setup screens in Chrome on an empty hub at desktop and phone width."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

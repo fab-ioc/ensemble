@@ -6,6 +6,7 @@ pool named by the limit id Codex reports, never by the model a turn ran on
 actually run on."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import json
 import os

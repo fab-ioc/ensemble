@@ -1,4 +1,5 @@
 """Desktop CDP measurements using #167's isolated hub and conversation fixtures."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 from tests import test_phone_focus as focus
 

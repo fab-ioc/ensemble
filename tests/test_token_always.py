@@ -28,6 +28,7 @@ The token is never printed: assertions compare it, messages never hold it.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import inspect
 import io

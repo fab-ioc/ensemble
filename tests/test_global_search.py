@@ -8,6 +8,7 @@ puts a transcript under the task that held it, by any of its conversations
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

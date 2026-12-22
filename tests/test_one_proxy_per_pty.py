@@ -5,6 +5,7 @@ lease) and tells seats apart by identity. The PTY host client hands out a
 fresh object per lookup, so without this the hub-line reservation saw
 "another seat" every time and every hub line was refused as "stopped before
 the message could be typed"."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import threading
 import unittest
 

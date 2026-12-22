@@ -2,6 +2,7 @@
 what was ticked, each part checked again; never a task that is not Done, a
 running one, a PO's room, Documents, an unmerged branch. On a throwaway repo,
 project home and state folder, with a fake hub."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

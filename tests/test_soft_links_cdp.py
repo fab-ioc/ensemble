@@ -10,6 +10,7 @@ word before it ("My Folder/notes/", "#433 Clickable links.md", "Screen
 layout.png") grows to the longest reading the hub has, a picture's thumbnail
 with it; one with no longer reading there stays as drawn ("#433 Missing
 plan.md": a "plan.md" link, not written yet). A middle click opens a tab too."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import threading

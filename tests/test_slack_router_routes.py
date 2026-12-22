@@ -8,6 +8,7 @@ Slack answers go through the real ``slack_reader.read_stream`` (the
 test_slack_router_reach harness); all names and ids are made up. The two
 small-talk texts have the shape of two real messages that were dropped."""
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import re
 import shutil

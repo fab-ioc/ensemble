@@ -5,6 +5,7 @@ a restart), the rest stays where it was, points and cards work inside, the
 PO's next reply on the subject goes to the thread, and Undo puts it back."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import urllib.parse
 from unittest import mock
 

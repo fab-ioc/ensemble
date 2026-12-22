@@ -7,6 +7,7 @@ The request itself is tested in test_make_po.py.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import stat
 import subprocess

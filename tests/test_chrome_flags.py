@@ -7,6 +7,7 @@ be found to store "Chrome"" while the tests run. A file that starts Chrome
 --password-store=basic. Launch lines are checked one by one, so a file with
 two launches cannot hide one that lacks the flags.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import re
 import unittest
 from pathlib import Path

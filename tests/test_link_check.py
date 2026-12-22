@@ -8,6 +8,7 @@ dashboard.link_check_content as _mcp_tool_call appends it.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import tempfile
 import unittest

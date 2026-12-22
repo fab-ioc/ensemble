@@ -1,4 +1,5 @@
 """Real session balloons, cards and jumps over CDP on an isolated hub."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

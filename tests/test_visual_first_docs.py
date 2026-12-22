@@ -10,6 +10,7 @@
   (Chrome, on an isolated hub). With ENSEMBLE_SHOTS set it saves the view;
   VISUAL_FIRST_PAGE names another page to show instead of the fixture.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

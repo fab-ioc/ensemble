@@ -1,4 +1,5 @@
 """Progress snapshots expose bounded counts and live thread build phases."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import unittest
 from pathlib import Path

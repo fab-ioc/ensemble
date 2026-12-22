@@ -3,6 +3,7 @@ that a launch without it is refused, and that every launcher in the repo gets
 its --user-data-dir from the helper. None of these start Chrome."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re
