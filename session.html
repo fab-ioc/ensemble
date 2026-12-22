@@ -14015,11 +14015,12 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
     if (busy()) { showLine(); return; }
     if (idleFor() >= (S.line ? IDLE_MS : QUIET_MS)) reload();
   }
+  // Resolves true when the hub said what is on disk (or an offer is up already).
   async function poll() {
-    if (S.reloading || !PAGE) return;
-    if (S.pending) { maybe(); return; }
+    if (S.reloading || !PAGE) return true;
+    if (S.pending) { maybe(); return true; }
     // A hidden tab asks at most once a minute, and again when it is shown (#485).
-    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return;
+    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return false;
     S.checking = true; S.checkedAt = Date.now();
     try {
       const r = await fetch('/api/config', { cache: 'no-store' });
@@ -14030,7 +14031,8 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
         if (!S.timer) S.timer = setInterval(maybe, RECHECK_MS);
         maybe();
       }
-    } catch (e) {}
+      return !!S.pages;
+    } catch (e) { return false; }
     finally { S.checking = false; }
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); else poll(); });
