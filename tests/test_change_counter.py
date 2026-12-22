@@ -427,7 +427,7 @@ NOT_COUNTED = {
         capture_tools.note capture_tools.fetch capture_tools._held capture_tools._uv capture_tools.make
         capture_worker.main capture_worker.sound capture_worker.write""",
     "logs": """
-        agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run dashboard.RotatingLog.__init__
+        agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run scheduler.main dashboard.RotatingLog.__init__
         dashboard.RotatingLog._rotate dashboard.RotatingLog.write dashboard._update_log
         dashboard._restart_log hub_typing.log move_check.log prune.log restart_guard.Guard.log
         service_hub._append_log service_hub._route_event""",

@@ -143,18 +143,19 @@ def on_gates(project_id: str, room: dict, old: list, new: list, by_po: bool,
         return _redraw(project_id, state, now)
 
 
-def maybe_tick(now: float | None = None) -> None:
+def maybe_tick(now: float | None = None, only: set | None = None) -> None:
     """Redraw the page of every project that has one when what it shows has
-    changed (a task started, finished, asked, went to review)."""
+    changed (a task started, finished, asked, went to review). ``only``: the
+    projects the scheduler helper named, now (scheduler.py)."""
     global _LAST_TICK
     now = time.time() if now is None else now
-    if now - _LAST_TICK < TICK_S or not enabled():
+    if (only is None and now - _LAST_TICK < TICK_S) or not enabled():
         return
     _LAST_TICK = now
     with _LOCK:
         state = _load()
         for pid, rec in list(state.items()):
-            if not rec.get("drawnAt"):
+            if not rec.get("drawnAt") or (only is not None and pid not in only):
                 continue
             try:
                 project = _project(pid)

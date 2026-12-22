@@ -80,6 +80,12 @@ def _capture_tools(argv: list[str]) -> None:
     os._exit(code)
 
 
+def _scheduler(argv: list[str]) -> None:
+    # Looks over the chats for the hub's timed jobs (#499, docs/scheduler.md).
+    import scheduler
+    sys.exit(scheduler.main())
+
+
 def _app_update(argv: list[str]) -> None:
     import app_update
     sys.exit(app_update.main(argv))
@@ -122,6 +128,7 @@ SCRIPTS = {
     "global_search": _global_search,
     "indexer": _indexer,
     "capture_tools": _capture_tools,
+    "scheduler": _scheduler,
     "state_db": _state_db,
 }
 
