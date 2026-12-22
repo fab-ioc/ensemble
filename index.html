@@ -20516,11 +20516,12 @@ function dbLine(d) {
   if (st === 'starting' || st === 'catching up') return say('Bringing the database up to date with the files.');
   if (st === 'checking') return say('Comparing the database with the files now.', 'check');
   if (st !== 'on') return say('Nothing is being saved to the database now.');
-  // A check from before it was last switched on says nothing about now.
-  if (last && !(d.copy && last.at < d.copy.at)) {
-    const n = last.differences;
-    if (n) return say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} between the database and the files.</b> Checked ${esc(dbWhen(last.at))}. The hub keeps using the files, so nothing is lost.${last.told ? ' The PO has the list.' : ''}`, 'check', true);
-    if (d.cleanSince) return say(`The database and the files are the same. Checked ${esc(dbWhen(last.at))}${last.chats == null ? '' : `: ${last.chats.toLocaleString('en-US')} chat${last.chats === 1 ? '' : 's'}`}.`, 'check');
+  if (last) {
+    const n = last.differences, m = last.notCompared || 0, at = `Checked ${esc(dbWhen(last.at))}`;
+    const chats = last.chats == null ? '' : `: ${last.chats.toLocaleString('en-US')} chat${last.chats === 1 ? '' : 's'}`;
+    if (n) return say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} between the database and the files.</b> ${at}. The hub keeps using the files, so nothing is lost.${last.told ? ' The PO has the list.' : ''}`, 'check', true);
+    if (m) return say(`No differences found. ${at}${chats}. ${m.toLocaleString('en-US')} file${m === 1 ? ' was' : 's were'} in use and not compared.`, 'check');
+    if (d.cleanSince) return say(`The database and the files are the same. ${at}${chats}.`, 'check');
   }
   return say('Every save goes to the database too. It is compared with the files every night.', 'check');
 }

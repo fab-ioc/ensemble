@@ -167,7 +167,8 @@ def states() -> dict:
         "filling": {"state": "filling", "copy": copy},
         "catching": {"state": "catching up", "copy": copy},
         "fresh": {"state": "on", "copy": copy},
-        "old check": {"state": "on", "copy": {"at": check["at"] + 60}, "lastCheck": check, "cleanSince": 1.0},
+        "in use": {"state": "on", "copy": copy, "lastCheck": {**check, "chats": 1207, "notCompared": 3}, "cleanSince": 1.0},
+        "one in use": {"state": "on", "copy": copy, "lastCheck": {**check, "chats": 1, "notCompared": 1}, "cleanSince": 1.0},
         "ended": {"state": "off"},
         "same": {"state": "on", "copy": copy, "lastCheck": check, "cleanSince": check["at"]},
         "differences": {"state": "on", "copy": copy, "lastCheck": {**diff, "told": True}},
@@ -179,7 +180,7 @@ def states() -> dict:
     }
 
 
-PLAIN = ["filling", "catching", "fresh", "old check", "ended", "one, not told", "stopped, not told"]
+PLAIN = ["filling", "catching", "fresh", "in use", "one in use", "ended", "one, not told", "stopped, not told"]
 
 
 @unittest.skipUnless(NODE and CHROME, "needs Node and Chrome")
@@ -293,8 +294,11 @@ class DatabaseSettingTests(unittest.TestCase):
         got = self.got["states"]
         self.line(got["filling"], "Filling the database from the files.", "")
         self.line(got["catching"], "Bringing the database up to date with the files.", "")
-        for k in ("fresh", "old check"):
-            self.line(got[k], "Every save goes to the database too. It is compared with the files every night.", "Check now")
+        self.line(got["fresh"], "Every save goes to the database too. It is compared with the files every night.", "Check now")
+        self.line(got["in use"], "No differences found. Checked today at 03:12: 1,207 chats. 3 files were in use and not "
+                  "compared.", "Check now")
+        self.line(got["one in use"], "No differences found. Checked today at 03:12: 1 chat. 1 file was in use and not "
+                  "compared.", "Check now")
         self.line(got["ended"], "Nothing is being saved to the database now.", "")
         # The PO is named only when told; a reason is text, never markup.
         one = "1 difference between the database and the files."

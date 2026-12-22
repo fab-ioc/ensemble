@@ -116,8 +116,10 @@ first read must decide what `may_read()` says then.
 
 `GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
 `starting`, `catching up`, `on`, `checking`, `stopped`), `lastCheck` with the
-number of `chats` it covered, `cleanSince`, `stopped` with its reason, `mayRead`.
-`told` on `lastCheck` or `stopped` is there only when the PO was told of it. Between starts it is kept in `state-database.json`.
+number of `chats` it compared and the files it could not (`notCompared`), `cleanSince`, `stopped` with its reason, `mayRead`.
+`told` on `lastCheck` or `stopped` is there only when the PO was told of it. A
+check from before the writing was last started is left out. A stop that the full
+disk does not let into that file is kept in memory until the hub ends. Between starts it is kept in `state-database.json`.
 
 ## The way back
 

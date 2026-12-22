@@ -701,7 +701,7 @@ class Writer:
             raise RuntimeError(f"the database is damaged: {damage}")
         paths = sorted(self.store.held().keys() | scan(self.dir).keys())
         same, moving, differences = 0, 0, []
-        chats = sum(p.startswith("rooms/") and p.count("/") == 1 for p in paths)
+        chats = {Path(p).stem for p in paths if p.startswith("rooms/") and p.count("/") == 1}
         for path in paths:
             if self.closing:
                 return
@@ -711,10 +711,12 @@ class Writer:
                 same += 1
             elif how == "moving":
                 moving += 1
+                if path.startswith("rooms/"):
+                    chats.discard(Path(path).stem)      # the room or its messages: not a chat compared
             else:
                 differences.append({"path": path, "what": what})
             self._rest(t)
-        record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, chats)
+        record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, len(chats))
         if differences:
             self._refuse_lost(d["path"] for d in differences)
             self._take([(d["path"], True) for d in differences])
@@ -767,6 +769,8 @@ def update_status(state_dir: Path, **fields) -> dict:
 
 def _mark_told(state_dir: Path, key: str, at: float) -> None:
     """The PO was told of this stop or this check: the setting's status line says so."""
+    if key == "stopped" and _STOP and _STOP[1]["at"] == at:
+        _STOP[1]["told"] = True
     with _STATUS_LOCK:
         d = read_status(state_dir)
         if (d.get(key) or {}).get("at") == at:      # not switched off, stopped or checked again meanwhile
@@ -794,6 +798,15 @@ _WRITER: Writer | None = None
 _LAST: threading.Thread | None = None      # the thread of the writer started last
 _COPYING: object | None = None     # one start's own mark, while it makes the copy
 _NEXT_CHECK = 0.0
+_STOP: tuple[Path, dict] | None = None     # the last stop: a full disk may not take it into the status file
+
+
+def _stop_of(state_dir: Path) -> dict:
+    """The stop that lasts until a person starts the writing again, or {}."""
+    held = _STOP
+    if held and held[0] == Path(state_dir):
+        return dict(held[1])
+    return read_status(state_dir).get("stopped") or {}
 
 
 def note(area: str, room_id: str = "", whole: bool = False) -> None:
@@ -822,17 +835,18 @@ def _say(w: Writer, text: str) -> bool:
 def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
     """The database failed: this hub writes its files alone from here on.
     ``lost``: the files did, and the database is kept as it is."""
-    global _WRITER
+    global _WRITER, _STOP
     if _WRITER is not w:
         return              # switched off meanwhile, or stopped already
+    at = time.time()
+    stop = {"at": at, "reason": reason, **({"lost": True} if lost else {})}
+    _STOP = (w.dir, dict(stop))
     _WRITER = None
     with w.cond:
         w.closing = True
         w.cond.notify_all()
-    at = time.time()
     try:
-        update_status(w.dir, stopped={"at": at, "reason": reason, **({"lost": True} if lost else {})},
-                      cleanSince=None)
+        update_status(w.dir, stopped=stop, cleanSince=None)
     except OSError as e:
         print(f"[database] the status was not written: {e!r}", flush=True)
     text = (f"The hub's own files look lost or damaged: {reason}. The database still holds them as they were, so "
@@ -855,7 +869,7 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
     """Database writing on or off, as the setting says. The first time on, a
     full copy of the state is made before anything is written. A stop after
     a failure lasts over restarts, until a person switches it on again."""
-    global _WRITER, _COPYING
+    global _WRITER, _COPYING, _STOP
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         return
     state_dir = Path(state_dir)
@@ -864,16 +878,17 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
             w, _WRITER, _COPYING = _WRITER, None, None
             if w:
                 w.close()
+            _STOP = None
             if read_status(state_dir):
-                update_status(state_dir, copy=None, stopped=None, cleanSince=None)
+                update_status(state_dir, copy=None, stopped=None, cleanSince=None, startedAgain=None)
             return
         if _WRITER or _COPYING:
             return
-        status = read_status(state_dir)
-        if status.get("stopped"):
+        if _stop_of(state_dir):
             if not by_person:
                 return
-            update_status(state_dir, stopped=None)
+            update_status(state_dir, stopped=None, cleanSince=None, startedAgain=time.time())
+            _STOP = None
         mark = _COPYING = object()
     threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right), name="state-database-start", daemon=True).start()
 
@@ -914,7 +929,7 @@ def start_again(state_dir: Path, tell=None) -> str:
             _LAST.join(5)
             if _LAST.is_alive():
                 return "Not started: the last writing is still ending. Try again in a minute."
-        files_right = bool((read_status(state_dir).get("stopped") or {}).get("lost"))
+        files_right = bool(_stop_of(state_dir).get("lost"))
         db = state_dir / DB_NAME
         if db.exists():
             try:
@@ -933,7 +948,10 @@ def start_again(state_dir: Path, tell=None) -> str:
                 damage = str(e)
             if damage:
                 _put_aside(db)
-        switch(True, state_dir, tell, by_person=True, files_right=files_right)
+        try:
+            switch(True, state_dir, tell, by_person=True, files_right=files_right)
+        except OSError as e:        # the disk is still full
+            return f"Not started: {e}."
     return ""
 
 
@@ -947,9 +965,9 @@ def _put_aside(db: Path) -> None:
 
 def stop() -> None:
     """The hub ends: what was told goes in first (a restart reads the rest)."""
-    global _WRITER, _COPYING
+    global _WRITER, _COPYING, _STOP
     with _LOCK:
-        w, _WRITER, _COPYING = _WRITER, None, None
+        w, _WRITER, _COPYING, _STOP = _WRITER, None, None, None
     if w:
         w.close()
 
@@ -996,13 +1014,20 @@ def may_read() -> bool:
 
 def health(state_dir: Path) -> dict:
     """How it stands, for /api/health and the setting's status line."""
-    w, status = _WRITER, read_status(state_dir)
-    state = "copying" if _COPYING else w.phase if w else "stopped" if status.get("stopped") else "off"
+    w, status, stop = _WRITER, read_status(state_dir), _stop_of(state_dir)
+    state = "copying" if _COPYING else w.phase if w else "stopped" if stop else "off"
     if state == "on" and w.want_check:
         state = "checking"          # asked for just now, about to begin
     out = {"state": state}
     if state != "off":
-        out.update({k: status[k] for k in ("stopped", "lastCheck", "cleanSince", "catchUp", "copy") if k in status})
+        # A check from before the writing was last started says nothing about now.
+        began = max((status.get("copy") or {}).get("at") or 0, status.get("startedAgain") or 0)
+        if ((status.get("lastCheck") or {}).get("at") or 0) < began:
+            status.pop("lastCheck", None)
+        out.update({k: status[k] for k in ("lastCheck", "cleanSince", "catchUp", "copy") if k in status})
+        if state == "stopped":
+            out["stopped"] = stop
+            out.pop("cleanSince", None)
         out["mayRead"] = may_read()
         try:
             out["bytes"] = (Path(state_dir) / DB_NAME).stat().st_size

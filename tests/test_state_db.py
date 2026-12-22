@@ -332,6 +332,40 @@ class AFailure(Folder):
                 self.assertTrue(until(lambda: len(self.told) > n))
                 self.assertEqual(until(lambda: self.status()["stopped"].get("told"), 5 if answer else 0.3), answer)
 
+    def test_a_stop_the_disk_cannot_take_is_still_known(self):
+        full = OSError(28, "No space left on device")
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                state_db.switch(True, self.dir, lambda text: self.told.append(text) or True, by_person=True)
+                self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+                self.check()                                        # so cleanSince is in the file
+                with mock.patch.object(state_db.durable, "write_text", side_effect=full):
+                    state_db._stopped(state_db._WRITER, "disk full", lost=lost)
+                    self.assertTrue(until(lambda: state_db.health(self.dir)["stopped"].get("told")))
+                    got = state_db.health(self.dir)
+                    self.assertEqual((got["state"], got["stopped"]["reason"], got["stopped"].get("lost", False)),
+                                     ("stopped", "disk full", lost))
+                    self.assertFalse(got["mayRead"])
+                    self.assertNotIn("cleanSince", got)
+                    self.assertIn("No space left", state_db.start_again(self.dir))      # still full: said, still stopped
+                    self.assertEqual(state_db.health(self.dir)["state"], "stopped")
+                    state_db.switch(True, self.dir)                 # not by a person: stays stopped
+                    self.assertIsNone(state_db._WRITER)
+                self.assertNotIn("stopped", self.status())
+                real, words = state_db.Writer, []
+                with mock.patch.object(state_db, "Writer", lambda d, t, right: words.append(right) or real(d, t, right)):
+                    self.assertEqual(state_db.start_again(self.dir), "")
+                    self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+                self.assertEqual(words, [lost])                     # the person's word is carried
+                self.assertFalse(state_db.may_read())               # the old check says nothing now
+                self.assertNotIn("stopped", state_db.health(self.dir))
+                state_db.stop()
+        self.on()
+        with mock.patch.object(state_db.durable, "write_text", side_effect=full):
+            state_db._stopped(state_db._WRITER, "disk full")
+        state_db.switch(False, self.dir)
+        self.assertEqual(state_db.health(self.dir)["state"], "off")
+
     def test_the_mark_goes_on_the_stop_it_was_about(self):
         state_db.update_status(self.dir, stopped={"at": 2.0, "reason": "a later one"})
         state_db._mark_told(self.dir, "stopped", 1.0)
@@ -708,6 +742,38 @@ class TheCheck(Folder):
                 self.assertEqual((got["differences"], got["chats"]), (1, 4))
                 self.assertEqual(got.get("told", False), answer)
         self.assertIn(f"[{state_db.DIFFERENCES_NAME}]({self.dir / state_db.DIFFERENCES_NAME})", self.told[0])
+
+    def test_only_chats_compared_are_counted(self):
+        self.fill()
+        self.on()
+        real = state_db.compare
+        away = {"rooms/room-0000000b.json", f"rooms/messages/{ROOM}.jsonl", "points/room-0000000c.json"}
+        with mock.patch.object(state_db, "compare",
+                               lambda s, d, p, *a: ("moving", "") if p in away else real(s, d, p, *a)):
+            got = self.check()
+        self.assertEqual((got["differences"], got["notCompared"], got["chats"]), (0, 3, 2))
+
+    def test_a_check_from_before_the_start_is_not_told(self):
+        """A loss found by the check, then the person's word: the files are followed, the old differences are over."""
+        for i in range(8):
+            self.put(f"points/room-0000001{i}.json", ledger({"id": "P1"}))
+        self.on()
+        shutil.rmtree(self.dir / "points")
+        with mock.patch.object(state_db.compare, "__defaults__", (lambda: None, 0.0)):      # no wait between its looks
+            state_db.check_now()
+            self.assertTrue(until(lambda: self.status().get("stopped")))
+        self.assertEqual(self.status()["lastCheck"]["differences"], 8)
+        self.assertEqual(state_db.health(self.dir)["state"], "stopped")
+        self.assertEqual(state_db.start_again(self.dir), "")
+        self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+        self.assertNotIn("lastCheck", state_db.health(self.dir))
+        self.assertIn("lastCheck", self.status())                   # the night's check goes by it
+        self.assertEqual(self.check()["differences"], 0)
+        self.assertEqual(state_db.health(self.dir)["lastCheck"]["differences"], 0)
+        # Switched off and on again: the same.
+        state_db.switch(False, self.dir)
+        self.on()
+        self.assertNotIn("lastCheck", state_db.health(self.dir))
 
     def test_checking_from_the_moment_it_is_asked_for(self):
         w = self.on()
