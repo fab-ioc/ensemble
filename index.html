@@ -5092,7 +5092,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
 .now-age { flex:none; white-space:nowrap; }
 .now-age.old { color:var(--c-warning-fg); font-weight:600; }
 /* The notice's colour runs from edge to edge of the header. */
-#detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg); box-shadow:calc(-1 * var(--s-200)) 0 var(--c-warning-bg), var(--s-200) 0 var(--c-warning-bg); }
+body #detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg); box-shadow:calc(-1 * var(--s-200)) 0 var(--c-warning-bg), var(--s-200) 0 var(--c-warning-bg); }
 .now-warn summary .now-w > b { color:var(--c-warning-fg); }
 .now-h { display:block; color:var(--fg); }
 .now-plan { margin:var(--s-050) 0 var(--s-200); padding-left:18px; }

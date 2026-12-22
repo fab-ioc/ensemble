@@ -183,19 +183,26 @@ class TheNowLine(unittest.TestCase):
                 self.said_once(size)
 
     def said_once(self, size):
-        chatroom.post_message(self.task, "claude", "Should search ignore letter case?", to="user")
         t = self.open(self.task, size)
         frame = "document.querySelector('#detail-panel iframe.dp-session').contentWindow"
-        last = f"[...{frame}.document.querySelectorAll('#msgs .msg[data-from=claude][data-mid]')].pop()"
-        self.b.until(t, f"{frame}.eval('!!ROOM_OBJ && !REFRESH_BUSY') && !!({last} || {{}}).dataset.mid")
-        mid = self.b.ev(t, f"{last}.dataset.mid")
-        at = time.time() - 720
-        self.b.ev(t, f"{frame}.eval(`tick = () => {{}}; refresh = async () => {{}}; ROOM_OBJ = {{ ...ROOM_OBJ, openAsk: {{ id: '{mid}', ts: {at}, line: 'Should search ignore letter case?' }} }}; showAskLine(LAST_ITEMS)`), 0")
+        self.b.until(t, f"{frame}.eval('!!ROOM_OBJ && !REFRESH_BUSY')")
+        self.b.ev(t, f"{frame}.eval('tick = () => {{}}; refresh = async () => {{}}'), 0")
+        self.b.until(t, f"!{frame}.eval('REFRESH_BUSY')")
+        # The ask is the first of a conversation too long for the screen.
+        mid, at = "ask-1", time.time() - 720
+        items = [{"id": mid, "from": "claude", "to": "user", "ts": at, "text": "Should search ignore letter case?"}] + [
+            {"id": f"after-{i}", "from": "claude", "to": "user", "ts": at + 10 + i, "text": f"Later message {i}.\n\nIts second line."}
+            for i in range(20)]
+        ask = {"id": mid, "ts": at, "line": "Should search ignore letter case?"}
+        self.b.ev(t, f"{frame}.eval({json.dumps(f'ROOM_OBJ = {{...ROOM_OBJ, openAsk: {json.dumps(ask)}}}; LAST_ITEMS = {json.dumps(items)}; renderBubbles(LAST_ITEMS); showAskLine(LAST_ITEMS)')}), 0")
+        self.assertTrue(self.b.ev(t, f"!!{frame}.document.querySelector('.msg-fold[data-mid=\"{mid}\"]')"), "old, so folded: the link opens it")
         fields, attn = states(time.time())["you"][:2]
         # The chat's own ask reaches the header before the list says so.
         self.b.until(t, f"({HEAD} || {{}}).dataset?.askAt == {at}")
         self.assertTrue(self.b.ev(t, f"{HEAD}.classList.contains('now-warn')"))
         self.give(t, self.task, fields, {**attn, "since": at, "askId": mid})
+        self.assertNotEqual(self.b.ev(t, f"getComputedStyle({HEAD}.parentElement).backgroundColor"), "rgba(0, 0, 0, 0)", "the notice's colour")
+        self.keep(t, f"{'phone' if size[0] < 700 else 'desk'}-asked")
         hidden = f"{frame}.document.getElementById('ask-line').hidden"
         self.b.until(t, hidden, 5)
         self.b.ev(t, f"{HEAD}.querySelector('.now-link a').click()")
