@@ -211,7 +211,8 @@ async function main() {
   await sleep(200);
   out.refused = await look();
   out.errors = c.errors;
-  console.log(JSON.stringify(out));
+  // Wait for all of it: an exit cuts off what a full pipe has not taken yet.
+  await new Promise(done => process.stdout.write(JSON.stringify(out) + "\n", done));
   ch.kill();
   process.exit(0);
 }
