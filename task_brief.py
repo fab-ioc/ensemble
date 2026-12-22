@@ -11,7 +11,10 @@ stands, and facts the hub has without a model call.
 - **Where we are** (``room["stateNote"]``: ``{text, by, at}``): progress
   towards the goal, at most two short lines, from the owner's
   ``ensemble_report`` (its optional ``state``). A report without one keeps
-  the last.
+  the last. A ``progress`` report (P552) also keeps there what the task plans
+  and does: ``plan`` (a list of lines) and ``planAt``, ``done``, ``now``,
+  ``next`` and ``stepAt``; its ``text`` is then made of now and next. A
+  completed, blocked or question report ends the step: only the plan stays.
 - **The row's brief** (``row["brief"]``, :func:`row_brief`): the two above,
   the latest report (to link to it) and the reviewer's round.
 """
@@ -102,10 +105,50 @@ def mark_tried(room: dict) -> None:
                               goalTried={"spec": spec_key(room.get("spec") or ""), "at": time.time()})
 
 
-def set_state(room_id: str, text: str, by: str, at: float | None = None) -> dict | None:
-    """Store where the task stands, by whom and when."""
-    return _d.chatroom.patch_room(room_id, stateNote={"text": text, "by": by,
-                                                     "at": time.time() if at is None else at})
+def set_state(room_id: str, text: str, by: str, at: float | None = None,
+              keep_step: bool = True) -> dict | None:
+    """Store where the task stands, by whom and when (chatroom.end_step)."""
+    return _d.chatroom.end_step(room_id, {"text": text, "by": by,
+                                          "at": time.time() if at is None else at}, keep_step)
+
+
+PLAN_LINES_MAX = 5
+STEP_MAX = 200                  # one plan line's, done's, now's or next's characters
+_LIST_MARK = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+
+def one_line(text) -> tuple[str, bool]:
+    """(text, was_cut): one line of at most STEP_MAX characters."""
+    if not isinstance(text, str):
+        raise ValueError("must be text")
+    return clean(" ".join(text.split()), STEP_MAX)
+
+
+def plan_lines(plan) -> tuple[list[str], bool]:
+    """(lines, was_cut) of a plan given as a list, or as text with a line
+    each; list marks are left out, the hub numbers them."""
+    if isinstance(plan, str):
+        plan = plan.splitlines()
+    if not isinstance(plan, list):
+        raise ValueError("must be a list of short lines")
+    got = [one_line(ln) for ln in plan]
+    got = [(_LIST_MARK.sub("", ln), cut) for ln, cut in got if ln]
+    return [ln for ln, _ in got[:PLAN_LINES_MAX]], len(got) > PLAN_LINES_MAX or any(c for _, c in got)
+
+
+def progress_text(step: dict) -> str:
+    """A progress report as its chat message, Markdown."""
+    parts = [step["done"]] if step.get("done") else []
+    if step.get("plan"):
+        parts.append("**Plan**\n\n" + "\n".join(f"{i}. {ln}" for i, ln in enumerate(step["plan"], 1)))
+    parts += [f"**{label}:** {step[k]}" for k, label in (("now", "Now"), ("next", "Next")) if step.get(k)]
+    return "\n\n".join(parts)
+
+
+def step_state(step: dict) -> str:
+    """The card's "Where we are" from a step: now and next, else what is done."""
+    lines = [f"{label}: {step[k]}" for k, label in (("now", "Now"), ("next", "Next")) if step.get(k)]
+    return clean("\n".join(lines) or step.get("done") or "Plan written")[0]
 
 
 _MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -164,8 +207,9 @@ def row_brief(room: dict, cold: bool = False) -> dict:
         if not goal:
             src = ""
     st = room.get("stateNote")
-    state = ({"text": st.get("text", ""), "by": st.get("by", ""), "at": st.get("at") or 0}
-             if isinstance(st, dict) and st.get("text") else None)
+    state = ({"text": st.get("text", ""), "by": st.get("by", ""), "at": st.get("at") or 0,
+              **{k: st[k] for k in ("plan", "planAt", "done", "now", "next", "stepAt") if st.get(k)}}
+             if isinstance(st, dict) and (st.get("text") or st.get("plan")) else None)
     rep = room.get("lastReport")
     report = ({"kind": rep.get("kind", ""), "at": rep.get("ts") or 0, "by": rep.get("identity", ""),
                "msg": rep.get("messageId", "")}

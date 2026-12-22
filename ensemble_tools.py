@@ -32,7 +32,7 @@ import time
 from datetime import datetime
 from urllib.parse import unquote
 
-from chatroom import REPORT_KINDS   # a plain module, safe to import here
+from chatroom import PROGRESS_KIND, REPORT_KINDS   # a plain module, safe to import here
 
 _d = None  # the dashboard module, set by bind()
 
@@ -154,7 +154,12 @@ _ALL_TOOLS = [
     {
         "name": "ensemble_report",
         "description": (
-            "Report on your task to the people responsible for it. Call it when "
+            "Report on your task. While you work: kind \"progress\" says in your own "
+            "chat what you plan, do now and do next, in plain words for a person who "
+            "does not see your terminal. Give `plan` once, soon after the start, then "
+            "`text` (what is done), `now` and `next` at each real step, in the same "
+            "reply as your next tool call. It wakes nobody and asks nothing. The other "
+            "kinds go to the people responsible for the task. Use them when "
             "you have FINISHED (kind \"completed\"), when you are BLOCKED and need "
             "help (\"blocked\"), when you need a decision (\"question\"), or for a "
             "milestone worth knowing (\"update\"). The report goes to your "
@@ -179,9 +184,16 @@ _ALL_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": list(REPORT_KINDS),
-                         "description": "completed | blocked | question | update."},
-                "text": {"type": "string", "description": "The report, Markdown. Name a file or folder as [its name](its absolute path)."},
+                "kind": {"type": "string", "enum": [*REPORT_KINDS, PROGRESS_KIND],
+                         "description": "completed | blocked | question | update | progress."},
+                "plan": {"type": "array", "items": {"type": "string"},
+                         "description": "With progress: what you will do, in order, 2-5 short "
+                                        "plain lines. It stays until you give another."},
+                "now": {"type": "string",
+                        "description": "With progress: what you do now, one short plain sentence."},
+                "next": {"type": "string",
+                         "description": "With progress: what comes next, one short plain sentence."},
+                "text": {"type": "string", "description": "The report, Markdown (required but for progress). Name a file or folder as [its name](its absolute path)."},
                 "state": {"type": "string",
                           "description": "Where the task stands against its goal, 1-2 short "
                                          "sentences (<=250 chars), shown on its board card. "
@@ -195,7 +207,7 @@ _ALL_TOOLS = [
                                           "can decide it. It still goes to your PO, who "
                                           "puts it to them. Default false."},
             },
-            "required": ["kind", "text"],
+            "required": ["kind"],
         },
     },
     {
@@ -1434,14 +1446,44 @@ def _whoami(ctx, args, handler):
     }
 
 
+def _progress(ctx, args):
+    """A progress report (P552): the task's own chat and its row, nobody else.
+    No PO is told, not even with its next line, and it is no ask."""
+    room, me = ctx["room"], ctx["identity"]
+    part = _d.chatroom.participant(room, me) or {}
+    if _d.chatroom._role_head(part.get("role", "")) == _d.chatroom.REVIEWER_ROLE:
+        raise ToolError("progress is the task owner's to write: a reviewer answers with its verdict")
+    brief = _d.task_brief
+    step, cut = {}, False
+    for key, arg, tidy in (("plan", "plan", brief.plan_lines), ("done", "text", brief.one_line),
+                           ("now", "now", brief.one_line), ("next", "next", brief.one_line)):
+        if args.get(arg) is None:
+            continue
+        try:
+            step[key], was_cut = tidy(args[arg])
+        except ValueError as e:
+            raise ToolError(f"{arg} {e}") from None
+        cut = cut or was_cut
+    if not any(step.values()):
+        raise ToolError("say something: plan, text (what is done), now or next")
+    state, _ = _brief_text(args, "state")
+    _d.chatroom.record_progress(room["id"], me, brief.progress_text(step), step,
+                                state or brief.step_state(step))
+    return {"ok": True, "kind": PROGRESS_KIND, "deliveredTo": "your own chat",
+            **({"cut": f"to {brief.PLAN_LINES_MAX} plan lines, {brief.STEP_MAX} characters each"}
+               if cut else {})}
+
+
 def _report(ctx, args, handler, *, structured_asks=None):
     """Record a report on the caller's task and deliver it to the project's PO.
 
     The task record comes first: even if the PO room is gone or asleep, the
     board shows the task as waiting on a human with the report quoted."""
     kind = (args.get("kind") or "").strip().lower()
+    if kind == PROGRESS_KIND:
+        return _progress(ctx, args)
     if kind not in REPORT_KINDS:
-        raise ToolError(f"kind must be one of: {', '.join(REPORT_KINDS)}")
+        raise ToolError(f"kind must be one of: {', '.join((*REPORT_KINDS, PROGRESS_KIND))}")
     text = (args.get("text") or "").strip()
     if not text:
         raise ToolError("text is required — write the report itself")
@@ -1449,7 +1491,9 @@ def _report(ctx, args, handler, *, structured_asks=None):
     title = _title(room)
     state, state_cut = _brief_text(args, "state")
     if state:
-        _d.task_brief.set_state(room["id"], state, me)
+        _d.task_brief.set_state(room["id"], state, me, keep_step=kind == "update")
+    elif kind != "update":
+        _d.chatroom.end_step(room["id"])        # "Now: ..." is over
     po = _project_po(_projects().get(ctx["projectId"]))
     if po and (po.get("missing") or po["roomId"] == room["id"] or not po.get("identity")):
         po = None                   # no PO to route to: the report goes to the user

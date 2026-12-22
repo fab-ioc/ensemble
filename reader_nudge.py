@@ -26,6 +26,12 @@ every launch while the ``cheapReader`` setting is on, P505). It never blocks
 a call and never changes one: any error, any input it does not understand,
 exits 0 with nothing printed.
 
+The same script carries a second reminder (P552), because it already runs
+after every tool call: a task's owner (``ENSEMBLE_PROGRESS_NUDGE``) that has
+worked :data:`PROGRESS_AFTER_S` since its prompt and sent no
+``ensemble_report`` is told once per session to say what it is doing. It
+arrives with a tool result, so it costs no turn.
+
 State: one small JSON file per session under ``--state`` (the run so far,
 the files the session edited); files untouched for three days are removed
 when a new session starts. Standard library only.
@@ -44,6 +50,13 @@ import sys
 import time
 
 ENV = "ENSEMBLE_READER_NUDGE"
+PROGRESS_ENV = "ENSEMBLE_PROGRESS_NUDGE"
+PROGRESS_AFTER_S = 600
+REPORT_TOOL = "ensemble_report"
+PROGRESS_LINE = (
+    "[hub] You have worked for about ten minutes and your chat says nothing yet. With your "
+    "next tool call, send ensemble_report kind progress: your plan in 2 to 5 short lines, "
+    "what you do now and what comes next, in plain words.")
 READER = "ensemble-reader:reader"
 AFTER_DEFAULT = 3
 EVERY_DEFAULT = 8
@@ -375,6 +388,20 @@ def step(state: dict, tool: str, tool_input: dict, after: int = AFTER_DEFAULT,
     return message(run, len(seen))
 
 
+def progress_step(state: dict, tool: str, now: float) -> str | None:
+    """Advance the progress reminder by one tool call; the line, or None. A
+    report of any kind, or the reminder itself, ends it for the session."""
+    if state.get("spoke"):
+        return None
+    if tool.rsplit("__", 1)[-1] == REPORT_TOOL:
+        state["spoke"] = True
+        return None
+    if now - state.setdefault("since", now) < PROGRESS_AFTER_S:
+        return None
+    state["spoke"] = True
+    return PROGRESS_LINE
+
+
 def _state_path(folder: str, session: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session)[:100] or "session"
     return os.path.join(folder, safe + ".json")
@@ -416,7 +443,8 @@ def handle(data, folder: str, after: int = AFTER_DEFAULT, every: int = EVERY_DEF
            environ=None) -> dict | None:
     """The hook's answer to one event, or None for nothing to say."""
     environ = os.environ if environ is None else environ
-    if not environ.get(ENV) or not folder or not isinstance(data, dict):
+    reader, progress = bool(environ.get(ENV)), bool(environ.get(PROGRESS_ENV))
+    if not (reader or progress) or not folder or not isinstance(data, dict):
         return None
     session = str(data.get("session_id") or "")
     if not session:
@@ -435,16 +463,21 @@ def handle(data, folder: str, after: int = AFTER_DEFAULT, every: int = EVERY_DEF
         _prune(folder, time.time())
         state = {}
     if event == "UserPromptSubmit":
-        if state.get("run"):
+        if state.get("run") or "since" in state:
+            state.pop("since", None)            # time spent idle is not work
             state.update(run=0, targets=[], nudged=0)
             _save(path, state)
         return None
-    note = step(state, str(data.get("tool_name") or ""), data.get("tool_input") or {},
-                after, every, str(data.get("cwd") or ""))
+    tool = str(data.get("tool_name") or "")
+    notes = [step(state, tool, data.get("tool_input") or {}, after, every,
+                  str(data.get("cwd") or "")) if reader else None,
+             progress_step(state, tool, time.time()) if progress else None]
     _save(path, state)
-    if note is None:
+    notes = [n for n in notes if n]
+    if not notes:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                   "additionalContext": "\n".join(notes)}}
 
 
 def _arg(argv: list[str], flag: str, default):
@@ -458,7 +491,7 @@ def _arg(argv: list[str], flag: str, default):
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        if not os.environ.get(ENV):
+        if not (os.environ.get(ENV) or os.environ.get(PROGRESS_ENV)):
             return 0
         folder = _arg(argv, "--state", None)
         after = _arg(argv, "--after", AFTER_DEFAULT)

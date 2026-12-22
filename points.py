@@ -1237,6 +1237,8 @@ def _scan_messages(led: dict, room: dict) -> bool:
         if frm not in agents:
             implicit = None             # the hub, another task's report: not a reply
             continue
+        if m.get("reportKind") == "progress":
+            continue                    # what it is doing, not a reply
         marks = re_marks(text)
         told = [i for i in marks if i in pts and ts >= pts[i]["createdAt"] - SLACK_S]
         for i in told:

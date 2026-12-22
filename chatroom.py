@@ -1457,6 +1457,9 @@ def agent_participants(room: dict) -> list[dict]:
 PRODUCT_OWNER_ROLE = "productowner"
 BROADCAST = ("", "all", "everyone", "*")
 REPORT_KINDS = ("completed", "blocked", "question", "update")
+# A task's own words while it works (P552, record_progress): in its chat and on
+# its row only. Not one of REPORT_KINDS: nobody is told, nothing is asked.
+PROGRESS_KIND = "progress"
 
 # The same shape session.html highlights: "@name" at the start, after a space
 # or after "(".
@@ -1760,6 +1763,66 @@ def record_report(room_id: str, identity: str, kind: str, text: str,
         room["updatedAt"] = now
         _write(room)
         return msg
+
+
+def record_progress(room_id: str, identity: str, text: str, step: dict, state: str) -> dict | None:
+    """A task's owner says what it plans, does now and does next (P552): one
+    message in the task's own chat, and the latest of it on ``stateNote``, in
+    one write. ``step`` holds what was given of ``plan`` (a list), ``done``,
+    ``now`` and ``next``; ``state`` is the line the board card shows.
+
+    A plan stays until another is given; done, now and next are always of the
+    same moment, so one left out is gone rather than old. ``lastReport`` is
+    left alone, so nothing that acts on a report (attention, the digest, the
+    stall clock) sees a progress line."""
+    with _LOCK:
+        room = _load(room_id)
+        if room is None:
+            return None
+        now = _now()
+        msg = {"id": uuid.uuid4().hex[:12], "from": identity, "to": HUMAN_IDENTITY, "text": text,
+               "ts": now, "kind": "report", "reportKind": PROGRESS_KIND, "rang": []}
+        seat = seat_stamp(room, identity)
+        if seat:
+            msg["seat"] = seat
+        room.setdefault("messages", []).append(msg)
+        note = {**_kept_plan(room), "text": state, "by": identity, "at": now, "stepAt": now,
+                **{k: step[k] for k in ("done", "now", "next") if step.get(k)}}
+        if step.get("plan"):
+            note.update(plan=list(step["plan"]), planAt=now)
+        room["stateNote"] = note
+        room["updatedAt"] = now
+        _write(room)
+        return msg
+
+
+def _kept_plan(room: dict) -> dict:
+    note = room.get("stateNote")
+    return {k: note[k] for k in ("plan", "planAt") if k in note} if isinstance(note, dict) else {}
+
+
+def end_step(room_id: str, state: dict | None = None, keep_step: bool = False) -> dict | None:
+    """A report came after the progress lines: ``state`` ({text, by, at}) is
+    its own line on where the task stands. Unless ``keep_step`` (an update,
+    sent while the work goes on) what the task was doing is over: done, now
+    and next go, and so does a line made of them. The plan stays."""
+    with _LOCK:
+        room = _load(room_id)
+        if room is None:
+            return None
+        old = room.get("stateNote") if isinstance(room.get("stateNote"), dict) else {}
+        if not state and (keep_step or "stepAt" not in old):
+            return room
+        note = _kept_plan(room)
+        if keep_step:
+            note.update({k: old[k] for k in ("done", "now", "next", "stepAt") if k in old})
+        if state:
+            note.update(state)
+        elif old.get("at") != old.get("stepAt"):
+            note.update({k: old[k] for k in ("text", "by", "at") if k in old})
+        room["stateNote"] = note
+        _write(room)
+        return room
 
 
 def _wait_for_human_over(room: dict) -> None:

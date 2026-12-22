@@ -832,6 +832,8 @@ def _open_to_human(room: dict, msgs: list, po: str | None = None,
             break               # answered in its terminal, or by the spec, after this
         if m.get("kind") == "report":
             kind = m.get("reportKind", "")
+            if kind == _d.chatroom.PROGRESS_KIND:
+                continue        # its own words while it works: no ask, no answer
             # To the PO when it went to one and the task still has one.
             to_po = bool(m.get("reportTo")) and bool(po)
             if kind == "update":

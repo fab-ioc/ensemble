@@ -1,0 +1,203 @@
+"""P552: a task says in its own chat what it plans, does now and does next —
+ensemble_report kind progress, where the hub keeps it, who is told to write
+it, and that it wakes nobody and asks nothing."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import attention
+import chatroom
+import dashboard
+import ensemble_tools
+import quiet_reports
+import reader_nudge
+import task_brief
+from tests.test_task_brief import _Rooms
+
+STEP = {"kind": "progress", "text": "The list is built.", "now": "Running the tests, about 5 minutes.",
+        "next": "Ask for a review."}
+
+
+class _Progress(_Rooms):
+    def report(self, project="p1", ident="claude", **args) -> dict:
+        ctx = {**self.ctx(ident), "projectId": project}
+        return ensemble_tools._report(ctx, args, self.handler)
+
+
+class Stored(_Progress):
+    def test_the_row_and_the_room_carry_plan_now_and_next(self):
+        self.report(kind="progress", plan=["1. Read the code", "- Build the list", "  "],
+                    now="Reading the code.", next="Building the list.")
+        self.report(**STEP)
+        note = chatroom.get_room(self.rid)["stateNote"]         # what /api/room sends
+        self.assertEqual(note["plan"], ["Read the code", "Build the list"])
+        self.assertEqual((note["done"], note["now"], note["next"]),
+                         (STEP["text"], STEP["now"], STEP["next"]))
+        self.assertLessEqual(note["planAt"], note["stepAt"])
+        self.assertEqual(note["by"], "claude")
+        row = task_brief.row_brief(self.room(), cold=True)["state"]     # what /api/sessions sends
+        self.assertEqual(row, note)
+        self.assertTrue(row["text"].startswith("Now: Running the tests"))
+
+    def test_it_survives_a_restart(self):
+        self.report(**STEP, plan=["Build the list"])
+        before = self.room()["stateNote"]
+        out = subprocess.run(
+            [sys.executable, "-c", "import sys,json,pathlib,chatroom\n"
+             "chatroom.ROOMS_DIR=pathlib.Path(sys.argv[1])\n"
+             "r=chatroom.get_room(sys.argv[2])\n"
+             "print(json.dumps([r['stateNote'],r['messages'][-1]['reportKind']]))",
+             str(chatroom.ROOMS_DIR), self.rid], capture_output=True, text=True, check=True,
+            cwd=dashboard.Path(dashboard.__file__).parent)
+        self.assertEqual(json.loads(out.stdout), [before, "progress"])
+
+    def test_a_step_left_out_is_gone_and_the_plan_stays(self):
+        self.report(kind="progress", plan=["Build"], now="A", next="B")
+        self.report(kind="progress", now="C")
+        note = self.room()["stateNote"]
+        self.assertEqual((note["plan"], note["now"]), (["Build"], "C"))
+        self.assertNotIn("next", note)
+
+    def test_finishing_ends_the_step(self):
+        self.report(**STEP, plan=["Build"])
+        self.report(kind="completed", text="done")
+        note = self.room()["stateNote"]
+        self.assertEqual(set(note), {"plan", "planAt"})
+        self.assertEqual(task_brief.row_brief(self.room(), cold=True)["state"]["text"], "")
+
+    def test_finishing_keeps_a_state_the_owner_wrote_after_the_step(self):
+        self.report(**STEP)
+        self.report(kind="update", text="half", state="Half way.")
+        self.assertEqual(self.room()["stateNote"]["now"], STEP["now"])
+        self.report(kind="completed", text="done")
+        self.assertEqual(self.room()["stateNote"]["text"], "Half way.")
+        self.assertNotIn("now", self.room()["stateNote"])
+
+    def test_a_long_plan_is_cut_and_said_so(self):
+        res = self.report(kind="progress", plan=[f"step {i}" for i in range(9)])
+        self.assertEqual(len(self.room()["stateNote"]["plan"]), task_brief.PLAN_LINES_MAX)
+        self.assertIn("cut", res)
+
+    def test_nothing_said_wrong_shape_and_a_reviewer_are_refused(self):
+        for args in ({}, {"plan": 3}, {"now": ["x"]}, {"text": " "}):
+            with self.subTest(args=args), self.assertRaises(ensemble_tools.ToolError):
+                self.report(kind="progress", **args)
+        with mock.patch.object(chatroom, "participant", return_value={"role": "reviewer"}), \
+                self.assertRaises(ensemble_tools.ToolError):
+            self.report(**STEP)
+        self.assertEqual(self.room()["messages"], [])
+
+
+class Quiet(_Progress):
+    """With a PO, and with none: the task's own chat and nobody else."""
+
+    def test_nobody_is_told_and_nothing_is_asked(self):
+        for project, po in (("p1", self.po_rid), ("", None)):
+            with self.subTest(project=project or "none"):
+                n = len(self.room()["messages"])
+                res = self.report(project, **STEP, plan=["Build the list"])
+                self.assertTrue(res["ok"])
+                room = self.room()
+                self.assertEqual(len(room["messages"]), n + 1)
+                text = room["messages"][-1]["text"]
+                for words in ("1. Build the list", STEP["text"], "**Now:** " + STEP["now"],
+                              "**Next:** " + STEP["next"]):
+                    self.assertIn(words, text)
+                self.assertNotIn("asks", room["messages"][-1])
+                # The PO: no wake, no message, no line held for its next one.
+                self.assertEqual(self.handler.reports, [])
+                self.assertEqual(self.room(self.po_rid)["messages"], [])
+                self.assertEqual(quiet_reports.pending(self.po_rid), [])
+                # No ask, no "ready for your check", no point, no unread dot.
+                self.assertIsNone(attention._open_to_human(room, po))
+                self.assertIsNone(attention._report_to_check(room))
+                self.assertFalse(room.get("lastReport"))
+                self.assertFalse(room.get("points"))
+                self.assertNotEqual(room["status"], "waiting_human")
+                self.assertEqual(dashboard._news_in_messages(room), 0.0)
+
+    def test_an_open_question_stays_open(self):
+        self.report("", kind="question", text="Red or blue?")
+        asked = attention._open_to_human(self.room(), None)
+        self.report("", **STEP)
+        self.assertEqual(attention._open_to_human(self.room(), None), asked)
+        self.assertEqual(self.room()["lastReport"]["kind"], "question")
+
+
+class Told(unittest.TestCase):
+    """Every owner gets the instruction and the tool, in a project or in none."""
+
+    def room(self, project="", mode="solo"):
+        return {"id": "room-1", "projectId": project, "mode": mode}
+
+    def test_owners_are_told_and_reviewers_and_pos_are_not(self):
+        with mock.patch.object(dashboard, "load_projects", return_value=[{"id": "p", "poRoomId": "room-po"}]):
+            for project in ("p", ""):
+                for role in ("", "engineer"):
+                    self.assertEqual(dashboard.progress_briefing(self.room(project), {"role": role}),
+                                     dashboard.PROGRESS_NOTE)
+                self.assertEqual(dashboard.progress_briefing(self.room(project), {"role": "reviewer"}), "")
+            self.assertEqual(dashboard.progress_briefing({"id": "room-po"}, {"role": ""}), "")
+
+    def test_nothing_tells_an_owner_to_stay_silent(self):
+        for text in (dashboard.SOLO_REPORT_NOTE, *dashboard.RESUME_NOTES,
+                     dashboard.collab_briefing("claude", "engineer", [], "T")):
+            self.assertNotIn("No progress narration", text)
+        for note in dashboard.RESUME_NOTES:
+            self.assertIn(dashboard.PROGRESS_NOTE, note)
+
+    def test_the_tool_is_there_for_both(self):
+        for project in ("p", ""):
+            ctx = {"room": self.room(project), "identity": "claude", "part": {"role": ""}, "projectId": project}
+            self.assertIn("ensemble_report", ensemble_tools.COMMON_TOOL_NAMES, ctx)
+        tool = next(t for t in ensemble_tools.COMMON_TOOLS if t["name"] == "ensemble_report")
+        props = tool["inputSchema"]["properties"]
+        self.assertIn("progress", props["kind"]["enum"])
+        self.assertLessEqual({"plan", "now", "next"}, set(props))
+        self.assertEqual(tool["inputSchema"]["required"], ["kind"])
+
+
+class Reminder(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir, self.now = d.name, time.time()
+
+    def call(self, minutes, tool="Bash", env=None, event="PostToolUse"):
+        with mock.patch.object(reader_nudge.time, "time", return_value=self.now + minutes * 60):
+            out = reader_nudge.handle(
+                {"hook_event_name": event, "session_id": "s", "tool_name": tool,
+                 "tool_input": {"command": "make"}}, self.dir,
+                environ={reader_nudge.PROGRESS_ENV: "1"} if env is None else env)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def test_once_after_ten_silent_minutes(self):
+        self.assertIsNone(self.call(0))
+        self.assertIsNone(self.call(9))
+        self.assertEqual(self.call(11), reader_nudge.PROGRESS_LINE)
+        self.assertIsNone(self.call(40))
+
+    def test_not_after_a_report(self):
+        self.call(0)
+        self.call(2, "mcp__ensemble__ensemble_report")
+        self.assertIsNone(self.call(30))
+
+    def test_idle_time_does_not_count(self):
+        self.call(0)
+        self.call(60, event="UserPromptSubmit")
+        self.assertIsNone(self.call(61))
+        self.assertIsNotNone(self.call(72))
+
+    def test_silent_for_who_does_not_write_progress(self):
+        self.call(0, env={reader_nudge.ENV: "1"})
+        self.assertIsNone(self.call(30, env={reader_nudge.ENV: "1"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
