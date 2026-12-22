@@ -10378,14 +10378,13 @@ const PRUNE_GROUPS = {
   po: ['Past PO conversations', 'Conversations a PO handed over or left. Its current one is never listed.'],
   hub: ['Conversations the hub started outside tasks', 'Progress checks, and the conversations of tasks deleted before.'],
   own: ['Your own conversations', 'Agent conversations you started yourself, outside Ensemble. Not ticked: tick only what you no longer need.'],
-  captures: ['Video captures', 'Tab recordings, each whole: its video, its transcript and its pictures. A page already made from one stays in Documents. Not ticked: tick only what you no longer need.'],
   orphans: ['Folders and worktrees no task names', 'Task folders whose task is gone, and worktrees git still lists whose folder is gone.'],
   housekeeping: ['Old logs, uploads and launch files', 'Rotated logs, the uploads, sends and records of tasks that are gone, old terminal spools, launch files older than a day.'],
   threads: ['Old threads', 'Threads of the PO chats not updated in the days asked. Each is archived (back by itself on a new message) unless you pick Delete for it; transcripts and points are kept. Frees no space: it clears the lists.'],
 };
 const PRUNE_PART = { worktree: 'worktree', branch: 'branch', checkpoints: 'checkpoints', folder: 'folder', conversation: 'conversation',
   chat: 'chat', sends: 'sends', room: 'record', uploads: 'uploads', log: 'log', spool: 'spool', launch: 'launch file',
-  'worktree-records': 'worktree records', video: 'video', pieces: 'pieces', transcript: 'transcript', pictures: 'pictures' };
+  'worktree-records': 'worktree records' };
 const PRUNE_SHOWN = 300;   // rows drawn per group; the rest follow the group's tick
 const PRUNE = { state: null, ticks: new Map(), acts: new Map(), at: null, timer: 0, dlg: null, key: '', open: new Set(), wired: false };
 function pruneBytes(n) {

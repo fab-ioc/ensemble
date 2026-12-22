@@ -367,38 +367,32 @@ class Addresses(test_project_settings.Hub):
         self.assertEqual(self.ask("POST", "/api/captures/delete", {"id": cid, "what": "all"})[0], 200)
         self.assertEqual(self.ask("GET", "/api/captures")[1]["captures"], [])
 
-
-    def test_disk_space_lists_old_ones_and_deletes_them_whole(self):
-        old, day = time.time() - 40 * 86400, 86400
-        cids = {}
-        for name, created in (("Old", old), ("Old, kept", old), ("Live", old), ("New", time.time())):
-            cid = cids[name] = captures.start(dashboard.DASHBOARD_DIR, P, name=name)["id"]
-            if name != "New":
-                captures.piece(dashboard.DASHBOARD_DIR, cid, 0, 4, io.BytesIO(b"abcd").read)
-            if name.startswith("Old"):
+    def test_free_disk_space_never_lists_or_deletes_one(self):
+        old = time.time() - 400 * 86400
+        root = dashboard.DASHBOARD_DIR / captures.FOLDER
+        for done in (True, False):          # one finished, one never finished
+            cid = captures.start(dashboard.DASHBOARD_DIR, P)["id"]
+            captures.piece(dashboard.DASHBOARD_DIR, cid, 0, 4, io.BytesIO(b"abcd").read)
+            if done:
                 captures.finish(dashboard.DASHBOARD_DIR, cid, P, pieces=1)
-            f = dashboard.DASHBOARD_DIR / captures.FOLDER / cid / "meta.json"
-            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "created": created}), encoding="utf-8")
+            f = root / cid / "meta.json"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "created": old}), encoding="utf-8")
+        logs = dashboard.DASHBOARD_DIR / "logs"
+        logs.mkdir(exist_ok=True)
+        log = logs / "ensemble.log.1"
+        log.write_text("old", encoding="utf-8")
+        for p in (log, root, *root.rglob("*")):
+            os.utime(p, (old, old))
+        before = sorted((str(p), p.stat().st_size) for p in root.rglob("*"))
         hub = dashboard._prune_hub()
-        hub.now = time.time
-
-        def scan():
-            return prune.scan(hub, 30, groups=("captures",))
-        pv = scan()
-        g = pv["groups"][0]
-        self.assertEqual((sorted(i["label"].split(" · ")[0] for i in g["items"]), g["ticked"]), (["Old", "Old, kept"], False))
-        ids = [f"cap:{cids[n]}" for n in ("Old", "Old, kept")]
-        res = prune.run(hub, pv, ids[:1])
-        self.assertEqual((len(res["done"]), res["skipped"]), (1, []))
-        self.assertGreater(res["freed"], 0)
-        self.assertEqual([i["id"] for i in scan()["groups"][0]["items"]], ids[1:])
-        # Checked again before it goes: the days asked, and a folder already gone.
-        self.assertIn("newer", prune.run(hub, {**pv, "days": 60}, ids[1:])["skipped"][0]["why"])
-        self.assertIn("not on this hub", prune.run(hub, pv, ids[:1])["skipped"][0]["why"])
-        self.assertIn("still being recorded", hub.capture_delete(cids["Live"], time.time() - 30 * day))
-        self.on = False
-        self.assertEqual(scan()["groups"][0]["items"], [])
-        self.assertEqual(prune.run(hub, pv, ids[1:])["done"], [])
+        pv = prune.scan(hub, 1)
+        ids = [i["id"] for g in pv["groups"] for i in g["items"]]
+        self.assertNotIn("cap-", json.dumps(pv))
+        self.assertNotIn(str(root), json.dumps(pv))
+        res = prune.run(hub, pv, ids)
+        self.assertGreater(len(res["done"]), 0)         # it does delete: the old log
+        self.assertFalse(log.exists())
+        self.assertEqual(sorted((str(p), p.stat().st_size) for p in root.rglob("*")), before)
 
 
 class RealHub(unittest.TestCase):

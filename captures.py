@@ -240,13 +240,11 @@ def _sizes(d: Path) -> dict:
     return out
 
 
-def _state(state_dir, cid: str, meta: dict, last: float, held: bool = False) -> str:
+def _state(state_dir, cid: str, meta: dict, last: float) -> str:
     st = meta.get("state")
     if st == "done":
         return "done"
     if st == "joining":
-        if held:                        # by the caller itself: nobody else is at it
-            return "unfinished"
         # Held: someone is joining it now. Free: that finish was cut short.
         try:
             with _locked(state_dir, cid, wait=0):
@@ -258,8 +256,7 @@ def _state(state_dir, cid: str, meta: dict, last: float, held: bool = False) -> 
     return "recording" if time.time() - last < QUIET_S else "unfinished"
 
 
-def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = None,
-         held: bool = False) -> dict:
+def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = None) -> dict:
     meta = _meta(d)
     pieces = _pieces(d) if pieces is None else pieces
     try:
@@ -267,7 +264,7 @@ def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = No
     except (OSError, TypeError, ValueError):
         raise _gone()
     last = max([created, *(s.st_mtime for s in pieces.values())])
-    state = _state(state_dir, d.name, meta, last, held)
+    state = _state(state_dir, d.name, meta, last)
     sizes = _sizes(d)
     length = _seconds(meta.get("length"))
     pid = meta.get("project")
@@ -560,15 +557,11 @@ def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
     return _row(state_dir, _folder(state_dir, cid), projects)
 
 
-def delete(state_dir, cid, check: Callable[[dict], str] | None = None) -> dict:
+def delete(state_dir, cid) -> dict:
     """Remove a capture whole, in any state. Its folder is renamed first, so
     it is gone at once and as one; what a stop leaves of it goes at the next
-    start or list. ``check``: its row (no project looked up) -> why not."""
+    start or list."""
     with _locked(state_dir, cid) as d:
-        if check:
-            why = check(_row(state_dir, d, (), held=True))
-            if why:
-                raise Refused(409, "not_deleted", why)
         out = d.with_name(".gone-" + secrets.token_hex(8))
         try:
             os.rename(d, out)
