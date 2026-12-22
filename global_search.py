@@ -166,6 +166,13 @@ def _read_entry(p: Path, extra, read, prev: dict | None) -> dict | None:
         return None
 
 
+def forget_rooms() -> None:
+    """The indexer helper serves the rooms' words (#493): none are kept here."""
+    if _ROOM_CACHE:
+        with _ROOM_LOCK:
+            _ROOM_CACHE.clear()
+
+
 def _room_sig(p: Path):
     st = p.stat()
     return st.st_mtime_ns, st.st_size

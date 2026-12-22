@@ -256,6 +256,25 @@ def _rollout_table(root: Path, fresh_s: float = 0.0) -> dict[str, tuple[float, i
     return t.files(fresh_s=fresh_s)
 
 
+def _indexed(path: Path) -> AgentSession | None:
+    """The rollout as the indexer helper read it (#493), and what was added
+    since; None without the helper."""
+    import index_reader     # not at the top: the helper itself imports this module
+    if index_reader.serving() is None:
+        return None
+    try:
+        stt = path.stat()
+        look = index_reader.look(path, stt)
+        if look is None:
+            return None
+        r = Rollout(look.facts)
+        for d in look.tail():
+            r.take(d)
+        return r.session(path, stt.st_mtime)
+    except OSError:
+        return None
+
+
 def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
     """One rollout file as an AgentSession, remembered per file on its size and
     modification time: the task list asks for every rollout on every refresh,
@@ -272,6 +291,10 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
         hit = _ROLLOUT_CACHE.get(str(path))
         if hit and hit[0] == sig:
             return copy.copy(hit[1]) if hit[1] is not None else None
+        res = _indexed(path)
+        if res is not None:
+            _ROLLOUT_CACHE[str(path)] = (sig, res)
+            return copy.copy(res)
         # What an earlier hub read of this file, while it is unchanged (ED-200).
         kept = filefacts.get("rollout", path, (sig[1], sig[0]))
         if isinstance(kept, dict):
@@ -290,13 +313,71 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
     return copy.copy(res) if res is not None else None
 
 
+class Rollout:
+    """A rollout's session, taken line by line (the hub reads a whole file; the
+    indexer helper, #493, reads on from where its last look ended)."""
+
+    FIELDS = ("session_id", "cwd", "started", "first", "last", "turns")
+
+    def __init__(self, kept: dict | None = None):
+        self.session_id = self.cwd = self.first = self.last = ""
+        self.started, self.turns = 0.0, 0
+        for k in self.FIELDS:
+            if kept and k in kept:
+                setattr(self, k, kept[k])
+
+    def keep(self) -> dict:
+        return {k: getattr(self, k) for k in self.FIELDS}
+
+    def take(self, d) -> None:
+        typ = d.get("type")
+        payload = d.get("payload") or {}
+        if typ == "session_meta":
+            self.session_id = payload.get("session_id") or payload.get("id") or ""
+            self.cwd = payload.get("cwd", "") or ""
+            self.started = _iso_to_epoch(payload.get("timestamp", ""))
+            return
+        # Real user input shows up either as an event_msg/user_message
+        # or a response_item message with role == "user".
+        is_user_msg = (
+            (typ == "event_msg" and payload.get("type") == "user_message")
+            or (isinstance(payload, dict)
+                and payload.get("type") == "message"
+                and payload.get("role") == "user")
+        )
+        if not is_user_msg:
+            return
+        text = _text_of(payload.get("content") or payload.get("message") or "")
+        if not text or _is_synthetic(text):
+            return
+        self.turns += 1
+        if not self.first:
+            self.first = text[:200]
+        self.last = text[:200]
+
+    def session(self, path: Path, mtime: float | None) -> AgentSession:
+        session_id = self.session_id
+        if not session_id:
+            # Fall back to the uuid embedded in the filename.
+            stem = path.stem  # rollout-<ts>-<uuid>
+            session_id = stem.split("-", 2)[-1] if "-" in stem else stem
+        return AgentSession(
+            agent="codex",
+            session_id=session_id,
+            cwd=self.cwd,
+            started_at=self.started,
+            updated_at=self.started if mtime is None else mtime,
+            first=self.first,
+            last=self.last,
+            turns=self.turns,
+            transcript_path=str(path),
+            is_live=False,
+        )
+
+
 def _parse_rollout_uncached(path: Path) -> AgentSession | None:
     """Read one rollout file into a normalized AgentSession."""
-    session_id = ""
-    cwd = ""
-    started = 0.0
-    first = last = ""
-    turns = 0
+    r = Rollout()
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
             for ln in fh:
@@ -307,55 +388,14 @@ def _parse_rollout_uncached(path: Path) -> AgentSession | None:
                     d = json.loads(ln)
                 except json.JSONDecodeError:
                     continue
-                typ = d.get("type")
-                payload = d.get("payload") or {}
-                if typ == "session_meta":
-                    session_id = payload.get("session_id") or payload.get("id") or ""
-                    cwd = payload.get("cwd", "") or ""
-                    started = _iso_to_epoch(payload.get("timestamp", ""))
-                    continue
-                # Real user input shows up either as an event_msg/user_message
-                # or a response_item message with role == "user".
-                is_user_msg = (
-                    (typ == "event_msg" and payload.get("type") == "user_message")
-                    or (isinstance(payload, dict)
-                        and payload.get("type") == "message"
-                        and payload.get("role") == "user")
-                )
-                if not is_user_msg:
-                    continue
-                text = _text_of(payload.get("content") or payload.get("message") or "")
-                if not text or _is_synthetic(text):
-                    continue
-                turns += 1
-                if not first:
-                    first = text[:200]
-                last = text[:200]
+                r.take(d)
     except OSError:
         return None
-
-    if not session_id:
-        # Fall back to the uuid embedded in the filename.
-        stem = path.stem  # rollout-<ts>-<uuid>
-        session_id = stem.split("-", 2)[-1] if "-" in stem else stem
-
     try:
         mtime = path.stat().st_mtime
     except OSError:
-        mtime = started
-
-    return AgentSession(
-        agent="codex",
-        session_id=session_id,
-        cwd=cwd,
-        started_at=started,
-        updated_at=mtime,
-        first=first,
-        last=last,
-        turns=turns,
-        transcript_path=str(path),
-        is_live=False,
-    )
+        mtime = None
+    return r.session(path, mtime)
 
 
 class CodexAgent(AgentType):

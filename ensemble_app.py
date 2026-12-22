@@ -66,6 +66,12 @@ def _global_search(argv: list[str]) -> None:
     global_search.main()
 
 
+def _indexer(argv: list[str]) -> None:
+    # Reads the transcripts beside the hub (#493, docs/indexer.md).
+    import indexer
+    sys.exit(indexer.main())
+
+
 def _app_update(argv: list[str]) -> None:
     import app_update
     sys.exit(app_update.main(argv))
@@ -106,6 +112,7 @@ SCRIPTS = {
     "usage_statusline": _usage_statusline,
     "workspace_search": _workspace_search,
     "global_search": _global_search,
+    "indexer": _indexer,
     "state_db": _state_db,
 }
 

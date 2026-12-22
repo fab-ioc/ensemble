@@ -423,7 +423,7 @@ NOT_COUNTED = {
         state_db._put state_db.full_copy state_db.record_check state_db.update_status
         state_db._mark_told""",
     "logs": """
-        agent_launch._refuse app_launch._log app_update.Helper.log dashboard.RotatingLog.__init__
+        agent_launch._refuse app_launch._log app_update.Helper.log index_reader._Helper.run dashboard.RotatingLog.__init__
         dashboard.RotatingLog._rotate dashboard.RotatingLog.write dashboard._update_log
         dashboard._restart_log hub_typing.log move_check.log prune.log restart_guard.Guard.log
         service_hub._append_log service_hub._route_event""",
