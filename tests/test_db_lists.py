@@ -17,6 +17,7 @@ from unittest import mock
 import dashboard
 import db_lists
 import experimental
+import inbox_facts
 import index_reader
 import list_facts
 import state_db
@@ -140,8 +141,8 @@ class Rooms(Lists):
         self.room(A, line(1))
         self.trusted()
         seen = []
-        with mock.patch.object(state_db, "FACTS", (list_facts.VERSION, lambda s, m: seen.append(m := list(m)) or
-                                                   list_facts.fold(s, m))):
+        with mock.patch.object(state_db, "FACTS", (state_db.FACTS[0], lambda s, m: seen.append(m := list(m)) or
+                                                   inbox_facts.chat_facts(s, m))):
             with (self.dir / f"rooms/messages/{A}.jsonl").open("a", newline="\n") as f:
                 f.write(line(2))
             self.saved(A)
@@ -158,7 +159,7 @@ class Rooms(Lists):
             state_db.stop()
         self.sql("DELETE FROM facts WHERE chat IN (?,?)", C, E)
         self.on()
-        self.assertTrue(until(lambda: (self.status().get("lastCheck") or {}).get("facts") == list_facts.VERSION))
+        self.assertTrue(until(lambda: (self.status().get("lastCheck") or {}).get("facts") == state_db.FACTS[0]))
         self.assertEqual(self.status()["lastCheck"]["differences"], 0)
         self.same()
 
@@ -552,7 +553,7 @@ class Switch(Lists):
     def go(self):
         with contextlib.redirect_stdout(io.StringIO()):
             why = db_lists.switch(self.dir, self.compare, lambda: self.done.append(1))
-            self.assertTrue(until(lambda: db_lists._SWITCHING is None, 60))
+            self.assertTrue(until(lambda: not db_lists._SWITCHING, 60))
         return why or (db_lists._lists_status(self.dir).get("refused") or {}).get("why", "")
 
     def test_a_full_copy_the_round_trip_and_side_by_side_first(self):
@@ -568,7 +569,7 @@ class Switch(Lists):
     def test_refused(self):
         self.assertIn("is off", self.go())
         self.trusted()
-        with mock.patch.object(list_facts, "VERSION", 99):
+        with mock.patch.object(state_db, "FACTS", (99, state_db.FACTS[1])):
             self.assertIn("not compared with the files yet", self.go())
         self.assertTrue(state_db._WRITER.flush())
         self.sql("UPDATE facts SET state='{}'")

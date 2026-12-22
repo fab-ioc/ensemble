@@ -47,6 +47,7 @@ import link_check
 import link_notes
 import inbox_facts
 import list_facts
+import db_inbox
 import db_lists
 import file_owner
 import front_door
@@ -2346,6 +2347,8 @@ _SETTINGS_DEFAULTS = {
     # Where the task and project lists are read from (#494, db_lists.py):
     # files, side (by side) or database; counts only while "database" does.
     "readListsFrom": "files",
+    # The same for the Inbox and "needs you" (#495, db_inbox.py).
+    "readInboxFrom": "files",
     # The indexer helper (#493, index_reader.py) goes with "database"; false
     # here keeps it off alone.
     "indexer": True,
@@ -2602,6 +2605,7 @@ def settings_for_page() -> dict:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
         out.pop("readListsFrom", None)
+        out.pop("readInboxFrom", None)
         out.pop("indexer", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
@@ -3404,7 +3408,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
                  "experimental", "database", "indexer"):
             v = bool(v)
-        if k == "readListsFrom" and v not in db_lists.MODES:
+        if k in READ_SETTINGS and v not in db_lists.MODES:
             continue
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -7110,7 +7114,7 @@ def switch_database(*, by_person: bool = False) -> None:
         on = load_settings().get("database") is True and experimental.enabled()
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
-            db_lists.leave(DASHBOARD_DIR)       # on again, the lists need their copy and checks again
+            db_lists.leave(DASHBOARD_DIR, "lists", db_inbox.KEY)    # on again, each needs its copy and checks again
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
@@ -7120,6 +7124,10 @@ def _lists_switched() -> None:
     """Every check before it went well: the lists come from the database."""
     save_settings({"readListsFrom": "database"})
     changes.note("tasks")
+
+
+def _inbox_switched() -> None:
+    save_settings({"readInboxFrom": "database"})
 
 
 def switch_indexer() -> None:
@@ -7797,15 +7805,28 @@ def _project_files() -> list[Path]:
 state_db.PROJECT_FILES = _project_files
 
 
-def lists_from() -> str:
-    """Where the task and project lists are read from now (#494): files, side
-    or database. A "database" that was only written into settings.json, with
-    no full copy made and nothing checked, counts as side by side."""
+def _read_from(setting: str, key: str) -> str:
+    """Where a part of the hub is read from now: files, side or database. A
+    "database" that was only written into settings.json, with no full copy
+    made and nothing checked, counts as side by side."""
     st = load_settings()
-    mode = st.get("readListsFrom")
+    mode = st.get(setting)
     if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled():
         return "files"
-    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR) else mode
+    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR, key) else mode
+
+
+def lists_from() -> str:
+    """Where the task and project lists are read from now (#494)."""
+    return _read_from("readListsFrom", "lists")
+
+
+def inbox_from() -> str:
+    """Where the Inbox and "needs you" are read from now (#495)."""
+    return _read_from("readInboxFrom", db_inbox.KEY)
+
+
+db_inbox.mode = inbox_from
 
 
 def _projects_from_database(trusted: bool = True) -> list[dict]:
@@ -7877,10 +7898,26 @@ LISTS_COMPARE = db_lists.Compare(
     lambda text: tell_po_database(text))
 
 
+def _asked_in(room: dict) -> dict:
+    """What waits for the person in a chat, from the room alone, for a task
+    with a PO, one without and a PO's chat (db_inbox.Compare)."""
+    return {"plain": attention._summarize(room, "", False), "withPo": attention._summarize(room, "po", False),
+            "isPo": attention._summarize(room, "", True),
+            "asks": asks.message_asks(room, False), "asksWithPo": asks.message_asks(room, True)}
+
+
+INBOX_COMPARE = db_inbox.COMPARE = db_inbox.Compare(_asked_in, lambda text: tell_po_database(text))
+# Each setting of what is read from the database: where it is now, its
+# comparison, and what the checks before the switch end with.
+READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
+                 "readInboxFrom": (inbox_from, INBOX_COMPARE, _inbox_switched)}
+
+
 def database_health() -> dict:
     """How the database stands and what is read from it (#491, #494)."""
     return {**state_db.health(DASHBOARD_DIR),
-            "lists": db_lists.health(DASHBOARD_DIR, lists_from(), LISTS_COMPARE)}
+            **{compare.key: db_lists.health(DASHBOARD_DIR, now(), compare)
+               for now, compare, _done in READ_SETTINGS.values()}}
 
 
 def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> list[dict]:
@@ -21647,7 +21684,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/database/differences":
             # #494: the log of side by side, for the setting's "See them".
-            body = db_lists.differences_text(DASHBOARD_DIR).encode("utf-8", "replace")
+            # #495: ?of=inbox the Inbox's own.
+            of = {db_inbox.KEY: (db_inbox.LOG_NAME, "Inbox")}.get(parse_qs(u.query).get("of", [""])[0], ())
+            body = db_lists.differences_text(DASHBOARD_DIR, *of).encode("utf-8", "replace")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -22806,18 +22845,18 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
-            if "readListsFrom" in data:
+            for setting in READ_SETTINGS.keys() & data.keys():
                 # #494: as "database"; files is taken always. Database itself is
                 # saved by the checks before it (db_lists.switch), never here.
                 refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
-                if data["readListsFrom"] not in db_lists.MODES:
-                    self._send_json(400, {"error": "bad_value", "message": "readListsFrom: files, side or database"})
+                if data[setting] not in db_lists.MODES:
+                    self._send_json(400, {"error": "bad_value", "message": f"{setting}: files, side or database"})
                     return
                 had = load_settings()
-                if data["readListsFrom"] != "files" and not (
+                if data[setting] != "files" and not (
                         (data.get("database", had.get("database")) is True)
                         and (experimental.enabled() or data.get(experimental.SETTING) is True)):
                     self._send_json(409, {"error": "not_done", "message": "Saving to a database as well is off."})
@@ -22884,14 +22923,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
             # #494: acted on only now that nothing else of the request is refused.
-            if data.get("readListsFrom") == "database":
-                why = "" if lists_from() == "database" else db_lists.switch(DASHBOARD_DIR, LISTS_COMPARE, _lists_switched)
-                if why:
-                    self._send_json(409, {"error": "not_done", "message": why})
-                    return
-                data = {k: v for k, v in data.items() if k != "readListsFrom"}
-            elif "readListsFrom" in data:
-                db_lists.leave(DASHBOARD_DIR)
+            for setting, (now, compare, done) in READ_SETTINGS.items():
+                if data.get(setting) == "database":
+                    why = "" if now() == "database" else db_lists.switch(DASHBOARD_DIR, compare, done)
+                    if why:
+                        self._send_json(409, {"error": "not_done", "message": why})
+                        return
+                    data = {k: v for k, v in data.items() if k != setting}
+                elif setting in data:
+                    db_lists.leave(DASHBOARD_DIR, compare.key)
             if "experimental" in data:
                 # #437: a Service's post or typed line checks Experimental under
                 # this lock, so once the switch-off returns none goes out.

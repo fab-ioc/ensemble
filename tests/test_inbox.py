@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import db_inbox
 import inbox
 import points as real_points
 
@@ -85,6 +86,14 @@ class World:
             task_numbers=types.SimpleNamespace(label=lambda no, key="": f"#{no}"))
 
 
+def bind(test, mod):
+    """The Inbox, and what reads its ledgers (db_inbox.py), on this hub."""
+    inbox.bind(mod)
+    p = mock.patch.object(db_inbox, "points", mod.points)
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class InboxTest(unittest.TestCase):
     def setUp(self):
         self.w = World()
@@ -92,7 +101,7 @@ class InboxTest(unittest.TestCase):
         self.addCleanup(inbox._COLD_THREADS.clear)
 
     def build(self, **kw):
-        inbox.bind(self.w.module())
+        bind(self, self.w.module())
         return inbox.build(now=NOW, **kw)
 
     def test_card_point_and_thread_are_one_row(self):
@@ -129,7 +138,7 @@ class InboxTest(unittest.TestCase):
         self.w.ledgers[PO] = {"points": [delivered("P12", "m-q", "m-ans")]}
         self.w.cold[PO] = {"threads": {"t1": {"members": ["m-q", "m-ans"], "points": ["P12"]}}}
         mod = self.w.module()
-        inbox.bind(mod)
+        bind(self, mod)
         first = inbox.build(now=NOW, debug=True)
         for t in threading.enumerate():
             if t.name.startswith("inbox-threads-"):
@@ -145,7 +154,7 @@ class InboxTest(unittest.TestCase):
 
     def test_cold_chat_with_no_threads_stops_being_pending(self):
         self.w.cold[PO] = {"threads": {}}
-        inbox.bind(self.w.module())
+        bind(self, self.w.module())
         self.assertTrue(inbox.build(now=NOW).get("pending"))
         for t in threading.enumerate():
             if t.name.startswith("inbox-threads-"):
@@ -256,7 +265,7 @@ class InboxTest(unittest.TestCase):
             (TASK, "") if ref == "#7" else ("", "no"))
         m._room_is_live = lambda e: False
         m.normalize_workflow = lambda v: v
-        inbox.bind(m)
+        bind(self, m)
         out = inbox.build(now=NOW)
         self.assertNotIn("older", out)
         self.assertNotIn("olderCount", out)
@@ -308,7 +317,7 @@ class PoFixes(unittest.TestCase):
 
     def test_1_cold_chat_is_not_built_again_while_its_signature_holds(self):
         self.w.cold[PO] = {"threads": {}}
-        inbox.bind(self.w.module())
+        bind(self, self.w.module())
         old = inbox.COLD_THREADS_S
         inbox.COLD_THREADS_S = 0.0
         self.addCleanup(setattr, inbox, "COLD_THREADS_S", old)
@@ -347,7 +356,7 @@ class PoFixes(unittest.TestCase):
         self.assertEqual([r["mid"] for r in self.build()["rows"]], ["m-new"])
 
     def test_3_one_cached_build_one_flight(self):
-        inbox.bind(self.w.module())
+        bind(self, self.w.module())
         inbox._CACHE.clear()
         self.addCleanup(inbox._CACHE.clear)
         calls = []
@@ -397,7 +406,7 @@ class PoFixes(unittest.TestCase):
         mod.attention.snapshot = boom
         mod.points.load = boom
         self.w.ledgers[PO] = {"points": []}
-        inbox.bind(mod)
+        bind(self, mod)
         out = inbox.build(now=NOW, debug=True)
         self.assertEqual([r["mid"] for r in out["rows"]], ["b1"])
         self.assertEqual({e["source"] for e in out["errors"]}, {"attention", "points", "decisions"})

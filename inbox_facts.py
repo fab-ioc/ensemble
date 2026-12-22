@@ -1,6 +1,6 @@
 """Which of a chat's messages the Inbox and "needs you" look at (#495, P547 step 10).
 
-Both ask a room the same few things: what was said last, what an agent put to
+Both ask a room the same few things: what was said last, what its agents put to
 the person since the person last wrote, each agent's newest finished report,
 and every message that may hold a question. ``fold`` keeps where those are in
 the chat, forward over its messages, so the database's writer reads only the
@@ -26,25 +26,63 @@ VERSION = 1
 
 
 def fold(state: dict | None, msgs) -> dict:
-    """``state`` (None: before the first message) after ``msgs``."""
-    s = {**state, "done": dict(state["done"]), "asks": list(state["asks"])} if state else {
-        "n": 0, "since": 0, "done": {}, "asks": []}
+    """``state`` (None: before the first message) after ``msgs``.
+
+    ``tail``: what is looked at after the person last wrote, as ``[place, who,
+    ts, what]`` (:func:`_what`)."""
+    s = {**state, "done": dict(state["done"]), "asks": list(state["asks"]), "tail": list(state["tail"])} if state else {
+        "n": 0, "last": None, "done": {}, "asks": [], "tail": []}
     for m in msgs:
         at = s["n"]
         s["n"] += 1
         if not isinstance(m, dict):
             continue
-        sender = m.get("from")
-        # The newest thing the person said: nothing before it is open, and it
-        # may itself be the last message (a rotation's notice never is).
-        if sender == "user" and not chatroom.is_command_record(m) and not chatroom.is_progress(m) \
-                and m.get("noticeKind") != "rotation":
-            s["since"] = at
-        if m.get("kind") == "report" and m.get("reportKind") == "completed" and isinstance(sender, str):
-            s["done"][sender] = at
         if _may_ask(m):
             s["asks"].append(at)
+        if chatroom.is_command_record(m):
+            continue                        # nobody's word
+        sender, notice = m.get("from"), m.get("noticeKind") == "rotation"
+        progress = chatroom.is_progress(m)
+        if not progress and not (notice and (m.get("rotation") or {}).get("startedAt")):
+            s["last"] = at
+        if m.get("kind") == "report" and m.get("reportKind") == "completed" and isinstance(sender, str):
+            s["done"][sender] = at
+        if sender == "user":                # nothing before it is open
+            s["tail"] = [[at, sender, None, REPORT]]
+        elif not _elsewhere(sender) and not progress:
+            _follow(s["tail"], [at, sender, m.get("ts"), _what(m)])
     return s
+
+
+REPORT, ASIDE = "report", "aside"
+
+
+def _what(m: dict) -> str:
+    """A report (or what is no plain message), an aside to another agent, or
+    whom of the people a plain message is for."""
+    if m.get("kind") == "report":
+        return REPORT
+    to = m.get("to") or ""
+    return ASIDE if not isinstance(to, str) else to if to in ("user", "all", "") else ASIDE if "@" in to else "to " + to
+
+
+def _elsewhere(sender) -> bool:
+    """The hub, or an agent of another chat: never one of this room's agents."""
+    return sender == "ensemble" or (isinstance(sender, str) and "@" in sender)
+
+
+def _follow(tail: list, new: list) -> None:
+    """Add ``new`` and forget what can no longer change an answer: a plain
+    message between an older and a newer one of the same agent, when the newer
+    one is for the same person or it was for no person. Whether an answer in
+    the terminal came after it, its older neighbour says as well."""
+    while len(tail) > 1:
+        (_a, before, t0, _w), (_b, who, t1, what) = tail[-2:]
+        if not (before == who == new[1] and what != REPORT and what in (ASIDE, new[3])
+                and all(isinstance(t, (int, float)) for t in (t0, t1, new[2])) and t0 <= t1 <= new[2]):
+            break
+        tail.pop()
+    tail.append(new)
 
 
 def _may_ask(m: dict) -> bool:
@@ -67,10 +105,10 @@ def chat_facts(state: dict | None, msgs) -> dict:
         state = {**list_facts.fold(state, some), "inbox": fold((state or {}).get("inbox"), some)}
 
 
-def wanted(state: dict) -> tuple[int, list[int]]:
-    """``(since, before)``: every message from ``since`` on, and these before it."""
-    since = state["since"]
-    return since, sorted({at for at in [*state["done"].values(), *state["asks"]] if at < since})
+def wanted(state: dict) -> list[int]:
+    """The places of the messages that are looked at, in their order."""
+    last = [] if state["last"] is None else [state["last"]]
+    return sorted({*last, *state["done"].values(), *state["asks"], *(t[0] for t in state["tail"])})
 
 
 FACTS = (list_facts.VERSION * 1000 + VERSION, chat_facts)       # state_db.FACTS

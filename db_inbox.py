@@ -34,6 +34,7 @@ PAUSE_S = 2.0           # after a miss the files answer this long: a build asks 
 mode = lambda: "files"  # noqa: E731 — where to read from now; the hub sets it (dashboard.inbox_from)
 
 _PAUSED = {"until": 0.0}
+COMPARE = None          # the hub's Compare below; it looks while the choice is side by side
 
 
 class Short(list):
@@ -96,18 +97,16 @@ state_db.LET_GO.append(_let_go)
 def _messages(conn, room_id: str, facts) -> Short:
     """The room's messages the rules look at, of the moment of its facts."""
     s = facts.state["inbox"]
-    since, before = inbox_facts.wanted(s)
     rows = s["n"] - len(facts.inline)           # the first of the messages in the room file
-    found = []
-    if facts.logged:
-        for at in before:
-            if at < rows:
-                found += conn.execute("SELECT body FROM messages WHERE chat=? AND seq=?", (room_id, at)).fetchall()
-        found += conn.execute("SELECT body FROM messages WHERE chat=? AND seq>=? AND seq<? ORDER BY seq",
-                              (room_id, since, rows)).fetchall()
+    places = inbox_facts.wanted(s)
+    logged = [at for at in places if at < rows]
+    found: list = []
+    for n in range(0, len(logged), 500):
+        some = logged[n:n + 500]
+        found += conn.execute(f"SELECT body FROM messages WHERE chat=? AND seq IN ({','.join('?' * len(some))}) "
+                              "ORDER BY seq", (room_id, *some)).fetchall()
     msgs = [state_db._parsed(b) for b, in found]
-    msgs += [facts.inline[at - rows] for at in before if at >= rows]
-    msgs += facts.inline[max(0, since - rows):]
+    msgs += [facts.inline[at - rows] for at in places if at >= rows]
     return Short([m for m in msgs if isinstance(m, dict)], facts.state["turns"], room_id, facts.inline)
 
 
@@ -204,7 +203,10 @@ def _answer(from_database, from_files):
 def room_index() -> list[dict]:
     """Every room: ``id``, ``signature`` (another one when it changed) and
     ``room``, to read and never change."""
-    return _answer(lambda k: [_as_card(e) for e in _index(k)], chatroom.room_index)
+    out = _answer(lambda k: [_as_card(e) for e in _index(k)], chatroom.room_index)
+    if COMPARE is not None and mode() == "side":
+        COMPARE.soon()
+    return out
 
 
 def _as_card(e: dict) -> dict:
@@ -225,3 +227,67 @@ def ledger(room_id: str) -> dict:
     """A chat's points ledger, to read and never change; ``{}`` without one."""
     got = _answer(lambda k: _ledger(k, room_id), lambda: _file_ledger(room_id))
     return _file_ledger(room_id) if got is None else got
+
+
+# ---------------------------------------------------------------------------
+# Side by side
+# ---------------------------------------------------------------------------
+
+class Compare(db_lists.Compare):
+    """What waits for the person in each chat, worked out from the files' room
+    and from the database's, and the chat's ledger from both. ``answers(room)``
+    works it out from the room alone: what the Inbox keeps between two builds
+    would answer for both ways."""
+
+    key = KEY
+    log_name = LOG_NAME
+
+    def __init__(self, answers, tell):
+        super().__init__(None, None, tell)
+        self.answers = answers
+
+    def _look(self) -> tuple[list[dict], int]:
+        revs: dict[str, str] = {}
+        ours = {r["id"]: r for r in chatroom.list_rooms(copy_rooms=False, revisions=revs)}
+        held = {e["id"]: e for e in _read(_index, trusted=False)}
+        for gone in [k for k in self.equal if k.split()[0] not in ours]:
+            self.equal.pop(gone)
+        found, compared = [], 0
+        for rid in ours.keys() | held.keys():
+            rev, e = revs.get(rid), held.get(rid)
+            if rid not in ours or e is None or e["signature"] != rev:
+                found.append({"what": "chat", "room": rid, "revision": rev or e["signature"], "field": "(revision)",
+                              "files": rev or "(none)", "database": e["signature"] if e else "(none)"})
+                continue
+            if self.equal.get(rid) != rev:
+                room = ours[rid]
+                if room.get(chatroom.CARD_KEY) is not None:     # finished: its messages are not in memory
+                    room = chatroom.get_room(rid, copy_room=False)
+                    if room is None or chatroom.room_revision(rid) != rev:
+                        continue                                # changed just now: the next look
+                compared += 1
+                if d := db_lists.first_difference(self.answers(room), self.answers(e["room"])):
+                    found.append({"what": "chat", "room": rid, "revision": rev,
+                                  "field": d[0], "files": d[1], "database": d[2]})
+                else:
+                    self.equal[rid] = rev
+            if d := self._ledger_differs(rid):
+                found.append(d)
+        return found, compared
+
+    def _ledger_differs(self, rid: str) -> dict | None:
+        stat = str(state_db._stat(points._path(rid)))
+        if self.equal.get(rid + " points") == stat:
+            return None
+        theirs = _read(lambda k: _ledger(k, rid), trusted=False)
+        # None: the files answer for it, whatever is chosen.
+        d = None if theirs is None else db_lists.first_difference(_file_ledger(rid), theirs)
+        if d is None:
+            self.equal[rid + " points"] = stat
+            return None
+        return {"what": "points of", "room": rid, "revision": stat, "field": d[0], "files": d[1], "database": d[2]}
+
+    def _first(self, d: dict, folder) -> str:
+        return (f"Reading the Inbox side by side found a first difference: {d['what']} `{d['room']}`, `{d['field']}`: "
+                f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
+                f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings.")
