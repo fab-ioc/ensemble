@@ -56,6 +56,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import chatroom  # noqa: E402
+import changes  # noqa: E402
 import dashboard  # noqa: E402
 from tests.test_page_update import CHROME  # noqa: E402
 from tests import chrome_profile  # noqa: E402
@@ -375,6 +376,9 @@ class FilesAndChatsAsPanels(unittest.TestCase):
             # Send in a stopped room's chat resumes its agents (session.html →
             # /api/room/resume): here the line only lands in the room.
             mock.patch.object(dashboard.Handler, "_resume_room", resumed),
+            # No live line, whichever server listens (503 at /api/events): this file measures the
+            # pace of asking without one; test_chat_listens_cdp has the chat that listens (#490).
+            mock.patch.object(changes, "full", lambda: True),
             mock.patch.dict(os.environ, {"CODEX_HOME": str(base / "codex")}),
         ]
         for p in cls.patches:
