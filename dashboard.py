@@ -187,6 +187,8 @@ import task_brief
 import usage
 import warm_cache
 import durable
+# The hub's saves in a database beside its files (#491): docs/database.md.
+import state_db
 import startup
 import gzip
 import listdelta
@@ -2424,6 +2426,9 @@ _SETTINGS_DEFAULTS = {
     # Hub Settings' Experimental switch (#436, experimental.py): counts only
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
+    # The hub's saves go to a database beside the files too (#491,
+    # state_db.py); counts only while experimental.enabled().
+    "database": False,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -2675,6 +2680,7 @@ def settings_for_page() -> dict:
     out["experimentalOn"] = allowed and out.get(experimental.SETTING) is True
     if not allowed:
         out.pop(experimental.SETTING, None)
+        out.pop("database", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3474,7 +3480,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
-                 "experimental"):
+                 "experimental", "database"):
             v = bool(v)
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -7131,6 +7137,38 @@ def tell_po_review_limit(room: dict, rounds: int, limit: int) -> bool:
     return bool(res)
 
 
+DATABASE_REFUSAL = ("Saving to a database as well is experimental: it is for the people on this hub's list, "
+                    "with Experimental switched on in Settings.")
+
+
+def tell_po_database(text: str) -> bool:
+    """What the database beside the files found, or why it stopped
+    (state_db.py), as a note in the chat of the PO who works on Ensemble
+    here; it rides that PO's next wake. A hub without one shows it on its
+    health line alone. True when it was posted."""
+    repo = (load_settings().get("feedbackRepo") or feedback.DEFAULT_REPO).strip()
+    po_rid = ((issues.target_project(repo) or {}).get("poRoomId") or "").strip()
+    po_room = chatroom.get_room(po_rid) if po_rid else None
+    if po_room is None:
+        return False
+    res = chatroom.post_report(po_rid, digest.SENDER, chatroom.po_identity(po_room), f"**database**: {text}",
+                               {"reportKind": "database", "reporter": digest.SENDER}, wake=False)
+    if res:
+        quiet_reports.hold(po_rid, res["message"]["id"], quiet_reports.gist("database", text))
+    return bool(res)
+
+
+def switch_database(*, by_person: bool = False) -> None:
+    """The database writing follows its setting, which counts only while
+    Experimental is on. ``by_person``: switched on just now, which also
+    starts it again after a failure. Never raises."""
+    try:
+        state_db.switch(load_settings().get("database") is True and experimental.enabled(),
+                        DASHBOARD_DIR, tell_po_database, by_person=by_person)
+    except Exception as e:      # noqa: BLE001 — the hub runs on its files
+        print(f"[database] not switched: {e!r}", flush=True)
+
+
 def append_review_log(room: dict, entry: str) -> Path:
     p = review_log_path(room)
     with _REVIEW_LOG_LOCK:
@@ -7901,6 +7939,7 @@ def save_projects(projects: list[dict]) -> None:
     durable.write_tmp(tmp, json.dumps(projects, indent=2))
     tmp.replace(PROJECTS_FILE)
     changes.note("tasks")
+    state_db.note("projects")
 
 
 # ---- A new code project's folder from its name ----
@@ -20740,7 +20779,8 @@ def health_payload() -> dict:
         chat_repairs = _CHAT_REPAIRS[0]
         chat_catchups = dict(_CHAT_CATCHUPS)
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
-            "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups}
+            "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
+            "database": state_db.health(DASHBOARD_DIR)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22686,6 +22726,15 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "database" in data:
+                # #491: the person on the page, or the PO through its bearer token.
+                # Off is taken always: left on, it would come back with Experimental.
+                refusal = ((self._restart_refusal() if self._bearer_token() else self._page_refusal())
+                           or (None if data["database"] is not True or experimental.enabled()
+                               or data.get(experimental.SETTING) is True else DATABASE_REFUSAL))
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
             if "startAtSignIn" in data:
                 # The PO may manage hub restart policy through its bearer token;
                 # page callers must also pass the peer-process check.
@@ -22748,6 +22797,8 @@ class Handler(BaseHTTPRequestHandler):
                     save_settings(data)
             else:
                 save_settings(data)
+            if "database" in data or "experimental" in data:
+                switch_database(by_person=data.get("database") is True)
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
@@ -25875,6 +25926,28 @@ class Handler(BaseHTTPRequestHandler):
             # #450: every file link in a text, as the page will draw it: ok, fixed or broken.
             self._send_json(*links_check_answer(data if isinstance(data, dict) else {}))
             return
+        if p == "/api/database":
+            # #491: {"do": "check"} compares the database with the files now;
+            # {"do": "start"} writes to it again after a failure.
+            why = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "forbidden", "message": why})
+                return
+            do = data.get("do") if isinstance(data, dict) else None
+            if do not in ("check", "start"):
+                self._send_json(400, {"error": "bad_do", "message": "do: check or start"})
+                return
+            if load_settings().get("database") is not True or not experimental.enabled():
+                why = "Saving to a database as well is off."
+            elif do == "start":
+                why = state_db.start_again(DASHBOARD_DIR, tell_po_database)
+            else:
+                why = "" if state_db.check_now() else "Nothing is being written to the database."
+            if why:
+                self._send_json(409, {"error": "not_done", "message": why})
+                return
+            self._send_json(200, {"ok": True, "database": state_db.health(DASHBOARD_DIR)})
+            return
         if p == "/api/move-check":
             # Run the move check again; {"repair": false} only looks.
             repair = not (isinstance(data, dict) and data.get("repair") is False)
@@ -28138,6 +28211,9 @@ def main():
             print(f"open from another device: http://{ip}:{port}/"
                   f"?token={ACCESS_TOKEN}", flush=True)
 
+    # Before any state is written: a rebuild of the files asks this whether a
+    # hub runs, whatever started it and on whatever port (ED-491).
+    state_db.mark_running(DASHBOARD_DIR)
     # Starting before the first socket is bound: a probe between the bind and
     # the steps must never see "ready" (ED-227).
     startup.begin(steps=7)
@@ -28360,6 +28436,8 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
+    # The database beside the files (#491), when its setting is on.
+    switch_database()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
     service_hub.start_scheduler()
@@ -28403,6 +28481,7 @@ def main():
             time.sleep(3600)
     except KeyboardInterrupt:
         print()
+        state_db.stop()
 
 
 

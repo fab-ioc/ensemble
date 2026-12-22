@@ -328,7 +328,8 @@ class Native:
 
 
 async def _health(asked, scope, send, began) -> None:
-    asked.h._send_json(200, asked.h.server.hub.health_payload())
+    # Off the loop: it reads the database's status file.
+    asked.h._send_json(200, await asyncio.to_thread(asked.h.server.hub.health_payload))
     await asked.send(send)
 
 

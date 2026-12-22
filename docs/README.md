@@ -24,6 +24,7 @@ These pages follow the dashboard as you use it. Every picture shows a fictional 
 - [Contributor guide](developer.md)
 - [What changed since N](changes.md): `/api/changes` and `/api/events`
 - [The front door](front-door.md): Starlette on uvicorn before today's server, off by default
+- [The database beside the files](database.md): what it holds, its checks and the way back
 - [The hub's own readings](metrics.md): `/api/metrics` and `/api/debug/stacks`
 
 ![Paper-theme Recipe Box project in a demo hub](images/overview.png)
