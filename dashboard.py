@@ -1882,12 +1882,6 @@ def compute_room_cost(room: dict, *, immediate: bool = False, files: dict | None
     return total
 
 
-def _is_progress(m: dict) -> bool:
-    """A task's progress line (P552): it is there to be read when the chat is
-    opened, and is no news: no unread dot, no place in the panel's order."""
-    return m.get("kind") == "report" and m.get("reportKind") == "progress"
-
-
 def _news_landmark(m: dict) -> bool:
     """A line the chat draws for orientation (a rotation, a restart), never
     something said: session.html's isLandmark."""
@@ -1905,7 +1899,7 @@ def _news_in_messages(room: dict) -> float:
         if solo:
             if m.get("kind") != "pomsg":
                 continue
-        elif (m.get("from") == "ensemble" or _news_landmark(m) or _is_progress(m)
+        elif (m.get("from") == "ensemble" or _news_landmark(m) or chatroom.is_progress(m)
               or (m.get("from") == "user" and (m.get("kind") or "human") == "human")):
             continue
         try:
@@ -1921,7 +1915,7 @@ def _conv_in_messages(room: dict) -> float:
     landmark. A state or column change is no conversation, so not updatedAt."""
     for m in reversed(room.get("messages") or []):
         if (not isinstance(m, dict) or m.get("from") == "ensemble" or _news_landmark(m)
-                or _is_progress(m)):
+                or chatroom.is_progress(m)):
             continue
         try:
             return float(m.get("ts") or 0)
@@ -7372,10 +7366,11 @@ def review_brief(room: dict, part: dict, msg: dict, n: int, git: dict,
         who = f"{sender}, the {role}"
     msgs = room.get("messages") or []
     idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg.get("id")), len(msgs))
+    before = [m for m in msgs[:idx] if not chatroom.is_progress(m)]
     context = "\n".join(
         f"- **{m.get('from', '')}** → {m.get('to') or 'everyone'}: "
         + " ".join((m.get("text") or "").split())[:500]
-        for m in msgs[max(0, idx - 6):idx]) or "(none)"
+        for m in before[-6:]) or "(none)"
     spec = (room.get("spec") or "").strip() or "(no written spec)"
     if len(spec) > _BRIEF_SPEC_MAX:
         spec = spec[:_BRIEF_SPEC_MAX] + "\n\n… (cut — read the full spec with ensemble_get_task)"
@@ -15923,8 +15918,9 @@ def _message_facts(room: dict) -> dict:
     msgs = room.get("messages", []) or []
     first_user = next((m for m in msgs
                        if m.get("from") == "user" and (m.get("text") or "").strip()), None)
-    first_txt = ((first_user or (msgs[0] if msgs else {})).get("text") or "")[:200]
-    last_txt = ((msgs[-1] if msgs else {}).get("text") or "")
+    said = [m for m in msgs if not chatroom.is_progress(m)]
+    first_txt = ((first_user or (said[0] if said else {})).get("text") or "")[:200]
+    last_txt = ((said[-1] if said else {}).get("text") or "")
     if len(last_txt) > 4000:    # whole lines only: a cut point line would show
         last_txt = last_txt[:last_txt.rfind("\n", 0, 4000) + 1] or last_txt[:4000]
     last_txt = points.strip_point_lines(last_txt)[:200]

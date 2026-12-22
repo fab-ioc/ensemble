@@ -1469,6 +1469,8 @@ def _progress(ctx, args):
     state, _ = _brief_text(args, "state")
     _d.chatroom.record_progress(room["id"], me, brief.progress_text(step), step,
                                 state or brief.step_state(step))
+    if state:       # the owner's own line: it outlasts the step (chatroom.end_step)
+        brief.set_state(room["id"], state, me)
     return {"ok": True, "kind": PROGRESS_KIND, "deliveredTo": "your own chat",
             **({"cut": f"to {brief.PLAN_LINES_MAX} plan lines, {brief.STEP_MAX} characters each"}
                if cut else {})}

@@ -15,8 +15,10 @@ import attention
 import chatroom
 import dashboard
 import ensemble_tools
+import lost_sessions
 import quiet_reports
 import reader_nudge
+import stall
 import task_brief
 from tests.test_task_brief import _Rooms
 
@@ -79,6 +81,12 @@ class Stored(_Progress):
         self.assertEqual(self.room()["stateNote"]["text"], "Half way.")
         self.assertNotIn("now", self.room()["stateNote"])
 
+    def test_a_state_given_with_a_step_outlasts_it(self):
+        self.report(**STEP, state="Half way.")
+        self.assertEqual(self.room()["stateNote"]["now"], STEP["now"])
+        self.report(kind="completed", text="done")
+        self.assertEqual(self.room()["stateNote"]["text"], "Half way.")
+
     def test_a_long_plan_is_cut_and_said_so(self):
         res = self.report(kind="progress", plan=[f"step {i}" for i in range(9)])
         self.assertEqual(len(self.room()["stateNote"]["plan"]), task_brief.PLAN_LINES_MAX)
@@ -133,6 +141,69 @@ class Quiet(_Progress):
         self.report("", **STEP)
         self.assertEqual(self.asked(), asked)
         self.assertEqual(self.room()["lastReport"]["kind"], "question")
+
+
+class LastWord(unittest.TestCase):
+    """Who spoke last is asked by the stalled and silent alarms, the "waiting
+    on your reply" row and the briefs: a progress line is not an answer."""
+
+    PROGRESS = {"id": "p", "from": "claude", "to": "user", "ts": 300.0, "kind": "report",
+                "reportKind": "progress", "text": "**Now:** running tests", "rang": []}
+
+    def room(self, *messages, mode="collab", **more):
+        return {"id": "room-1", "title": "T", "mode": mode, "status": "active", "createdAt": 100.0,
+                "participants": [{"identity": "claude", "kind": "agent", "role": "engineer"},
+                                 {"identity": "claude-2", "kind": "agent", "role": "reviewer"}][:1 if mode == "solo" else 2],
+                "messages": list(messages), **more}
+
+    def said(self, who, to, text, ts=250.0, rang=()):
+        return {"id": f"m{ts}", "from": who, "to": to, "ts": ts, "text": text, "rang": list(rang)}
+
+    def summary(self, room):
+        return attention._summarize(room, po="", is_po=False)
+
+    def test_an_owner_that_wrote_progress_and_hangs_still_owes(self):
+        asked = self.said("user", "claude", "Do it in blue", rang=["claude"])
+        resumed = self.room(mode="solo")
+        resumed["participants"][0]["resumedAt"] = 200.0
+        for name, room, owes in (("launch", self.room(), (100.0, "launch")),
+                                 ("resumed", resumed, (200.0, "message")),
+                                 ("asked", self.room(asked), (250.0, "message"))):
+            with self.subTest(name):
+                room["messages"].append(self.PROGRESS)
+                self.assertEqual(attention._owed_since(self.summary(room), "claude"), owes)
+                self.assertTrue(stall.silent_owner_owes({**room, "owners": ["claude"]}, "claude"))
+
+    def test_a_question_set_aside_stays_so_and_is_the_one_quoted(self):
+        ask = self.said("claude", "user", "Red or blue?")
+        view = self.summary(self.room(ask, self.PROGRESS, status="waiting_human"))
+        self.assertEqual(attention._room_level(view, ["claude"])[2]["quote"], "Red or blue?")
+        with mock.patch.object(attention, "set_aside", side_effect=lambda room, ts: ts <= 260.0):
+            self.assertIsNone(attention._room_level(view, ["claude"]))
+
+    def test_a_hand_off_is_still_the_last_word(self):
+        room = self.room(self.said("claude", "claude-2", "Please check", rang=["claude-2"]), self.PROGRESS)
+        self.assertEqual(stall._last_message(room)["rang"], ["claude-2"])
+
+    def test_a_lost_conversation_is_told_what_was_said(self):
+        room = self.room(self.PROGRESS, mode="solo")
+        turns = [{"role": "user", "text": "Please use blue"}, {"role": "assistant", "text": "Blue it is"}]
+        with mock.patch.object(dashboard, "read_session_turns", return_value=turns):
+            out = lost_sessions.chat_lines(room, room["participants"][0], "sid")
+        self.assertIn("Please use blue", out)
+        self.assertIn("Blue it is", out)
+        with mock.patch.object(dashboard, "read_session_turns", return_value=[]):
+            self.assertIn("running tests", lost_sessions.chat_lines(room, room["participants"][0], "sid"))
+
+    def test_the_reviewer_and_the_row_get_what_was_said(self):
+        ask = self.said("claude", "claude-2", "Review it", ts=400.0)
+        room = self.room(self.said("user", "claude", "Do it in blue"),
+                         *[{**self.PROGRESS, "id": f"p{i}"} for i in range(8)], ask)
+        brief = dashboard.review_brief(room, room["participants"][1], ask, 1, {}, "")
+        self.assertIn("Do it in blue", brief)
+        self.assertNotIn(self.PROGRESS["text"], brief)
+        facts = dashboard._message_facts(self.room(self.PROGRESS, mode="solo"))
+        self.assertEqual((facts["first"], facts["last"]), ("", ""))
 
 
 class Told(unittest.TestCase):

@@ -2114,6 +2114,13 @@ def is_command_record(msg: dict) -> bool:
     return msg.get("kind") == "notice" and msg.get("noticeKind") in COMMAND_KINDS
 
 
+def is_progress(msg: dict) -> bool:
+    """A task's progress line (P552, :func:`record_progress`): there to be
+    read when the chat is opened. It is no news, hands nothing over and answers
+    nobody, so whatever asks who spoke last looks past it."""
+    return msg.get("kind") == "report" and msg.get("reportKind") == PROGRESS_KIND
+
+
 def _visible_to(msg: dict, identity: str) -> bool:
     if is_command_record(msg):
         return False
