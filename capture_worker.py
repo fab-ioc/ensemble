@@ -316,8 +316,9 @@ def once(others: list, me: list) -> list:
     """My lines without what the microphone only heard from the loudspeakers.
 
     Those words are in the others' at the same time. Three or more in a row are an
-    echo. Fewer are one only near such an echo and hardly later than theirs: both
-    can say "Okay" at once. An odd word or two left beside an echo was misheard if
+    echo; three to five that come clearly later only near another echo, for both can
+    say "Thank you very much". Fewer are one only near an echo and hardly later than
+    theirs: both can say "Okay" at once. An odd word or two left beside an echo was misheard if
     the others were speaking just then; else it is mine, like a short answer
     right after their question."""
     lines = lines_of(me)
@@ -330,7 +331,8 @@ def once(others: list, me: list) -> list:
         # The middle one of the differences: one word's time can be far off.
         found.append([(m.a, m.size, sorted(abs(line[m.a + k][1] - near[m.b + k][1])
                                            for k in range(m.size))[m.size // 2]) for m in blocks if m.size])
-    echoes = [line[a][1] for line, got in zip(lines, found) for a, n, late in got if n >= 3 and late < 1]
+    echoes = [line[a][1] for line, got in zip(lines, found) for a, n, late in got
+              if n >= 6 and late < 1 or n >= 3 and late < .3]
 
     def over(w):                        # said while the others spoke
         t = (w[1] + w[2]) / 2
@@ -341,7 +343,7 @@ def once(others: list, me: list) -> list:
         heard = any(abs(line[0][1] - t) < 60 for t in echoes)
         gone = set()
         for a, n, late in got:
-            if n >= 3 and late < 1 or heard and late < .3 and n * 2 > len(line):
+            if (n >= 6 or n >= 3 and (heard or late < .3)) and late < 1 or heard and late < .3 and n * 2 > len(line):
                 gone.update(range(a, a + n))
         for echo, g in itertools.groupby(range(len(line)), gone.__contains__):
             left = [line[k] for k in g]

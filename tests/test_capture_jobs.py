@@ -378,6 +378,11 @@ class Tools(unittest.TestCase):
             self.assertFalse({"LD_LIBRARY_PATH", "PYTHONPATH"} & set(got))
             with mock.patch.dict(os.environ, LD_LIBRARY_PATH_ORIG="/mine"):
                 self.assertEqual(capture_tools.outside_env()["LD_LIBRARY_PATH"], "/mine")
+            # the app started by the app: its own folder was kept as the person's
+            with mock.patch.object(sys, "_MEIPASS", "/app/_internal", create=True):
+                for kept, want in (("/app/_internal", None), (os.pathsep.join(["/app/_internal/x", "/mine"]), "/mine")):
+                    with mock.patch.dict(os.environ, LD_LIBRARY_PATH_ORIG=kept):
+                        self.assertEqual(capture_tools.outside_env().get("LD_LIBRARY_PATH"), want)
         with mock.patch.dict(os.environ, env), mock.patch.object(capture_tools.app_version, "packaged", return_value=False):
             self.assertEqual(capture_tools.outside_env()["LD_LIBRARY_PATH"], "/app")
 
@@ -475,6 +480,18 @@ class Words(unittest.TestCase):
                          [("others", "Okay."), ("me", "Okay.")])
         got = self.lines(self.say("others", 5, "I would say yes to that plan"), self.say("me", 5.9, "Yes."))
         self.assertIn(("me", "Yes."), got)
+
+    def test_a_goodbye_both_say_is_mine_without_an_echo(self):
+        bye = "Thank you very much."
+        for later in (.5, .8):
+            with self.subTest(later=later):
+                self.assertEqual(self.lines(self.say("others", 20, bye), self.say("me", 20 + later, bye)),
+                                 [("others", bye), ("me", bye)])
+        # with loudspeakers it is an echo
+        far = "We measured the pond twice last week."
+        self.assertEqual(self.lines(self.say("others", 5, far) + self.say("others", 20, bye),
+                                    self.say("me", 5.1, far) + self.say("me", 20.5, bye)),
+                         [("others", far), ("others", bye)])
 
     def test_a_short_word_goes_where_the_loudspeakers_are_heard(self):
         far = "We measured the pond twice last week."

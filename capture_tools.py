@@ -269,13 +269,18 @@ def _uv(d: Path) -> Path:
 def outside_env(*without: str) -> dict:
     """The environment for a program that is not Ensemble's, without the
     variables that begin so. The packaged Linux app points LD_LIBRARY_PATH at its own
-    libraries and keeps the person's beside it."""
+    libraries and keeps the person's beside it; the app started by the app may keep
+    the first one's there, so its own folder never goes along."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(without)}
     theirs = env.pop("LD_LIBRARY_PATH_ORIG", None)
-    if theirs is not None:
-        env["LD_LIBRARY_PATH"] = theirs
-    elif app_version.packaged():
+    if theirs is None and app_version.packaged():
         env.pop("LD_LIBRARY_PATH", None)
+    elif theirs is not None:
+        own = getattr(sys, "_MEIPASS", None)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(
+            p for p in theirs.split(os.pathsep) if p and not (own and Path(p).is_relative_to(own)))
+        if not env["LD_LIBRARY_PATH"]:
+            del env["LD_LIBRARY_PATH"]
     return env
 
 

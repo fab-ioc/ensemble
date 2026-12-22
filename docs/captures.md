@@ -58,7 +58,8 @@ In the capture's folder:
 The left channel is the tab (`others`), the right the microphone (`me`). With one
 channel, a silent right one or the same sound on both, all is `others`. What the
 microphone only heard from the loudspeakers is left out of `me`. A word or two of
-mine said while the others speak over loudspeakers can go with it.
+mine said while the others speak over loudspeakers can go with it, and so can a
+short sentence both say at the same moment.
 
 Pictures: one look a second. What moves nearly all the time, such as a webcam, is
 not looked at. A slide shown for less than two or three seconds can be missed.
