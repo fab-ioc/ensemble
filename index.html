@@ -8,6 +8,7 @@
 <title>Ensemble</title>
 <script src="/static/noun.js"></script>
 <script src="/static/hub-resilience.js"></script>
+<script src="/static/hub-line.js"></script>
 <script src="/static/frame-guard.js"></script>
 <link rel="stylesheet" href="/static/setup-wizard.css">
 <script>
@@ -180,10 +181,10 @@
   // has none yet, hand it this browser's so a choice made before is kept.
   function sync() {
     var at = epoch, t = ticket();
-    fetch('/api/settings', { cache: 'no-store' })
+    return fetch('/api/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) {
-        if (!s || !fresh(t)) return;
+        if (!s || !fresh(t)) return false;   // not read: the caller may ask again
         // The page's own settings read from this answer (session.html's Chat as a log, #401).
         try { window.dispatchEvent(new CustomEvent('cd-settings', { detail: s })); } catch (e) {}
         // The hub's word for a board (static/noun.js): kept for the next load,
@@ -213,7 +214,8 @@
             saveAccent(mine).catch(function () {});
           }
         }
-      }).catch(function () {});
+        return true;
+      }).catch(function () { return false; });
   }
   // Start (an object) or end (null) a preview, on this page and every frame in
   // it: each repaints, and a page's own readers (Chat as a log, ...) hear
@@ -10692,7 +10694,7 @@ const DRAIN = { inflight: false, pid: null, open: false, dismissed: '', timer: 0
 const DRAIN_STATE_WORDS = { working: 'working', waiting: 'at a prompt', ready: 'ready',
   idle: 'idle', stopped: 'stopped', settled: 'stopped at a safe point' };
 async function drainPoll() {
-  if (DRAIN.inflight) return;
+  if (DRAIN.inflight) return false;
   DRAIN.inflight = true;
   let v = null;
   try { const r = await fetch('/api/restart/drain'); v = r.ok ? await r.json() : null; }
@@ -10704,8 +10706,10 @@ async function drainPoll() {
   if (v && v.pid) DRAIN.pid = v.pid;
   drainPaint(v);
   clearTimeout(DRAIN.timer);
-  // A hidden tab asks once a minute; it asks at once when it is shown (#485).
-  DRAIN.timer = setTimeout(drainPoll, document.hidden ? 60000 : DRAIN.wasHolding ? 3000 : 20000);
+  // Its countdown runs: asked every 3 s; else when HubLine.list says so. A
+  // hidden tab asks once a minute (#485).
+  if (DRAIN.wasHolding) DRAIN.timer = setTimeout(drainPoll, document.hidden ? 60000 : 3000);
+  return !!v;
 }
 function drainPaint(v) {
   const banner = document.getElementById('drain-banner');
@@ -19687,13 +19691,14 @@ function ldSelSet(v) {
   LD_SEL.sel = v || '';
   try { if (v) localStorage.setItem(LD_SEL_KEY, v); else localStorage.removeItem(LD_SEL_KEY); } catch (e) {}
 }
-function ibxPoll() {
-  if (document.hidden) return;
-  if (IBX.busy) { IBX.again = true; return; }
+// Resolves true when it was read. `rev`: the change it is read for (HubLine).
+function ibxPoll(rev) {
+  if (document.hidden) return false;
+  if (IBX.busy) { IBX.again = true; return false; }
   IBX.busy = true;
-  fetch('/api/inbox', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+  return fetch('/api/inbox' + (rev ? '?rev=' + rev : ''), { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
     .then(d => {
-      if (!d || !Array.isArray(d.rows)) return;
+      if (!d || !Array.isArray(d.rows)) return false;
       // A row closed here stays out until the hub's list drops it too (or a while has passed).
       const have = new Set(d.rows.flatMap(r => [r.id, ...(r.items || []).map(i => ibxItemKey(r, i))]));
       const t = Date.now();
@@ -19701,8 +19706,9 @@ function ibxPoll() {
       for (const id of IBX.failed.keys()) if (!have.has(id)) IBX.failed.delete(id);
       IBX.data = d;
       ibxPolledPaint();
+      return true;
     })
-    .catch(() => {}).finally(() => {
+    .catch(() => false).finally(() => {
       IBX.busy = false;
       if (IBX.again) { IBX.again = false; ibxPoll(); return; }
       // A chat's cards still being read: ask again soon, not in ten seconds.
@@ -20309,13 +20315,13 @@ function ldpHtml(m) {
 // while Experimental is on (the hub answers 404 otherwise).
 var SVC = { list: [], sig: '', at: 0, busy: false, again: false, q: Promise.resolve(), prefSig: '' };
 var SVC_POLL_MS = 10000;
-async function svcLoad(force) {
+async function svcLoad(force) {   // false: it was not read
   if (!(PREFS && PREFS.experimentalOn)) {
     if (SVC.sig) { SVC.list = []; SVC.sig = ''; svcChanged(); }
     return;
   }
-  if (SVC.busy) { if (force) SVC.again = true; return; }
-  if (!force && Date.now() - SVC.at < SVC_POLL_MS) return;
+  if (SVC.busy) { if (force) SVC.again = true; return false; }
+  if (!force && Date.now() - SVC.at < SVC_POLL_MS) return false;
   SVC.busy = true; SVC.at = Date.now();
   let list = null;
   try { const r = await api('/api/services'); list = Array.isArray(r && r.services) ? r.services : []; }
@@ -20326,6 +20332,7 @@ async function svcLoad(force) {
     if (sig !== SVC.sig) { SVC.list = list; SVC.sig = sig; svcChanged(); }
   }
   if (SVC.again) { SVC.again = false; return svcLoad(true); }
+  return !!list;
 }
 function svcChanged() {
   try { ldpPaint(); } catch (e) {}
@@ -20601,19 +20608,31 @@ function ldtCan(pid) {
   return !(d && d.list && !d.list.length);
 }
 // The list read again: never read, the hub's signature or the PO chat's news
-// moved, or 15 s passed while the page is in view.
+// moved, or its chat changed and 15 s passed while the page is in view.
 function ldtStale(pid) {
   const d = LDT.data.get(pid);
   if (!d) return true;
   const pj = projectById(pid), po = pj && poRowOf(pj);
   if (((pj && pj.threads && pj.threads.sig) || '') !== d.sig) return true;
   if (((po && po.newsAt) || 0) !== d.news) return true;
-  return !document.hidden && Date.now() - d.at >= LDT_POLL_MS;
+  const heard = !HubLine.live || LDT_HEARD.has(ldtRoom(pid));
+  return !document.hidden && Date.now() - d.at >= (heard ? LDT_POLL_MS : LDT_CHECK_MS);
 }
+// The PO chats that changed since their threads were read (HubLine); while the
+// line is up the others are read again only every two minutes, to be safe.
+var LDT_HEARD = new Set(), LDT_CHECK_MS = 120000;
+HubLine.on(({ all, changes }) => {
+  for (const c of all ? [{ kind: 'chat', id: '' }] : changes) {
+    if (c.kind !== 'chat' && c.kind !== 'threads') continue;
+    if (c.id) LDT_HEARD.add(c.id);
+    else for (const pid of LDT.data.keys()) { const room = ldtRoom(pid); if (room) LDT_HEARD.add(room); }
+  }
+});
 async function ldtFetch(pid) {
   const room = ldtRoom(pid);
   if (!room || LDT.busy.has(pid)) return;
   LDT.busy.add(pid);
+  LDT_HEARD.delete(room);
   const gen = LDT.gen.get(pid) || 0;
   const pj = projectById(pid), po = pj && poRowOf(pj);
   const was = LDT.data.get(pid);
@@ -20624,9 +20643,10 @@ async function ldtFetch(pid) {
     const j = r.ok || r.status === 409 ? await r.json() : null;
     if (j && j.error === 'not_threaded') d.list = [];
     else if (j && Array.isArray(j.threadList)) d.list = j.threadList.filter(t => t && t.id && t.id !== 'team:activity' && !t.archived);
-    else if (j && j.pending) d.at = Date.now() - LDT_POLL_MS + 2000;     // the chat is first read: again in 2 s
+    else if (j && j.pending) { d.at = Date.now() - LDT_POLL_MS + 2000; LDT_HEARD.add(room); }   // the chat is first read: again in 2 s
     else d.err = true;
   } catch (e) { d.err = true; }
+  if (d.err) LDT_HEARD.add(room);
   LDT.busy.delete(pid);
   // #461 review 1: a thread was deleted while this read was out: it may still list it; read again.
   if ((LDT.gen.get(pid) || 0) !== gen) return ldtFetch(pid);
@@ -21910,9 +21930,7 @@ function ldSplitSet(px) {
 // ---- The Projects panel of a computer's left strip: end ----------------------
 ibxPaint();
 ibxPoll();
-setInterval(ibxPoll, 10000);
 setInterval(() => { if (!document.hidden) ibxPolledPaint(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) ibxPoll(); });
 // The Board panel's view switch, wherever the panel is (its own window too).
 PD.els.board.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('.viewsw button[data-view]');
@@ -25438,6 +25456,7 @@ async function runTaskAction(rid, act) {
 }
 
 let DISPLAYED_ORDER = []; // session IDs in their last-rendered order
+let LISTED_ORDER = [];    // session IDs in the hub's order, from its last answer
 
 // The polled lists as deltas (#228): the hub sends only what changed since the
 // answer the page holds (listdelta.py). The page keeps the hub's rows as they
@@ -25480,10 +25499,10 @@ function listFeed(key, sub = '', subKey = 'sessionId') {
   return f;
 }
 const SESS_FEED = listFeed('sessionId'), PROJ_FEED = listFeed('id', 'sessions');
-async function apiProjects() {
+async function apiProjects(rev) {
   let summary = null;
   const pin = typeof PIN !== 'undefined' ? PIN : null, ver = pin ? pin.ver : 0, idle = !pin || !pin.busy;
-  const projects = await PROJ_FEED.get('/api/projects', undefined, d => { summary = d.summary; });
+  const projects = await PROJ_FEED.get('/api/projects' + (rev ? '?rev=' + rev : ''), undefined, d => { summary = d.summary; });
   if (pin) pinFromPoll(summary, ver, idle);   // #362: a GET that overlapped a pin post
   return { projects, summary };
 }
@@ -25500,10 +25519,38 @@ let _refreshInFlight = false, _projInFlight = false;
 // the reasons a poll holds off. `until` (a Date.now() time) bounds both the
 // wait and the request, so a request that never answers cannot keep the lock.
 let _refreshHiddenAt = 0;   // when a hidden tab with no rows last asked (#485)
-async function refresh({ now = false, until = 0 } = {}) {
+// The projects read again and shown, one request at a time. True when they were.
+async function pollProjects(rev) {
+  if (_projInFlight) return false;
+  _projTs = Date.now();
+  _projInFlight = true;
+  const progressKey = 'projects-poll:' + Date.now();
+  const showProgress = !PROJECTS;
+  if (showProgress) globalThis.EnsembleProgress?.set(progressKey, {phase: 'Loading projects'});
+  try {
+    // Which attention item is a PO's is known only once the projects are.
+    const p = await apiProjects(rev);
+    // #443: the open project closed elsewhere (another tab, another computer): the page goes home.
+    const gone = SELECTED_PROJECT && SELECTED_PROJECT !== UNASSIGNED_ID && PROJECTS && (PROJECTS.projects || []).some(x => x.id === SELECTED_PROJECT)
+      && Array.isArray(p.projects) && !p.projects.some(x => x.id === SELECTED_PROJECT) ? SELECTED_PROJECT : '';
+    PROJECTS = p; _projFailed = false; renderAttention();
+    if (gone) projGone(gone);
+    if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast();
+    return true;
+  } catch (e) {
+    if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); }
+    return false;
+  } finally {
+    if (showProgress) globalThis.EnsembleProgress?.clear(progressKey);
+    _projInFlight = false;
+  }
+}
+// `rev`: the change it is read for, `line`: HubLine asks, which has the
+// projects read by itself. True when the list was read and shown.
+async function refresh({ now = false, until = 0, rev = 0, line = false } = {}) {
   if (now) {
     while (_refreshInFlight) {
-      if (until && Date.now() >= until) return;
+      if (until && Date.now() >= until) return false;
       await new Promise(r => setTimeout(r, 50));
     }
   }
@@ -25512,15 +25559,15 @@ async function refresh({ now = false, until = 0 } = {}) {
   // with nothing listed yet (a hub with no tasks, a first load that failed)
   // asks again at most once a minute (#485).
   else if (selectInteracting() || _refreshInFlight
-           || (document.hidden && (ALL_ROWS.length || Date.now() - _refreshHiddenAt < 60000))) return;
+           || (document.hidden && (ALL_ROWS.length || Date.now() - _refreshHiddenAt < 60000))) return false;
   if (document.hidden) _refreshHiddenAt = Date.now();
   _refreshInFlight = true;
   const showListProgress = !ALL_ROWS.length || now;
   if (showListProgress) globalThis.EnsembleProgress?.set('task-list', {phase: 'Loading task list'});
   try {
-    const data = await SESS_FEED.get('/api/sessions?n=300',
+    const data = await SESS_FEED.get('/api/sessions?n=300' + (rev ? '&rev=' + rev : ''),
       until ? { signal: AbortSignal.timeout(Math.max(1, until - Date.now())) } : undefined);
-    if (!now && selectInteracting()) return; // user opened a dropdown mid-fetch
+    if (!now && selectInteracting()) return false; // user opened a dropdown mid-fetch
     // If the mouse is inside the dashboard window, keep the existing row
     // positions so the user's click target doesn't slide out from under them.
     // Only field values (label, status, idle, theme) get refreshed. Any new
@@ -25529,9 +25576,8 @@ async function refresh({ now = false, until = 0 } = {}) {
     // Freeze the rendered order only when the mouse is over the table
     // itself — not the header/detail panel — so the sort isn't
     // held stale just because the cursor happens to be on the page.
-    const tableEl = $('#view');
-    const hovering = tableEl && tableEl.matches(':hover');
-    if (hovering && DISPLAYED_ORDER.length) {
+    LISTED_ORDER = data.map(r => r.sessionId);
+    if (listHovered() && DISPLAYED_ORDER.length) {
       const byId = new Map(data.map(r => [r.sessionId, r]));
       const ordered = [];
       for (const sid of DISPLAYED_ORDER) {
@@ -25543,49 +25589,59 @@ async function refresh({ now = false, until = 0 } = {}) {
       // Placement is frozen; the rows themselves are the fresh ones from the
       // server, so dots, lozenges and elapsed times stay live under the mouse.
     } else {
-      ALL_ROWS = data;
-      DISPLAYED_ORDER = data.map(r => r.sessionId);
-      DISPLAYED_WORKFLOW = new Map(data.map(r => [r.roomId || r.sessionId, workflowOf(r)]));
+      placeRows(data);
     }
-    if (!_projInFlight && Date.now() - _projTs > 5000) {   // projects grouping refreshes on a slower cadence (git status is heavy)
-      _projTs = Date.now();
-      _projInFlight = true;
-      const projectProgressKey = 'projects-poll:' + Date.now();
-      const showProjectProgress = !PROJECTS;
-      if (showProjectProgress) globalThis.EnsembleProgress?.set(projectProgressKey, {phase: 'Loading projects'});
-      // Which attention item is a PO's is known only once the projects are.
-      apiProjects().then(p => {
-        // #443: the open project closed elsewhere (another tab, another computer): the page goes home.
-        const gone = SELECTED_PROJECT && SELECTED_PROJECT !== UNASSIGNED_ID && PROJECTS && (PROJECTS.projects || []).some(x => x.id === SELECTED_PROJECT)
-          && Array.isArray(p.projects) && !p.projects.some(x => x.id === SELECTED_PROJECT) ? SELECTED_PROJECT : '';
-        PROJECTS = p; _projFailed = false; renderAttention();
-        if (gone) projGone(gone);
-        if (!SELECTED_PROJECT) renderRows(); else pdProjectPanels(); poColourBroadcast(); svcLoad(); })
-        .catch(() => { if (typeof HubResilience === 'undefined' || !HubResilience.offline) { _projFailed = true; renderRows(); } })
-        .finally(() => { if (showProjectProgress) globalThis.EnsembleProgress?.clear(projectProgressKey); _projInFlight = false; });
-    }
-    renderRows();
-    if (SELECTED_SID) renderDetail();
-    pdSyncTitles();   // a task renamed: its chat panel's tab, the conversation's window
+    if (!line && Date.now() - _projTs > 5000) pollProjects();   // projects grouping refreshes on a slower cadence (git status is heavy)
+    paintList();
+    return true;
   } catch (e) {
-    if (typeof HubResilience !== 'undefined' && HubResilience.offline) return;
+    if (typeof HubResilience !== 'undefined' && HubResilience.offline) return false;
     // Out of time: the action that asked gives up and says so itself.
-    if (e && e.name === 'TimeoutError') return;
+    if (e && e.name === 'TimeoutError') return false;
     // A dropped poll must not cost you the workspace. The tree, the folders you
     // opened and the file you are reading are state, not a view of /api/sessions
     // — so say it in a toast and leave the panel where it is.
     const wsp = pdById('ws-panel'), rmp = pdById('rm-panel');
     if ((wsp && !wsp.hidden) || (rmp && !rmp.hidden) || document.body.classList.contains('po-dock')) toast('refresh failed: ' + e.message, 4000, 'err');
     else $('#view').innerHTML = `<p class="empty">Error: ${esc(e.message)}</p>`;
+    return false;
   } finally {
     if (showListProgress) globalThis.EnsembleProgress?.clear('task-list');
     _refreshInFlight = false;
-    FileLinks.recheck();   // a file link that was missing, asked again (its own guard and pace)
-    attFillSizes(document);   // a balloon's file chips: their sizes, asked once each
+    listExtras();
   }
 }
-// A hidden tab stops polling; bring it up to date the moment it is looked at.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); drainPoll(); } });
+const listHovered = () => { const el = $('#view'); return !!el && el.matches(':hover'); };
+function placeRows(rows) {
+  ALL_ROWS = rows;
+  DISPLAYED_ORDER = rows.map(r => r.sessionId);
+  DISPLAYED_WORKFLOW = new Map(rows.map(r => [r.roomId || r.sessionId, workflowOf(r)]));
+}
+let _listPaintedAt = 0;
+function paintList() {
+  _listPaintedAt = Date.now();
+  renderRows();
+  if (SELECTED_SID) renderDetail();
+  pdSyncTitles();   // a task renamed: its chat panel's tab, the conversation's window
+}
+function listExtras() {
+  FileLinks.recheck();   // a file link that was missing, asked again (its own guard and pace)
+  attFillSizes(document);   // a balloon's file chips: their sizes, asked once each
+}
+// Nothing changed, so nothing is read (HubLine): the ages still count on, and
+// an order held under the mouse is let go once the mouse has left.
+function tickList() {
+  if (document.hidden || !ALL_ROWS.length || _refreshInFlight || selectInteracting()
+      || Date.now() - _listPaintedAt < 2400) return;
+  if (!listHovered() && LISTED_ORDER.join() !== DISPLAYED_ORDER.join()) {
+    const at = new Map(LISTED_ORDER.map((sid, i) => [sid, i]));
+    placeRows([...ALL_ROWS].sort((a, b) => (at.get(a.sessionId) ?? 1e9) - (at.get(b.sessionId) ?? 1e9)));
+  }
+  paintList();
+  listExtras();
+}
+// A hidden tab reads nothing; HubLine.list brings it up to date the moment it is looked at.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && DRAIN.wasHolding) drainPoll(); });
 window.addEventListener('hub:online', () => { refresh(); drainPoll(); });
 // A chat read to its end, in its panel or its own window, clears its unread
 // dot now rather than at the next poll.
@@ -26352,11 +26408,12 @@ const ATTN_LABEL = {
   waiting_for_you: 'waiting for you', stalled: 'stalled',
 };
 
-async function updateRoomsBadge() {
-  if (_attnInFlight) return;
+// True when it was read. `rev`: the change it is read for (HubLine).
+async function updateRoomsBadge(rev) {
+  if (_attnInFlight) return false;
   _attnInFlight = true;
   try {
-    const snap = await api('/api/attention');
+    const snap = await api('/api/attention' + (rev ? '?rev=' + rev : ''));
     ATTENTION = snap || { items: [], count: 0 };
     const work = ATTENTION.progress || {}, shown = {};
     if (!ALL_ROWS.length && work['sessions:300']) shown['sessions:300'] = work['sessions:300'];
@@ -26366,8 +26423,10 @@ async function updateRoomsBadge() {
     globalThis.EnsembleProgress?.sync('hub:', shown);
     ATTENTION_BY_ROOM = new Map((ATTENTION.items || []).map(i => [i.roomId, i]));
     renderAttention();
+    return true;
   } catch (e) {
     // Keep showing the last known state: a failed poll is not "all clear".
+    return false;
   } finally {
     _attnInFlight = false;
   }
@@ -27019,12 +27078,8 @@ function ldInsets() {
   s.setProperty('--list-w', v[0]); s.setProperty('--list-r', v[1]); s.setProperty('--list-t', v[2]); s.setProperty('--list-b', v[3]);
 }
 // ---- The list as a dock panel: end -------------------------------------------
-// Poll while the tab is in front. Nothing here interrupts: no sound, no desktop
-// notification, no stealing focus — the badge just changes.
-setInterval(() => { if (!document.hidden) updateRoomsBadge(); }, 5000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) updateRoomsBadge();
-});
+// Read while the tab is in front (HubLine.list). Nothing here interrupts: no
+// sound, no desktop notification, no stealing focus — the badge just changes.
 
 // --- Plan allowance ------------------------------------------------------
 // How much of each agent kind's subscription is spent. ONE chip for the whole
@@ -27073,7 +27128,7 @@ function usageNaturalMargin() {
 }
 
 async function refreshUsage() {
-  if (_usageInFlight) return;
+  if (_usageInFlight) return false;
   _usageInFlight = true;
   try {
     // A cache read on the server: it never waits on a reading.
@@ -27095,9 +27150,11 @@ async function refreshUsage() {
         return `${plan.label || kind + ' plan unknown'} (${plan.weight == null ? 'unknown weight' : plan.weight + 'x weight'})`;
       }).join(', ');
     }
+    return true;
   } catch (e) {
     // Keep the last known state. A failed poll is not "allowance unavailable",
     // and the chip is never allowed to take the rest of the page down with it.
+    return false;
   } finally {
     _usageInFlight = false;
   }
@@ -27566,10 +27623,6 @@ window.addEventListener('blur', () => {
   if (!$('#proj-menu').hidden) closeProjMenu();
   $('#search-help-pop').hidden = true;
   if (findShown()) findOpen(false);
-});
-setInterval(() => { if (!document.hidden) refreshUsage(); }, USAGE_POLL_MS);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refreshUsage();
 });
 refreshUsage();
 
@@ -29162,8 +29215,7 @@ $('#ap-cancel').addEventListener('click', () => apCancel());
 // While a save is out its own cache writes must not prune the draft it is saving.
 window.addEventListener('cd-theme', () => { if (!AP.saving && apPrune()) apApply(); apRender(); });
 window.addEventListener('cd-accent', () => { if (!AP.saving && apPrune()) apApply(); apRender(); });
-// P434: a choice saved on another device shows here within 5 seconds.
-setInterval(() => { if (!document.hidden && window.cdTheme) cdTheme.sync(); }, 5000);
+// P434: a choice saved on another device shows here within 5 seconds (HubLine.list).
 window.addEventListener('cd-settings', ev => {
   const s = ev.detail;
   if (!s || !PREFS || AP.saving) return;
@@ -31395,11 +31447,12 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
     if (busy()) { showLine(); return; }
     if (idleFor() >= (S.line ? IDLE_MS : QUIET_MS)) reload();
   }
+  // Resolves true when the hub said what is on disk (or an offer is up already).
   async function poll() {
-    if (S.reloading || !PAGE) return;
-    if (S.pending) { maybe(); return; }
+    if (S.reloading || !PAGE) return true;
+    if (S.pending) { maybe(); return true; }
     // A hidden tab asks at most once a minute, and again when it is shown (#485).
-    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return;
+    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return false;
     S.checking = true; S.checkedAt = Date.now();
     try {
       const r = await fetch('/api/config', { cache: 'no-store' });
@@ -31410,7 +31463,8 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
         if (!S.timer) S.timer = setInterval(maybe, RECHECK_MS);
         maybe();
       }
-    } catch (e) {}
+      return !!S.pages;
+    } catch (e) { return false; }
     finally { S.checking = false; }
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); else poll(); });
@@ -31884,8 +31938,36 @@ if ('serviceWorker' in navigator) {
   if (!deepTask && !deepRoom && !deepTopic && !deepInbox && !deepSetupBypass) await SetupWizard.start(wizardStatus);
   window.ensBooted = true;
 })();
-// The poll also asks, every 30 s, whether the page on disk is still this one.
-setInterval(() => { refresh(); ensUpd.poll(); }, 2500);
+// What the page shows of the hub, each list read when the hub says one of its
+// kinds changed, and at the pace of `every` while the live line is down
+// (static/hub-line.js, docs/changes.md).
+{
+  const work = { work: 10000 };           // an agent writing: the list can wait 10 s
+  const rows = ['chat', 'tasks', 'sessions', 'points', 'inbox', 'attention', 'work'];
+  const needs = ['attention', 'inbox', 'points', 'chat', 'tasks', 'sessions', 'threads'];
+  const empty = () => !ALL_ROWS.length;
+  HubLine.list({ name: 'sessions', heavy: true, every: 2500, check: 120000, slow: work, kinds: rows,
+    busy: empty, hidden: empty, fetch: rev => refresh({ rev, line: true }) });
+  // `check` a minute: git's count of uncommitted files is told by nobody.
+  HubLine.list({ name: 'projects', heavy: true, every: 5000, check: 60000, slow: work, kinds: [...rows, 'threads', 'settings'],
+    fetch: rev => !selectInteracting() && pollProjects(rev) });
+  // Its answer also carries how far a search or a first load is. A stalled
+  // task's reason says for how many minutes, which the hub does not count.
+  HubLine.list({ name: 'attention', heavy: true, every: 5000, kinds: needs,
+    check: () => (ATTENTION.items || []).some(i => i.state === 'stalled') ? 30000 : 120000,
+    busy: () => empty() || FIND.busy, fetch: rev => updateRoomsBadge(rev) });
+  HubLine.list({ name: 'inbox', heavy: true, every: 10000, check: 120000, kinds: [...needs, 'settings'], fetch: rev => ibxPoll(rev) });
+  HubLine.list({ name: 'services', every: SVC_POLL_MS, check: 120000, kinds: ['settings'], fetch: () => svcLoad() });
+  HubLine.list({ name: 'settings', every: 5000, check: 300000, kinds: ['settings'], fetch: () => cdTheme.sync() });
+  HubLine.list({ name: 'usage', every: USAGE_POLL_MS, check: 300000, kinds: ['usage', 'settings'], fetch: () => refreshUsage() });
+  // The banner of a restart called off goes by itself after two minutes.
+  HubLine.list({ name: 'drain', every: 20000, check: 300000, kinds: ['sessions'],
+    busy: () => !document.getElementById('drain-banner').hidden, fetch: () => drainPoll() });
+  // Whether the page on disk is still this one; poll() has a 30 s gate of its own.
+  HubLine.list({ name: 'config', every: 30500, check: 300000, kinds: ['pages'], hidden: () => true,
+    fetch: () => ensUpd.poll() });
+}
+setInterval(tickList, 2500);
 
 </script>
 </body>

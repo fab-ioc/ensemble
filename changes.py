@@ -25,7 +25,8 @@ import threading
 import time
 import traceback
 
-KINDS = ("chat", "tasks", "inbox", "settings", "points", "threads", "sessions")
+KINDS = ("chat", "tasks", "inbox", "settings", "points", "threads", "sessions",
+         "work", "attention", "usage", "pages")    # these four: change_watch.py, usage.py
 RING_MAX = 4096             # changes kept; a reader further behind fetches everything
 GATHER_S = 0.1              # changes this close together go out as one message
 BEAT_S = 15.0               # a stream with no news says so this often (and a dead one is found)

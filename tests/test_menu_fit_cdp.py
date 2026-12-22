@@ -200,8 +200,8 @@ const MORE_LOOSE = `(() => { LDP.moreLoose = true; LDP.sig = ''; ldpPaint(); ret
     }
   } catch (e) { out.ERROR = String(e.stack || e); }
   out.errors = errors;
-  console.log(JSON.stringify(out));
-  ch.kill('SIGKILL'); process.exit(0);
+  ch.kill('SIGKILL');
+  process.stdout.write(JSON.stringify(out) + '\n', () => process.exit(0));   // exits once a full pipe has taken it all
 })();
 """
 

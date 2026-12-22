@@ -739,18 +739,21 @@ def _write(room: dict, *, removed: int = 0) -> None:
         new_msgs = room.get("messages") or []
         # A delta can patch changed messages and appends. Deletion or reorder
         # invalidates the chain and tells the browser to reload in full.
-        if old is not None and len(new_msgs) >= len(old_msgs) and all(
-                a.get("id") == b.get("id") for a, b in zip(old_msgs, new_msgs)):
-            other = [(a, b) for a, b in zip(old_msgs, new_msgs) if a is not b and a != b]
-            changed = {b.get("id") for _a, b in other}
-            changed.update(m.get("id") for m in new_msgs[len(old_msgs):])
-            said = len(new_msgs) > len(old_msgs) or any(_less_marks(a) != _less_marks(b) for a, b in other)
+        # The room is saved by now: an error in the comparison must not fail the
+        # save, it counts as a change of anything (a full reload, and news).
+        changed, said = None, True
+        with changes.guarded():
+            if old is not None and len(new_msgs) >= len(old_msgs) and all(
+                    a.get("id") == b.get("id") for a, b in zip(old_msgs, new_msgs)):
+                other = [(a, b) for a, b in zip(old_msgs, new_msgs) if a is not b and a != b]
+                changed = {b.get("id") for _a, b in other} | {m.get("id") for m in new_msgs[len(old_msgs):]}
+                said = len(new_msgs) > len(old_msgs) or any(_less_marks(a) != _less_marks(b) for a, b in other)
+        if changed is not None:
             history = _CHANGES.setdefault(room["id"], [])
             history.append((old_sig, new_sig, changed))
             del history[:-64]
         else:
             _CHANGES.pop(room["id"], None)
-            said = True
     _note_write(old, room, said)
 
 

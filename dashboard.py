@@ -71,6 +71,7 @@ from backends.shared import (
 # Images pasted into a chat box, kept for the agent.
 import attachments
 import bounded
+import change_watch
 import changes
 import hub_metrics
 hub_metrics.limit_malloc_arenas()     # first, before the hub starts its threads (#485)
@@ -230,6 +231,7 @@ if "backends.windows" in sys.modules:
 # dashboard runs as __main__, so hand it the live module object.
 ensemble_tools.bind(sys.modules[__name__])
 attention.bind(sys.modules[__name__])
+change_watch.bind(sys.modules[__name__])
 digest.bind(sys.modules[__name__])
 icon_gen.bind(sys.modules[__name__])
 board.bind(sys.modules[__name__])
@@ -880,6 +882,22 @@ def unrecorded_room_ptys(room: dict) -> list[str]:
 
 
 _LAST_OPEN_CARDS: dict[str, list[dict]] = bounded.BoundedDict(20_000, name="dashboard.lastOpenCards")
+_LAST_REPEATS: dict[str, dict] = bounded.BoundedDict(20_000, name="dashboard.lastRepeats")
+_KEPT_CARDS_LOCK = threading.Lock()
+
+
+def keep_open_cards(room_id: str, cards: list[dict], repeats: dict) -> None:
+    """The open cards and the repeated ``Ask:`` lines a chat shows, just worked
+    out: by a chat's own fetch or by the read behind one (asks._landed).
+    Whoever is first counts another list than the last (the ``chat``), so that
+    every other page showing the chat hears of it."""
+    with _KEPT_CARDS_LOCK:
+        same = (_LAST_OPEN_CARDS.get(room_id, []) == cards
+                and _LAST_REPEATS.get(room_id, {}) == repeats)
+        _LAST_OPEN_CARDS[room_id] = cards
+        _LAST_REPEATS[room_id] = repeats
+    if not same:
+        changes.note("chat", room_id)
 
 
 def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool = False) -> dict:
@@ -930,7 +948,7 @@ def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool =
             rid = room.get("id", "")
             if asks.cards_ready(room):
                 room["openCards"] = asks.open_cards(room)
-                _LAST_OPEN_CARDS[rid] = room["openCards"]
+                keep_open_cards(rid, room["openCards"], asks.repeats_of(room))
             else:
                 asks.warm_cards(room)
                 room["openCards"] = _LAST_OPEN_CARDS.get(rid, [])
@@ -1023,7 +1041,8 @@ STATIC_DIR = Path(__file__).parent
 # every page and script response carries in X-Ensemble-Stamp, and that a served
 # page gets written into its <meta name="ensemble-pages"> at serve time, so an
 # open tab can tell when the page it runs is no longer the one on disk.
-PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilience.js", "static/filedrag.js",
+PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilience.js", "static/hub-line.js",
+              "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
               "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
               "static/hl.js", "static/comments.js", "static/attach.js", "static/actions.js",
@@ -2085,6 +2104,7 @@ def _branch_worker() -> None:
             _BRANCH_COMMITS[root] = (key, commits)
             if _BRANCH_WANT.get(root) == key:
                 del _BRANCH_WANT[root]
+        changes.note_new("tasks", f"branch:{root}", [got, commits])     # a card shows both
         if got is not None:
             filefacts.put("branch", root, None, {"k": list(key), "r": got})
         if commits is not None:
@@ -21908,7 +21928,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"projects": [{"id": x["id"], "poRoomId": x.get("poRoomId", "")}
                                                    for x in load_projects()]})
                 return
-            built = build_projects()
+            with self._heard_of(u):
+                built = build_projects()
             if "since" in q:
                 self._send_json(200, {**PROJECTS_FEED.answer(built["projects"], q["since"][0]),
                                       "summary": built["summary"]})
@@ -24941,6 +24962,7 @@ class Handler(BaseHTTPRequestHandler):
         if not changes.add_stream(sock, first["rev"]):
             sock.close()                # filled up meanwhile: the page connects again
             return
+        change_watch.wake()
         self.server.hand_over(self.connection)
         if self.server.stopping:
             changes.close_streams()     # it stopped as this one was added
