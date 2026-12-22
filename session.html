@@ -8188,14 +8188,17 @@ async function renderSolo(sid, agentId, force) {
     renderBubbles(items);
     if (!wantOk) soloWantFailed(w);
   } catch (e) {
-    CHAT_RETRY = true; _soloStatKey = '';
-    if (SOLO_WANT) soloWantFailed(SOLO_WANT);
+    CHAT_RETRY = true;
+    const want = SOLO_WANT;
+    let own = false;   // a link's own retry is due: the stat check does not read the chat as well
+    if (want) { soloWantFailed(want); own = !want.loaded; }
     else if (GOTO && !CHAT_DRAWN) {
       // A link opened with the chat, which has never loaded: the stat poll will
       // not ask again for an unchanged transcript, so try again here, then say so.
-      if (++SOLO_FIRST_TRIES < 3) setTimeout(renderSolo, 2000 * SOLO_FIRST_TRIES, SOLO_SID, SOLO_AGENT, true);
+      if (++SOLO_FIRST_TRIES < 3) { own = true; setTimeout(renderSolo, 2000 * SOLO_FIRST_TRIES, SOLO_SID, SOLO_AGENT, true); }
       else { const mid = GOTO; GOTO = ''; gotoFail(mid, 'The linked message could not be loaded. Reload the page to try again.'); }
     }
+    if (!own) _soloStatKey = '';
   } finally {
     SOLO_FETCHING = false;
     if (SOLO_AGAIN) { SOLO_AGAIN = false; renderSolo(SOLO_SID, SOLO_AGENT, true); }
