@@ -7111,21 +7111,53 @@ DATABASE_REFUSAL = ("Saving to a database as well is experimental: it is for the
                     "with Experimental switched on in Settings.")
 
 
-def tell_po_database(text: str) -> bool:
-    """What the database beside the files found, or why it stopped
-    (state_db.py), as a note in the chat of the PO who works on Ensemble
-    here; it rides that PO's next wake. A hub without one shows it on its
-    health line alone. True when it was posted."""
+def _upkeep_po() -> tuple[str, dict | None]:
+    """(room id, room) of the PO who works on Ensemble here; ("", None) on a
+    hub without one."""
     repo = (load_settings().get("feedbackRepo") or feedback.DEFAULT_REPO).strip()
     po_rid = ((issues.target_project(repo) or {}).get("poRoomId") or "").strip()
     po_room = chatroom.get_room(po_rid) if po_rid else None
+    return (po_rid, po_room) if po_room else ("", None)
+
+
+def _tell_upkeep_po(what: str, text: str) -> bool:
+    """A note from the hub about itself (``what``: database, backup) in the
+    chat of the PO who works on Ensemble here; it rides that PO's next wake.
+    True when it was posted."""
+    po_rid, po_room = _upkeep_po()
     if po_room is None:
         return False
-    res = chatroom.post_report(po_rid, digest.SENDER, chatroom.po_identity(po_room), f"**database**: {text}",
-                               {"reportKind": "database", "reporter": digest.SENDER}, wake=False)
+    res = chatroom.post_report(po_rid, digest.SENDER, chatroom.po_identity(po_room), f"**{what}**: {text}",
+                               {"reportKind": what, "reporter": digest.SENDER}, wake=False)
     if res:
-        quiet_reports.hold(po_rid, res["message"]["id"], quiet_reports.gist("database", text))
+        quiet_reports.hold(po_rid, res["message"]["id"], quiet_reports.gist(what, text))
     return bool(res)
+
+
+def tell_po_database(text: str) -> bool:
+    """What the database beside the files found, or why it stopped
+    (state_db.py), told to the PO who works on Ensemble here. A hub without
+    one shows it on its health line alone. True when it was posted."""
+    return _tell_upkeep_po("database", text)
+
+
+def tell_backup(kind: str, text: str, record: dict, plain: str) -> bool:
+    """The projects backup keeps failing (``down``, ``again``) or works again
+    (``up``), backup.py: told to the PO who works on Ensemble here in
+    ``text``, else to the person in ``plain`` words with the hub's own card
+    (health.py) in the first PO chat there is. False when there is no PO chat at all: the status line in Settings
+    says it then. True when it was posted."""
+    if _tell_upkeep_po("backup", text):
+        return True
+    import health                                   # noqa: PLC0415
+    for p in load_projects():
+        rid = (p.get("poRoomId") or "").strip()
+        if rid and chatroom.get_room(rid):
+            question = "The projects backup works again." if kind == "up" else "The projects backup keeps failing."
+            detail = "Closes this card." + ("" if kind == "up" else " You are told again in a day if it still fails.")
+            return bool(health.tell(sys.modules[__name__], record, rid, digest.SENDER, "backup", kind, plain,
+                                    question, time.time(), detail))
+    return False
 
 
 def switch_database(*, by_person: bool = False) -> None:
@@ -28849,6 +28881,7 @@ def main():
     # (idempotent; remote only if configured) and start the scheduler, which
     # re-reads settings every tick so changes apply without a restart.
     try:
+        backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
         _bs = load_settings()
         _r = backup.ensure_repo(PROJECTS_ROOT, _bs.get("backupRemote", ""))
         if _r.get("notes"):

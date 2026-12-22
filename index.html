@@ -10672,7 +10672,7 @@ function wireBackupPrefs() {
     bn.disabled = true; setBackupStatus('backing up…');
     globalThis.EnsembleProgress?.set('backup', {phase: 'Backing up projects'});
     try {
-      const r = await api('/api/backup/now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const r = await api('/api/backup/now', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       toast('backup: ' + r.msg, 3500, 'ok');
     } catch (e) { toast('backup failed: ' + e.message, 6000, 'err'); }
     finally { globalThis.EnsembleProgress?.clear('backup'); bn.disabled = false; refreshBackupStatus(); }
