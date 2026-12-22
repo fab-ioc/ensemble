@@ -91,7 +91,7 @@ _nul = os.open(os.devnull, os.O_RDONLY); os.dup2(_nul, 0); os.close(_nul)
 sys.path.insert(0, repo)
 from http.server import ThreadingHTTPServer
 from unittest import mock
-import chatroom, dashboard, attention, points, ensemble_tools
+import chatroom, dashboard, attention, points, ensemble_tools, front_door
 LIVE = base / "live.json"
 def live():
     try: return set(json.loads(LIVE.read_text(encoding="utf-8")))
@@ -193,7 +193,9 @@ if not ids_file.exists():
         chatroom.post_message(t["id"], "user", f"Do the {title.lower()}.", to="claude")
     ids_file.write_text(json.dumps(ids), encoding="utf-8")
 ids = json.loads(ids_file.read_text(encoding="utf-8"))
-srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+# conftest.py does this for the hubs in pytest's own process (ED-500).
+front = front_door.choose(dashboard.HubServer)
+srv = (ThreadingHTTPServer if front is dashboard.HubServer else front)(("127.0.0.1", 0), dashboard.Handler)
 srv.daemon_threads = True
 srv.handle_error = lambda *a: None
 threading.Thread(target=srv.serve_forever, daemon=True).start()

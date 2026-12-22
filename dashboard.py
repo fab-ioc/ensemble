@@ -48,6 +48,7 @@ import link_notes
 import list_facts
 import db_lists
 import file_owner
+import front_door
 import sys
 import tempfile
 import threading
@@ -2455,6 +2456,9 @@ _SETTINGS_DEFAULTS = {
     "setupWizardDone": False,
     "projectsRoot": "",  # empty = the platform's default projects folder
     "remoteAccessEnabled": False,
+    # The new front door (front_door.py, docs/front-door.md) on the hub's port.
+    # Read when the hub starts; not in Settings, ENSEMBLE_FRONT_DOOR wins over it.
+    "frontDoor": False,
     "startAtSignIn": False,
     "notifyDeviceChoices": {},
 }
@@ -3396,7 +3400,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                 continue
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
-                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn",
+                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
                  "experimental", "database", "indexer"):
             v = bool(v)
         if k == "readListsFrom" and v not in db_lists.MODES:
@@ -20828,6 +20832,16 @@ def _could_be_ask(text) -> bool:
         input_provenance.normalize(text))
 
 
+def health_payload() -> dict:
+    """/api/health's answer, here and at the front door (front_door_app.py)."""
+    with _CHAT_REPAIRS_LOCK:
+        chat_repairs = _CHAT_REPAIRS[0]
+        chat_catchups = dict(_CHAT_CATCHUPS)
+    return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
+            "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
+            "database": database_health(), "indexer": index_reader.health()}
+
+
 class Handler(BaseHTTPRequestHandler):
     # Kept-alive connections and revalidated answers (#231). Every answer
     # says where it ends (Content-Length), or closes the connection after it.
@@ -21628,15 +21642,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/health":
             # Where a starting hub is (startup.py); cheap at any time.
-            with _CHAT_REPAIRS_LOCK:
-                chat_repairs = _CHAT_REPAIRS[0]
-                chat_catchups = dict(_CHAT_CATCHUPS)
-            self._send_json(200, {**startup.health(), "version": app_version.VERSION,
-                                  "pid": os.getpid(), "slow": slow_requests(),
-                                  "chatRepairs": chat_repairs,
-                                  "chatCatchups": chat_catchups,
-                                  "database": database_health(),
-                                  "indexer": index_reader.health()})
+            self._send_json(200, health_payload())
             return
         if p == "/api/database/differences":
             # #494: the log of side by side, for the setting's "See them".
@@ -28236,7 +28242,7 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
 
 def main():
     global _BIND_OVERRIDE
-    global _LOG_FILE, ACCESS_TOKEN, HUB_PORT
+    global _LOG_FILE, ACCESS_TOKEN, HUB_PORT, HubServer
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         # The project list calls git status. A probe must not refresh a real
         # repository's index or hold its index.lock beside the running hub.
@@ -28323,6 +28329,7 @@ def main():
     # The installed editors, looked for once now: Settings › Editor and every
     # page's platform read are served from that look (#286).
     BACKEND.warm_editors()
+    HubServer = front_door.choose(HubServer, load_settings().get("frontDoor"))
     servers = []
     remote_bound = False
     if sys.platform.startswith("linux"):

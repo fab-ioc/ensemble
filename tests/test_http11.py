@@ -237,7 +237,8 @@ class IdleAndShutdown(Base):
             self.assertTrue(until(lambda: all(self.closed(s) for s in socks), 10))
             self.assertTrue(until(lambda: threading.active_count() <= before + 1, 10),
                             threading.active_count() - before)
-            self.assertFalse(self.server.open_handlers)
+            # One thread may still be ending, and with it its handler.
+            self.assertTrue(until(lambda: not self.server.open_handlers, 10), self.server.open_handlers)
 
     def test_stopping_closes_the_connections_it_holds_at_once(self):
         socks = self.idle_conns(5)          # KEEPALIVE_IDLE_S: 15 s
