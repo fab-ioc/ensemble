@@ -1,0 +1,128 @@
+# The database beside the files
+
+The hub can save its state to a database as well as to its files
+(`state_db.py`, #491, P547 step 6). The files stay the master: every save writes
+them exactly as before, and **nothing reads the database yet**. It is there so
+that a later step may read it, once it has shown on a hub's own data that it
+holds the same as the files.
+
+It is off by default: the setting `database` (`PUT /api/settings`), which counts
+only while the experimental features are on. A person sets it, or the PO.
+
+## What it holds
+
+One SQLite file, `~/.ensemble/state.sqlite3` (WAL, readable by its user only).
+
+| Held | File |
+|---|---|
+| A task's or PO chat's room, and its messages | `rooms/<id>.json`, `rooms/messages/<id>.jsonl` |
+| Its points, threads and sends | `points/`, `threads/`, `sends/<id>.json` |
+| The queue of messages between POs | `po_messages.json` |
+| The mark of the cards' repeat rule | `ask-repeats-since` |
+| The projects and the board lists | `projects.json`, `boards.json` |
+
+Not held: the `.prev` copies of files, `cards.json`, `gone-sessions.jsonl`, the
+settings, usage readings, input records and the other small files, the agents'
+own transcripts, and the turn index (`cache/turns.sqlite3`, a database of its
+own).
+
+## How a save gets there
+
+1. The save writes its file, then calls `state_db.note(area, room_id)`. That
+   puts the file's name on a list. It never raises and never waits.
+2. One thread, the only one that writes the database, reads the file and brings
+   its rows up to date. Saves close together are one write. A message log that
+   only grew is read from where it ended; one that was written again is told
+   with `whole=True` and read whole.
+3. At a start the thread compares each file's time and size with those its rows
+   were read from, and reads the ones that differ. That covers a crash, a stop,
+   and an older version that ran in between.
+
+The database is thus a moment behind the files, never ahead of them.
+
+A new kind of record that must be held gets its line in `state_db.FILES` and is
+told with `note`; records saved through [the chat store](changes.md#the-chat-store)
+are told there already.
+
+## Schema
+
+| Table | A row per | Beside its columns |
+|---|---|---|
+| `files` | file held | the time and size it was read at; its bytes, only when the rows cannot give them back |
+| `chats` | room file | `head`, the whole file |
+| `messages` | line of a message log | `body`, the line |
+| `points` | point of a ledger | `body`, its text in the ledger |
+| `projects` | project | `body`, its text in the list |
+| `records` | any other file | `body`, the whole file; for a ledger, what is around its points |
+
+The texts are exact slices of the files, so putting them together again gives
+the same bytes. The other columns are read from those texts, for queries.
+
+**Migrations.** `state_db.MIGRATIONS` is a list; `PRAGMA user_version` counts how
+many of them a file has had, and opening it runs the rest, each in one
+transaction. To change the schema add an entry at the end; never edit one that
+was released. A database with a newer version than the code knows is not
+touched: the writing stops, the files carry on.
+
+## Switching on and off
+
+The first start after switching on makes a full copy of the state,
+`backups/before-database-<time>.tar.gz` (also `ensemble db copy`). If that
+fails, for example for want of space, nothing is written to the database. Then
+the database is filled from the files, at about half speed so that the hub stays
+quick.
+
+Switching off ends the writing and leaves the database where it is. Switching on
+again makes a new full copy, and reads what changed meanwhile.
+
+## When something goes wrong
+
+**The writing fails** (disk full, a damaged database, a file that cannot be
+read): it stops on this hub, the files are written as before, and the PO is told
+once. It stays off over restarts until a person switches it on again or
+`POST /api/database {"do": "start"}` is sent. A damaged database is then put
+aside as `state.sqlite3.damaged-<time>` and filled again.
+
+**The check** makes every file again from the database and compares it, byte for
+byte, with the one on the disk, and the columns with the texts. It runs at the
+first tick after 03:00, and on `POST /api/database {"do": "check"}`. Differences
+are written to `state-database-differences.jsonl`, told to the PO, and put right
+from the files. `state_db.may_read()`, which a later step must ask before it
+reads the database, is false until a check finds none.
+
+`GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
+`catching up`, `on`, `checking`, `stopped`), `lastCheck`, `cleanSince`, `stopped`
+with its reason, `mayRead`. Between starts it is kept in `state-database.json`.
+
+## The way back
+
+As long as the files are the master, going back is switching the setting off:
+the files are whole and current, also for an older version of the hub.
+
+If the files themselves are lost or damaged, they can be made from the database
+alone:
+
+| Command | What it does |
+|---|---|
+| `ensemble db status` | How it stands |
+| `ensemble db check` | Compares every file with the database; reads only |
+| `ensemble db rebuild --to DIR` | Writes every file held into an empty folder |
+| `ensemble db rebuild --in-place` | Writes them into the state folder. Stop the hub first; it refuses while one answers |
+| `ensemble db copy [--to FILE]` | The whole state in one archive |
+| `ensemble db roundtrip` | Files, a new database, files, and every byte compared; reads only |
+
+`--state DIR` before the word takes another state folder than `~/.ensemble`. On
+Windows, and in a clone, run `python state_db.py ...` instead of `ensemble db
+...`; with the built app, `ensemble --run state_db ...`.
+
+In place, a file that changes is kept in `backups/before-rebuild-<time>/` first,
+and a file the database does not hold is left alone and named. It refuses when a
+file is newer than its rows, because the database may have missed the last saves;
+`--force` writes over it.
+
+To go back to the full copy instead: stop the hub, move `~/.ensemble` aside, and
+unpack the archive into a new `~/.ensemble`. What was saved after the copy is not
+in it, and logs and caches are not either.
+
+`tests/test_state_db.py` covers all of this. Before a change to `state_db.py` is
+released, run `ensemble db roundtrip` on a copy of a real state as well.
