@@ -44,6 +44,7 @@ any other.
 from __future__ import annotations
 
 import bounded
+import changes
 import functools
 import re
 import os
@@ -754,6 +755,7 @@ _LOCK = threading.Lock()
 _SID_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessions")       # sid → (stat, [(mid, ts, [questions])])
 _ROOM_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.rooms")      # room id → (updatedAt, [(mid, ts, [questions])])
 _RESULT: tuple[float, dict] = (0.0, {})
+_RESULT_REV = 0         # its mark (changes.building)
 
 
 # P409: the pick-any asks of the cards read so far, {mid: {n}}, for the
@@ -1630,12 +1632,12 @@ def realign_all() -> None:
 def open_by_room(summaries: list[dict], now: float | None = None) -> dict[str, list[dict]]:
     """:func:`open_in` for every room, worked out at most every
     :data:`CACHE_S` (the attention poll asks every second and a half)."""
-    global _RESULT
+    global _RESULT, _RESULT_REV
     now = time.time() if now is None else now
     with _d.holding(_LOCK):
-        if now - _RESULT[0] < CACHE_S:
+        if now - _RESULT[0] < CACHE_S and changes.fresh(_RESULT_REV):
             return _RESULT[1]
-        out = {}
+        out, rev = {}, changes.revision()       # worked out from the ledgers and rooms alone
         for s in summaries:
             if not s.get("launched", True) or _d.normalize_workflow(s.get("workflow")) == "done":
                 continue
@@ -1646,7 +1648,7 @@ def open_by_room(summaries: list[dict], now: float | None = None) -> dict[str, l
                 continue
             if got:
                 out[s["id"]] = got
-        _RESULT = (now, out)
+        _RESULT, _RESULT_REV = (now, out), rev
         return out
 
 

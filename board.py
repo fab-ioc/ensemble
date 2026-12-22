@@ -122,7 +122,9 @@ def _save(state):
     tmp = path.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(state))
     tmp.replace(path)
-    changes.note("tasks")
+    # When each board was last looked at is no news: an idle hub looks too.
+    changes.note_new("tasks", path, {pid: {k: v for k, v in rec.items() if k != "lastCheck"}
+                                     for pid, rec in state.items()})
 
 
 def _ended_at(room, last_active, last_merge, now):

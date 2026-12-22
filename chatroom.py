@@ -742,31 +742,41 @@ def _write(room: dict, *, removed: int = 0) -> None:
                 a.get("id") == b.get("id") for a, b in zip(old_msgs, new_msgs)):
             changed = {b.get("id") for a, b in zip(old_msgs, new_msgs) if a is not b and a != b}
             changed.update(m.get("id") for m in new_msgs[len(old_msgs):])
+            said = len(new_msgs) > len(old_msgs) or any(
+                _less_marks(a) != _less_marks(b) for a, b in zip(old_msgs, new_msgs) if b.get("id") in changed)
             history = _CHANGES.setdefault(room["id"], [])
             history.append((old_sig, new_sig, changed))
             del history[:-64]
         else:
             _CHANGES.pop(room["id"], None)
-    _note_write(old, room)
+            said = True
+    _note_write(old, room, said)
 
 
 # What a chat alone moves in its room: a write of only these leaves the task as it was.
 _CHAT_FIELDS = frozenset(("messages", "updatedAt", "_revision", "hopCount", "reads", "interrupts",
                           "seenAt", "dealtAt", "dealtSince"))
-# What the inbox and the attention list read of a room, besides its messages.
-_INBOX_FIELDS = ("seenAt", "dealtAt", "dealtSince", "lastReport", "lastRealReport", "status",
-                 "waitingFor", "waitMark", "paceHold")
+# What the Inbox and the attention list do not read of a room (updatedAt moves
+# with every write): any other field may put a task on them or take it off.
+_NOT_INBOX_FIELDS = frozenset(("messages", "updatedAt", "_revision", "reads", "interrupts"))
 
 
-def _note_write(old: dict | None, room: dict) -> None:
+def _less_marks(m: dict) -> dict:
+    """A message without who has read it."""
+    return {k: v for k, v in m.items() if k != "seenBy"}
+
+
+def _note_write(old: dict | None, room: dict, said: bool) -> None:
     """Count a write (changes.py): always the chat, and the task and the inbox
-    when a field of theirs is another than before."""
+    when a field of theirs is another than before. ``said``: a message came,
+    went or changed (more than its read marks), which may open or settle an ask."""
     rid, was = room["id"], old or {}
     changes.note("chat", rid)
     if old is None or any(was.get(k) != room.get(k)
                           for k in (was.keys() | room.keys()) - _CHAT_FIELDS):
         changes.note("tasks", rid)
-    if old is None or any(was.get(k) != room.get(k) for k in _INBOX_FIELDS):
+    if old is None or said or any(was.get(k) != room.get(k)
+                                  for k in (was.keys() | room.keys()) - _NOT_INBOX_FIELDS):
         changes.note("inbox", rid)
 
 

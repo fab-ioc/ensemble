@@ -185,7 +185,7 @@ def _save_baseline(pid: str, entry: dict) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(all_, indent=2, ensure_ascii=False))
         tmp.replace(f)
-        changes.note("tasks", pid)
+        changes.note_new("tasks", f"{f}#{pid}", {k: v for k, v in entry.items() if k != "lastCheck"}, pid)
     except OSError as e:
         _log(f"cannot save the digest baseline: {e}")
 

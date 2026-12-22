@@ -18,6 +18,7 @@ the message once and writes the same bytes to every socket.
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import json
 import threading
@@ -46,8 +47,8 @@ class _Stream:
 
 def note(kind: str, id: str = "") -> int:
     """Something of ``kind`` was saved: ``id`` names it, "" means any of the
-    kind. Called after the save, so whoever hears of it reads the new state.
-    Cheap, and safe under any of the hub's locks (it takes none of them)."""
+    kind. Called last, once the state is saved and in the hub's memory; an
+    answer the hub keeps for a while may still be older (:func:`at_least`). Cheap, and safe under any of the hub's locks (it takes none of them)."""
     global _REV, _FLOOR
     if kind not in KINDS:
         raise ValueError(f"no such kind of change: {kind!r}")
@@ -118,21 +119,64 @@ def message(answer: dict) -> bytes:
 
 
 # ---------------------------------------------------------------------------
+# Answers kept for a while (the task list, the attention list, the Inbox)
+# ---------------------------------------------------------------------------
+
+_ASK = threading.local()        # .rev: what this thread's request must not be older than
+
+
+@contextlib.contextmanager
+def at_least(rev: int | None):
+    """This request heard of ``rev``: a kept answer worked out before it will
+    not do (:func:`fresh`). 0 or None: any kept answer will, as ever."""
+    was = getattr(_ASK, "rev", 0)
+    _ASK.rev = min(rev or 0, revision())    # a number ahead of the hub's asks for now
+    try:
+        yield
+    finally:
+        _ASK.rev = was
+
+
+def fresh(built: int) -> bool:
+    """Whether an answer marked ``built`` (:func:`building`) will do."""
+    return built >= getattr(_ASK, "rev", 0)
+
+
+@contextlib.contextmanager
+def building():
+    """Around working out an answer that is kept; gives its mark. For a
+    request that names a revision the mark is the revision now, and the kept
+    answers it is made from must be as new. For any other it is 0: they may
+    be older, so it says nothing about how new this one is."""
+    if not getattr(_ASK, "rev", 0):
+        yield 0
+        return
+    now = revision()
+    with at_least(now):
+        yield now
+
+
+# ---------------------------------------------------------------------------
 # The streams
 # ---------------------------------------------------------------------------
 
 def add_stream(sock, rev: int) -> bool:
     """Take over ``sock``, which was told everything up to ``rev``. False when
-    there are STREAMS_MAX already (the caller keeps the socket)."""
+    there are STREAMS_MAX already, or no thread to serve it (the caller keeps
+    the socket)."""
     global _THREAD
     sock.setblocking(False)
     with _COND:
         if len(_STREAMS) >= STREAMS_MAX:
             return False
-        _STREAMS.append(_Stream(sock, rev))
         if _THREAD is None:
-            _THREAD = threading.Thread(target=_serve, name="change-streams", daemon=True)
-            _THREAD.start()
+            t = threading.Thread(target=_serve, name="change-streams", daemon=True)
+            try:
+                t.start()           # it waits for _COND, held here
+            except RuntimeError:    # no thread to be had: the next stream tries again
+                return False
+            _THREAD = t
+        _STREAMS.append(_Stream(sock, rev))
         _COND.notify_all()
     return True
 

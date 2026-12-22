@@ -4481,6 +4481,7 @@ class _Resume:
         self.error = why
         # The person's sends it holds say so, with the reason (sends.py).
         sends.mark(self.room_id, [it.get("key") for it in self.queue], "failed", why)
+        changes.note("chat", self.room_id)
 
     def view(self) -> dict:
         return {"state": self.state, "error": self.error, "since": self.started,
@@ -4489,7 +4490,24 @@ class _Resume:
                           for it in self.queue]}
 
 
-_RESUMES: dict[str, _Resume] = {}      # room id -> the resume in flight (or failed)
+class _Resumes(dict):
+    """Kept in memory alone, and shown in the chat (:func:`pending_input`): one
+    that begins or ends is counted as a save is. A reader waits for
+    _RESUMES_LOCK, so it sees what the holder put in after the count."""
+
+    def __setitem__(self, rid, res):
+        super().__setitem__(rid, res)
+        changes.note("chat", rid)
+
+    def pop(self, rid, *default):
+        had = rid in self
+        out = super().pop(rid, *default)
+        if had:
+            changes.note("chat", rid)
+        return out
+
+
+_RESUMES: dict[str, _Resume] = _Resumes()      # room id -> the resume in flight (or failed)
 _RESUMES_LOCK = threading.Lock()
 # Keep each quick PTY text write beside its provenance append. Slow Enter
 # pauses and visible-console injection stay outside: a page-terminal keystroke
@@ -15002,6 +15020,7 @@ SESSION_LIST_OWN_CAP = 500
 SESSION_LIST_MAX_AGE = 365 * 86400
 _SESS_GEN = 0
 _SESS_CACHE: dict[int, tuple[float, int, list]] = {}
+_SESS_REV: dict[int, int] = {}      # each kept list's mark (changes.building)
 _SESS_LOCKS: dict[int, threading.Lock] = {}
 # The lists kept per n (#485): a page's ?n= is rounded up to one of these, so
 # _SESS_CACHE, _SESS_LOCKS, SESSIONS_FEEDS and _SLIM_MEMO hold at most six
@@ -15622,14 +15641,14 @@ def load_sessions(n: int = 200) -> list[dict]:
     # start-up snapshot (_SESS_BOOT) are such rows until the first read,
     # and until the first change.
     if not lock.acquire(blocking=False):
-        hit = _SESS_CACHE.get(n)
-        if hit and hit[1] == _SESS_GEN:
+        rev, hit = _SESS_REV.get(n, 0), _SESS_CACHE.get(n)
+        if hit and hit[1] == _SESS_GEN and changes.fresh(rev):
             return [dict(r) for r in hit[2]]
         hub_metrics.acquire(lock)       # #485: a page that left stops waiting
     handed = False
     try:
         hit = _SESS_CACHE.get(n)
-        if hit and hit[1] == _SESS_GEN and n not in _SESS_BOOT:
+        if hit and hit[1] == _SESS_GEN and n not in _SESS_BOOT and changes.fresh(_SESS_REV.get(n, 0)):
             rows = hit[2]
             if time.time() - hit[0] >= _SESS_TTL:
                 # Only time has passed, nothing changed by a request: these
@@ -15676,12 +15695,14 @@ def _refresh_sessions_locked(n: int, hit) -> list:
     if key:
         progress.set_progress(key, "Finding conversations")
     try:
-        rows = _load_sessions_uncached(n, progress_key=key)
+        with changes.building() as rev:
+            rows = _load_sessions_uncached(n, progress_key=key)
     finally:
         if key:
             progress.clear(key)
     rows = _without_closed(rows)
-    _SESS_CACHE[n] = (time.time(), gen, rows)
+    _SESS_CACHE[n] = (time.time(), gen, rows)       # before its mark: read the other way round
+    _SESS_REV[n] = rev
     _SESS_BOOT.discard(n)
     if not _SESS_FIRST_SAVED:
         # The first list of a start read everything that changed:
@@ -21537,12 +21558,11 @@ class Handler(BaseHTTPRequestHandler):
             # Blank values kept: the page's first poll is "since=" (#228).
             q = parse_qs(u.query, keep_blank_values=True)
             n = sessions_n(q.get("n", ["200"])[0])
-            if "since" in q:
-                # The page's poll (#228): slim rows, and only what changed
-                # since the answer it holds (listdelta).
-                self._send_json(200, sessions_feed_answer(n, q["since"][0]))
-                return
-            self._send_json(200, load_sessions(n))
+            with self._heard_of(u):
+                # since=: the page's poll (#228): slim rows, and only what
+                # changed since the answer it holds (listdelta).
+                out = sessions_feed_answer(n, q["since"][0]) if "since" in q else load_sessions(n)
+            self._send_json(200, out)
             return
         if p == "/api/room/past":
             got = past_conversations((parse_qs(u.query).get("roomId", [""])[0]).strip())
@@ -22255,14 +22275,18 @@ class Handler(BaseHTTPRequestHandler):
             # One row per thing that waits for the person (#302): the Ask
             # cards, points, Needs you and Ready rows folded (inbox.py).
             iq = lambda k: (parse_qs(u.query).get(k, [""])[0] or "").strip()      # noqa: E731
-            self._send_json(200, inbox.snapshot(iq("projectId"), iq("debug") in ("1", "true")))
+            with self._heard_of(u):
+                out = inbox.snapshot(iq("projectId"), iq("debug") in ("1", "true"))
+            self._send_json(200, out)
             return
         if p == "/api/attention":
             # "What needs me, and why" — one item per task. Deliberately cheap
             # (rooms + live-session files + the in-memory PTY registry, all
             # cached) so the page can poll it every few seconds; it shares
             # nothing with /api/sessions or /api/projects, which are slow.
-            self._send_json(200, {**attention.snapshot(), "progress": progress.snapshot()})
+            with self._heard_of(u):
+                out = attention.snapshot()
+            self._send_json(200, {**out, "progress": progress.snapshot()})
             return
         if p == "/api/agent/hooks":
             # What the Claude agents' hooks last said, and the newest events:
@@ -24151,6 +24175,7 @@ class Handler(BaseHTTPRequestHandler):
                     start = True
             if res is not None:
                 res.queue.extend(items)
+                changes.note("chat", rid)
         if direct:
             left = self._deliver_now(room_full, items) if items else []
             if left:
@@ -24470,6 +24495,7 @@ class Handler(BaseHTTPRequestHandler):
             res = _RESUMES.get(rid)
             if res is not None and res.state != "failed":
                 res.queue.extend(items)
+                changes.note("chat", rid)
                 return {"resumed": list(res.resumed), "queued": len(items), "delivered": 0,
                         "inFlight": True}
             held = res.queue if res is not None else []
@@ -24614,6 +24640,8 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 with _RESUMES_LOCK:
                     items, res.queue = res.queue, []
+                    if items:
+                        changes.note("chat", room_id)
                     if not items and not first:
                         # Done, in the same step as the empty check: a message
                         # sent from here on finds no resume and goes straight
@@ -24826,6 +24854,12 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     # ---------- headless PTY streaming (xterm.js drill-down) ----------
+
+    @staticmethod
+    def _heard_of(u):
+        """``&rev=N`` (P547): the reader heard of change N, so an answer kept
+        from before it is worked out again (docs/changes.md)."""
+        return changes.at_least(changes.parse_rev(parse_qs(u.query).get("rev", [""])[0]))
 
     def _handle_events(self, told: int | None) -> None:
         """SSE: what changed since ``told``, then each change as it happens.

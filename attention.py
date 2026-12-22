@@ -1974,25 +1974,27 @@ _RUN_RANK = {"idle": 1, "command": 2, "waiting": 3, "working": 4}
 # A short result cache so the page can poll every couple of seconds for free.
 _RESULT_TTL = 1.5
 _result: tuple[float, dict] = (0.0, {})
+_result_rev = 0                 # its mark (changes.building)
 _RESULT_LOCK = threading.Lock()
 _COMPUTE_LOCK = threading.Lock()
 
 
 def snapshot(max_age: float = _RESULT_TTL) -> dict:
     """``{items, count, byState, generatedAt}`` — the answer to "what needs me?"."""
-    global _result
+    global _result, _result_rev
     with _RESULT_LOCK:
-        ts, cached = _result
-    if cached and time.time() - ts <= max_age:
+        (ts, cached), rev = _result, _result_rev
+    if cached and time.time() - ts <= max_age and changes.fresh(rev):
         return cached
     # One computation even when ten tabs ask at once: the losers of the race
     # take the fresh result the winner just published.
     with _d.holding(_COMPUTE_LOCK):
         with _RESULT_LOCK:
-            ts, cached = _result
-        if cached and time.time() - ts <= max_age:
+            (ts, cached), rev = _result, _result_rev
+        if cached and time.time() - ts <= max_age and changes.fresh(rev):
             return cached
-        with hub_metrics.shared():      # #485: kept for every reader: never cut short
+        # #485: kept for every reader: never cut short
+        with hub_metrics.shared(), changes.building() as rev:
             items = _items()
         by_state: dict[str, int] = {}
         for it in items:
@@ -2003,7 +2005,7 @@ def snapshot(max_age: float = _RESULT_TTL) -> dict:
                    "reported": dict(_REPORTED), "run": dict(_RUN), "runSince": dict(_RUN_SINCE),
                    "generatedAt": time.time()}
         with _RESULT_LOCK:
-            _result = (payload["generatedAt"], payload)
+            _result, _result_rev = (payload["generatedAt"], payload), rev
         return payload
 
 
@@ -2063,8 +2065,8 @@ def on_pty_death(rec: dict) -> None:
     """
     meta = rec.get("meta") or {}
     rid, identity = meta.get("room", ""), meta.get("identity", "")
-    changes.note("sessions", rid)
     if not rid or not identity:
+        changes.note("sessions", rid)
         return
     try:
         _d.chatroom.record_exit(rid, identity, {
@@ -2077,6 +2079,7 @@ def on_pty_death(rec: dict) -> None:
         })
     except Exception:
         pass
+    changes.note("sessions", rid)
     try:
         # A resume the CLI refused because the conversation is not on disk
         # (GitHub issue 33): the seat is rotated and the room resumed once.
