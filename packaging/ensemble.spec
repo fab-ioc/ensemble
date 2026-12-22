@@ -38,7 +38,7 @@ except ImportError as e:
                      "pip install -r requirements.txt first") from e
 # The front door (front_door.py), off unless the setting says so. A build
 # without its packages would start today's server for ever, so it stops here.
-# All pure Python: nothing to sign, nothing per architecture. The analysis
+# All pure Python: nothing per architecture. The analysis
 # follows front_door_app's own imports; uvicorn also names modules by string,
 # and anyio loads its asyncio side by name.
 try:

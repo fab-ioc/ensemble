@@ -74,8 +74,9 @@ its own would not have that wait.
 
 The release Action installs `requirements-front-door.txt` (pinned, by hash,
 wheels only) into the building Python and `packaging/ensemble.spec` puts the
-packages in the app; without them the build stops. They are all pure Python, so
-they add no program or library to sign and are the same on every system. A new
+packages in the app; without them the build stops. They are all pure Python,
+the same on every system. The only compiled files they bring along are two of
+Python's own small modules (`_interpreters`, `_interpqueues`, through anyio). A new
 version of a package is a new pin, and one that names modules by string needs
 them in the spec's `FRONT_DOOR` list.
 
