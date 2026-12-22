@@ -477,7 +477,9 @@ def refusal(folder: Path) -> str:
         return "The database was not compared with the files yet. That runs now; try again when it is done."
     if last["differences"]:
         n = last["differences"]
-        return f"The last comparison of the database with the files found {n} difference{'s' * (n != 1)}."
+        nightly = time.localtime(last.get("at") or 0).tm_hour == state_db.CHECK_HOUR
+        return (f"The {'nightly' if nightly else 'last'} check found {n} difference{'s' * (n != 1)} "
+                "between the database and the files.")
     return "" if state_db.may_read() else "The database was not found the same as the files."
 
 

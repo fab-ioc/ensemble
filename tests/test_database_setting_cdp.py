@@ -141,9 +141,10 @@ async function main() {
     return { value: s.value, disabled: s.disabled, shown: !st.hidden, warn: st.classList.contains('warn'), text: st.querySelector('p').textContent,
       log: a.getClientRects().length > 0, height: s.getBoundingClientRect().height, font: parseFloat(cs.fontSize), focus: document.activeElement === s,
       right: Math.max(...all.map(e => e.getBoundingClientRect().right)), over: all.some(e => e.scrollWidth > e.clientWidth + 1),
-      logHeight: a.getBoundingClientRect().height,
+      logHeight: a.getBoundingClientRect().height, gap: st.getBoundingClientRect().top - s.getBoundingClientRect().bottom,
+      hint: document.getElementById('pref-read-hint').textContent,
       wide: innerWidth, page: document.documentElement.scrollWidth }; })()`);
-  const lists = async (k) => { await see({ ...A.states.same, lists: A.lists[k] }); return rd(); };
+  const lists = async (k) => { await see({ ...A.states[k === 'stopped' ? k : 'same'], lists: A.lists[k] }); return rd(); };
   out.rd = {};
   for (const k of Object.keys(A.lists)) { out.rd[k] = await lists(k); await shot('read-' + k); }
   await lists('differs');
@@ -239,7 +240,7 @@ def lists() -> dict:
     since = time.mktime((2026, 12, 20, 12, 0, 0, 0, 0, -1))
     side = {"since": since, "compared": 4812, "differences": 0, "at": at(9, 0)}
     differs = {**side, "differences": 2, "told": True}
-    refused = {"at": at(9, 5), "why": "The last comparison of the database with the files found 2 differences."}
+    refused = {"at": at(9, 5), "why": "The nightly check found 2 differences between the database and the files."}
     done = {"at": at(9, 12), "copy": "x"}
     return {
         "files": {"from": "files"},
@@ -253,6 +254,7 @@ def lists() -> dict:
         "database": {"from": "database", "switched": done, "fellBack": 0},
         "files now": {"from": "database", "switched": done, "fellBack": 3,
                       "filesNow": "the last comparison found differences"},
+        "stopped": {"from": "database", "switched": done, "fellBack": 3, "filesNow": "saving to the database stopped"},
     }
 
 
@@ -285,7 +287,7 @@ class DatabaseSettingTests(unittest.TestCase):
 
         def switch(_dir, _compare, _done):
             if now.get("refuseLists"):
-                return "The last comparison of the database with the files found 2 differences."
+                return "The nightly check found 2 differences between the database and the files."
             calls.append("lists")
             return ""
 
@@ -433,14 +435,14 @@ class DatabaseSettingTests(unittest.TestCase):
 
     def test_where_the_lists_are_read_from(self):
         got = self.got["rd"]
-        same = "4,812 tasks and lists compared since 20 Dec"
-        two = "The last comparison of the database with the files found 2 differences".replace("The", "the", 1)
+        same = "4,812 lists compared since 20 Dec"
+        two = "the nightly check found 2 differences between the database and the files"
         for k, value, warn, log, text in (
                 ("files", "files", False, False, None),
                 ("new", "side", False, False, "Nothing was compared yet. That begins with the next list the hub makes."),
                 ("equal", "side", False, False, f"The same as the files: {same}, no differences."),
-                ("differs", "side", True, True, f"2 differences in {same}. The hub shows the files’ answer, so nothing on "
-                 "screen is wrong. The PO has been told."),
+                ("differs", "side", True, True, f"2 differences in {same}. The hub shows the files' answer, so nothing on "
+                 "screen is wrong. The PO has the list."),
                 ("refused", "side", True, False, f"Not switched to Database: {two}. The hub stays on Side by side."),
                 ("refused, differs", "side", True, True, f"Not switched to Database: {two}. The hub stays on Side by side."),
                 ("switching", "database", False, False, "Making a full copy of the hub’s data first. The files are read "
@@ -448,14 +450,17 @@ class DatabaseSettingTests(unittest.TestCase):
                 ("checking", "database", False, False, "Checking that the database gives everything back as it is in the "
                  "files. The files are read until that is done."),
                 ("database", "database", False, False, "Read from the database since today at 09:12. A full copy of the "
-                 "hub’s data was made first."),
+                 "hub's data was made first."),
                 ("files now", "database", True, False, "Reading from the files for now: the last comparison found "
-                 "differences. It goes back to the database by itself when that is right again.")):
+                 "differences. It goes back to the database by itself when that is right again."),
+                ("stopped", "database", True, False, "Reading from the files for now: saving to the database stopped today "
+                 "at 14:02. It goes back to the database by itself when that is right again.")):
             with self.subTest(k):
                 r = got[k]
                 self.assertEqual((r["value"], r["disabled"], r["shown"]), (value, False, text is not None))
                 if text:
-                    self.assertEqual((r["warn"], r["log"], r["text"]), (warn, log, text))
+                    self.assertEqual((r["warn"], r["log"], r["text"], r["gap"]), (warn, log, text, 8))
+                self.assertIn("Database is faster, and allowed only when the last check found no differences.", r["hint"])
         self.assertEqual((self.got["rdOff"]["value"], self.got["rdOff"]["disabled"], self.got["rdOff"]["shown"]),
                          ("files", True, False))
 

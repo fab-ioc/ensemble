@@ -3837,6 +3837,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   /* #494: where each thing is read from, a row each. */
   .rd-h { margin: var(--s-400) 0 0; font-size: var(--fs-200); line-height: 16px; font-weight: 600; color: var(--fg-subtle); }
   #settings-panel .rd { display: flex; align-items: center; gap: var(--s-300); margin-top: var(--s-300); }
+  .rd + .db-st { margin-top: var(--s-200); }
   #settings-panel .rd label { flex: 1 1 auto; min-width: 0; margin: 0; }
   #settings-panel .rd .pref-select { flex: 0 0 150px; width: 150px; font-family: inherit; }
   .db-st .po-btn[aria-disabled="true"] { color: var(--fg-disabled); cursor: default; }
@@ -6038,7 +6039,7 @@ window.DOC_LISTENERS_PAUSED = false;
       <h6 class="rd-h">Where the hub reads from</h6>
       <div class="rd"><label for="pref-read-lists">Task and project lists</label><select class="pref-select" id="pref-read-lists" aria-describedby="pref-read-lists-t pref-read-hint" disabled><option value="files">Files</option><option value="side">Side by side</option><option value="database">Database</option></select></div>
       <div class="db-st" id="pref-read-lists-st" hidden><p role="status" id="pref-read-lists-t"></p><a class="po-btn def" id="pref-read-lists-log" href="/api/database/differences" target="_blank" rel="noopener" hidden>See them</a></div>
-      <p class="cfg-hint" id="pref-read-hint">Side by side shows the files’ answer and compares the database’s with it. Database is allowed only when the last check found no differences. The files are written whatever is chosen, so going back to Files is always possible.</p>
+      <p class="cfg-hint" id="pref-read-hint">Side by side shows the files’ answer and compares the database’s with it. Database is faster, and allowed only when the last check found no differences. The files are written whatever is chosen, so going back to Files is always possible.</p>
       <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
       <h5 class="sp-sub">Services</h5>
       <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
@@ -20789,13 +20790,14 @@ function rdLine(d) {
     const s = d.side || {}, n = s.differences || 0, m = s.compared || 0;
     if (!m) return say('Nothing was compared yet. That begins with the next list the hub makes.');
     const day = new Date(s.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    const what = `${m.toLocaleString('en-US')} tasks and lists compared since ${esc(day)}`;
-    return n ? say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} in ${what}.</b> The hub shows the files’ answer, so nothing on screen is wrong.${s.told ? ' The PO has been told.' : ''}`, true, true)
+    const what = `${m.toLocaleString('en-US')} lists compared since ${esc(day)}`;
+    return n ? say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} in ${what}.</b> The hub shows the files' answer, so nothing on screen is wrong.${s.told ? ' The PO has the list.' : ''}`, true, true)
       : say(`The same as the files: ${what}, no differences.`);
   }
   if (d.from === 'database') {
-    if (d.filesNow) return say(`<b>Reading from the files for now: ${esc(d.filesNow)}.</b> It goes back to the database by itself when that is right again.`, true);
-    return d.switched ? say(`Read from the database since ${esc(dbWhen(d.switched.at).replace(/^on /, ''))}. A full copy of the hub’s data was made first.`) : null;
+    const stop = DB.st.state === 'stopped' && DB.st.stopped;
+    if (d.filesNow) return say(`<b>Reading from the files for now: ${esc(d.filesNow)}${stop ? ' ' + esc(dbWhen(stop.at)) : ''}.</b> It goes back to the database by itself when that is right again.`, true);
+    return d.switched ? say(`Read from the database since ${esc(dbWhen(d.switched.at).replace(/^on /, ''))}. A full copy of the hub's data was made first.`) : null;
   }
   return null;
 }

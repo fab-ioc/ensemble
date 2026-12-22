@@ -528,7 +528,10 @@ class Switch(Lists):
         self.assertTrue(state_db._WRITER.flush())
         self.sql("UPDATE facts SET state='{}'")
         self.check()
-        self.assertIn("found 1 difference.", self.go())
+        hour = time.localtime(self.status()["lastCheck"]["at"]).tm_hour
+        for at, name in ((hour, "nightly"), ((hour + 1) % 24, "last")):
+            with mock.patch.object(state_db, "CHECK_HOUR", at):
+                self.assertEqual(self.go(), f"The {name} check found 1 difference between the database and the files.")
         self.check()
         with mock.patch.object(db_lists, "_roundtrip", return_value="The round trip gave 1 back changed."):
             self.assertIn("round trip", self.go())
