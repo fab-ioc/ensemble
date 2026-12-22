@@ -123,3 +123,13 @@ Call `changes.note(kind, id)` after the write succeeded. It is cheap and takes
 no other lock. For something written or read on a timer, use
 `changes.note_new(kind, key, value, id)`, which counts only another value than
 last time, so that an idle hub's counter stands still.
+
+Counting never makes a save or a poll fail: `note` and `note_new` do not
+raise. An error is logged once for each place, the save goes on, and that
+change is not counted. So that this also holds for the work around them:
+
+- give `note_new` a value that takes working out as a function
+  (`lambda: ...`); it is called inside the guard;
+- put any other work that only serves the counting, such as comparing what
+  was shown before and after, in `with changes.guarded():`. Never put the
+  save itself in there: its errors must not be swallowed.
