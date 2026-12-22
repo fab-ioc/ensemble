@@ -50,6 +50,39 @@ _FIELDS = ("hook_event_name", "session_id", "notification_type", "tool_name",
 _TEXT_LIMIT = 300
 
 
+def todo_fields(data: dict) -> dict:
+    """What a finished call of a to-do tool changed in the agent's own list
+    (ED-507), as short strings: the whole list's current and next item for
+    ``TodoWrite``, the one item for ``TaskCreate`` and ``TaskUpdate``. Payloads
+    checked against the installed CLI (2.1.355)."""
+    if data.get("hook_event_name") != "PostToolUse":
+        return {}
+    tool, given, got = data.get("tool_name"), data.get("tool_input"), data.get("tool_response")
+    if not isinstance(given, dict):
+        return {}
+    if tool == "TodoWrite":
+        todos = given.get("todos")
+        if not isinstance(todos, list):
+            return {}
+        first = {}
+        for t in todos:
+            if isinstance(t, dict) and isinstance(t.get("content"), str):
+                first.setdefault(t.get("status"), t["content"])
+        return {"todo_now": first.get("in_progress", "")[:_TEXT_LIMIT],
+                "todo_next": first.get("pending", "")[:_TEXT_LIMIT]}
+    if tool == "TaskCreate":
+        task = got.get("task") if isinstance(got, dict) else None
+        out = {"todo_id": task.get("id") if isinstance(task, dict) else None,
+               "todo_text": given.get("subject"), "todo_status": "pending"}
+    elif tool == "TaskUpdate":
+        out = {"todo_id": given.get("taskId"), "todo_text": given.get("subject"),
+               "todo_status": given.get("status")}
+    else:
+        return {}
+    out = {k: str(v)[:_TEXT_LIMIT] for k, v in out.items() if isinstance(v, (str, int))}
+    return out if out.get("todo_id") else {}
+
+
 def trimmed(data: dict) -> dict:
     """The fields of a hook's input the hub uses, short strings only."""
     out = {}
@@ -60,6 +93,7 @@ def trimmed(data: dict) -> dict:
     msg = data.get("message")
     if isinstance(msg, str):
         out["message"] = msg[:_TEXT_LIMIT]
+    out.update(todo_fields(data))
     return out
 
 

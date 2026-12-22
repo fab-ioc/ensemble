@@ -61,7 +61,7 @@ log.noDot = unreadDotHtml(row('room-b', 1500));
 
 // A board card and a task row, the rest of them stubbed.
 const ATTENTION_BY_ROOM = new Map(), ATTN_LABEL = {}, SELECTED_PROJECT = '', DETAIL_MODE = true;
-const prioIcon = () => '<i class="prio-ico"></i>', prioOf = () => 3, taskStateChip = () => '<span class="run">Idle</span>';
+const prioIcon = () => '<i class="prio-ico"></i>', prioOf = () => 3, taskStateChip = () => '<span class="run">Idle</span>', cardNowHtml = () => '';
 const cardAgents = () => '', fmtAgo = () => '1m', taskNoHtml = () => '<span class="tno">#7</span>';
 const prioCell = () => '<td></td>', agentBadges = () => '';
 const boardOpenSet = () => new Set(), cardKey = r => r.roomId || r.sessionId || '';

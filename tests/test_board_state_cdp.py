@@ -287,7 +287,11 @@ class TheBoardSaysWhatRuns(unittest.TestCase):
         for k, (word, dot) in self.WANT.items():
             c = got["cards"][k]
             self.assertTrue(c, f"{view} {k}: a state chip ({got})")
-            self.assertEqual((c["word"], c["dot"]), (word, dot), f"{view} {k}: {c}")
+            if k == "busy":   # since when: the time its turn began (ED-507)
+                self.assertRegex(c["word"], r"^Working since \d\d:\d\d$")
+                self.assertEqual(c["dot"], dot)
+            else:
+                self.assertEqual((c["word"], c["dot"]), (word, dot), f"{view} {k}: {c}")
             self.assertTrue(c["whole"], f"{view} {k}: the word is whole on the card: {c}")
             self.assertGreaterEqual(c["dotW"], 8, c)
             self.assertTrue(c["label"], c)

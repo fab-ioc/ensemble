@@ -118,7 +118,7 @@ class TheAskLine(unittest.TestCase):
             js_line(SRC, "const isHubRow ="), js_line(SRC, "const isPoMsg ="), js_line(SRC, "const isLandmark ="),
             js_function(SRC, "chatWhen"),
             SRC[SRC.index("// ---- The open ask: what the task put"):SRC.index("// ---- The open ask: end")],
-            js_line(SRC, "let ASK_SIG ="), js_function(SRC, "showAskLine"), js_function(SRC, "withHubRows"),
+            js_line(SRC, "let ASK_SIG ="), js_function(SRC, "showAskLine"), js_function(SRC, "tellAsk"), js_function(SRC, "withHubRows"),
             # withHubRows is hubRowsIn then the #430 join of a card's words (345fc96);
             # with no card among the turns the join gives them back as they are.
             js_function(SRC, "hubRowsIn"), js_line(SRC, "const isSlackRow ="), js_line(SRC, "const isProgress ="),
