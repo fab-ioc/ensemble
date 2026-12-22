@@ -224,6 +224,8 @@ async function main() {
     await move(5, 5); await sleep(500);
     const [sx, sy] = await at(ids.long);
     await move(sx, sy); await sleep(700); await frame();
+    // A busy machine opens the copy later than that: the switch is only a test of it once it is open.
+    await until("!!document.querySelector('.row-expanded')").catch(() => {});
     out.switch = await evalIn(`(() => {
       const body = ldPart('ld-ibx-body');
       const hadCopy = !!document.querySelector('.row-expanded'), oldPid = body._ibxPid;
