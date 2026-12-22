@@ -46,6 +46,13 @@ What such an answer reads in the background is not waited for:
 - The threads of a PO chat that was opened: the Inbox uses the last index the
   chat built, and a new one is **not counted**. At worst a row names another
   thread until the next change.
+- A question the read finds to repeat an open card (`askRepeats`) adds no card
+  and is **not counted**: the line can stay drawn as a card of its own until the
+  chat's next change.
+- The chat's own answer stores the open cards too, without counting. A second
+  page that fetched during the read can then miss the `chat` change, when the
+  first fetched between the read's end and its comparison; `points` is normally
+  counted for the same room.
 - A task's branch changes, which come from git, are not counted.
 
 Any message counts as `inbox`, and each new N works the three answers out
