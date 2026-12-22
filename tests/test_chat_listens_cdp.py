@@ -7,6 +7,7 @@ nothing, a chat in the board shares its line, the line lost and found again.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import collections
 import contextlib
 import json
