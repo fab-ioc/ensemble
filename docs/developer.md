@@ -49,6 +49,14 @@ The repository keeps these root modules in place because tests, packaging and im
 | `packaging/`, `.github/workflows/release.yml` | The PyInstaller build, the Windows installer (Inno Setup) and the release workflow |
 | `LICENSE` | MIT |
 
+## What a task says it is doing
+
+A task's owner writes its plan, what it does now and what comes next with `ensemble_report`, kind `progress`. The message goes to the task's own chat only: no PO is told, nothing is asked, and it makes no unread dot.
+
+- **The instruction** is `PROGRESS_NOTE` in `dashboard.py`. `progress_briefing` adds it at every launch and rotation for every task owner, in a project or in none, never for a reviewer or a PO; the `RESUME_NOTES` carry it as well. A Claude owner that has worked ten minutes without any `ensemble_report` is reminded once, by the hook in `reader_nudge.py`; Codex has no such hook.
+- **The latest of it** is the room's `stateNote`, written by `chatroom.record_progress`: `plan` (a list) with `planAt`; `done`, `now` and `next` with `stepAt`; `by`, `at`, and `text`, the one line the board card shows. A key that was not given is absent. The plan stays until another is given; `done`, `now` and `next` always belong to one moment, and a completed, blocked or question report removes them.
+- **To read it**: `brief.state` on a row of `/api/sessions`, or `stateNote` in `/api/room?id=`.
+
 ## Adding an agent
 
 Claude Code and Codex are two implementations of one agent interface, `AgentType` in `agents/base.py`. It is kept apart from the operating-system terminal layer in `backends/`: `backends/` decides *where* a session runs (a terminal window on Windows, macOS or Linux, or the headless runner), `agents/` decides *what* runs in it. A backend takes the agent's command as given, so a new agent's launch and resume commands pass through it unchanged; the Windows and macOS backends still keep a few older Claude-specific fallback paths, which a new agent does not use.

@@ -418,13 +418,14 @@ def last_sign(room: dict, part: dict, ev: dict) -> float:
 def _last_message(room: dict) -> dict:
     """The room's last message as attention's summary has it: a slash
     command the person ran and what it printed (#253), or an owner's "new
-    session" notice, is neither an ask nor an answer."""
+    session" notice, is neither an ask nor an answer, nor is a progress line."""
     if "lastMessage" in room:
         return room.get("lastMessage") or {}
     return next((m for m in reversed(room.get("messages") or [])
                  if not (m.get("noticeKind") == "rotation"
                          and (m.get("rotation") or {}).get("startedAt"))
-                 and not _d.chatroom.is_command_record(m)), {})
+                 and not _d.chatroom.is_command_record(m)
+                 and not _d.chatroom.is_progress(m)), {})
 
 
 def _open_ask(room: dict):

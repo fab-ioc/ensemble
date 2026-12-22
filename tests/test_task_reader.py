@@ -95,7 +95,8 @@ class Reader(unittest.TestCase):
         self.assertNotIn("Bash", agent.split("---")[1])   # no shell: read-only by its tools
         self.assertNotIn("Edit", agent.split("---")[1])
         env.pop(dashboard.SUBAGENT_MODEL_ENV)    # every Claude's (P504), not the reader's
-        self.assertEqual(env, {dashboard.READER_NUDGE_ENV: "1"})   # #457: the sweep reminder
+        # #457: the sweep reminder; P552: the reminder to write progress
+        self.assertEqual(env, {dashboard.READER_NUDGE_ENV: "1", dashboard.PROGRESS_NUDGE_ENV: "1"})
         self.assertEqual(brief, dashboard.READER_BRIEF["claude"])
         self.assertIn(f"subagent_type `{dashboard.READER_AGENT}`", brief)
         self.assertTrue(brief.startswith("Rule: read through the cheap reader."))

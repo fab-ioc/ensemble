@@ -518,7 +518,7 @@ class TheReportTool(_Room):
     def test_the_tool_and_the_skill_say_how(self):
         tool = next(t for t in ensemble_tools._ALL_TOOLS if t["name"] == "ensemble_report")
         self.assertEqual(tool["inputSchema"]["properties"]["clears"]["type"], "boolean")
-        self.assertEqual(tool["inputSchema"]["required"], ["kind", "text"])
+        self.assertEqual(tool["inputSchema"]["required"], ["kind"])   # progress needs no text (P552)
         self.assertIn("clears: true", tool["description"])
         skill = (ROOT / "skills" / "ensemble" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("clears: true", skill)
