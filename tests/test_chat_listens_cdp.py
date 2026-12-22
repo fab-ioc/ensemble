@@ -166,6 +166,21 @@ class ChatListens(unittest.TestCase):
                 print(f"{name}: a reply shows after {took} s", file=sys.stderr)
                 self.assertLessEqual(max(took), SHOWS_S, took)
 
+    def test_threads_worked_out_late_show_at_once(self):
+        """The read after a reply starts the build and gets the threads before
+        it: the page must hear when it is done, not wait for a late reading."""
+        build = d.threads.build
+
+        def slow(*a, **k):
+            time.sleep(0.8)
+            return build(*a, **k)
+        with mock.patch.object(d.threads, "build", slow), mock.patch.object(d.threads, "REBUILD_GAP", 0.0):
+            t = self.chat(self.po)
+            time.sleep(3)
+            took = self.replies(t, PO_CLAUDE)
+        print(f"po, its threads 0.8 s late: a reply shows after {took} s", file=sys.stderr)
+        self.assertLessEqual(max(took), SHOWS_S + 0.8, took)
+
     def test_an_idle_chat_asks_nothing(self):
         for name, rid, sid in (("claude", self.claude_room, CLAUDE), ("po", self.po, PO_CLAUDE)):
             with self.subTest(name):

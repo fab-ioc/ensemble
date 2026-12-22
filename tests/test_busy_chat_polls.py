@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import changes  # noqa: E402
 import chatroom  # noqa: E402
 import dashboard  # noqa: E402
 import filetable  # noqa: E402
@@ -74,6 +75,45 @@ class BusyChat(tp._World):
         fresh = threads.ready(self.rid, room)
         self.assertIsNot(fresh, first)
         self.assertIn("sid-1:2", fresh["by_mid"])
+
+    def told(self, since, secs=5.0):
+        """The times ``said`` was counted for the room, once there is one."""
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            got = [c for c in changes.since(since)["changes"] if (c["kind"], c["id"]) == ("said", self.rid)]
+            if got:
+                return len(got)
+            time.sleep(0.01)
+        return 0
+
+    def test_a_page_that_listens_hears_when_the_build_is_done(self):
+        # #490: the read that starts the build is served the index before it.
+        room = chatroom.get_room(self.rid)
+        first = threads.ready(self.rid, room)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        n = changes.revision()
+        threads.ready(self.rid, room)
+        self.assertEqual(self.told(n), 1)
+        n = changes.revision()
+        fresh = threads.ready(self.rid, room)
+        self.assertIsNot(fresh, first, "what it reads then is the new index")
+        self.assertIn("sid-1:2", fresh["by_mid"])
+        self.assertEqual(self.told(n, 0.5), 0, "and an index that is current says nothing")
+
+    def test_a_page_that_listens_hears_when_the_gap_is_over(self):
+        room = chatroom.get_room(self.rid)
+        threads.ready(self.rid, room)
+        threads._BUILT[self.rid] = (time.time(), 0.6)
+        self.add("sid-1", tp.turn("assistant", "One more thing.", time.time()))
+        n, at = changes.revision(), time.monotonic()
+        threads.ready(self.rid, room)
+        threads.ready(self.rid, room)
+        self.assertEqual(self.told(n), 1, "once, however many reads were held")
+        self.assertGreaterEqual(time.monotonic() - at, 0.5)
+        n = changes.revision()
+        threads.ready(self.rid, room)       # the page reads: the build starts now
+        self.assertEqual(self.told(n), 1)
+        self.assertIn("sid-1:2", threads.ready(self.rid, room)["by_mid"])
 
     def test_a_quick_chat_is_built_again_at_once(self):
         room = chatroom.get_room(self.rid)

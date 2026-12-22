@@ -92,6 +92,7 @@ Bound to the dashboard module like ``points``: nothing reads ``_d`` at import.
 from __future__ import annotations
 
 import bounded
+import changes
 import functools
 import hashlib
 import json
@@ -168,6 +169,7 @@ _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed
 _BUILDING: set = set()
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
+_HELD: set = set()          # rooms whose pages are told when the gap after a build is over (#490)
 _KEPT_FROM: dict[str, float] = {}    # room id -> when the read of its kept index began (#484 review 1)
 
 
@@ -2623,11 +2625,33 @@ def _rebuild_gap(took: float) -> float:
     return min(REBUILD_GAP_MAX_S, REBUILD_GAP * took) if took >= REBUILD_GAP_FROM_S else 0.0
 
 
+def _tell_after(room_id: str, wait_s: float) -> None:
+    """The gap after a build ends in ``wait_s``: the pages that listen read the
+    chat then, which starts the build held back (#490). Under _LOCK."""
+    if room_id in _HELD:
+        return
+    _HELD.add(room_id)
+
+    def tell():
+        with _LOCK:
+            _HELD.discard(room_id)
+        changes.note("said", room_id)
+    t = threading.Timer(max(0.0, wait_s) + 0.05, tell)
+    t.daemon = True
+    try:
+        t.start()
+    except RuntimeError:        # no thread to be had: the next read tries again
+        _HELD.discard(room_id)
+
+
 def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     """The chat's index, with a build started in the background when it is
     not current: until it is done the last one is served (a poll never waits
     on a build, and what the page shows does not blink while the PO writes).
     None only for a chat never read yet (its first read takes seconds).
+    A page that listens does not ask again by itself, so ``said`` is counted
+    for the room when the build is done and when a held one may start (#490);
+    not ``threads``, for which the board reads its lists again.
     ``hold`` False starts the build at once, without the gap after the last
     one (#484 review 1: wakes and tools, which are rare, are not held back)."""
     lsig = _led_sig(room_id)
@@ -2644,7 +2668,8 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
             return _names_now(room_id, hit[1]) if hit is not None else None
         last = _BUILT.get(room_id)
         if hold and hit is not None and last is not None and time.time() < last[0] + _rebuild_gap(last[1]):
-            return _names_now(room_id, hit[1])      # #484: built a moment ago; the next poll builds
+            _tell_after(room_id, last[0] + _rebuild_gap(last[1]) - time.time())
+            return _names_now(room_id, hit[1])      # #484: built a moment ago; the next read builds
         _BUILDING.add(room_id)
         if hit is None:
             progress.set_progress("thread:" + room_id, "Reading conversations")
@@ -2668,6 +2693,9 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
                 _BUILDING.discard(room_id)
                 _BUILT[room_id] = (time.time(), time.time() - t0)
                 _QUICK.pop(room_id, None)
+                now = _INDEX.get(room_id)
+            if now is not None and now is not hit:
+                changes.note("said", room_id)
     threading.Thread(target=run, name=f"threads-{room_id}", daemon=True).start()
     return _names_now(room_id, hit[1]) if hit is not None else None
 

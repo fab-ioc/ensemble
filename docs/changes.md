@@ -84,7 +84,7 @@ buffer is full) is disconnected, and reconnects from the last message it read.
 | `settings` | empty, project or Service | settings, themes, devices, a project's Slack channel, a Service |
 | `sessions` | room, session or empty | a terminal starts, stops or dies; an agent starts or ends a turn, or waits; a PO switch begins or ends; a restart is planned |
 | `work` | session or empty | an agent wrote into its transcript |
-| `said` | session, or empty | the transcript of an agent that runs now grew (seen within 0.3 s) |
+| `said` | session, room or empty | the transcript of an agent that runs now grew (seen within 0.3 s); of a PO chat's room: its threads were worked out again in the background, or may be now |
 | `turn` | session or terminal, or empty | an agent that runs now works, waits or is idle: Claude's own word; a terminal that prints, is quiet for 2.5 s or for 60 s, or ended |
 | `attention` | empty | what needs the person changed with no save: a task has been silent too long, a limit has passed |
 | `usage` | empty | the plans' usage was read again (every 90 s) |
@@ -222,6 +222,9 @@ names nothing, or only the project, can wait half a minute.
 - After its last change a chat is read twice more, 3.5 s and 11.5 s later
   (`CHAT_SETTLE`): the hub works out sends and points from a transcript 2 to 3 s
   apart and keeps some answers for 10 s. Then it asks nothing.
+- A PO chat's threads are worked out in the background, and a reading meanwhile
+  gets the ones before. `threads.ready` counts `said` for the room when they are done
+  (and when a build held back may start), so the chat reads them then and not only at the late readings above.
 - `chatCheck()` keeps asking while the clock alone can change what it shows: a
   read that failed or a resume under way (2 s), a message still queued (5 s).
 - Once in 5 minutes it is read though nothing was said, like the board's lists.
