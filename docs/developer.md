@@ -17,6 +17,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `fileview.html` | The file viewer that links open in |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
 | `changes.py` | The change counter: every save counted, "what changed since N" ([changes.md](changes.md)) |
+| `chat_store.py` | The one door for saves of a chat, its points, threads, sends and cards ([changes.md](changes.md#the-chat-store)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
 | `ensemble_tools.py` | The `ensemble_*` MCP tools and their role checks |
 | `digest.py` | The PO's progress check |

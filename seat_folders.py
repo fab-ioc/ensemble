@@ -484,10 +484,8 @@ def repair_at_start() -> list[dict]:
         if not damaged_seats(room0):
             continue
         rid = room0.get("id", "")
-        with cr._LOCK:
-            room = cr._load(rid)
-            if room is None:
-                continue
+
+        def repair(room: dict) -> bool:
             changed, moved = False, []
             for p in damaged_seats(room):
                 row = {"room": rid, "no": room.get("no"), "identity": p.get("identity", ""),
@@ -512,7 +510,8 @@ def repair_at_start() -> list[dict]:
                                                           if r.get("room") == rid and not r.get("skipped")],
                               moved):
                     room.pop("folderMissing", None)     # it named the old folder (#352)
-                cr._write(room)
+            return changed
+        cr.change_room(rid, repair, touch=False)
     return out
 
 

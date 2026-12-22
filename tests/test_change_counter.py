@@ -375,7 +375,7 @@ class KeptAnswers(unittest.TestCase):
 # writer calls changes.note after its write, or is added here.
 NOT_COUNTED = {
     "helpers: whoever calls them counts": """
-        durable.write_tmp durable.write_text chatroom._append_lines chatroom._keep_original
+        durable.write_tmp durable.write_text chat_store.save chatroom._append_lines chatroom._keep_original
         chatroom._write_messages chatroom._write input_provenance._replace_records notify._write
         move_check._write_json""",
     "a copy of a room's record, or a place in its folder": """
