@@ -22555,7 +22555,7 @@ class Handler(BaseHTTPRequestHandler):
             if not threads.is_threaded(rid):
                 self._send_json(409, {"error": "not_threaded"})
                 return
-            room["messages"] = page
+            room = {**room, "messages": page}
             arg = lambda k: (q.get(k, [""])[0] or "").strip()      # noqa: E731
             before = arg("before")
             try:
