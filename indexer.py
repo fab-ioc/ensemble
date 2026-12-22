@@ -434,9 +434,10 @@ def main() -> int:
 
     def gone() -> None:
         # The hub closed the pipe or ended: so does this, in mid-write too
-        # (SQLite drops what was not committed).
-        with contextlib.suppress(OSError, ValueError):
-            while sys.stdin.buffer.read(1024):
+        # (SQLite drops what was not committed). Not through sys.stdin: its
+        # lock, held by this thread's read, would abort an end of main's own.
+        with contextlib.suppress(OSError):
+            while os.read(0, 1024):
                 pass
         os._exit(0)
     threading.Thread(target=gone, name="hub-gone", daemon=True).start()

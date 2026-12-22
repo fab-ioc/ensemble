@@ -25,6 +25,7 @@ import indexer
 RETRY_S = (2, 5, 15, 60, 300)       # after a death, then after each one that follows
 STEADY_S = 600                      # alive this long: the next death is a first one
 SILENT_S = 300                      # says nothing for this long: ended and started again
+HUB = False                         # a hub's main sets it: a test's hub starts no helper by its settings
 STALE_ROOMS = 40                    # more changed rooms than this: the old way is quicker
 
 

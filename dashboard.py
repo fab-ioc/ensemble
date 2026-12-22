@@ -7071,7 +7071,9 @@ def switch_database(*, by_person: bool = False) -> None:
 def switch_indexer() -> None:
     """The indexer helper (#493, index_reader.py) runs while the database
     setting is on; ``"indexer": false`` in settings.json keeps it off alone.
-    Never raises."""
+    Only of a hub (main), never of a test's. Never raises."""
+    if not index_reader.HUB:
+        return
     try:
         st = load_settings()
         codex = agents.get_agent("codex")
@@ -28312,7 +28314,9 @@ def main():
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
-    # The database beside the files (#491), when its setting is on.
+    # The database beside the files (#491), when its setting is on, and the
+    # indexer helper (#493).
+    index_reader.HUB = True
     switch_database()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
