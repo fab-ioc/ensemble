@@ -165,6 +165,7 @@ def states() -> dict:
     return {
         "copying": {"state": "copying"},
         "filling": {"state": "filling", "copy": copy},
+        "history": {"state": "filling", "copy": copy, "import": {"files": 2821, "done": 1240}},
         "catching": {"state": "catching up", "copy": copy},
         "fresh": {"state": "on", "copy": copy},
         "in use": {"state": "on", "copy": copy, "lastCheck": {**check, "chats": 1207, "notCompared": 3}, "cleanSince": 1.0},
@@ -180,7 +181,7 @@ def states() -> dict:
     }
 
 
-PLAIN = ["filling", "catching", "fresh", "in use", "one in use", "ended", "one, not told", "stopped, not told"]
+PLAIN = ["filling", "history", "catching", "fresh", "in use", "one in use", "ended", "one, not told", "stopped, not told"]
 
 
 @unittest.skipUnless(NODE and CHROME, "needs Node and Chrome")
@@ -293,6 +294,7 @@ class DatabaseSettingTests(unittest.TestCase):
     def test_the_states_not_drawn(self):
         got = self.got["states"]
         self.line(got["filling"], "Filling the database from the files.", "")
+        self.line(got["history"], "Filling the database from the files: 1,240 of 2,821.", "")
         self.line(got["catching"], "Bringing the database up to date with the files.", "")
         self.line(got["fresh"], "Every save goes to the database too. It is compared with the files every night.", "Check now")
         self.line(got["in use"], "No differences found. Checked today at 03:12: 1,207 chats. 3 files were in use and not "
