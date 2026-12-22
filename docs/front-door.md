@@ -10,7 +10,8 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 
 ## Turn it on
 
-1. Install its packages (Python 3.11 or newer) for the Python that runs the hub:
+1. The downloaded app has its packages inside: go to step 2. For a hub run from
+   a clone, install them (Python 3.11 or newer) for the Python that runs it:
 
    ```sh
    python3 -m pip install --user --require-hashes -r requirements-front-door.txt
@@ -24,9 +25,12 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 
 To undo it, set `"frontDoor": false` and restart. Nothing it does is stored.
 
-With a package missing, or of a version it cannot work with, the hub says so in
-its log, with the command to run, and starts with today's server. If uvicorn
-stops while the hub runs, today's server takes the port back.
+With a package missing, or of a version it cannot work with, the hub says so
+once in its log, with the command to run, and starts with today's server. If
+uvicorn stops while the hub runs, today's server takes the port back.
+`/api/health` says which it is: `frontDoor` has `wanted`, `on`, `missing` (the
+packages this Python lacks) and `error` (why it is not in use). A package that
+is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
@@ -66,6 +70,20 @@ holds the interpreter. Eight clients asking for the whole session list
 (`/api/sessions`) at once waited about 260 ms each instead of 60 (12-22). The
 speed check, a browser on the PO's chat, passes. A front door in a process of
 its own would not have that wait.
+
+## In the app builds
+
+The release Action installs `requirements-front-door.txt` (pinned, by hash,
+wheels only) into the building Python and `packaging/ensemble.spec` puts the
+packages in the app; without them the build stops. They are all pure Python,
+the same on every system. The only compiled files they bring along are two of
+Python's own small modules (`_interpreters`, `_interpqueues`, through anyio). A new
+version of a package is a new pin, and one that names modules by string needs
+them in the spec's `FRONT_DOOR` list.
+
+`tests/release_front_door_smoke.py --exe PROGRAM` starts a built app with the
+front door on, asks its pages and endpoints and the live line, and asks the same
+with it off. The Action runs it on Windows, macOS and Linux.
 
 ## Checks
 

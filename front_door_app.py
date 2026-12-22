@@ -74,8 +74,9 @@ class LinkEnd(socket.socket):
         return self._peer
 
     def dup(self):
-        # socket's own dup() makes one of this class with fileno= alone.
-        copy = LinkEnd(socket.socket(self.family, self.type, self.proto, fileno=os.dup(self.fileno())),
+        # socket's own dup() makes one of this class with fileno= alone. Not
+        # os.dup: on Windows a socket is not a file descriptor.
+        copy = LinkEnd(socket.socket(self.family, self.type, self.proto, fileno=socket.dup(self.fileno())),
                        self._here, self._peer)
         copy.settimeout(self.gettimeout())
         return copy
@@ -536,8 +537,9 @@ def over(base: type) -> type:
             self._served.clear()
             try:
                 asyncio.run(self._serve())
-            except Exception:       # noqa: BLE001 - the hub must answer
+            except Exception as e:  # noqa: BLE001 - the hub must answer
                 if not self.stopping:
+                    front_door.stopped(e)
                     traceback.print_exc()
                     print("[front door] stopped; today's server takes the port", flush=True)
                     self._plain = True
