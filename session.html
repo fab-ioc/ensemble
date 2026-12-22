@@ -14148,11 +14148,13 @@ try {
 function chatSlow() {
   try { const f = window.frameElement; return !!(f && f.hasAttribute('data-chat-slow')) && !document.hasFocus(); } catch (e) { return false; }
 }
-// The least time between two readings: while the line is up, after a change;
-// while it is down, the pace of asking.
+// The least time between two readings: while the line is up, after a change
+// (the first after a quiet second is read at once; agents that write without a
+// pause cost one reading a second); while it is down, the pace of asking.
+// chatPace() adds the one exception.
 function chatEvery() {
   if (chatOffScreen()) return 60000;
-  return HubLine.live ? (chatSlow() ? 2000 : 500) : chatSlow() ? 10000 : 2000;
+  return HubLine.live ? (chatSlow() ? 2000 : 1000) : chatSlow() ? 10000 : 2000;
 }
 // How long after its last reading the chat is read though nothing more was
 // said. The hub works out what a transcript means for the points and the sends
@@ -14160,6 +14162,20 @@ function chatEvery() {
 // change can be too early for those: it is read twice more, then it is quiet.
 const CHAT_SETTLE = [3500, 11500], CHAT_SAFETY_MS = 300000;
 let CHAT_HEARD = Date.now(), CHAT_LIST = null;
+// The first reading after a quiet time may be followed by one more after half a
+// second: a PO chat's first only starts the work on its threads, and the next
+// one gets them. During a run of changes it does not come back.
+const CHAT_QUIET_MS = 2000;
+let CHAT_READS = 2;       // readings since the first news after a quiet time
+function chatHeard() {
+  const now = Date.now();
+  if (now - CHAT_HEARD >= CHAT_QUIET_MS) CHAT_READS = 0;
+  CHAT_HEARD = now;
+}
+function chatPace() {
+  const every = chatEvery();
+  return CHAT_READS === 1 && every === 1000 ? 500 : every;
+}
 function chatCheck() {
   if (chatOffScreen()) return Infinity;       // read when it is shown
   const at = CHAT_LIST.at, next = CHAT_SETTLE.find(ms => at < CHAT_HEARD + ms);
@@ -14174,18 +14190,18 @@ function chatNews(c) {
   // An agent the hub's quick look does not see (no terminal here, no status of
   // its own): its transcript is counted every 5 s, as work.
   if (c.kind === 'work' && c.id && ROOM_AGENTS.some(a => a.sessionId === c.id && !(AGENTS_READ
-      && (((AGENTS_READ.map[a.ptyId] || {}).alive) || AGENTS_READ.lmap[c.id])))) { CHAT_HEARD = Date.now(); return 2; }
+      && (((AGENTS_READ.map[a.ptyId] || {}).alive) || AGENTS_READ.lmap[c.id])))) { chatHeard(); return 2; }
   if (!CHAT_KINDS.includes(c.kind)) return c.kind === 'settings' ? 1 : 0;
   const mine = c.id === ROOM || (c.id && ROOM_AGENTS.some(a => a.sessionId === c.id || a.ptyId === c.id));
   if (!mine && !(c.id === '' && (c.kind === 'said' || c.kind === 'turn')))
     return !c.id || (ROOM_OBJ && c.id === ROOM_OBJ.projectId) ? 1 : 0;
-  CHAT_HEARD = Date.now();
+  chatHeard();
   return 2;
 }
 function chatListen() {
   const slow = { unnamed: 30000 };
-  CHAT_LIST = HubLine.list({ name: 'chat', match: chatNews, slow, every: chatEvery, check: chatCheck, hidden: () => true,
-    fetch: async () => { await refresh(); return !CHAT_RETRY; } });
+  CHAT_LIST = HubLine.list({ name: 'chat', match: chatNews, slow, every: chatPace, check: chatCheck, hidden: () => true,
+    fetch: async () => { CHAT_READS++; await refresh(); return !CHAT_RETRY; } });
   // Anything may have changed: the late reads are due as after a change.
   HubLine.on(m => { if (m.all) CHAT_HEARD = Date.now(); });
   // Who works: read with the chat while the line is down.

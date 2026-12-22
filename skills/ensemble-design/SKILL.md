@@ -1251,7 +1251,8 @@ chat is `session.html` embedded, which
 listens (`chatListen`, `docs/changes.md`): it reads its room when the hub names it, at most every
 2 s while nobody types in it (`data-chat-slow`) and every 60 s while it is off screen
 (behind a tab, parked, hidden: the host's classes on the frame's ancestors, `chatOffScreen`),
-at once when it comes back or into focus; the middle's own chat at most every 0.5 s. While the
+at once when it comes back or into focus; the middle's own chat at most once a
+second (after a quiet time one more reading may come 0.5 s after the first). While the
 live line is down they ask every 10, 60 and 2 s. The
 rooms open are remembered per browser (`cd-chat-panels`) and come back in their kept places
 after a reload (`pdRuntimeRestore`; a room no longer listed, or the task in the middle, is

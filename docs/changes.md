@@ -215,9 +215,13 @@ themselves, for a reader that fetches one thing by its id. Times that count on
 
 A chat (P547 step 4, #490) registers itself in `chatListen()`. It matches by id
 (`match`, instead of `kinds`): its room, its agents' sessions and terminals. It
-is read at once after such a change, at most every 0.5 s (a panel nobody types
-in: 2 s; one off screen: 60 s, and at once when it is shown). A change that
-names nothing, or only the project, can wait half a minute.
+is read at once after such a change, at most once a second (a panel nobody types
+in: every 2 s; one off screen: 60 s, and at once when it is shown), so a reply in
+the middle of a run of changes can show up to a second later. One exception, in
+the chat in use: when nothing was said for 2 s, the first reading may be followed
+by one more after 0.5 s (`chatPace`), because a PO chat's first reading only
+starts the work on its threads. It does not come back while changes go on. A
+change that names nothing, or only the project, can wait half a minute.
 
 - After its last change a chat is read twice more, 3.5 s and 11.5 s later
   (`CHAT_SETTLE`): the hub works out sends and points from a transcript 2 to 3 s

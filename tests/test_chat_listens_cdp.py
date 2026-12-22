@@ -149,12 +149,13 @@ class ChatListens(unittest.TestCase):
             type(self).refuse = False
 
     def replies(self, t, sid, js="document.body.innerText"):
+        """Single replies: each after a quiet time, the turn's end included."""
         took = []
         for i in range(3):
             text = f"Reply {i} {time.monotonic_ns()}"
             self.says(sid, text)
             took.append(round(self.b.until(t, f"{js}.includes({json.dumps(text)})", 20), 2))
-            time.sleep(2.5)
+            time.sleep(5)
         return took
 
     def test_a_reply_shows_within_a_second(self):
@@ -167,6 +168,44 @@ class ChatListens(unittest.TestCase):
                 took = self.replies(t, sid)
                 print(f"{name}: a reply shows after {took} s", file=sys.stderr)
                 self.assertLessEqual(max(took), SHOWS_S, took)
+
+    def test_an_agent_that_writes_on_costs_one_reading_a_second(self):
+        """Busy agents change their chat many times a second; the chat reads it
+        once a second at most, and what is said in between shows with the next.
+        Only the first reading after the quiet has one more half a second later."""
+        for name, rid, sid in (("claude", self.claude_room, CLAUDE), ("po, threaded", self.po, PO_CLAUDE)):
+            with self.subTest(name):
+                t = self.chat(rid)
+                time.sleep(SETTLED_S)
+                stop = threading.Event()
+
+                def write(sid=sid, stop=stop):
+                    while not stop.wait(0.2):
+                        self.says(sid, f"Step {time.monotonic_ns()}")
+                writer = threading.Thread(target=write, daemon=True)
+                at = time.monotonic()
+                writer.start()
+                took = []
+                try:
+                    for i in range(6):
+                        time.sleep(1.3)
+                        text = f"Midway {i} {time.monotonic_ns()}"
+                        self.says(sid, text)
+                        took.append(round(self.b.until(t, f"document.body.innerText.includes({json.dumps(text)})", 20), 2))
+                finally:
+                    stop.set()
+                    writer.join()
+                end = time.monotonic()
+                read = [x for x, p, chat in list(self.asked) if chat and at <= x <= end and p.startswith("/api/room?")]
+                gaps = [b - a for a, b in zip(read, read[1:])]
+                print(f"{name}, writing on: {len(read)} readings in {end - at:.1f} s, first gap {gaps[0]:.2f} s, "
+                      f"least gap after it {min(gaps[1:]):.2f} s, "
+                      f"a reply shows after {took} s", file=sys.stderr)
+                self.assertGreaterEqual(len(read), 5)
+                self.assertGreaterEqual(gaps[0], 0.4, gaps)
+                self.assertLess(gaps[0], 0.8, gaps)
+                self.assertGreaterEqual(min(gaps[1:]), 0.8, gaps)
+                self.assertLessEqual(max(took), SHOWS_S + 1, took)
 
     def test_threads_worked_out_late_show_at_once(self):
         """The read after a reply starts the build and gets the threads before
@@ -317,7 +356,8 @@ class ChatListens(unittest.TestCase):
             asked = self.chats(at)
             self.assertGreaterEqual(asked["/api/room"], 4, f"the old pace: {asked}")
         self.b.until(t, "HubLine.live", 35)
-        time.sleep(SETTLED_S)
+        # Past the terminals' quiet minute too, as in the idle test.
+        time.sleep(max(SETTLED_S, self.printed + 62 + SETTLED_S - time.monotonic()))
         at = time.monotonic()
         time.sleep(10)
         self.assertLessEqual(self.chats(at)["/api/room"], 1, "it listens again")
