@@ -55,6 +55,16 @@ with it.
 - A request that is not valid HTTP gets uvicorn's plain `400`.
 - A custom status phrase becomes the standard one.
 
+## What it costs
+
+One client: well under a millisecond an answer at the median, about one for
+the board's lists. Many at once cost more: the front door is one thread in
+today's server's process, and each step of an answer waits while another thread
+holds the interpreter. Eight clients asking for the whole session list
+(`/api/sessions`) at once waited about 260 ms each instead of 60 (12-22). The
+speed check, a browser on the PO's chat, passes. A front door in a process of
+its own would not have that wait.
+
 ## Checks
 
 - `ENSEMBLE_FRONT_DOOR=1 python3 -m pytest -q tests -k "not _cdp"` runs the
