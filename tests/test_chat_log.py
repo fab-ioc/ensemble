@@ -91,7 +91,8 @@ class LikeTheList(_Lean, with_lists._Rooms):
     def test_what_is_looked_for_is_what_a_list_gives(self):
         rid, _msgs, _plain = self.chat(4)
         for k in range(3):
-            chatroom.post_message(rid, "claude", f"r{k}", kind="report") if k % 2 else chatroom.add_notice(rid, f"n{k}")
+            chatroom.post_message(rid, "claude", f"r{k}")
+            chatroom.post_notice(rid, "hub", f"n{k}", {})
         msgs = chatroom.get_room(rid, public=False)["messages"]
         plain = [json.loads(x) for x in self.log_lines(rid)]
         yes = lambda m: True        # noqa: E731
@@ -219,7 +220,7 @@ class TheSetting(with_lists._Rooms):
         self.assertEqual([m["text"] for m in chatroom.get_room(rid)["messages"]][-3:], ["one", "with True", "with False"])
 
     def test_a_card_is_held_once(self):
-        rid = chatroom.create_room("t", [{"agent": "claude"}], spec="long words")["id"]
+        rid = chatroom.create_room("t", [{"agent": "claude"}], fields={"spec": "long words"})["id"]
         held = chatroom._INDEX.get(rid) or chatroom.room_index() and chatroom._INDEX[rid]
         room = {k: copy.deepcopy(v) for k, v in held["room"].items() if k != "messages"}
         room["title"] = "newer"
