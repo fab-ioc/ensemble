@@ -546,7 +546,7 @@ class ThePage(unittest.TestCase):
             return src[at:src.index("\n}\n", at) + 3]
         # withHubRows draws its rows with hubRowsIn and joins a card's words
         # with joinAskWords (#430): no card here, so that join changes nothing.
-        code = "".join([line("const isHubRow ="), line("const isPoMsg ="), line("const isSlackRow ="),
+        code = "".join([line("const isHubRow ="), line("const isPoMsg ="), line("const isSlackRow ="), line("const isProgress ="),
                         "const ROOM_OBJ = null; const roomHasOlder = () => false; let JOINED_INTO = new Map();\n",
                         func("withHubRows"), func("hubRowsIn"), func("joinAskWords")])
         js = code + """
@@ -563,7 +563,7 @@ console.log(JSON.stringify([withHubRows(turns, { messages: [ext('u', 200, false)
         self.assertEqual(json.loads(r.stdout), [["t1", "u", "t2"], ["e", "t1", "t2"]])
         # A new one redraws an open chat (its transcript did not change).
         self.assertIn("const hubRows = (room.messages || []).filter(m => isHubRow(m) || isPoMsg(m) || isSlackRow(m)"
-                      " || isCmdRow(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;", src)
+                      " || isCmdRow(m) || isProgress(m) || (m.kind === 'notice' && m.noticeKind === 'external' && !m.typed)).length;", src)
 
     @unittest.skipUnless(shutil.which("node"), "node not found")
     def test_a_chat_with_no_session_redraws_only_when_its_lines_change(self):

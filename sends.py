@@ -347,6 +347,9 @@ class _Turn:
     path and point occurrence once."""
 
     def __init__(self, text: str):
+        text = (text or "").lstrip()
+        if _d is not None:      # the hub's own words are nobody's send
+            text = text[len(_d.opening_note(text)):]
         self.words = _norm(text)
         self.spans: list[tuple[int, int]] = []
         self.images = _image_paths(text)

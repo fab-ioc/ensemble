@@ -455,8 +455,9 @@ class Receipts(unittest.TestCase):
         self.assertEqual(self.overlapping(["[image] a.png\n[image] b.png"] * 2,
                                           "[image] a.png\n[image] b.png"), ["confirmed", "delivered"])
         # Words inside the resume note's prose, or inside other words, are not the send.
-        note = dashboard.RESUME_NOTE + "\n\nin"
-        self.assertEqual(self.overlapping(["in", "in", "in"], note), ["confirmed", "delivered", "delivered"])
+        for hub in (*dashboard.RESUME_NOTES, dashboard.RESTART_NOTE):
+            self.assertEqual(self.overlapping(["in", "in", "next"], hub + "\n\nin"),
+                             ["confirmed", "delivered", "delivered"])
         self.assertEqual(self.overlapping(["ok"], "book it"), ["delivered"])
 
     def test_one_send_claims_its_points_words_and_images_together(self):

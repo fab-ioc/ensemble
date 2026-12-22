@@ -6669,6 +6669,11 @@ def _outside_turn(lines: list[dict], text: str, at: float | None, label: str = "
     return {}
 
 
+def opening_note(text: str) -> str:
+    """The hub's own resume or restart note a typed turn begins with, else ""."""
+    return next((n for n in (*RESUME_NOTES, *_PAST_RESUME_NOTES, RESTART_NOTE) if text.startswith(n)), "")
+
+
 def classify_turns(turns: list[dict], *, room_id: str = "", identity: str = "",
                    session_id: str = "") -> list[dict]:
     """The chat's turns with ``kind`` on every user turn and ``answers`` (the
@@ -6698,7 +6703,7 @@ def classify_turns(turns: list[dict], *, room_id: str = "", identity: str = "",
                 part_info["id"] = f"{rec.get('id', '')}:{part_no}"
                 out.append({**t, "text": part_text, **input_provenance.public(part_info)})
             continue
-        note = next((n for n in (*RESUME_NOTES, *_PAST_RESUME_NOTES, RESTART_NOTE) if text.startswith(n)), "")
+        note = opening_note(text)
         if (t.get("role") == "user" and note and text[len(note):].strip()
                 and not modern_session):
             out.append({**t, "text": note, **_input_sender_info(note)})
