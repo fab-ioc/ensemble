@@ -5,9 +5,7 @@ it was, open again if it was. Skipped without Node or Chrome."""
 from __future__ import annotations
 
 import tempfile
-import threading
 import unittest
-from http.server import ThreadingHTTPServer
 
 import chatroom
 import dashboard
@@ -27,17 +25,15 @@ class NoBoardOutsideAProject(unittest.TestCase):
         assert ok, err
         chatroom.update_room({**room, "launched": True})
         cls.loose = room["id"]
-        cls.srv = getattr(cls, "srv", None) or ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.addClassCleanup(cls.srv.server_close)
-        cls.addClassCleanup(cls.srv.shutdown)
+        cls.addClassCleanup(cls.server.server_close)
+        cls.addClassCleanup(cls.server.shutdown)
         cls.shots = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(cls.shots.cleanup)
         cls.b = live_browser.Browser(cls.shots.name)
         cls.addClassCleanup(cls.b.quit)
 
     def open(self, room, size=(1440, 900), before=""):
-        t = self.b.tab(f"http://127.0.0.1:{self.srv.server_address[1]}/?task={room}", before=before, size=size)
+        t = self.b.tab(f"http://127.0.0.1:{self.server.server_address[1]}/?task={room}", before=before, size=size)
         self.addCleanup(self.b.close, t)
         self.b.until(t, f"{READY} && (rowBySid(SELECTED_SID) || {{}}).roomId === '{room}'")
         return t
@@ -59,7 +55,7 @@ class NoBoardOutsideAProject(unittest.TestCase):
         self.b.until(t, "!(" + HAS + ") && !PD.dock.flyOpen()")
         self.b.until(t, f"({width}) > {narrow} + 100")
         self.assertFalse(self.b.ev(t, "!!document.querySelector('#po-dock [data-dk-tab=board], #po-dock [data-dk-auto=board]')"))
-        self.assertNotIn("board", self.b.ev(t, "[...PD.dock.panels ? [] : [], ...PD_IDS.filter(id => PD.dock.title(id) != null)]"))
+        self.assertNotIn("board", self.b.ev(t, "PD_IDS.filter(id => PD.dock.title(id) != null)"))
         # The page closed it, not the person: it is still the tool to open again.
         self.b.ev(t, "new Promise(r => setTimeout(r, 300))")
         self.assertEqual(self.b.ev(t, "localStorage.getItem('cd-tool-open')"), "board")
