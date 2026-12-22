@@ -34,6 +34,9 @@ PRELUDE = r"""
   const sT = window.setTimeout.bind(window), sI = window.setInterval.bind(window);
   window.setTimeout = (f, ms, ...a) => sT(f, (Number(ms) || 0) / F, ...a);
   window.setInterval = (f, ms, ...a) => sI(f, (Number(ms) || 0) / F, ...a);
+  // No live line: these pages are counted on their own polls, whichever server
+  // the hub of the test is (a plain ThreadingHTTPServer has no line to give).
+  window.EventSource = window.SharedWorker = undefined;
   let hid = false;
   Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => hid });
   Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => hid ? 'hidden' : 'visible' });

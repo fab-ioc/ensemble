@@ -24,6 +24,7 @@ import http.client
 import io
 import logging
 import os
+import re
 import socket
 import sys
 import threading
@@ -185,9 +186,15 @@ def _head_lines(scope, skip=()) -> bytes:
     return b"".join(k + b": " + v + b"\r\n" for k, v in scope["headers"] if k not in skip)
 
 
+class BadHead(Exception):
+    """What came from today's server is no HTTP answer."""
+
+
 def _parse_head(head: bytes):
     """(status, headers) of an answer's head, as today's server wrote it."""
     lines = head.rstrip(b"\r\n").split(b"\r\n")
+    if not re.match(rb"HTTP/1\.[01] [1-9]\d\d( |$)", lines[0]):
+        raise BadHead(lines[0][:80])
     headers = []
     for line in lines[1:]:
         k, _, v = line.partition(b":")
@@ -253,7 +260,7 @@ async def _pass_through(scope, receive, send) -> None:
         keep = await _relay(scope["method"], link, send)
         if pump is not None and not pump.done():
             keep = False            # answered before the body was read
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError, BadHead):
         await conn.hang_up()
         return
     finally:

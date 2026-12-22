@@ -48,6 +48,10 @@ class Echo(dashboard.Handler):
             self.wfile.write(b"abc")
             self.close_connection = True
             return None
+        if self.path == "/t/not-http":
+            self.wfile.write(b"lost\r\n\r\n")
+            self.close_connection = True
+            return None
         if self.path == "/t/dropped":
             self.close_connection = True
             return None
@@ -306,6 +310,8 @@ class FrontDoorTests(unittest.TestCase):
                     ask(s, "GET", "/t/broken")
                 with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
                     ask(s, "GET", "/t/dropped")
+                with self.assertRaises((http.client.HTTPException, ConnectionResetError)):
+                    ask(s, "GET", "/t/not-http")
 
     def test_a_stream_flows_and_ends_with_its_client(self):
         with serving(self.door) as s:
