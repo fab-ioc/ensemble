@@ -35,7 +35,7 @@ import h11
 import starlette
 import uvicorn
 from starlette.applications import Starlette
-from starlette.routing import Mount, Route
+from starlette.routing import Route
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 import change_watch
@@ -72,6 +72,13 @@ class LinkEnd(socket.socket):
     def getpeername(self):
         return self._peer
 
+    def dup(self):
+        # socket's own dup() makes one of this class with fileno= alone.
+        copy = LinkEnd(socket.socket(self.family, self.type, self.proto, fileno=os.dup(self.fileno())),
+                       self._here, self._peer)
+        copy.settimeout(self.gettimeout())
+        return copy
+
 
 class Link:
     def __init__(self, reader, writer):
@@ -96,6 +103,7 @@ class Connection(H11Protocol):
         self.front = config.front
         self.timeout_keep_alive = self.front.idle_s()
         self.link: Link | None = None
+        self.pumping = False        # a request's body is on its way to the link
         self.lost = False
 
     def connection_made(self, transport) -> None:
@@ -114,22 +122,28 @@ class Connection(H11Protocol):
         self._wait_for_request()
 
     def data_received(self, data: bytes) -> None:
+        timer = self.timeout_keep_alive_task
         super().data_received(data)
-        self._wait_for_request()
+        self._wait_for_request(timer)
 
-    def _wait_for_request(self) -> None:
-        # uvicorn times a connection only after its first answer; today's
-        # server also ends one that never asks.
+    def _wait_for_request(self, was: asyncio.TimerHandle | None = None) -> None:
+        # uvicorn times a connection only after its first answer, and stops
+        # when a byte comes; today's server also ends one that never asks, or
+        # that never finishes the body of a request already answered. For the
+        # rest of such a body the time runs on (``was``): bytes do not renew it.
         if (self.timeout_keep_alive_task is None and not self.transport.is_closing()
-                and self.conn.their_state is h11.IDLE):
-            self.timeout_keep_alive_task = self.loop.call_later(
-                self.timeout_keep_alive, self.timeout_keep_alive_handler)
+                and (self.cycle is None or self.cycle.response_complete)):
+            end = self.loop.time() + self.timeout_keep_alive
+            if was is not None and self.conn.their_state is h11.SEND_BODY:
+                end = was.when()
+            self.timeout_keep_alive_task = self.loop.call_at(end, self.timeout_keep_alive_handler)
 
     def connection_lost(self, exc) -> None:
         self.lost = True
         super().connection_lost(exc)
         self._unset_keepalive_if_required()
-        self.drop_link()
+        if not self.pumping:        # else once the rest of the body is passed on
+            self.drop_link()
 
     def drop_link(self) -> None:
         link, self.link = self.link, None
@@ -179,8 +193,9 @@ async def _pump(receive, cycle, link: Link) -> None:
     while more:
         msg = await receive()
         if msg["type"] != "http.request":
-            # The client left. What it sent first is still heard, as it is by
-            # today's server; then the body ends here.
+            # The client left (connection_lost leaves the link open for this).
+            # What it sent first is still heard, as it is by today's server;
+            # then the body ends here.
             link.writer.write(bytes(cycle.body))
             link.close()
             return
@@ -222,6 +237,7 @@ async def _pass_through(scope, receive, send) -> None:
         link.close()
         return
     # Beside the answer: today's server may refuse before the body is there.
+    conn.pumping = has_body
     pump = asyncio.ensure_future(_pump(receive, cycle, link)) if has_body else None
     try:
         keep = await _relay(scope["method"], link, send)
@@ -233,6 +249,9 @@ async def _pass_through(scope, receive, send) -> None:
     finally:
         if pump is not None:
             pump.cancel()
+            conn.pumping = False
+            if conn.lost:
+                conn.drop_link()
     link.used = time.monotonic()
     if not keep:
         conn.drop_link()
@@ -323,7 +342,11 @@ class Native:
             await pass_through(scope, receive, send)
             return
         began = time.monotonic()
-        asked = _Asked(self.front, scope)
+        try:
+            asked = _Asked(self.front, scope)
+        except http.client.HTTPException:   # too many headers, or too long: a 431
+            await pass_through(scope, receive, send)
+            return
         try:
             if asked.let_in():
                 await self.answer(asked, scope, send, began)
@@ -407,8 +430,11 @@ def make_app(front) -> Starlette:
     if issubclass(front.RequestHandlerClass, front.hub.Handler):
         for path, answer in zip(NATIVE, (_health, _metrics, _changes, _events)):
             routes.append(Route(path, Native(front, path, answer)))
-    routes.append(Mount("/", pass_through))
-    return Starlette(routes=routes)
+    app = Starlette(routes=routes)
+    # Not a Mount("/"): "OPTIONS *" and "GET http://host/path" are outside it.
+    app.router.default = pass_through
+    app.router.redirect_slashes = False
+    return app
 
 
 class _Uvicorn(uvicorn.Server):

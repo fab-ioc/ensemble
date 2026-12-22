@@ -53,6 +53,8 @@ with it.
 - An answer today's server sends without a length arrives in chunks
   (`Transfer-Encoding: chunked`); it still ends with the connection.
 - A request that is not valid HTTP gets uvicorn's plain `400`.
+- A client that shuts down its sending side and waits for the answer gets
+  none: the front door takes the end of its input as the client leaving.
 - A custom status phrase becomes the standard one.
 
 ## What it costs

@@ -66,7 +66,8 @@ class Echo(dashboard.Handler):
     def do_POST(self):
         if self.path == "/t/refuse":
             return self._send_json(413, {"error": "too_large"})
-        if self.path == "/t/post":
+        if self.path.startswith("/t/post"):
+            time.sleep(1 if self.path.endswith("slow") else 0)
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.server.posted.append(body)
             return self._send_json(200, {"n": len(body), "sum": sum(body) % 65521})
@@ -357,6 +358,97 @@ class FrontDoorTests(unittest.TestCase):
                     c.sendall(b"hello")
                 self.assertTrue(wait(lambda: s.posted == [b"hello"]), (wait_s, s.posted))
 
+    def test_a_long_body_of_a_client_that_leaves_is_whole(self):
+        """The last pieces come, and the client leaves, while the link is full."""
+        sizes = [n * 1000 + 7 for n in range(200, 520, 8)]
+        piece = bytes(range(251)) * 32
+
+        def post(s, n):
+            with socket.create_connection(s.server_address[:2], timeout=10) as c:
+                c.sendall(b"POST /t/post-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % n)
+                body = (piece * (n // len(piece) + 1))[:n]
+                for i in range(0, n, 8000):
+                    c.sendall(body[i:i + 8000])
+                    time.sleep(0.002)
+        with serving(self.door) as s:
+            threads = [threading.Thread(target=post, args=(s, n)) for n in sizes]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertTrue(wait(lambda: len(s.posted) == len(sizes), 15), len(s.posted))
+            self.assertEqual(sorted(map(len, s.posted)), sizes)
+            for b in s.posted:
+                self.assertEqual(b, (piece * (len(b) // len(piece) + 1))[:len(b)])
+            self.assertTrue(wait(lambda: not s.open_handlers), "links outlived their clients")
+
+    def raw(self, server, sent):
+        with socket.create_connection(server.server_address[:2], timeout=5) as c:
+            c.sendall(sent)
+            return c.recv(65536)
+
+    def test_a_target_that_is_not_a_path_goes_to_todays_server(self):
+        host = b" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        for sent in (b"GET http://127.0.0.1/api/version", b"OPTIONS *", b"GET /api/health/", b"GET /api/version/"):
+            said = []
+            for cls in (PLAIN, self.door):
+                with serving(cls) as s:
+                    said.append(self.raw(s, sent + host).split(b"\r\n")[0].split(b" ")[1])
+            self.assertEqual(said[0], said[1], sent)
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(b"GET http://127.0.0.1/api/events" + host)    # today's own live line, over a link
+            got = b""
+            while b"data: " not in got:
+                got += c.recv(4000)
+            changes.note("chat", "room-0d0d0d0d")
+            while b"room-0d0d0d0d" not in got:
+                more = c.recv(4000)
+                self.assertTrue(more, got)
+                got += more
+        changes.note("chat", "room-0e0e0e0e")
+        self.assertTrue(wait(lambda: changes.stream_count() == 0))
+
+    def test_a_links_copy_keeps_the_clients_address(self):
+        a, b = socket.socketpair()
+        end = front_door_app.LinkEnd(a, ("127.0.0.1", 8765), TAILNET)
+        copy = end.dup()
+        self.assertEqual((copy.getsockname(), copy.getpeername()), (("127.0.0.1", 8765), TAILNET))
+        end.close()
+        copy.sendall(b"x")
+        self.assertEqual(b.recv(1), b"x")
+        copy.close()
+        b.close()
+
+    def test_too_many_or_too_long_headers_are_a_431(self):
+        for more in (b"".join(b"X-%d: 1\r\n" % i for i in range(150)), b"X: " + b"a" * 70000 + b"\r\n"):
+            for cls in (PLAIN, self.door):
+                with serving(cls) as s:
+                    got = self.raw(s, b"GET /api/changes HTTP/1.1\r\nHost: 127.0.0.1\r\n" + more + b"\r\n")
+                    self.assertEqual(got.split(b" ")[1], b"431", cls)
+
+    def test_an_unfinished_body_does_not_hold_the_connection(self):
+        with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.6), serving(self.door) as s:
+            for trickle in (False, True):
+                with socket.create_connection(s.server_address[:2], timeout=5) as c:
+                    c.sendall(b"GET /api/changes HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 50\r\n\r\n")
+                    got = b""
+                    while not got.endswith(b"}"):
+                        got += c.recv(65536)
+                    self.assertIn(b" 200 ", got.split(b"\r\n")[0])
+                    began = time.monotonic()
+                    c.settimeout(0.1)
+                    while time.monotonic() - began < 4:
+                        try:
+                            if trickle or time.monotonic() - began < 0.1:
+                                c.sendall(b"x")
+                            if c.recv(1) == b"":
+                                break
+                        except socket.timeout:
+                            pass
+                        except OSError:
+                            break
+                    self.assertLess(time.monotonic() - began, 3, trickle)
+
     def test_each_answer_is_timed_once(self):
         noted = []
         with serving(self.door) as s, mock.patch.object(
@@ -405,6 +497,18 @@ class FrontDoorTests(unittest.TestCase):
         with mock.patch.object(front_door_app, "make_app", side_effect=RuntimeError("broken")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             with serving(self.door) as s:
+                self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
+
+    def test_todays_server_takes_the_port_if_the_door_fails_later(self):
+        async def fails(server):
+            await server.stop.wait()
+            raise RuntimeError("broken")
+        with mock.patch.object(front_door_app._Uvicorn, "main_loop", fails), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with serving(self.door) as s:
+                self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
+                s._loop.call_soon_threadsafe(s._server.stop.set)
+                self.assertTrue(wait(lambda: s._plain))
                 self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
 
 
