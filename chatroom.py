@@ -570,6 +570,7 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
             # A part of a line may be there: the next write rewrites the log.
             _LOGGED.discard(room_id)
             _truncate(path, size)
+            state_db.note("chat", room_id, whole=True)
             raise
 
         def undo():

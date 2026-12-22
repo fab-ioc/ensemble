@@ -22700,9 +22700,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
             if "database" in data:
                 # #491: the person on the page, or the PO through its bearer token.
+                # Off is taken always: left on, it would come back with Experimental.
                 refusal = ((self._restart_refusal() if self._bearer_token() else self._page_refusal())
-                           or (None if experimental.enabled() or data.get(experimental.SETTING) is True
-                               else DATABASE_REFUSAL))
+                           or (None if data["database"] is not True or experimental.enabled()
+                               or data.get(experimental.SETTING) is True else DATABASE_REFUSAL))
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return

@@ -68,7 +68,10 @@ touched: the writing stops, the files carry on.
 
 The first start after switching on makes a full copy of the state,
 `backups/before-database-<time>.tar.gz` (also `ensemble db copy`). If that
-fails, for example for want of space, nothing is written to the database. Then
+fails, for example for want of space or a folder that cannot be read, nothing is
+written to the database. Not in the copy: logs, caches (but for the turn index),
+the other `backups/`, and the program's own folders. It does hold the hub's
+access token and settings, and is readable by its user only. Then
 the database is filled from the files, at about half speed so that the hub stays
 quick.
 
@@ -82,6 +85,16 @@ read): it stops on this hub, the files are written as before, and the PO is told
 once. It stays off over restarts until a person switches it on again or
 `POST /api/database {"do": "start"}` is sent. A damaged database is then put
 aside as `state.sqlite3.damaged-<time>` and filled again.
+
+**The files look lost or damaged.** The database follows the files, so a loss
+must not be followed. When a start or the check finds `projects.json` or
+`boards.json` gone or empty, a held JSON file that no longer parses, a message
+log that is empty now, more than 20 files gone, or a whole folder of more than
+three, the writing stops with that reason and the database keeps what it had.
+`{"do": "start"}` then means "the files are right as they are"; the setting
+switched off and on again does not. This is a net, not a promise: a few files
+gone, or a file cut but still readable, are followed like any change, and so is
+whatever a running hub saves.
 
 **The check** makes every file again from the database and compares it, byte for
 byte, with the one on the disk, and the columns with the texts. It runs at the
@@ -100,14 +113,16 @@ As long as the files are the master, going back is switching the setting off:
 the files are whole and current, also for an older version of the hub.
 
 If the files themselves are lost or damaged, they can be made from the database
-alone:
+alone. **Stop the hub first, and do not start it before the rebuild:** a hub
+that starts reads the files into the database (a hub run as a service starts by
+itself).
 
 | Command | What it does |
 |---|---|
 | `ensemble db status` | How it stands |
 | `ensemble db check` | Compares every file with the database; reads only |
 | `ensemble db rebuild --to DIR` | Writes every file held into an empty folder |
-| `ensemble db rebuild --in-place` | Writes them into the state folder. Stop the hub first; it refuses while one answers |
+| `ensemble db rebuild --in-place` | Writes them into the state folder. It refuses unless the hub's port refuses connections |
 | `ensemble db copy [--to FILE]` | The whole state in one archive |
 | `ensemble db roundtrip` | Files, a new database, files, and every byte compared; reads only |
 
@@ -115,7 +130,7 @@ alone:
 Windows, and in a clone, run `python state_db.py ...` instead of `ensemble db
 ...`; with the built app, `ensemble --run state_db ...`.
 
-In place, a file that changes is kept in `backups/before-rebuild-<time>/` first,
+The files and folders it makes are readable by their user only. In place, a file that changes is kept in `backups/before-rebuild-<time>/` first,
 and a file the database does not hold is left alone and named. It refuses when a
 file is newer than its rows, because the database may have missed the last saves;
 `--force` writes over it.

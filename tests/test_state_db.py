@@ -4,6 +4,7 @@ never a save; the check finds a difference; and the way back works."""
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import stat
 import tarfile
@@ -225,6 +226,20 @@ class EverySaveReachesIt(unittest.TestCase):
         chatroom.post_message(self.rid, "user", "claude", "2!!")
         self.same()
 
+    def test_an_append_cut_off_is_taken_back_here_too(self):
+        chatroom.post_message(self.rid, "user", "claude", "one")
+        self.w.flush()
+
+        def half(path, _messages):
+            with open(path, "a") as f:
+                f.write('{"id": "ha')
+            state_db.note("chat", self.rid)         # read just then, for another save
+            self.w.flush()
+            raise OSError("disk full")
+        with mock.patch.object(chatroom, "_append_lines", half), self.assertRaises(OSError):
+            chatroom.post_message(self.rid, "user", "claude", "two")
+        self.same()
+
     def test_the_records_beside_it(self):
         for area in ("points", "threads", "sends"):
             p = self.dir / area / f"{self.rid}.json"
@@ -408,6 +423,52 @@ class SwitchAndStart(Folder):
         self.assertEqual(self.status()["catchUp"]["files"], 4)
         self.assertEqual(self.check()["differences"], 0)
 
+    def test_the_copy_follows_links_and_takes_the_token(self):
+        self.fill()
+        self.put("access-token.txt", "secret")
+        away = self.dir.parent / "away"
+        (self.dir / "points").rename(away)
+        os.symlink(away, self.dir / "points")
+        os.symlink(self.dir, away / "round")            # a link around itself ends
+        with tarfile.open(state_db.full_copy(self.dir)) as tar:
+            names = {m.name for m in tar}
+        self.assertLessEqual(set(state_db.scan(self.dir)) | {"access-token.txt"}, names)
+        self.assertIn(f"points/{ROOM}.json", names)
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "file modes")
+    def test_a_folder_that_cannot_be_read_fails_the_copy(self):
+        self.put("attachments/a.json", "{}")
+        (self.dir / "attachments").chmod(0)
+        self.addCleanup((self.dir / "attachments").chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            state_db.full_copy(self.dir)
+        self.assertEqual(list((self.dir / "backups").iterdir()), [])
+
+    def test_a_held_file_left_out_fails_the_copy(self):
+        self.fill()
+        with mock.patch.object(state_db, "_copied", lambda d: [d / "projects.json"]):
+            with self.assertRaisesRegex(RuntimeError, "not in the archive"):
+                state_db.full_copy(self.dir)
+
+    def test_a_new_writer_waits_for_the_one_before(self):
+        self.fill()
+        w, go, inside = self.on(), threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        w.store.damage = lambda: (inside.set(), go.wait(20)) and ""
+        state_db.check_now()
+        self.assertTrue(inside.wait(5))
+        with mock.patch.object(state_db.Writer, "flush", lambda *a: False), \
+                mock.patch.object(w.thread, "join", lambda *a: None):
+            state_db.switch(False, self.dir)
+        state_db.switch(True, self.dir)
+        self.assertTrue(until(lambda: state_db._WRITER))
+        time.sleep(0.2)
+        self.assertTrue(w.thread.is_alive())
+        self.assertIsNone(state_db._WRITER.store)
+        go.set()
+        self.assertTrue(until(lambda: state_db._WRITER.ready))
+        self.assertFalse(w.thread.is_alive())
+
     def test_the_spare_port_hub_writes_nothing(self):
         with mock.patch.dict(os.environ, {"ENSEMBLE_PTY_PREFLIGHT": "1"}):
             state_db.switch(True, self.dir)
@@ -419,7 +480,100 @@ class SwitchAndStart(Folder):
         self.assertEqual(list(self.dir.iterdir()), [])
 
 
+class LostFiles(Folder):
+    """The database does not follow files that look lost (review 1)."""
+
+    def lose(self, what):
+        self.fill()
+        for i in range(4):
+            self.put(f"sends/room-000001{i:02d}.json", "[1]")
+        self.on()
+        state_db.stop()
+        want = files_of(self.dir)
+        what()
+        self.assertIsNone(self.on())
+        self.assertTrue(self.status()["stopped"]["lost"])
+        self.assertTrue(until(lambda: self.told))
+        self.assertIn("rebuild --to", self.told[0])
+        state_db.rebuild(self.db(), self.dir.parent / "back")
+        self.assertEqual(files_of(self.dir.parent / "back"), want)
+
+    def test_a_folder_gone(self):
+        self.lose(lambda: shutil.rmtree(self.dir / "sends"))
+        self.assertIsNone(self.on())                    # a restart
+        self.assertIsNone(self.on(by_person=True))      # the setting again is no word about the files
+        self.assertEqual(state_db.start_again(self.dir), "")
+        self.assertTrue(until(lambda: state_db._WRITER and state_db._WRITER.ready))
+        self.assertEqual(self.check()["differences"], 0)
+
+    def test_the_projects_empty(self):
+        self.lose(lambda: self.put("projects.json", ""))
+
+    def test_the_projects_an_empty_list(self):
+        self.lose(lambda: self.put("projects.json", "[]"))
+
+    def test_the_boards_gone(self):
+        self.lose(lambda: (self.dir / "boards.json").unlink())
+
+    def test_a_room_cut(self):
+        self.lose(lambda: self.put(f"rooms/{ROOM}.json", '{"id": "ro'))
+
+    def test_a_log_of_zeros(self):
+        self.lose(lambda: self.put(f"rooms/messages/{ROOM}.jsonl", b"\0" * 40))
+
+    def test_many_gone(self):
+        with mock.patch.object(state_db, "LOST_FILES", 2):
+            self.lose(lambda: [(self.dir / f"{d}/{ROOM}.json").unlink() for d in ("points", "threads", "sends")])
+
+    def test_a_deleted_task_is_followed(self):
+        self.fill()
+        self.on()
+        state_db.stop()
+        for p in (f"rooms/{ROOM}.json", f"rooms/messages/{ROOM}.jsonl", f"points/{ROOM}.json",
+                  f"threads/{ROOM}.json", f"sends/{ROOM}.json"):
+            (self.dir / p).unlink()
+        self.assertTrue(self.on())
+        self.assertEqual(self.check()["differences"], 0)
+
+    def test_the_check_does_not_follow_them_either(self):
+        self.fill()
+        self.on()
+        self.put("projects.json", "")
+        state_db.check_now()
+        self.assertTrue(until(lambda: self.status().get("stopped")))
+        self.assertTrue(self.status()["stopped"]["lost"])
+        self.assertEqual(self.status()["lastCheck"]["differences"], 1)
+
+
 class TheCheck(Folder):
+    def test_a_file_held_open_is_not_compared(self):
+        self.fill()
+        self.on()
+        real = state_db._read
+
+        def read(p, start=0):
+            if p.name == "boards.json":
+                raise PermissionError(13, "in use")
+            return real(p, start)
+        with mock.patch.object(state_db, "_read", read), mock.patch.object(state_db.time, "sleep", lambda s: None):
+            got = self.check()
+        self.assertEqual((got["differences"], got["notCompared"]), (0, 1))
+        self.assertTrue(state_db._WRITER)
+
+    def test_a_chat_back_to_its_old_form_keeps_its_rows(self):
+        self.fill()
+        w = self.on()
+        old = (self.dir / "rooms/room-0000000b.json").read_text()
+        log = self.put("rooms/messages/room-0000000b.jsonl", '{"id": "a"}\n')
+        self.put("rooms/room-0000000b.json", '{"id": "room-0000000b", "messageLog": 1}')
+        state_db.note("chat", "room-0000000b", whole=True)
+        w.flush()
+        log.unlink()
+        self.put("rooms/room-0000000b.json", old)
+        state_db.note("chat", "room-0000000b", whole=True)
+        w.flush()
+        self.assertEqual(self.check()["differences"], 0)
+
     def test_it_finds_and_mends_what_differs(self):
         self.fill()
         self.on()
@@ -501,6 +655,25 @@ class TheWayBack(Folder):
         with mock.patch.object(state_db, "hub_answers", lambda d: True), self.assertRaisesRegex(RuntimeError, "running"):
             state_db.rebuild_in_place(self.dir)
 
+    def test_only_a_refused_connection_is_no_hub(self):
+        with socket.create_server(("127.0.0.1", 0)) as s:       # takes the connection, never answers
+            self.put("server.port", str(s.getsockname()[1]))
+            with mock.patch.object(state_db, "HUB_ANSWER_S", 0.2):
+                self.assertTrue(state_db.hub_answers(self.dir))
+        self.assertFalse(state_db.hub_answers(self.dir))
+
+    @unittest.skipIf(os.name != "posix", "file modes")
+    def test_what_it_makes_is_its_users_only(self):
+        self.fill()
+        self.on()
+        state_db.stop()
+        shutil.rmtree(self.dir / "rooms")
+        state_db.rebuild_in_place(self.dir)
+        out = self.dir.parent / "a" / "out"
+        state_db.rebuild(self.db(), out)
+        for p in [out, *out.rglob("*"), self.dir / "rooms", *(self.dir / "rooms").rglob("*")]:
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o700 if p.is_dir() else 0o600, p)
+
     def test_from_a_shell(self):
         self.fill()
         self.on()
@@ -539,6 +712,8 @@ class TheSetting(Hub):
         self.assertEqual(self.switched, [(True, True)])
         self.assertEqual(self.req("PUT", "/api/settings", {"experimental": False})[0], 200)
         self.assertEqual(self.switched[1:], [(False, False)])
+        self.assertEqual(self.req("PUT", "/api/settings", {"database": False})[0], 200)     # off is always taken
+        self.assertIs(dashboard.load_settings()["database"], False)
         self.allowed = False
         self.assertNotIn("database", dashboard.settings_for_page())
 

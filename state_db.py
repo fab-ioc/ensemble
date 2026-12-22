@@ -50,6 +50,8 @@ CHECK_HOUR = 3              # the nightly check: the first tick after 03:00
 MERGE_S = 0.1               # saves this close together are one write
 READ_TRIES = 20             # a file that cannot be read this often stops the writing
 SHOWN_DIFFERENCES = 20      # in the status; the log has them all
+HUB_ANSWER_S = 5            # a hub that takes longer is taken for a running one
+LOST_FILES = 20             # more held files than this gone at once is a loss, not deleted tasks
 
 # Where each area's files are, under the state folder. {} is the room's id.
 FILES = {
@@ -127,6 +129,10 @@ _LEDGER_POINTS = re.compile(r'\A\{(?=(\r?\n)( +)").*?\1\2"points": \[\1', re.S)
 
 class NewerDatabase(RuntimeError):
     pass
+
+
+class LostFiles(RuntimeError):
+    """The files look lost or damaged: the database is not made to follow them."""
 
 
 def _value(v, kind):
@@ -252,6 +258,40 @@ def _read(p: Path, start: int = 0) -> tuple[tuple[int, int], bytes] | None:
             return (st.st_mtime_ns, st.st_size), f.read(max(0, st.st_size - start))
     except FileNotFoundError:
         return None
+
+
+def lost(store: "Store", state_dir: Path, paths) -> str:
+    """Why the files at ``paths``, which differ from their rows, look lost or
+    damaged rather than changed; "" when they do not. The rows may then be all
+    that is left of them."""
+    held, gone = store.held(), []
+    for path in sorted(set(paths) & held.keys()):
+        try:
+            got = _read(Path(state_dir) / path)
+        except OSError:
+            continue            # held open by another program for a moment
+        if got is None:
+            gone.append(path)
+            if path in ("projects.json", "boards.json"):
+                return f"{path} is gone"
+            continue
+        if path.endswith(".jsonl"):
+            if held[path][1] and not got[1].strip(b"\0\r\n "):
+                return f"{path} is empty"
+        elif path.endswith(".json"):
+            had = _parsed((store.content(path) or b"").decode("utf-8", "replace"))
+            now = _parsed(got[1].decode("utf-8", "replace"))
+            if had is not None and now is None:
+                return f"{path} is damaged"
+            if had and not now and path in ("projects.json", "boards.json"):
+                return f"{path} is empty"
+    if len(gone) > LOST_FILES:
+        return f"{len(gone)} files are gone (first: {gone[0]})"
+    for folder in sorted({p.rsplit("/", 1)[0] for p in gone if "/" in p}):
+        n = sum(p.rsplit("/", 1)[0] == folder for p in held)
+        if n > 3 and n == sum(p.rsplit("/", 1)[0] == folder for p in gone):
+            return f"all {n} files of {folder}/ are gone"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -485,13 +525,18 @@ def compare(store: Store, state_dir: Path, path: str, settle=lambda: None, wait:
         if attempt:
             time.sleep(wait)
         settle()
-        disk, held = _stat(full), store.held_one(path)
+        held = store.held_one(path)
+        try:
+            disk, got = _stat(full), _read(full)
+        except OSError:             # held open by another program for a moment
+            disk = object()
+            seen |= {disk, None}
+            continue
         if disk is None and held is None:
             return "same", ""
         if disk != held:
             seen.add(disk)
             continue
-        got = _read(full)
         if got is None or got[0] != held:
             seen.add(got and got[0])
             continue
@@ -517,8 +562,10 @@ def compare(store: Store, state_dir: Path, path: str, settle=lambda: None, wait:
 # ---------------------------------------------------------------------------
 
 class Writer:
-    def __init__(self, state_dir: Path, tell=None):
+    def __init__(self, state_dir: Path, tell=None, files_right: bool = False):
         self.dir = Path(state_dir)
+        self.files_right = files_right      # a person said so: the database follows them whatever is gone
+        self.before: threading.Thread | None = None     # the last writer's thread, maybe still ending
         self.tell_person = tell
         self.cond = threading.Condition()
         self.dirty: dict[str, bool] = {}    # path -> read it whole
@@ -544,6 +591,9 @@ class Writer:
 
     def _run(self) -> None:
         try:
+            if self.before:
+                self.before.join()          # one writer at a time
+                self.before = None
             self.store = Store(self.dir / DB_NAME)
             self._catch_up()
             while not self.closing:
@@ -559,7 +609,8 @@ class Writer:
                     self._check()
                     self.want_check = False
         except Exception as e:      # noqa: BLE001 — whatever it is, the files carry on without the database
-            _stopped(self, f"{type(e).__name__}: {e}")
+            _stopped(self, str(e) if isinstance(e, LostFiles) else f"{type(e).__name__}: {e}",
+                     lost=isinstance(e, LostFiles))
         finally:
             with self.cond:
                 self.busy, self.phase = False, "ended"
@@ -573,6 +624,8 @@ class Writer:
     def _take(self, items: list[tuple[str, bool]]) -> None:
         """These files into the database, in one transaction."""
         failed = []
+        # A log before its room file, which holds the messages when there is no log.
+        items = sorted(items, key=lambda i: not i[0].endswith(".jsonl"))
         self.store.conn.execute("BEGIN IMMEDIATE")
         try:
             for path, whole in items:
@@ -609,6 +662,7 @@ class Writer:
         held, disk = self.store.held(), scan(self.dir)
         todo = sorted(p for p in held.keys() | disk.keys() if held.get(p) != disk.get(p))
         self.phase = "filling" if not held else "catching up"
+        self._refuse_lost(todo)
         t0 = time.time()
         for i in range(0, len(todo), 20):
             if self.closing:
@@ -623,6 +677,11 @@ class Writer:
             print(f"[database] {'filled' if not held else 'caught up'}: {len(todo)} files in {time.time() - t0:.1f} s",
                   flush=True)
         self.ready, self.phase = True, "on"
+
+    def _refuse_lost(self, paths) -> None:
+        why = "" if self.files_right else lost(self.store, self.dir, paths)
+        if why:
+            raise LostFiles(why)
 
     def _rest(self, since: float) -> None:
         """Leave the hub half of the time during long work."""
@@ -650,6 +709,7 @@ class Writer:
             self._rest(t)
         record_check(self.dir, began, same, moving, differences, time.monotonic() - t0)
         if differences:
+            self._refuse_lost(d["path"] for d in differences)
             self._take([(d["path"], True) for d in differences])
             _say(self, f"Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
@@ -712,6 +772,7 @@ def record_check(state_dir: Path, began: float, same: int, moving: int, differen
 
 _LOCK = threading.RLock()       # switching on and off
 _WRITER: Writer | None = None
+_LAST: threading.Thread | None = None      # the thread of the writer started last
 _COPYING: object | None = None     # one start's own mark, while it makes the copy
 _NEXT_CHECK = 0.0
 
@@ -737,8 +798,9 @@ def _say(w: Writer, text: str) -> None:
             print(f"[database] the PO was not told: {e!r}", flush=True)
 
 
-def _stopped(w: Writer, reason: str) -> None:
-    """The database failed: this hub writes its files alone from here on."""
+def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
+    """The database failed: this hub writes its files alone from here on.
+    ``lost``: the files did, and the database is kept as it is."""
     global _WRITER
     if _WRITER is not w:
         return              # switched off meanwhile, or stopped already
@@ -747,15 +809,20 @@ def _stopped(w: Writer, reason: str) -> None:
         w.closing = True
         w.cond.notify_all()
     try:
-        update_status(w.dir, stopped={"at": time.time(), "reason": reason}, cleanSince=None)
+        update_status(w.dir, stopped={"at": time.time(), "reason": reason, **({"lost": True} if lost else {})},
+                      cleanSince=None)
     except OSError as e:
         print(f"[database] the status was not written: {e!r}", flush=True)
-    threading.Thread(target=_say, name="state-database-stopped", daemon=True, args=(
-        w, f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
-           "the database stays off on this hub until it is started again.")).start()
+    text = (f"The hub's own files look lost or damaged: {reason}. The database still holds them as they were, so "
+            "writing to it stopped before it could follow the files. `ensemble db rebuild --to DIR` writes its "
+            "files to an empty folder. If the files are right as they are, start the writing again."
+            if lost else
+            f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
+            "the database stays off on this hub until it is started again.")
+    threading.Thread(target=_say, name="state-database-stopped", daemon=True, args=(w, text)).start()
 
 
-def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False) -> None:
+def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, files_right: bool = False) -> None:
     """Database writing on or off, as the setting says. The first time on, a
     full copy of the state is made before anything is written. A stop after
     a failure lasts over restarts, until a person switches it on again."""
@@ -779,12 +846,12 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False) -> 
                 return
             update_status(state_dir, stopped=None)
         mark = _COPYING = object()
-    threading.Thread(target=_begin, args=(state_dir, tell, mark), name="state-database-start", daemon=True).start()
+    threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right), name="state-database-start", daemon=True).start()
 
 
-def _begin(state_dir: Path, tell, mark: object) -> None:
-    global _WRITER, _COPYING
-    w = Writer(state_dir, tell)
+def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> None:
+    global _WRITER, _COPYING, _LAST
+    w = Writer(state_dir, tell, files_right)
     try:
         if not read_status(state_dir).get("copy"):
             made = full_copy(state_dir)
@@ -795,6 +862,7 @@ def _begin(state_dir: Path, tell, mark: object) -> None:
         with _LOCK:
             if _COPYING is not mark:
                 return
+            w.before, _LAST = _LAST, w.thread
             _WRITER, _COPYING = w, None
             w.thread.start()
     except Exception as e:          # noqa: BLE001 — no copy: nothing is written to the database
@@ -807,11 +875,17 @@ def _begin(state_dir: Path, tell, mark: object) -> None:
 
 def start_again(state_dir: Path, tell=None) -> str:
     """After a failure: a damaged database is put aside and filled again from
-    the files. Returns why not, "" when it was started."""
+    the files. After lost files it is the person's word that the files are
+    right. Returns why not, "" when it was started."""
     state_dir = Path(state_dir)
     with _LOCK:
         if _WRITER or _COPYING:
             return "It is writing already."
+        if _LAST and _LAST.is_alive():
+            _LAST.join(5)
+            if _LAST.is_alive():
+                return "Not started: the last writing is still ending. Try again in a minute."
+        files_right = bool((read_status(state_dir).get("stopped") or {}).get("lost"))
         db = state_dir / DB_NAME
         if db.exists():
             try:
@@ -830,7 +904,7 @@ def start_again(state_dir: Path, tell=None) -> str:
                 damage = str(e)
             if damage:
                 _put_aside(db)
-        switch(True, state_dir, tell, by_person=True)
+        switch(True, state_dir, tell, by_person=True, files_right=files_right)
     return ""
 
 
@@ -918,12 +992,21 @@ TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts 
 
 
 def _copied(state_dir: Path) -> list[Path]:
+    """The files of the full copy. A folder that is a link is followed; one
+    that cannot be read raises."""
+    def fail(e: OSError):
+        raise e
     out = []
     for e in sorted(state_dir.iterdir()):
-        if e.is_file() and (e.suffix in (".json", ".jsonl") or e.name in ("ask-repeats-since",)):
-            out.append(e)
-        elif e.is_dir() and not e.is_symlink() and e.name not in COPY_SKIP and not e.name.startswith("pty-"):
-            for root, _dirs, files in os.walk(e):
+        if e.is_file():
+            if not e.name.startswith(DB_NAME) and e.suffix != ".tmp":
+                out.append(e)
+        elif e.is_dir() and e.name not in COPY_SKIP and not e.name.startswith("pty-"):
+            for root, dirs, files in os.walk(e, onerror=fail, followlinks=True):
+                above = [str(state_dir), *(str(p) for p in Path(root).parents if p.is_relative_to(e))]
+                if os.path.realpath(root) in map(os.path.realpath, above):
+                    dirs.clear()            # a link back to a folder it is in
+                    continue
                 out += [Path(root) / f for f in sorted(files) if not f.endswith(".tmp")]
     return [p for p in out if p.is_file()]
 
@@ -934,6 +1017,7 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
     state_dir = Path(state_dir)
     dest = Path(dest or state_dir / "backups" / f"before-database-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    must = scan(state_dir)
     files = _copied(state_dir)
     turns = state_dir / TURNS
     need = sum((_stat(p) or (0, 0))[1] for p in files) + ((_stat(turns) or (0, 0))[1] * 2)
@@ -975,6 +1059,9 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
         with tarfile.open(part, "r:gz") as tar:
             if [m.name for m in tar] != names:
                 raise RuntimeError("the archive does not read back whole")
+        missing = sorted(p for p in must.keys() - set(names) if _stat(state_dir / p))
+        if missing:
+            raise RuntimeError(f"{len(missing)} files are not in the archive (first: {missing[0]})")
         part.replace(dest)
     finally:
         part.unlink(missing_ok=True)
@@ -986,10 +1073,19 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
 # The way back
 # ---------------------------------------------------------------------------
 
+def _folder(path: Path) -> None:
+    """``path`` made, with what is missing above it, for this user only."""
+    if not path.is_dir():
+        _folder(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+
+
 def _put(path: Path, data: bytes, mtime: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Readable by this user only, as the database is: chats and tokens."""
+    _folder(path.parent)
     tmp = path.with_name(path.name + ".rebuild.tmp")
-    with open(tmp, "wb") as f:
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
@@ -1043,7 +1139,7 @@ def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
         # Logs before their room files: a stop between the two leaves a room that reads.
         for p in sorted(change, key=lambda p: not p.endswith(".jsonl")):
             if p in disk:
-                (kept / p).parent.mkdir(parents=True, exist_ok=True)
+                _folder((kept / p).parent)
                 shutil.copy2(state_dir / p, kept / p)
             _put(state_dir / p, (made / p).read_bytes(), new[p][0])
     finally:
@@ -1053,7 +1149,8 @@ def rebuild_in_place(state_dir: Path, *, force: bool = False) -> dict:
 
 
 def hub_answers(state_dir: Path) -> bool:
-    """Whether a hub answers on the port this state folder's hub was last on."""
+    """Whether a hub may be running on the port this state folder's hub was last
+    on. Only a refused connection says no: a hub that is busy answers late."""
     try:
         port = int((Path(state_dir) / "server.port").read_text().strip())
     except (OSError, ValueError):
@@ -1061,10 +1158,10 @@ def hub_answers(state_dir: Path) -> bool:
             return False
         port = int(os.environ.get("ENSEMBLE_PORT") or 8765)
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=HUB_ANSWER_S) as r:
             return "pid" in json.loads(r.read())
     except OSError as e:
-        return hasattr(e, "code")       # an answer, if not a good one
+        return not isinstance(getattr(e, "reason", e), ConnectionRefusedError)
     except ValueError:
         return True
 
