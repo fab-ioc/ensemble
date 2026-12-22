@@ -347,6 +347,48 @@ class KeptOut(Base):
         self.assertEqual(self.run_ok()["skipped"], 1)
         self.assertEqual(_git(self.root, "status", "--porcelain").stdout, "")
 
+    @unittest.skipUnless(POSIX, "Windows has no such names")
+    def test_a_line_break_in_a_name_leaves_out_that_file_alone(self):
+        self.big("Proj/run\nnotes.md")              # its second half is another file's name
+        self.big("Proj/cap\rtwo.bin")
+        os.symlink(self.tmp, self.root / "Proj" / "link\nkeep.txt")
+        self.write("keep.txt", "k")
+        self.assertEqual(self.run_ok()["skipped"], 2)
+        self.assertEqual(sorted(p for p in self.tracked() if p.startswith("Proj/")),
+                         ["Proj/keep.txt", "Proj/notes.md"])
+        self.assertEqual(_git(self.root, "status", "--porcelain").stdout, "")
+
+    def test_paths_are_split_by_length_for_the_command_line(self):
+        paths = [f"Proj/{i:03d}-" + "n" * 200 for i in range(300)]
+        calls = []
+
+        def git(root, *args, **kw):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(backup, "_git", git):
+            self.assertEqual(backup._untrack(self.root, paths), "")
+        self.assertEqual([p for c in calls for p in c[c.index("--") + 1:]], paths)
+        self.assertLess(max(len(subprocess.list2cmdline(c)) for c in calls), 16_000)
+        self.assertEqual(backup._batches([]), [])
+        self.assertEqual(backup._batches(["x" * 20_000, "y"]), [["x" * 20_000], ["y"]])
+
+    def test_the_exclude_file_is_split_once_and_gets_no_line_twice(self):
+        class Text(str):
+            splits = 0
+
+            def split(self, *a):
+                Text.splits += 1
+                return super().split(*a)
+        backup.ensure_repo(self.root)
+        ex = self.root / ".git" / "info" / "exclude"
+        lines = [f"/Proj/{i}\x0c\u2028.bin" for i in range(50)]       # characters splitlines() cuts at
+        self.assertIsNone(backup._add_excludes(self.root, lines))
+        text = ex.read_text(encoding="utf-8")
+        with mock.patch.object(Path, "read_text", lambda *a, **kw: Text(text)):
+            self.assertIsNone(backup._add_excludes(self.root, lines + ["/new"]))
+        self.assertEqual(Text.splits, 1)
+        self.assertEqual(ex.read_text(encoding="utf-8"), text + "/new\n")
+
     def test_git_that_cannot_say_what_is_staged_stops_the_backup(self):
         self.run_ok()
         self.write("notes.md", "two")

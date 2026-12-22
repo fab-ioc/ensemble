@@ -155,11 +155,16 @@ MAX_FILE_MB = 20
 # What GitHub refuses. A commit that holds a larger file can never be pushed,
 # nor can any commit after it, so with a remote it is not made.
 REFUSED_MB = 100
+# Characters of paths on one git command line. Windows takes 32,767 in all, and
+# counts a character outside the basic plane (an emoji) twice.
+ARGS_MAX = 15_000
 
 
 def _exclude_pattern(rel: str) -> str:
-    """One anchored .git/info/exclude line for a path relative to the root."""
-    out = "".join("\\" + ch if ch in "\\[]*?#!" else ch for ch in rel)
+    """One anchored .git/info/exclude line for a path relative to the root. A
+    line break in a name cannot be written there, and would make a second,
+    unanchored line: any control character stands for it."""
+    out = "".join("[[:cntrl:]]" if ch in "\r\n" else "\\" + ch if ch in "\\[]*?#!" else ch for ch in rel)
     bare = out.rstrip(" ")                          # git drops trailing spaces that are not escaped
     return "/" + bare + "\\ " * (len(out) - len(bare))
 
@@ -212,7 +217,9 @@ def _add_excludes(root: Path, lines: list[str]) -> str | None:
     try:
         # surrogateescape: a file name on Linux need not be UTF-8.
         have = ex.read_text(encoding="utf-8", errors="surrogateescape") if ex.is_file() else ""
-        missing = [p for p in lines if p not in have.splitlines()]
+        # Only at line ends: splitlines() also cuts at characters a name may hold.
+        known = set(have.split("\n"))
+        missing = [p for p in lines if p not in known]
         if missing:
             ex.parent.mkdir(parents=True, exist_ok=True)
             ex.write_text(have + ("" if not have or have.endswith("\n") else "\n")
@@ -276,13 +283,27 @@ def _staged(root: Path) -> list[tuple[str, str, int]]:
     return [(s, p, -1 if mode == "160000" else int(size[obj])) for s, p, mode, obj in found]
 
 
+def _batches(paths: list[str]) -> list[list[str]]:
+    """``paths`` in runs that fit one command line each."""
+    out: list[list[str]] = []
+    room = 0
+    for p in paths:
+        need = len(p) + 3                           # a space and two quotes
+        if need > room:
+            out.append([])
+            room = ARGS_MAX
+        out[-1].append(p)
+        room -= need
+    return out
+
+
 def _untrack(root: Path, paths: list[str]) -> str:
     """Take ``paths`` out of the index; the files stay. The error text if any."""
-    for i in range(0, len(paths), 100):
+    for batch in _batches(paths):
         # Literal: a name with * or ? must not match other paths. -f: git else
         # refuses one whose staged content is neither the file's nor HEAD's.
         rm = _git(root, "--literal-pathspecs", "rm", "-r", "-f", "--cached", "-q", "--ignore-unmatch", "--",
-                  *paths[i:i + 100], timeout=LONG_S)
+                  *batch, timeout=LONG_S)
         if rm.returncode != 0:
             return (rm.stderr or "").strip()[:200] or "git rm failed"
     return ""
