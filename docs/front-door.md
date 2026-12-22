@@ -29,7 +29,8 @@ With a package missing, or of a version it cannot work with, the hub says so
 once in its log, with the command to run, and starts with today's server. If
 uvicorn stops while the hub runs, today's server takes the port back.
 `/api/health` says which it is: `frontDoor` has `wanted`, `on`, `missing` (the
-packages this Python lacks) and `error` (why it is not in use).
+packages this Python lacks) and `error` (why it is not in use). A package that
+is there but incomplete is named only in `error`.
 
 ## What the front door answers
 

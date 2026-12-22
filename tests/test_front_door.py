@@ -179,6 +179,10 @@ class ChooseTests(unittest.TestCase):
         self.assertEqual(self.state, {"wanted": True, "on": False, "missing": ["starlette", "uvicorn"],
                                       "error": "missing starlette, uvicorn"})
 
+    def test_the_command_quotes_a_path_with_a_space(self):
+        with mock.patch.object(front_door, "REQUIREMENTS", Path("/a b/r.txt")):
+            self.assertIn('-r "/a b/r.txt"\n', self._choose_without("starlette"))
+
     def test_a_built_app_is_not_told_to_use_pip(self):
         said = self._choose_without("starlette", packaged=True)
         self.assertNotIn("pip", said)

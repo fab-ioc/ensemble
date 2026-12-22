@@ -63,8 +63,9 @@ def stopped(error: BaseException) -> None:
 def _install_hint() -> str:
     if app_version.packaged():
         return "This build of the app lacks them; the latest release has them."
+    python, pins = (f'"{p}"' if " " in p else p for p in (sys.executable or "python3", str(REQUIREMENTS)))
     return (f"Install its packages with\n"
-            f"    {sys.executable or 'python3'} -m pip install --user --require-hashes -r {REQUIREMENTS}\n"
+            f"    {python} -m pip install --user --require-hashes -r {pins}\n"
             f"  and restart the hub (docs/front-door.md).")
 
 
