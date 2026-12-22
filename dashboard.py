@@ -10281,6 +10281,10 @@ def _task_index() -> list[dict]:
     (points.task_lookup, #256); read only."""
     out: list[dict] = []
     seen = set()
+    # The first look reads every room, and from the files that is every chat's
+    # whole history; the database has them without it. Later only a room that
+    # changed is read, which the hub has in memory.
+    held = db_inbox.heads() if not _TASK_INDEX else {}
     # #484: looked at most once a second (a write by this hub at once): each
     # poll of an open chat asks two or three times, and each look stats the
     # rooms under the table's lock, so the polls of a busy hub queued on it.
@@ -10296,7 +10300,9 @@ def _task_index() -> list[dict]:
         # Read in place: a first call reads every room, and a copy of each
         # doubled a cold chat's first open (#247). The entry copies what it keeps,
         # none of it messages: a finished task's card will do (#256).
-        room = chatroom.get_room(rid, copy_room=False, messages=False)
+        e = held.get(rid)
+        room = (e["room"] if e and f":{e['signature']}".endswith(f":{sig[1]}:{sig[2]}")     # of this very file
+                else chatroom.get_room(rid, copy_room=False, messages=False))
         if room is None:
             continue
         rep = room.get("lastReport") if isinstance(room.get("lastReport"), dict) else {}

@@ -227,6 +227,30 @@ class Same(Inbox):
         self.assertIn(("m2", first[1]["text"]), got[1])
         self.assertEqual(texts(msg(9, text="new"))[1], [("m9", "new")])
 
+    def test_the_first_task_index_reads_no_chat_whole(self):
+        self.world()
+        self.trusted()
+
+        def index(way):
+            self.way = way
+            with mock.patch.dict(dashboard._TASK_INDEX, clear=True), \
+                    mock.patch.object(dashboard, "_TASK_INDEX_LIST", [[]]), \
+                    mock.patch.object(dashboard, "TASK_INDEX_FRESH_S", 0.0), \
+                    mock.patch.object(chatroom, "get_room", wraps=chatroom.get_room) as whole:
+                out = sorted(dashboard._task_index(), key=lambda e: e["id"])
+            return out, [c.args[0] for c in whole.call_args_list]
+
+        files, read = index("files")
+        self.assertEqual(sorted(read), [e["id"] for e in files])
+        self.assertGreater(len(files), 5)
+        self.assertEqual(index("database"), (files, []))
+        # a file the database does not have as it is now is read itself
+        head = self.dir / "rooms" / f"{A}.json"
+        head.write_text(json.dumps({**json.loads(head.read_text()), "title": "written past the hub"}))
+        got, read = index("database")
+        self.assertEqual(read, [A])
+        self.assertIn("written past the hub", [e["title"] for e in got])
+
     def test_whether_a_message_is_there_is_asked_of_all_of_them(self):
         self.chat(A, msg(1), msg(2, "user"), msg(3, "user"), messages=[msg(8)])
         self.trusted()

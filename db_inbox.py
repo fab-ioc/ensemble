@@ -223,6 +223,14 @@ def room_index() -> list[dict]:
     return out
 
 
+def heads() -> dict[str, dict]:
+    """The database's rooms by id, for one who needs no message of them;
+    empty while the Inbox is not read from it."""
+    if mode() != "database":
+        return {}
+    return _answer(lambda k: {e["id"]: e for e in _index(k)}, dict)
+
+
 def _as_card(e: dict) -> dict:
     """The files' index holds a finished task without its messages (a card);
     only one whose folder is missing is still looked at then."""
