@@ -34,6 +34,7 @@ import experimental  # noqa: E402
 import prune  # noqa: E402
 import state_db  # noqa: E402
 import test_project_settings  # noqa: E402
+from backends import ptyhost  # noqa: E402
 
 P = {"proj-1", "proj-2"}
 HOSTILE = ["", ".", "..", "../..", "/etc", "cap-", "cap-../../../../etc", "cap-0123456789abcdeF",
@@ -534,6 +535,11 @@ class RealHub(unittest.TestCase):
             self.hub.kill()
         if self.hub:
             self.hub.wait(30)
+        # The terminals' host outlives its hub, so that a restart keeps the terminals.
+        state = self.home / ".ensemble"
+        host = ptyhost.descriptor(state)
+        if host:
+            self.assertTrue(ptyhost.stop(state, expected=host) or ptyhost.force_stop(host), "a terminal host is left")
 
     def heads(self):
         return {"Origin": f"http://127.0.0.1:{self.port}", "Sec-Fetch-Site": "same-origin",
