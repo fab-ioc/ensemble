@@ -161,6 +161,9 @@ HubLine.list({ name: 'inbox', every: 10000, check: 120000, kinds: ['inbox', 'poi
   `every`, the pace from before the line. The line is tried again after 3 s,
   then 6, 12, 24 and 30 s, and at once when the tab is shown.
 - At the first message, a `reset` or a gap, every list is read once.
+- A list the hub works long on says `heavy`: while the line is up one of those is
+  read at a time, in the order they are registered (one that takes over 3 s holds
+  up no other). Read all at once after a change, each took two to three times as long.
 - `fetch` returns false when it read nothing (a menu is open, a request is out):
   the change stays noted and it is tried again.
 - A hidden tab hears but does not read, except a list that says `hidden`.

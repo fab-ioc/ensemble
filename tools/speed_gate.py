@@ -40,8 +40,8 @@ answers over 5 s (more than main) in both checks. A replay that did not run
 to its end, or a main that was not asked its polls 100 times, is an error,
 not a pass; so is a branch that would pass but whose page did not show its
 chat (at the start or after the replay's reload), asked /api/room under a
-tenth as often as on main, or never asked one of the board's lists that main
-asked (LISTENED).
+tenth as often as on main, or one of the board's lists (LISTENED) hardly more
+than the replay's two page loads ask it.
 
 Why these thresholds and not "a quarter slower" (calibration, #486): the
 same code replayed twice gives each endpoint's p95 within about 20% of the
@@ -135,8 +135,10 @@ RESERVED_PORTS = {8765, 8799}
 REPLAY = ROOT / "tools" / "perf_po_chat.py"
 POLLS = ("GET /api/room",)            # a replay that ran asks these min-n times
 # What the board reads only when the hub says it changed (#488): asked far less
-# often than by a main from before that, so only that it is asked at all counts.
+# often than by a main from before that. The replay's two page loads and the slow
+# look at a quiet list give up to about ten; a board that hears asked 29 to 46 times.
 LISTENED = ("GET /api/sessions", "GET /api/projects", "GET /api/attention")
+LISTENED_MIN = 15
 
 
 class CouldNotMeasure(Exception):
@@ -340,14 +342,16 @@ def still_polls(main: dict, branch: dict) -> None:
     """A branch that passes must have shown its chat, also after the reload,
     and still have asked the polls (a tenth of main's count): a broken page
     asks nothing, slow or not. The board's lists (LISTENED) must have been
-    asked at all. A step that drops one of POLLS on purpose changes POLLS with
+    asked LISTENED_MIN times (or as often as on main, if that is less): fewer is
+    a board that loads and then hears nothing. A step that drops one of POLLS on purpose changes POLLS with
     it."""
     if not branch.get("drawn", True):
         raise CouldNotMeasure("the branch's page did not show its chat")
     m, b = _rows(main), _rows(branch)
     gone = [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in POLLS
             if b.get(ep, {}).get("n", 0) < m[ep]["n"] / 10]
-    gone += [f"{ep} 0 (main {m[ep]['n']})" for ep in LISTENED if m.get(ep, {}).get("n") and not b.get(ep, {}).get("n")]
+    gone += [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in LISTENED
+             if b.get(ep, {}).get("n", 0) < min(LISTENED_MIN, m.get(ep, {}).get("n", 0))]
     if gone:
         raise CouldNotMeasure(f"the branch's page almost stopped asking: {', '.join(gone)}")
 

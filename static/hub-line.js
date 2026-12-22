@@ -89,6 +89,7 @@
   const SRC = document.currentScript && document.currentScript.src;
   const ANSWER_MS = 5000;                   // a worker that says nothing this long is gone
   const QUIET_MS = 40000;                   // nothing heard this long: ask the worker
+  const TURN_MS = 3000;                     // a heavy list being read holds up the others this long at most
   const HIDDEN_MS = 60000;                  // a hidden tab's pace, for the lists that ask in one (#485)
   const S = { live: false, rev: 0, via: '' };
   const lists = [], readers = new Set();
@@ -161,10 +162,16 @@
     try { ok = await l.fetch(S.live ? S.rev : 0); } catch (e) { ok = false; }
     l.running = false;
     if (ok === false) l.dirty = Math.max(l.dirty, had || 2);     // not read: still to be read
+    else if (S.live) pump();                // the next one's turn
   }
+  // One change is news for several lists, and the hub works each out anew: the
+  // heavy ones asked for together slow each other down (and the chat's own
+  // requests). So while the line is up those are read one after another, in the
+  // order they were given; one that takes longer than TURN_MS holds up no other.
   function pump() {
     const now = Date.now();
-    for (const l of lists) if (!l.running && due(l, now)) run(l);
+    const taken = () => S.live && lists.some(l => l.heavy && l.running && now - l.at < TURN_MS);
+    for (const l of lists) if (!l.running && !(l.heavy && taken()) && due(l, now)) run(l);
   }
 
   window.HubLine = {
@@ -179,6 +186,7 @@
        o.check: ms (or a function giving them) after which it is read though
          nothing was said, for what the hub does not count.
        o.slow: {kind: ms}: a change of this kind alone can wait that long.
+       o.heavy: the hub works long on it: one such list is read at a time.
        o.busy(): true while it must be asked at the old pace all the same.
        o.hidden(): true to be read in a hidden tab too, once a minute. */
     list(o) { const l = { dirty: 0, running: false, at: Date.now(), ...o }; if (S.live) l.dirty = 2; lists.push(l); return l; },

@@ -158,6 +158,28 @@ class LiveLine(unittest.TestCase):
             time.sleep(0.1)
         self.fail("not in time")
 
+    def test_heavy_lists_are_read_one_at_a_time(self):
+        t = self.open()
+        self.b.ev(t, '''(() => {
+          window.HT = { out: 0, most: 0, read: [], light: 0 };
+          const slow = (name, ms) => async () => { HT.out++; HT.most = Math.max(HT.most, HT.out); HT.read.push(name);
+            await new Promise(r => setTimeout(r, ms)); HT.out--; };
+          for (const name of ['a', 'b', 'c']) HubLine.list({ name, heavy: true, every: 0, check: 1e9, kinds: ['usage'], fetch: slow(name, 400) });
+          HubLine.list({ name: 'l', every: 0, check: 1e9, kinds: ['usage'], fetch: () => { HT.light = HT.read.length; } });
+        })()''')
+        self.b.until(t, "HT.read.length >= 3 && !HT.out", 20)     # a new list is read once
+        self.b.ev(t, "HT.read = []; HT.most = 0; HT.light = 9; true")
+        changes.note("usage", "x")
+        self.b.until(t, "HT.read.length >= 3 && !HT.out", 20)
+        self.assertEqual(self.b.ev(t, "[HT.read.join(''), HT.most]"), ["abc", 1])
+        self.assertLessEqual(self.b.ev(t, "HT.light"), 1)        # a light one waits for none
+        # One that hangs holds up the others for 3 s, no longer.
+        self.b.ev(t, '''HubLine.list({ name: 'hang', heavy: true, every: 0, check: 1e9, kinds: ['pages'], fetch: () => new Promise(() => {}) });
+          HT.read = []; true''')
+        time.sleep(1)
+        changes.note("usage", "y")
+        self.assertGreater(self.b.until(t, "HT.read.length >= 3 && !HT.out", 20), 1)
+
     def test_ten_tabs_hold_one_line_and_outlive_the_first(self):
         tabs = [self.b.tab(self.url, HIDE) for _ in range(10)]
         self.addCleanup(lambda: [self.b.close(t) for t in tabs])

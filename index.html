@@ -31946,17 +31946,17 @@ if ('serviceWorker' in navigator) {
   const rows = ['chat', 'tasks', 'sessions', 'points', 'inbox', 'attention', 'work'];
   const needs = ['attention', 'inbox', 'points', 'chat', 'tasks', 'sessions', 'threads'];
   const empty = () => !ALL_ROWS.length;
-  HubLine.list({ name: 'sessions', every: 2500, check: 120000, slow: work, kinds: rows,
+  HubLine.list({ name: 'sessions', heavy: true, every: 2500, check: 120000, slow: work, kinds: rows,
     busy: empty, hidden: empty, fetch: rev => refresh({ rev, line: true }) });
   // `check` a minute: git's count of uncommitted files is told by nobody.
-  HubLine.list({ name: 'projects', every: 5000, check: 60000, slow: work, kinds: [...rows, 'threads', 'settings'],
+  HubLine.list({ name: 'projects', heavy: true, every: 5000, check: 60000, slow: work, kinds: [...rows, 'threads', 'settings'],
     fetch: rev => !selectInteracting() && pollProjects(rev) });
   // Its answer also carries how far a search or a first load is. A stalled
   // task's reason says for how many minutes, which the hub does not count.
-  HubLine.list({ name: 'attention', every: 5000, kinds: needs,
+  HubLine.list({ name: 'attention', heavy: true, every: 5000, kinds: needs,
     check: () => (ATTENTION.items || []).some(i => i.state === 'stalled') ? 30000 : 120000,
     busy: () => empty() || FIND.busy, fetch: rev => updateRoomsBadge(rev) });
-  HubLine.list({ name: 'inbox', every: 10000, check: 120000, kinds: [...needs, 'settings'], fetch: rev => ibxPoll(rev) });
+  HubLine.list({ name: 'inbox', heavy: true, every: 10000, check: 120000, kinds: [...needs, 'settings'], fetch: rev => ibxPoll(rev) });
   HubLine.list({ name: 'services', every: SVC_POLL_MS, check: 120000, kinds: ['settings'], fetch: () => svcLoad() });
   HubLine.list({ name: 'settings', every: 5000, check: 300000, kinds: ['settings'], fetch: () => cdTheme.sync() });
   HubLine.list({ name: 'usage', every: USAGE_POLL_MS, check: 300000, kinds: ['usage', 'settings'], fetch: () => refreshUsage() });
