@@ -3,7 +3,7 @@ with its real server class, and a real Chrome: an idle board asks almost
 nothing, each kind of change shows, ten tabs hold one line, the line lost and
 found again, a browser without SharedWorker.
 
-    python3 -m unittest tests.test_live_line_cdp
+    python3 -m pytest -q tests/test_live_line_cdp.py
 """
 from __future__ import annotations
 
@@ -44,21 +44,15 @@ class LiveLine(unittest.TestCase):
         start_hub(cls, prefix="ens-488-")
         cls.asked = []              # (time, path, asked by a chat) of every GET
         cls.refuse = False
-        get, events = d.Handler.do_GET, d.Handler._handle_events
+        get, full = d.Handler.do_GET, changes.full
 
         def do_GET(h):
             cls.asked.append((time.monotonic(), h.path.split("?")[0], "/session" in (h.headers.get("Referer") or "")))
             return get(h)
 
-        def handle_events(h, told):
-            if cls.refuse:
-                h._send_json(503, {"error": "too_many_streams"})
-                return
-            events(h, told)
-
         # This machine's own Claude sessions are not the copy's.
         for p in (mock.patch.object(d.Handler, "do_GET", do_GET),
-                  mock.patch.object(d.Handler, "_handle_events", handle_events),
+                  mock.patch.object(changes, "full", lambda: cls.refuse or full()),   # a 503, whoever answers
                   mock.patch.object(d.attention, "_claude_status_by_session", lambda *a, **k: {})):
             p.start()
             cls.addClassCleanup(p.stop)
