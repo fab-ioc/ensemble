@@ -525,8 +525,12 @@ def _read_log(room_id: str, count: int):
     appended after it is not glued onto the damaged line. ``count``: the
     messages the room file says the log has. With LEAN the messages stay in
     the log (chat_log.LogMessages)."""
+    lean = LEAN()
     try:
-        raw = _log_path(room_id).read_bytes()
+        if lean:
+            out, bad, raw = chat_log.load(_log_path(room_id))
+        else:
+            raw = _log_path(room_id).read_bytes()
     except FileNotFoundError:
         if count > 0:
             print(f"[rooms] {room_id}: the log of {count} messages is missing; the room is not read", flush=True)
@@ -535,9 +539,7 @@ def _read_log(room_id: str, count: int):
     except OSError as e:
         print(f"[rooms] {room_id}: messages not read: {e!r}", flush=True)
         raise _Unreadable(room_id) from e
-    if LEAN():
-        out, bad = chat_log.scan(_log_path(room_id), raw)
-    else:
+    if not lean:
         out, bad = [], 0
         for line in raw.split(b"\n"):
             if not line.strip():
@@ -700,8 +702,9 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
     tmp = path.with_name(path.name + ".tmp")
     restore = old is not None and disk is not None and "messageLog" in disk
     durable.write_tmp(tmp, _log_text(new))
-    chat_log.freeze(path)       # who holds the chat as it was reads it now
-    _replace(tmp, path)
+    with chat_log.replacing(path):      # who holds the chat as it was reads it now
+        _replace(tmp, path)
+    had = len(old) if restore else 0
     state_db.note("chat", room_id, whole=True)
     _DAMAGED.pop(room_id, None)
 
@@ -711,8 +714,12 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
         _LOGGED.discard(room_id)
         if restore:
             try:
-                durable.write_tmp(tmp, _log_text(old))
-                _replace(tmp, path)
+                back = list(old)
+                if len(back) < had:
+                    raise OSError(f"{len(back)} of its {had} messages are here")
+                durable.write_tmp(tmp, _log_text(back))
+                with chat_log.replacing(path, must=False):
+                    _replace(tmp, path)
             except OSError as e:
                 print(f"[rooms] {room_id}: the log was not put back: {e!r}", flush=True)
         state_db.note("chat", room_id, whole=True)
@@ -761,7 +768,7 @@ def _truncate(path: Path, size: int | None) -> bool:
     if size is None:
         return False
     try:
-        with open(path, "r+b") as f:
+        with chat_log.replacing(path, must=False), open(path, "r+b") as f:
             f.truncate(size)
         return True
     except OSError as e:
@@ -847,7 +854,10 @@ def _write(room: dict, *, removed: int = 0) -> None:
         held = _listed_copy(room if in_log is None else {**room, "messages": []})
         if in_log is not None:
             held["messages"] = in_log()
-        _INDEX[room["id"]] = _index_entry(room["id"], held, st)
+        try:
+            _INDEX[room["id"]] = _index_entry(room["id"], held, st)
+        except OSError:             # its log cannot be read just now: saved all the same, read again when asked for
+            _INDEX.pop(room["id"], None)
         old_msgs = (old or {}).get("messages") or []
         new_msgs = room.get("messages") or []
         # A delta can patch changed messages and appends. Deletion or reorder
@@ -1470,8 +1480,8 @@ def delete_room(room_id: str) -> bool:
             if _CARDS.pop(room_id, None) is not None:
                 _CARDS_STATE["dirty"] = True
         try:
-            chat_log.freeze(_log_path(room_id))
-            _log_path(room_id).unlink()
+            with chat_log.replacing(_log_path(room_id), must=False):
+                _log_path(room_id).unlink()
         except OSError:
             pass
         # Input provenance is room-owned auxiliary state. Keep its lifetime

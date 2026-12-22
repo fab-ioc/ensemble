@@ -530,10 +530,12 @@ def load(room_id: str, *, shared: bool = False) -> dict:
         if hit and hit[0] == mt and mt is not None:
             return hit[1] if shared else _copy(hit[1])
         if mt is None:
+            _SCANNED.pop((room_id, "~upto"), None)      # an older ledger: its chat is gone through again
             prev = _read_file(p.with_suffix(".json.prev"))
             return _clean(prev, room_id) if prev else _empty(room_id)
         d = _read_file(p)
         if d is None:
+            _SCANNED.pop((room_id, "~upto"), None)
             prev = _read_file(p.with_suffix(".json.prev"))
             _log(f"{room_id}: the ledger could not be read"
                  + ("; the version before it is used" if prev else "; it starts again"))

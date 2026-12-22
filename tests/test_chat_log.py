@@ -1,10 +1,13 @@
 """Chats left in their logs while every read is on the database (#497)."""
 import own_home  # noqa: F401  (first: this run gets its own home)
+import builtins
+import contextlib
 import copy
 import json
 import random
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import asks
@@ -179,7 +182,101 @@ class WhileItChanges(_Lean, with_lists._Rooms):
         rid, msgs, plain = self.chat(5)
         path = self.path / "messages" / f"{rid}.jsonl"
         path.write_bytes(b"".join(x + b"\n" for x in self.log_lines(rid)[:2]))
-        self.assertEqual(list(msgs), plain[:2])      # what is there, never an error
+        # What is there, never an error, whichever is asked for first (review 1).
+        self.assertEqual(msgs[-1], plain[1])
+        self.assertEqual((list(msgs), len(msgs), msgs[1:], list(reversed(msgs))), (plain[:2], 2, plain[1:2], plain[1::-1]))
+        self.assertRaises(IndexError, lambda: msgs[2])
+        self.assertEqual(chatroom.get_room(rid, public=False)["messages"][-1], plain[1])
+        chatroom.read_new_for(rid, "claude")
+        more = msgs.copy()
+        more.append({"id": "new"})
+        self.assertEqual((more[-1], more[2], len(more)), ({"id": "new"}, {"id": "new"}, 3))
+        self.assertEqual(chatroom.message_index(more, "new"), 2)
+        chatroom.post_message(rid, "claude", "after")
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid)["messages"]], [plain[0]["text"], plain[1]["text"], "after"])
+
+    def unreadable(self, rid, times=10 ** 9):
+        """The log cannot be opened, the first ``times`` that is tried."""
+        path, left = str(self.path / "messages" / f"{rid}.jsonl"), [times]
+
+        def failing(real):
+            def f(p, *a, **k):
+                if str(p) == path and left[0] > 0 and "a" not in str(a[:1]) and "+" not in str(a[:1]):
+                    left[0] -= 1
+                    raise OSError(24, "Too many open files")
+                return real(p, *a, **k)
+            return f
+        both = contextlib.ExitStack()
+        both.enter_context(mock.patch.object(builtins, "open", failing(open)))
+        both.enter_context(mock.patch.object(Path, "read_bytes", failing(Path.read_bytes)))
+        return both
+
+    def test_a_log_that_cannot_be_read_is_not_an_empty_chat(self):
+        rid, msgs, plain = self.chat(8)
+        with self.unreadable(rid, 1):
+            self.assertEqual(list(msgs), plain)         # tried again
+        with self.unreadable(rid):
+            for ask in (lambda: list(msgs), lambda: msgs[-1], lambda: msgs.such("x", bool),
+                        lambda: chatroom.read_new_for(rid, "claude")):
+                self.assertRaises(OSError, ask)
+        now = chatroom.get_room(rid, public=False)["messages"]
+        self.assertEqual((list(msgs), list(now), len(now)), (plain, plain, len(plain)))
+        self.assertTrue(chatroom.read_new_for(rid, "claude"))
+
+    def test_a_log_that_cannot_be_read_is_not_replaced(self):
+        rid, _msgs, _plain = self.chat(8)
+        gone = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]
+        lines = self.log_lines(rid)
+        room = chatroom._load(rid)
+        room["messages"].remove(gone)               # read already: only who holds the old one is still to
+        with self.unreadable(rid), self.assertRaises(OSError):
+            chatroom._write(room, removed=1)
+        self.assertEqual(self.log_lines(rid), lines)
+        # And with a room file that cannot be written, the log is put back.
+        write = chatroom.durable.write_tmp
+
+        def full(path, *a, **k):
+            if str(path).endswith(".json.tmp"):
+                raise OSError(28, "No space left on device")
+            return write(path, *a, **k)
+        for fails in (0, 1):
+            with mock.patch.object(chatroom.durable, "write_tmp", full), self.unreadable(rid, fails):
+                self.assertRaises(OSError, chatroom.withdraw_message, rid, gone["id"])
+            self.assertEqual(self.log_lines(rid), lines)
+        self.assertTrue(chatroom.withdraw_message(rid, gone["id"]))
+        self.assertEqual(self.log_lines(rid), lines[:-1])
+
+    def test_a_task_is_deleted_though_its_log_cannot_be_read(self):
+        rid, _msgs, _plain = self.chat(3)
+        with self.unreadable(rid):
+            self.assertTrue(chatroom.delete_room(rid))
+        self.assertFalse((self.path / "messages" / f"{rid}.jsonl").exists())
+
+    def test_a_log_replaced_while_it_is_first_read(self):
+        rid, _msgs, plain = self.chat(6)
+        path = self.path / "messages" / f"{rid}.jsonl"
+        real, done = chat_log.scan, []
+
+        def scan(p, raw):
+            out = real(p, raw)
+            if not done:                    # read, and nobody knows of it yet
+                done.append(1)
+                self.assertTrue(chatroom.withdraw_message(rid, plain[3]["id"]))
+            return out
+        plain[3]["from"] = chatroom.HUMAN_IDENTITY
+        path.write_bytes(b"".join(json.dumps(m).encode() + b"\n" for m in plain))
+        chatroom._INDEX.clear()
+        with mock.patch.object(chat_log, "scan", scan):
+            got, _bad, _raw = chat_log.load(path)
+        self.assertEqual((list(got), len(got)), (plain[:3] + plain[4:], len(plain) - 1))
+
+    def test_a_message_is_taken_out_with_one_read(self):
+        _rid, msgs, plain = self.chat(40)
+        with mock.patch.object(chat_log._Lines, "raw", autospec=True, side_effect=chat_log._Lines.raw) as raw:
+            self.assertEqual(msgs.index(plain[30]), 30)
+            msgs.remove(plain[30])
+        self.assertLess(raw.call_count, 4)
+        self.assertEqual(list(msgs), plain[:30] + plain[31:])
 
     def test_read_while_it_is_written(self):
         rid, _m, _p = self.chat(3)
@@ -194,10 +291,11 @@ class WhileItChanges(_Lean, with_lists._Rooms):
         ts = [threading.Thread(target=reader) for _ in range(3)]
         [t.start() for t in ts]
         try:
-            for i in range(25):
-                mid = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, f"x{i}")["message"]["id"]
-                if i % 3 == 0:
-                    self.assertTrue(chatroom.withdraw_message(rid, mid))
+            mids = []
+            for i in range(40):
+                mids.append(chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, f"x{i}" * (i % 5 + 1))["message"]["id"])
+                if i % 3 == 0:              # the last one, or one from the middle: the lines after it move
+                    self.assertTrue(chatroom.withdraw_message(rid, mids.pop(len(mids) // 2 if i % 2 else -1)))
         finally:
             stop.set()
             [t.join() for t in ts]
@@ -265,6 +363,19 @@ class OnlyWhatIsNew(_Lean, test_points._World):
             self.assertRaises(OSError, points.sync, rid, True)
         points._CACHE.clear()
         chatroom.post_notice(rid, "hub", "n2", {})
+        self.assertEqual(self.state(rid), {"P1": "delivered"})
+
+    def test_a_damaged_ledger_has_the_chat_gone_through_again(self):
+        rid = self.team_room()
+        out, _ = self.send(rid, "Is it done?")
+        chatroom.post_message(rid, "user", out)
+        points.sync(rid, force=True)
+        chatroom.post_message(rid, "claude", "Re P1: yes", to="user")
+        self.assertEqual(self.state(rid), {"P1": "delivered"})
+        points._path(rid).write_text("{", encoding="utf-8")     # the version before it has P1 open
+        points._CACHE.clear()
+        self.assertEqual(points.load(rid)["points"][0]["state"], "open")
+        chatroom.post_notice(rid, "hub", "n", {})
         self.assertEqual(self.state(rid), {"P1": "delivered"})
 
     def test_cards_are_those_of_the_whole_chat(self):

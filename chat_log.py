@@ -7,10 +7,13 @@ hub had, but holds only where each message's line begins and ends in the log
 
 It is a chat as it was when it was read, as the list was: later messages go to
 the end of the log and are not in it, and before the log is written again (a
-message taken back, a pruned task) :func:`freeze` has those who still hold the
+message taken back, a pruned task) :func:`replacing` has those who still hold the
 old one read it. Read the messages, never change them: a message read twice is
 two dicts. ``append`` keeps the new message until the room is saved; any other
 change makes it a plain list, of this one holder.
+
+A log that cannot be read just now raises its OSError: it is never read as an
+empty chat (#256).
 
 The database is not asked here: a change to a chat needs the chat as the file
 has it, and the database may be a moment behind (``docs/database.md``).
@@ -19,9 +22,12 @@ from __future__ import annotations
 
 import array
 import collections.abc
+import contextlib
 import copy
 import json
+import os
 import threading
+import time
 import weakref
 from pathlib import Path
 
@@ -29,6 +35,7 @@ CHUNK = 1 << 18             # bytes read at a time by one who goes through a cha
 
 _LOCK = threading.Lock()
 _LIVE: dict[str, weakref.WeakSet] = {}      # log path -> the _Lines of it still held
+_SWAP = threading.RLock()   # held while a log becomes another, and while new _Lines are checked against theirs
 
 
 class _Lines:
@@ -43,22 +50,30 @@ class _Lines:
         self.size = 0                       # the log's, when these were its lines
         self.frozen: list[dict] | None = None
         self.places: dict[tuple, tuple] = {}    # words -> (lines looked at, those that hold one)
+
+    def register(self) -> None:
+        """From now on :func:`replacing` knows of them."""
         with _LOCK:
             for gone in [p for p, held in _LIVE.items() if not held]:
                 del _LIVE[gone]
-            _LIVE.setdefault(str(path), weakref.WeakSet()).add(self)
+            _LIVE.setdefault(str(self.path), weakref.WeakSet()).add(self)
+
+    def count(self, n: int) -> int:
+        """How many of the first ``n`` there are: fewer when another program
+        cut the log."""
+        return n if self.frozen is None else min(n, len(self.frozen))
 
     def raw(self, a: int, b: int) -> list[bytes] | None:
         """The lines a to b; None when ``frozen`` has the messages."""
         if a >= b:
             return []
         first, last = self.starts[a], self.ends[b - 1]
-        try:
+
+        def read():
             with open(self.path, "rb") as f:
                 f.seek(first)
-                data = f.read(last - first)
-        except OSError:
-            data = b""
+                return f.read(last - first)
+        data = self._tried(read)
         # Looked at after the read: it is set before the log is replaced.
         if self.frozen is not None:
             return None
@@ -129,21 +144,33 @@ class _Lines:
                 self._changed()
         return self.frozen[a:b]
 
+    def _tried(self, read) -> bytes:
+        """What ``read`` gives. One that fails is tried again shortly, then
+        raises: a log that cannot be read is not an empty one."""
+        for wait in (0.02, 0.05, None):
+            try:
+                return read()
+            except OSError as e:
+                if self.frozen is not None:
+                    return b""              # removed by the hub: its messages are here
+                if wait is None:
+                    print(f"[rooms] {self.path.stem}: messages not read: {e!r}", flush=True)
+                    raise
+                time.sleep(wait)
+
     def _changed(self) -> None:
         """The log is not the one these lines are of, and not by a write of
         the hub's: what it holds now is what there is."""
         out = []
-        try:
-            for line in self.path.read_bytes().split(b"\n"):
-                try:
-                    m = json.loads(line) if line.strip() else None
-                except ValueError:
-                    continue
-                if isinstance(m, dict):
-                    out.append(m)
-        except OSError as e:
-            print(f"[rooms] {self.path.stem}: messages not read: {e!r}", flush=True)
+        for line in self._tried(self.path.read_bytes).split(b"\n"):
+            try:
+                m = json.loads(line) if line.strip() else None
+            except ValueError:
+                continue
+            if isinstance(m, dict):
+                out.append(m)
         if self.frozen is None:
+            self.places = {}                # of the lines that were
             self.frozen = out
 
     def freeze(self) -> None:
@@ -163,12 +190,22 @@ def parts(lines: _Lines, a: int, n: int):
         a = b
 
 
-def freeze(path: Path) -> None:
-    """Before the log is replaced or removed: who holds its messages reads them."""
-    with _LOCK:
-        held = list(_LIVE.get(str(path)) or ())
-    for lines in held:
-        lines.freeze()
+@contextlib.contextmanager
+def replacing(path: Path, must: bool = True):
+    """Around a log's replacing, cutting or removing: who holds its messages
+    reads them first, and nobody begins to hold them meanwhile. A log that
+    cannot be read raises, before anything is replaced; without ``must`` it is
+    replaced all the same."""
+    with _SWAP:
+        with _LOCK:
+            held = list(_LIVE.get(str(path)) or ())
+        for lines in held:
+            try:
+                lines.freeze()
+            except OSError:
+                if must:
+                    raise
+        yield
 
 
 class LogMessages(collections.abc.MutableSequence):
@@ -184,28 +221,37 @@ class LogMessages(collections.abc.MutableSequence):
     # -- reading ---------------------------------------------------------
 
     def __len__(self) -> int:
-        return self._n + len(self._tail) if self._all is None else len(self._all)
+        return self._had() + len(self._tail) if self._all is None else len(self._all)
+
+    def _had(self) -> int:
+        """How many of its messages are the log's."""
+        return self._lines.count(self._n)
 
     def __getitem__(self, i):
-        if self._all is not None:
-            return self._all[i]
-        total = len(self)
-        if isinstance(i, slice):
-            a, b, step = i.indices(total)
-            if step != 1:
-                return self._whole()[i]
-            got = self._lines.read(a, min(b, self._n)) if a < min(b, self._n) else []
-            return got + self._tail[max(0, a - self._n):max(0, b - self._n)]
-        at = i + total if i < 0 else i
-        if not 0 <= at < total:
-            raise IndexError(i)
-        return self._tail[at - self._n] if at >= self._n else self._lines.read(at, at + 1)[0]
+        while True:
+            if self._all is not None:
+                return self._all[i]
+            n = self._had()
+            total = n + len(self._tail)
+            if isinstance(i, slice):
+                a, b, step = i.indices(total)
+                if step != 1:
+                    return self._whole()[i]
+                got = self._lines.read(a, min(b, n)) if a < min(b, n) else []
+                out = got + self._tail[max(0, a - n):max(0, b - n)]
+            else:
+                at = i + total if i < 0 else i
+                if not 0 <= at < total:
+                    raise IndexError(i)
+                out = self._tail[at - n] if at >= n else (self._lines.read(at, at + 1) or [None])[0]
+            if self._had() == n:        # else the log was found to be cut: counted again
+                return out
 
     def __iter__(self):
         if self._all is not None:
             yield from self._all
             return
-        for a, b in parts(self._lines, 0, self._n):
+        for a, b in parts(self._lines, 0, self._had()):
             yield from self._lines.read(a, b)
         yield from list(self._tail)
 
@@ -214,7 +260,7 @@ class LogMessages(collections.abc.MutableSequence):
             yield from reversed(self._all)
             return
         yield from reversed(list(self._tail))
-        end, size = self._n, 20                 # most look for something near the end
+        end, size = self._had(), 20                 # most look for something near the end
         while end > 0:
             start = max(0, end - size)
             yield from reversed(self._lines.read(start, end))
@@ -231,7 +277,7 @@ class LogMessages(collections.abc.MutableSequence):
         if self._all is not None:
             return [(i, m) for i, m in enumerate(self._all[:total]) if keep(m)]
         out, find = [], [w.encode("utf-8") for w in words]
-        for a, b in parts(self._lines, 0, min(total, self._n)):
+        for a, b in parts(self._lines, 0, min(total, self._had())):
             lines = self._lines.raw(a, b)
             if lines is None:
                 got = list(enumerate(self._lines.frozen[a:b], a))
@@ -241,7 +287,7 @@ class LogMessages(collections.abc.MutableSequence):
                 except ValueError:
                     got = list(enumerate(self._lines.read(a, b), a))
             out += [(i, m) for i, m in got if keep(m)]
-        return out + [(i, m) for i, m in enumerate(self._tail, self._n) if i < total and keep(m)]
+        return out + [(i, m) for i, m in enumerate(self._tail, self._had()) if (below is None or i < below) and keep(m)]
 
     def holding(self, words: tuple, keep, below: int | None = None) -> list[dict]:
         """As :meth:`picked`, without the places, for words that are always the
@@ -249,7 +295,7 @@ class LogMessages(collections.abc.MutableSequence):
         total = len(self) if below is None else max(0, min(below, len(self)))
         if self._all is not None:
             return [m for m in self._all[:total] if keep(m)]
-        n = min(total, self._n)
+        n = min(total, self._had())
         got = self._lines.some(self._lines.holding(words, n)) if n else []
         return [m for m in got + self._tail[:total - n] if keep(m)]
 
@@ -260,8 +306,8 @@ class LogMessages(collections.abc.MutableSequence):
         ids: set = set()
         if self._all is not None:
             new = self._all
-        elif self._n:
-            places, ids = self._lines.such(name, test, self._n)
+        elif self._had():
+            places, ids = self._lines.such(name, test, self._had())
             old = self._lines.some(places)
         return old + [m for m in new if test(m)], ids | {m.get("id") for m in new}
 
@@ -279,6 +325,12 @@ class LogMessages(collections.abc.MutableSequence):
 
     def append(self, m: dict) -> None:
         (self._tail if self._all is None else self._all).append(m)
+
+    def index(self, m: dict, *between) -> int:
+        return self._whole().index(m, *between)     # read at once, not a message at a time
+
+    def remove(self, m: dict) -> None:
+        self._list().remove(m)
 
     def _list(self) -> list[dict]:
         if self._all is None:
@@ -326,7 +378,8 @@ def added(old, new) -> list[dict] | None:
 
 def scan(path: Path, raw: bytes) -> tuple[LogMessages, int]:
     """The messages of a log whose bytes these are, and how many of its lines
-    are damaged. Each line is parsed once, to know that it can be."""
+    are damaged. Each line is parsed once, to know that it can be. For
+    :func:`load`, which knows that the log is still that one."""
     lines, at, bad = _Lines(path), 0, 0
     while at < len(raw):
         end = raw.find(b"\n", at)
@@ -342,6 +395,25 @@ def scan(path: Path, raw: bytes) -> tuple[LogMessages, int]:
         at = end + 1
     lines.size = len(raw)
     return LogMessages(lines, len(lines.starts)), bad
+
+
+def load(path: Path) -> tuple[LogMessages, int, bytes]:
+    """The messages of the log, how many of its lines are damaged, and its
+    bytes. A log replaced or cut while it was read is read again: these
+    messages would have their places in one and their words in the other."""
+    for _ in range(20):
+        with open(path, "rb") as f:         # open: another file cannot get its number
+            raw = path.read_bytes()
+            out, bad = scan(path, raw)
+            with _SWAP:
+                try:
+                    now = os.stat(path)
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(now, os.fstat(f.fileno())) and now.st_size >= len(raw):
+                    out._lines.register()
+                    return out, bad, raw
+    raise OSError(f"{path.name}: written again each time it was read")
 
 
 def saved(old, new, path: Path):
@@ -365,5 +437,5 @@ def saved(old, new, path: Path):
                 return commit
         except OSError:
             pass
-    got, _bad = scan(path, path.read_bytes())
+    got, _bad, _raw = load(path)
     return lambda: got
