@@ -5,6 +5,7 @@ another file, or none, is caught.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import unittest
 from pathlib import Path

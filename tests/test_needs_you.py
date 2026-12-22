@@ -7,6 +7,7 @@ open (P396: one asked again and one written past included, none from before
 Clear all), and a chat's cards are read in the background."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import threading

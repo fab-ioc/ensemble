@@ -2,6 +2,7 @@
 history grows. tests/budget_hub.py serves a throwaway hub over a fixture of a
 10 MB PO chat (~600 points) and 2000 transcripts, at 1x, 2x and 5x that
 history, and reports the bytes and warm server time of each hot endpoint."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

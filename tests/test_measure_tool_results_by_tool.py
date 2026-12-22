@@ -7,6 +7,7 @@ Codex rollout follows the real item order: call, usage record, completion
 event, output, token count.
 """
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import sys
 import tempfile

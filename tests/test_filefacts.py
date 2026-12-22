@@ -4,6 +4,7 @@ and answers exactly what reading them gave. Off unless a file is named, so a
 test or tool importing the dashboard never touches the hub's own."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import builtins
 import io
 import json

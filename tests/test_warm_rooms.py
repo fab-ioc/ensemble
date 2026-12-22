@@ -3,6 +3,7 @@ chats first, so the first open after a restart is a warm one.
 
     PYTHONPATH="<repo>;<repo>/tests" py -m unittest test_warm_rooms
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import threading
 import time
 import unittest

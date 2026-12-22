@@ -5,6 +5,7 @@ shared with #266, while its browser actions and assertions are independent.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

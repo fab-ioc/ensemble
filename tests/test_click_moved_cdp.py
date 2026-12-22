@@ -6,6 +6,7 @@ Workspace tool slid out beside the conversation, a press on empty space put the
 tool back at once (#196), the conversation widened under the still pointer and
 a quick answer came to sit where the pointer was; the next press of the same
 double click landed on it and sent an answer nobody meant to send."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import unittest
 from unittest import mock

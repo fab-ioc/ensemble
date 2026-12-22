@@ -29,6 +29,7 @@ Set ENSEMBLE_SHOTS=<dir> for a screenshot of the panel beside its card at 260px.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 
 import tests.test_inbox_close_cdp as close

@@ -13,6 +13,7 @@ the screens measured on Claude Code 2.1.308 and Codex 0.163.0
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import re

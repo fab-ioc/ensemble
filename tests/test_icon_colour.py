@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import builtins
 import colorsys
 import base64

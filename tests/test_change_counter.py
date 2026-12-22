@@ -1,6 +1,7 @@
 """#487 (P547 step 2): every save of the hub moves one counter, by kind and id;
 "since N" lists what changed or says to fetch everything; the waiting form
 answers as soon as something does, without a thread per waiter."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import ast
 import contextlib
 import http.client

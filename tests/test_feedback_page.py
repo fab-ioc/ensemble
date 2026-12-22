@@ -1,5 +1,6 @@
 """Real Chrome: account/settings entries, snapshot editing, local images and
 explicit non-anonymous fallback, plus iframe geometry in every theme."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 from unittest.mock import patch
 

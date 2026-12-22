@@ -14,6 +14,7 @@ last; it reads every refusal the log holds.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import sys

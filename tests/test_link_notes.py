@@ -11,6 +11,7 @@ already told to that writer (by this net or in a tool's note) are not named.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import time
 import unittest

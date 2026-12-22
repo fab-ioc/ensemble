@@ -7,6 +7,7 @@ search answers are in the layout recorded on a real workspace (#439:
 "### Result i of N" blocks with Channel, From, Time, Message_ts, Permalink and
 Text lines); all names and ids are made up."""
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import importlib.util
 import json
 import re

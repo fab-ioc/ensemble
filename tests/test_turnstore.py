@@ -1,5 +1,6 @@
 """#247: a transcript's text turns are kept on disk, so a restarted hub shows
 a long chat without reading every transcript again."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import sqlite3

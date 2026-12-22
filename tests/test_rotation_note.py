@@ -2,6 +2,7 @@
 and leaves the task's last real report alone (rotation._report_to_po)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import time
 import unittest
 from unittest import mock

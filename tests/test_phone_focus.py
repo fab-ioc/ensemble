@@ -3,6 +3,7 @@
 The browser fixture supplies a blocked report and a long open ask to the real
 renderers. ENSEMBLE_FOCUS_BEFORE=1 records the original layout without assertions.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

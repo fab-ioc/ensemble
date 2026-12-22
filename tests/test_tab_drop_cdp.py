@@ -9,6 +9,7 @@ layout after the release must agree, and the layout stays after a reload.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

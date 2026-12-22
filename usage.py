@@ -76,6 +76,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import changes
+import home_guard  # noqa: F401  (refuses a test that has the person's own home)
 import plan_weights
 
 # Written by usage_statusline.py, the status-line command of hub-launched

@@ -1,5 +1,6 @@
 """#305 (P189): /api/files/check, /api/point/refs and /api/projects/documents
 stay fast on a big board, answer as before, and build each cache once."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import threading

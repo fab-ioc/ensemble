@@ -4,6 +4,7 @@ the agent the message goes to works, names it for that agent's kind, sends
 1728 and 390 (touch), in Light and Dark."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

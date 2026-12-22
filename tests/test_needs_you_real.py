@@ -26,6 +26,7 @@ Ready for your check, never Needs you) runs in Node at the end.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import re
 import shutil

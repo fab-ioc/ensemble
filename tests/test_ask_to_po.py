@@ -17,6 +17,7 @@ said "Waiting for you" for hours, and nobody noticed the stall.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import time
 import types

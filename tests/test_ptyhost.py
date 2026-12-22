@@ -1,4 +1,5 @@
 """The detached owner retains a real PTY and its output across client loss."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import base64
 import json
 import os

@@ -1,6 +1,7 @@
 """The projects backup keeps nested repositories and agent state out of the
 commit, and copes with long paths on Windows (the hourly backup had failed on
 both for six days)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import shutil
 import subprocess

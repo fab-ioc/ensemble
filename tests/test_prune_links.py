@@ -3,6 +3,7 @@ junction, a symlink) is never followed. Its size counts as 0, a prune removes
 the link and leaves what it points to, every other walk stops at it too. One
 item too slow to measure is kept and the scan goes on; Stop ends a scan within
 a second and a new preview never runs beside an old one."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import subprocess
 import sys

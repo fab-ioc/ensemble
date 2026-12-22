@@ -6,6 +6,7 @@ them as costTokens), so a Codex task's chip used to show nothing. index.html's
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import re
 import shutil

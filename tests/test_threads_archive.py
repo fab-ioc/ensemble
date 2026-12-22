@@ -4,6 +4,7 @@ channel until a message comes to it) or deleted (gone from the lists and
 the channel for good, its transcripts and points kept as they are)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 from pathlib import Path

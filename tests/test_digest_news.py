@@ -4,6 +4,7 @@ only news that needs the PO rings (a problem, a first wait for the CEO); quiet
 news (commits, moves, statuses, merges) waits for the next digest that does."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import subprocess
 import tempfile

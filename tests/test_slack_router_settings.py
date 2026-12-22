@@ -1,6 +1,7 @@
 """#439 (P482 step 4): an initiative's own Slack channel, set in its settings, is
 a routing row of Slack Router: the Router reads it and hands every message to
 that initiative's hub, marked ``source: settings`` with the Slack item."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import importlib.util
 import json
 import sys

@@ -11,6 +11,7 @@ page side: tests/test_task_refs.py (the same rule in TaskCard.refsIn) and
 tests/test_task_ref_project_page.py (the chips in Chrome)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import unittest
 from unittest import mock
