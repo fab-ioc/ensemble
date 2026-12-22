@@ -669,6 +669,8 @@ async function main() {
         await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk, text }, q.sessionId);
         await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk }, q.sessionId);
       };
+      // the session row is made up here: a read of the hub's list would take it away mid-click
+      await q.evalIn(`(() => { window.__refresh = refresh; refresh = async () => false; return 0; })()`);
       out.dots334 = {};
       for (const [kind, sel] of [['task', `[data-ldp-menu][data-ldp-room="${A.loose}"]`], ['session', `[data-ldp-menu][data-ldp-sid="sess-loose-334"]`]]) {
         const o = {};
@@ -705,7 +707,7 @@ async function main() {
         await q.key('Escape'); await sleep(200);
         out.dots334[kind] = o;
       }
-      await q.evalIn('(() => { ldpOpenLoose = window.__ldpOpenLoose; openDetail = window.__openDetail; return 0; })()');
+      await q.evalIn('(() => { refresh = window.__refresh; ldpOpenLoose = window.__ldpOpenLoose; openDetail = window.__openDetail; return 0; })()');
       await q.close();
       // a phone (390x844): no left panel, so no ⋯ to open there
       const qp = await page(390, 844, true);
