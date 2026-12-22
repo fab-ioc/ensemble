@@ -1899,7 +1899,7 @@ def _news_in_messages(room: dict) -> float:
         if solo:
             if m.get("kind") != "pomsg":
                 continue
-        elif (m.get("from") == "ensemble" or _news_landmark(m)
+        elif (m.get("from") == "ensemble" or _news_landmark(m) or chatroom.is_progress(m)
               or (m.get("from") == "user" and (m.get("kind") or "human") == "human")):
             continue
         try:
@@ -1914,7 +1914,8 @@ def _conv_in_messages(room: dict) -> float:
     the newest message from anyone, the person included, but no hub note or
     landmark. A state or column change is no conversation, so not updatedAt."""
     for m in reversed(room.get("messages") or []):
-        if not isinstance(m, dict) or m.get("from") == "ensemble" or _news_landmark(m):
+        if (not isinstance(m, dict) or m.get("from") == "ensemble" or _news_landmark(m)
+                or chatroom.is_progress(m)):
             continue
         try:
             return float(m.get("ts") or 0)
@@ -3663,9 +3664,27 @@ def role_charter(role: str, teammates: list) -> str:
     )
 
 
-OWNER_OUTPUT_NOTE = (
-    "No progress narration; tool calls need no preamble. Reports: outcome, evidence "
-    "and tests, files or commit, blocker or next decision. Do not repeat the spec.")
+_REPORT_SHAPE = ("Reports: outcome, evidence and tests, files or commit, blocker or next "
+                 "decision. Do not repeat the spec.")
+OWNER_OUTPUT_NOTE = "Do not narrate your tool calls: they need no preamble. " + _REPORT_SHAPE
+# A PO's own chat stays quiet. This was every owner's note until P552, and is
+# still how the solo notes in older conversations begin.
+PO_OUTPUT_NOTE = "No progress narration; tool calls need no preamble. " + _REPORT_SHAPE
+
+# P552: a person who opens a task's chat, never its terminal, must read what
+# it plans, does now and does next. Given to every task's owner at each launch
+# and resume (progress_briefing), never to a reviewer or a PO.
+PROGRESS_NOTE = (
+    "Say what you are doing, for a person who reads your chat and never your terminal: "
+    "ensemble_report with kind progress. First your plan, within your first few minutes, as "
+    "soon as you have read enough to have one: `plan` (2 to 5 short lines, in order), `now` "
+    "and `next`. Then one at each real step (a part finished, a finding that changes the "
+    "plan, a long test or command started and how long it usually takes, a wait and for "
+    "whom): `text` says what is done or found, `now` what you do now, `next` what comes "
+    "after. One short plain sentence each, no file lists, no tool names. Send it in the same "
+    "reply as your next tool call, never as a turn of its own; not on a timer and not after "
+    "every call. It stays in your own chat: it wakes nobody and asks nothing, and it never "
+    "replaces the completed, blocked or question report.")
 
 # Links are clickable names, never addresses (P358): the CEO never sees a URL.
 LINK_NOTE = (
@@ -4199,6 +4218,9 @@ READER_REVIEW_BRIEF = (
 # which _rtk_task_wiring sets with the reader (every launch since P505; never
 # with cheapReader off). It backs the rule in the brief; it never blocks.
 READER_NUDGE_ENV = "ENSEMBLE_READER_NUDGE"
+# The same hook reminds a task's owner once when it has worked ten minutes and
+# written no progress (P552); it needs no reader.
+PROGRESS_NUDGE_ENV = "ENSEMBLE_PROGRESS_NUDGE"
 READER_NUDGE_DIR = DASHBOARD_DIR / "reader" / "nudge"
 
 
@@ -4318,6 +4340,8 @@ def _rtk_task_wiring(room: dict, agent_key: str,
             if os.name != "nt":
                 args += ["--agents", json.dumps(EXPLORE_ON_HAIKU, separators=(",", ":"))]
             env = {**env, READER_NUDGE_ENV: "1"}
+        if task and _writes_progress(room, role):
+            env = {**env, PROGRESS_NUDGE_ENV: "1"}
     return args, env, "\n\n".join(briefs)
 
 # The line typed into a task's owner when the task is started again. A resumed
@@ -4326,14 +4350,14 @@ def _rtk_task_wiring(room: dict, agent_key: str,
 RESUME_NOTE = (
     "[resumed] Your task was started again. Your spec may have changed while you "
     "were stopped: read it again with ensemble_get_task, then carry on from where "
-    f"you were; do not start over. {OWNER_OUTPUT_NOTE} Report with ensemble_report when you finish or "
+    f"you were; do not start over. {OWNER_OUTPUT_NOTE} {PROGRESS_NOTE} Report with ensemble_report when you finish or "
     "are blocked.")
 # The same, for an owner whose session has read the spec as it is now (at its
 # launch, or with ensemble_get_task since): nothing to read again.
 RESUME_NOTE_SAME_SPEC = (
     "[resumed] Your task was started again. Your spec has not changed since you "
     "last read it. Carry on from where "
-    f"you were; do not start over. {OWNER_OUTPUT_NOTE} Report with ensemble_report when you finish or "
+    f"you were; do not start over. {OWNER_OUTPUT_NOTE} {PROGRESS_NOTE} Report with ensemble_report when you finish or "
     "are blocked.")
 # For an owner whose turn had ENDED when it was stopped (stop_task records
 # the state as ``stoppedState``): it is told only what is new. Measured
@@ -4346,7 +4370,7 @@ RESUME_NOTE_IDLE = (
     "else is new unless a message follows this line (in a team: chat_read). If you "
     "had reported, your report stands: do not report again; say in one line that you "
     "wait, and wait. The same if you are waiting for an answer. Only unfinished work "
-    f"of yours that nothing holds up goes on. {OWNER_OUTPUT_NOTE} Report with "
+    f"of yours that nothing holds up goes on. {OWNER_OUTPUT_NOTE} If you do go on: {PROGRESS_NOTE} Report with "
     "ensemble_report only when new work is finished or newly blocked.")
 RESUME_NOTE_IDLE_SAME_SPEC = (
     "[resumed] Your task was started again. Your last turn had ended when you were "
@@ -4355,9 +4379,13 @@ RESUME_NOTE_IDLE_SAME_SPEC = (
     "team: chat_read). If you had reported, your report stands: do not report again; "
     "say in one line that you wait, and wait. The same if you are waiting for an "
     "answer. Only unfinished work of yours that nothing holds up goes on. "
-    f"{OWNER_OUTPUT_NOTE} Report with ensemble_report only when new work is finished "
+    f"{OWNER_OUTPUT_NOTE} If you do go on: {PROGRESS_NOTE} Report with ensemble_report only when new work is finished "
     "or newly blocked.")
 RESUME_NOTES = (RESUME_NOTE, RESUME_NOTE_SAME_SPEC, RESUME_NOTE_IDLE, RESUME_NOTE_IDLE_SAME_SPEC)
+# As they were typed before P552, for the conversations that hold them.
+_PAST_RESUME_NOTES = tuple(
+    n.replace(" If you do go on: " + PROGRESS_NOTE, "").replace(" " + PROGRESS_NOTE, "")
+    .replace(OWNER_OUTPUT_NOTE, PO_OUTPUT_NOTE) for n in RESUME_NOTES)
 # After a planned hub restart, only to an agent that was in the middle of a
 # turn when the hub stopped (restore_after_restart). One that was idle is typed
 # nothing: a line reads as an order, and an idle task told to "carry on" redid
@@ -6515,7 +6543,7 @@ def _hub_words_kind(s: str) -> str | None:
     if kind != "human":
         return _FIRST_WORDS_KIND.get(kind, "")
     body = s.lstrip("-").lstrip()
-    if body.startswith((OWNER_OUTPUT_NOTE[:40], "You are '")):
+    if body.startswith((OWNER_OUTPUT_NOTE[:40], PO_OUTPUT_NOTE[:40], "You are '")):
         return "Task agent conversation"
     return None
 
@@ -6635,6 +6663,11 @@ def _outside_turn(lines: list[dict], text: str, at: float | None, label: str = "
     return {}
 
 
+def opening_note(text: str) -> str:
+    """The hub's own resume or restart note a typed turn begins with, else ""."""
+    return next((n for n in (*RESUME_NOTES, *_PAST_RESUME_NOTES, RESTART_NOTE) if text.startswith(n)), "")
+
+
 def classify_turns(turns: list[dict], *, room_id: str = "", identity: str = "",
                    session_id: str = "") -> list[dict]:
     """The chat's turns with ``kind`` on every user turn and ``answers`` (the
@@ -6664,7 +6697,7 @@ def classify_turns(turns: list[dict], *, room_id: str = "", identity: str = "",
                 part_info["id"] = f"{rec.get('id', '')}:{part_no}"
                 out.append({**t, "text": part_text, **input_provenance.public(part_info)})
             continue
-        note = next((n for n in (*RESUME_NOTES, RESTART_NOTE) if text.startswith(n)), "")
+        note = opening_note(text)
         if (t.get("role") == "user" and note and text[len(note):].strip()
                 and not modern_session):
             out.append({**t, "text": note, **_input_sender_info(note)})
@@ -6779,6 +6812,17 @@ def collab_briefing(ident: str, role: str, teammates: list, task: str,
                          "to review or a specific review question.")
     parts.append(f"TASK:\n{task}")
     return "\n\n".join(parts)
+
+
+def _writes_progress(room: dict, role: str) -> bool:
+    """Whether this seat is told to write progress (PROGRESS_NOTE): the owner
+    of any task, in a project or in none; not a reviewer, not a PO."""
+    return chatroom._role_head(role or "") != chatroom.REVIEWER_ROLE and not _po_room(room)
+
+
+def progress_briefing(room: dict, part: dict) -> str:
+    """PROGRESS_NOTE for a seat that writes progress, else ""."""
+    return PROGRESS_NOTE if _writes_progress(room, part.get("role", "")) else ""
 
 
 def task_files_briefing(room: dict) -> str:
@@ -7322,10 +7366,11 @@ def review_brief(room: dict, part: dict, msg: dict, n: int, git: dict,
         who = f"{sender}, the {role}"
     msgs = room.get("messages") or []
     idx = next((i for i, m in enumerate(msgs) if m.get("id") == msg.get("id")), len(msgs))
+    before = [m for m in msgs[:idx] if not chatroom.is_progress(m)]
     context = "\n".join(
         f"- **{m.get('from', '')}** → {m.get('to') or 'everyone'}: "
         + " ".join((m.get("text") or "").split())[:500]
-        for m in msgs[max(0, idx - 6):idx]) or "(none)"
+        for m in before[-6:]) or "(none)"
     spec = (room.get("spec") or "").strip() or "(no written spec)"
     if len(spec) > _BRIEF_SPEC_MAX:
         spec = spec[:_BRIEF_SPEC_MAX] + "\n\n… (cut — read the full spec with ensemble_get_task)"
@@ -15873,16 +15918,17 @@ def _message_facts(room: dict) -> dict:
     msgs = room.get("messages", []) or []
     first_user = next((m for m in msgs
                        if m.get("from") == "user" and (m.get("text") or "").strip()), None)
-    first_txt = ((first_user or (msgs[0] if msgs else {})).get("text") or "")[:200]
-    last_txt = ((msgs[-1] if msgs else {}).get("text") or "")
+    said = [m for m in msgs if not chatroom.is_progress(m)]
+    first_txt = ((first_user or (said[0] if said else {})).get("text") or "")[:200]
+    last_txt = ((said[-1] if said else {}).get("text") or "")
     if len(last_txt) > 4000:    # whole lines only: a cut point line would show
         last_txt = last_txt[:last_txt.rfind("\n", 0, 4000) + 1] or last_txt[:4000]
     last_txt = points.strip_point_lines(last_txt)[:200]
     # The issue view's summary answers "what did this task do", so it
     # needs the last thing an AGENT said. `last` is the last message
     # from anyone, which would happily caption your own question as
-    # "what happened".
-    last_agent = next((m for m in reversed(msgs)
+    # "what happened". A progress line says what is going on, not that.
+    last_agent = next((m for m in reversed(said)
                        if m.get("from") != "user" and (m.get("text") or "").strip()), None)
     return {"turns": len(msgs), "first": first_txt, "last": last_txt,
             "lastAgent": ((last_agent or {}).get("text") or "")[:400],
@@ -23652,6 +23698,9 @@ class Handler(BaseHTTPRequestHandler):
         files_note = task_files_briefing(room_full)
         if files_note:
             briefing += "\n\n" + files_note
+        progress = progress_briefing(room_full, part)
+        if progress:
+            briefing += "\n\n" + progress
         ag = agents.get_agent(agent_key)
         label = room_full["title"][:60]
         model, effort = hub_launch_model(agent_key, part.get("model"))
@@ -23800,6 +23849,9 @@ class Handler(BaseHTTPRequestHandler):
         files_note = task_files_briefing(room_full)
         if files_note:
             briefing += "\n\n" + files_note
+        progress = progress_briefing(room_full, part)
+        if progress:
+            briefing += "\n\n" + progress
         if hasattr(ag, "ensure_trusted"):
             ag.ensure_trusted(cwd)
         label = f"{room_full['title'][:40]} · {ident}"
@@ -24965,11 +25017,11 @@ class Handler(BaseHTTPRequestHandler):
                            "next deliverable before doing any work yourself.")
             elif has_reviewer:
                 closing = (
-                    f"{OWNER_OUTPUT_NOTE} Mention the reviewer only for a commit to review "
+                    f"{OWNER_OUTPUT_NOTE} {PROGRESS_NOTE} Mention the reviewer only for a commit to review "
                     "or a specific question, never for a plan, acknowledgement, thanks, or "
                     "verdict restatement. Begin work without waking it.")
             else:
-                closing = f"{OWNER_OUTPUT_NOTE} Pick up the collaboration with chat_send."
+                closing = f"{OWNER_OUTPUT_NOTE} {PROGRESS_NOTE} Pick up the collaboration with chat_send."
             brief = (
                 f"[room '{room['title']}'] You are '{part['identity']}', the "
                 f"{role_title(role)} on this team. {role_charter(role, teammates)} "

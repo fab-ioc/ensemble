@@ -120,7 +120,7 @@ class TheAskLine(unittest.TestCase):
             js_line(SRC, "let ASK_SIG ="), js_function(SRC, "showAskLine"), js_function(SRC, "tellAsk"), js_function(SRC, "withHubRows"),
             # withHubRows is hubRowsIn then the #430 join of a card's words (345fc96);
             # with no card among the turns the join gives them back as they are.
-            js_function(SRC, "hubRowsIn"), js_line(SRC, "const isSlackRow ="),
+            js_function(SRC, "hubRowsIn"), js_line(SRC, "const isSlackRow ="), js_line(SRC, "const isProgress ="),
             js_line(SRC, "let JOINED_INTO ="), js_function(SRC, "joinAskWords"),
         ])
         r = subprocess.run([NODE, "-e", JS], input=json.dumps({"code": code}), capture_output=True,
