@@ -323,6 +323,7 @@ def _read_threads(th_mod, rid: str) -> None:
         idx = th_mod.build(rid, show_progress=False, keep=False)
         with _LOCK:
             _COLD_THREADS[rid] = (time.time(), idx or {})
+        changes.note_new("inbox", f"cold-threads#{rid}", (idx or {}).get("sig"), rid)   # it lands after the answer
     except Exception as e:      # noqa: BLE001 — the next poll tries again
         print(f"[inbox] {rid}: threads not read: {e!r}", flush=True)
     finally:

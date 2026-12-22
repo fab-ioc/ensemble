@@ -20,7 +20,26 @@ Both endpoints give the same JSON:
   a number from before the hub's last start, or not a number of this hub's.
   Fetch everything, then go on from `rev`.
 
-A change is counted after its save, so whoever hears of it reads the new state.
+A change is counted after its save, so whoever hears of it finds the new state
+on the disk. Three answers are kept for a while and may be older: see below.
+
+## Fetching what changed: `&rev=N`
+
+`/api/sessions` (kept until something changes, and served once more while it is
+read again), `/api/attention` (1.5 s) and `/api/inbox` (2 s; both show the open
+asks, kept 5 s) take `&rev=N`: the `rev` of the message the reader acts on. An
+answer worked out before change N, or from parts that may be older, is then
+worked out again. Without `rev` a kept answer does, as before. **A page that
+fetches because of a change must send it**, or it may read the state from
+before the change and hear nothing more.
+
+Several pages that name the same N share one new answer.
+
+What such an answer reads in the background is not waited for: a PO chat's
+cards on their first read, and the threads of a PO chat nobody opened since the
+hub started (looked at again after 30 s at the earliest). When such a read
+brings something new it is counted as `inbox`. A task's branch changes come
+from git and are not counted.
 
 ## `GET /api/changes?since=N`
 
@@ -45,16 +64,18 @@ buffer is full) is disconnected, and reconnects from the last message it read.
 
 | Kind | Id | Moves when |
 |---|---|---|
-| `chat` | room | a message, a read mark, a send's state, what was typed into a terminal |
+| `chat` | room | a message, a read mark, a send's state, what was typed into a terminal, a message held while its agent resumes |
 | `tasks` | room, project or empty | any field of a task, a project's record, the board, labels, links, the roadmap |
-| `inbox` | room or empty | what the Inbox and the attention list read: seen marks, reports, asks, holds, alerts |
+| `inbox` | room or empty | what the Inbox and the attention list read: any message (it may open or settle an ask), any field of a task, seen marks, points, holds, alerts |
 | `points` | room | the points and asks ledger |
 | `threads` | room | a chat's threads |
 | `settings` | empty, project or Service | settings, themes, devices, a project's Slack channel, a Service |
-| `sessions` | room, session or empty | a terminal starts, stops or dies; an agent starts or ends a turn, or waits; a restart is planned |
+| `sessions` | room, session or empty | a terminal starts, stops or dies; an agent starts or ends a turn, or waits; a PO switch begins or ends; a restart is planned |
 
-A message moves only `chat`, though the board shows its time too: a board
-that lists tasks by their last message listens to `chat` as well.
+A message moves `chat` and `inbox`, and `tasks` only when it changes a field
+of the task (it now waits for the user), though the board shows its time too: a
+board that lists tasks by their last message listens to `chat` as well. Who has
+read a message moves `chat` alone.
 
 A terminal that ends by itself is counted when the hub next lists its
 terminals: the terminals' host tells nobody.
@@ -66,8 +87,17 @@ terminals: the terminals' host tells nobody.
 - State that depends on the clock alone (a task that has waited too long):
   nothing is saved when it turns.
 
-`tests/test_change_counter.py` holds the whole list, each writer with its
-reason, and fails for a new function that writes a file and does neither.
+`tests/test_change_counter.py` lists each function that writes a file and
+counts nothing, with its reason, and fails for a new one that does neither. It
+looks for writes (`open` to write, `write_text`, `durable.write_tmp`,
+`os.replace`) in the modules at the root. It does not see:
+
+- a save that only removes or renames (`unlink`, `rename`, `rmtree`), or writes
+  through `os.open`;
+- `backends/` and `services/`;
+- state kept in memory alone (a resume and a PO switch are counted by hand).
+
+For those nothing but this page reminds you.
 
 ## Adding a save
 

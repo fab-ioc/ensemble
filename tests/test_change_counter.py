@@ -90,15 +90,29 @@ class EachKind(Counted):
         self.rid = self.room["id"]
         self.addCleanup(chatroom.delete_room, self.rid)
 
-    def test_a_message_is_the_chat_and_not_the_task(self):
-        got = self.changed(lambda: chatroom.post_message(self.rid, "user", "hello"))
-        self.assertIn(("chat", self.rid), got)
-        self.assertNotIn(("tasks", self.rid), got)
+    def test_a_message_is_the_chat_and_the_inbox_and_not_the_task(self):
+        # An agent's first to the user makes the task wait for them: a field of it.
+        for who, to, task in (("user", "all", False), ("claude", "user", True), ("claude", "user", False)):
+            got = self.changed(lambda: chatroom.post_message(self.rid, who, "hello", to=to))
+            self.assertLessEqual({("chat", self.rid), ("inbox", self.rid)}, got)
+            self.assertEqual(("tasks", self.rid) in got, task)
 
-    def test_a_task_field_is_the_task(self):
-        got = self.changed(lambda: chatroom.patch_room(self.rid, title="Another"))
-        self.assertIn(("tasks", self.rid), got)
-        self.assertNotIn(("inbox", self.rid), got)
+    def test_a_read_mark_is_the_chat_alone(self):
+        chatroom.post_message(self.rid, "user", "hello")
+        got = self.changed(lambda: chatroom.read_new_for(self.rid, "claude"))
+        self.assertEqual(got, {("chat", self.rid)})
+
+    def test_a_task_field_is_the_task_and_the_inbox(self):
+        for field in ({"title": "Another"}, {"folderMissing": {"path": "/x"}}, {"workflow": "inreview"}):
+            got = self.changed(lambda: chatroom.patch_room(self.rid, **field))
+            self.assertLessEqual({("tasks", self.rid), ("inbox", self.rid)}, got, field)
+
+    def test_the_inbox_reads_no_field_it_is_not_counted_for(self):
+        # updatedAt moves with every write; a message is looked at by itself.
+        for f in ("attention.py", "inbox.py", "asks.py"):
+            text = (ROOT / f).read_text(encoding="utf-8")
+            for field in chatroom._NOT_INBOX_FIELDS - {"messages", "updatedAt"}:
+                self.assertNotRegex(text, rf"""(get\(|\[)["']{field}["']""", f"{f} reads {field}")
 
     def test_a_report_or_a_look_is_the_inbox(self):
         self.assertIn(("inbox", self.rid),
@@ -201,6 +215,41 @@ class EachKind(Counted):
         rec["rooms"]["r"]["agents"] = [{"identity": "claude", "state": "idle"}]
         self.assertEqual(self.changed(lambda: d.running_rooms._write(rec)), {("sessions", "")})
 
+    def test_a_look_on_a_timer_is_no_change(self):
+        for save, kind in ((lambda r: d.board._save({"p1": r}), ("tasks", "")),
+                           (lambda r: d.digest._save_baseline("p1", r), ("tasks", "p1"))):
+            save({"lastCheck": 1, "seen": "a"})
+            self.assertEqual(self.changed(lambda: save({"lastCheck": 2, "seen": "a"})), set())
+            self.assertEqual(self.changed(lambda: save({"lastCheck": 3, "seen": "b"})), {kind})
+
+    def test_what_the_inbox_reads_behind_an_answer_counts_when_it_lands(self):
+        said = ("inbox", self.rid)
+        th = mock.Mock(build=mock.Mock(return_value={"sig": "a"}))
+        with mock.patch.dict(d.inbox._COLD_THREADS, clear=True), \
+                mock.patch.object(d.inbox, "_same_sig", return_value=False):
+            self.assertIn(said, self.changed(lambda: d.inbox._read_threads(th, self.rid)))
+            self.assertNotIn(said, self.changed(lambda: d.inbox._read_threads(th, self.rid)))
+        with mock.patch.object(d.asks, "_room_cards", return_value=({"m1": (1.0, ["Q?"], {})}, {"sid"})):
+            n = changes.revision()
+            d.asks.warm_cards({"id": self.rid})
+            self.assertTrue(until(lambda: {"kind": "inbox", "id": self.rid} in changes.since(n)["changes"]))
+            self.assertTrue(until(lambda: self.rid not in d.asks._WARMING))
+
+    def test_a_resume_and_what_it_holds(self):
+        chat = {("chat", self.rid)}
+        res = d._Resume(self.rid)
+        self.assertEqual(self.changed(lambda: d._RESUMES.__setitem__(self.rid, res)), chat)
+        self.assertLessEqual(chat, self.changed(lambda: res.fail("no")))
+        self.assertEqual(self.changed(lambda: d._RESUMES.pop(self.rid, None)), chat)
+        self.assertEqual(self.changed(lambda: d._RESUMES.pop(self.rid, None)), set())
+        self.assertIs(type(d._RESUMES), d._Resumes)     # nothing puts a plain dict back
+
+    def test_a_po_switch(self):
+        said = {("sessions", self.rid)}
+        self.assertEqual(self.changed(lambda: d.rotation._reserve(self.rid, {})), said)
+        self.assertEqual(self.changed(lambda: d.rotation._reserve(self.rid, {})), set())
+        self.assertEqual(self.changed(lambda: d.rotation._unreserve(self.rid, None)), said)
+
     def test_a_failed_save_is_not_counted(self):
         with mock.patch.object(d.durable, "write_tmp", side_effect=OSError("full")):
             for act in (lambda: d.save_projects([]), lambda: chatroom.patch_room(self.rid, title="No"),
@@ -211,6 +260,69 @@ class EachKind(Counted):
                 except OSError:
                     pass
                 self.assertEqual(changes.revision(), n)
+
+
+class KeptAnswers(unittest.TestCase):
+    """&rev=N: an answer kept from before change N is worked out again; without
+    it a kept answer does, as ever."""
+
+    def setUp(self):
+        self.room = chatroom.create_room("Before", [{"identity": "claude", "agent": "claude"}])
+        self.rid = self.room["id"]
+        self.addCleanup(chatroom.delete_room, self.rid)
+
+    def kept(self, ask, build):
+        """``ask()`` answers from ``build`` (a patcher that counts its calls)."""
+        with build as built:
+            ask()
+            n = built.call_count
+            ask()
+            self.assertEqual(built.call_count, n, "kept")
+            rev = changes.note("inbox", self.rid)
+            ask()
+            self.assertEqual(built.call_count, n, "kept without a revision")
+            with changes.at_least(rev):
+                ask()
+                self.assertEqual(built.call_count, n + 1, "older than the change")
+                ask()
+                self.assertEqual(built.call_count, n + 1, "as new as the change")
+            ask()
+            self.assertEqual(built.call_count, n + 1, "kept for the others too")
+
+    def test_the_attention_list(self):
+        with mock.patch.object(d.attention, "_result", (0.0, {})), \
+                mock.patch.object(d.attention, "_RESULT_TTL", 60):
+            self.kept(lambda: d.attention.snapshot(60),
+                      mock.patch.object(d.attention, "_items", wraps=d.attention._items))
+
+    def test_the_inbox(self):
+        d.inbox.forget()
+        with mock.patch.object(d.inbox, "CACHE_S", 60):
+            self.kept(d.inbox.snapshot, mock.patch.object(d.inbox, "_build_all", wraps=d.inbox._build_all))
+
+    def test_the_task_list(self):
+        with mock.patch.object(d, "_SESS_TTL", 60):
+            self.kept(lambda: d.load_sessions(50), mock.patch.object(
+                d, "_load_sessions_uncached", wraps=d._load_sessions_uncached))
+
+    def test_the_open_asks(self):
+        d.asks.forget()
+        self.addCleanup(d.asks.forget)
+        room = {"id": self.rid, "launched": True}
+        self.kept(lambda: d.asks.open_by_room([room]), mock.patch.object(d.asks, "open_in", return_value=[]))
+
+    def test_an_answer_made_for_no_revision_is_not_taken_for_a_new_one(self):
+        # Its parts may have been kept ones: it says nothing about its age.
+        with changes.building() as mark:
+            self.assertEqual(mark, 0)
+        with changes.at_least(1), changes.building() as mark:
+            self.assertEqual(mark, changes.revision())
+            self.assertEqual(changes.asked(), mark)     # and what it is made of must be as new
+        self.assertEqual(changes.asked(), 0)
+
+    def test_a_number_ahead_of_the_hub_asks_for_now(self):
+        with changes.at_least(changes.revision() + 10**9):
+            self.assertTrue(changes.fresh(changes.revision()))
 
 
 # Functions that write a file and count nothing, each with the reason. A new
@@ -333,6 +445,22 @@ class OverHttp(unittest.TestCase):
         self.assertIn({"kind": "chat", "id": "r9"}, json.loads(body)["changes"])
         self.assertTrue(json.loads(self.get("/api/changes?since=1")[1])["reset"])
 
+    def test_a_fetch_that_names_the_revision_reads_the_new_state(self):
+        rid = chatroom.create_room("Old name", [{"identity": "claude", "agent": "claude"}])["id"]
+        self.addCleanup(chatroom.delete_room, rid)
+        with mock.patch.object(d.attention, "_items", wraps=d.attention._items) as items, \
+                mock.patch.object(d.inbox, "_build_all", wraps=d.inbox._build_all) as inbox, \
+                mock.patch.object(d, "_load_sessions_uncached", wraps=d._load_sessions_uncached) as rows, \
+                mock.patch.object(d.attention, "_RESULT_TTL", 60), mock.patch.object(d.inbox, "CACHE_S", 60), \
+                mock.patch.object(d, "_SESS_TTL", 60):
+            for path, built in (("/api/attention?", items), ("/api/inbox?", inbox),
+                                ("/api/sessions?n=50", rows), ("/api/sessions?n=50&since=", rows)):
+                self.get(path)
+                chatroom.patch_room(rid, title="New name")
+                rev, n = changes.revision(), built.call_count
+                self.assertEqual(self.get(f"{path}&rev={rev}")[0], 200)
+                self.assertGreater(built.call_count, n, path)
+
     def test_the_stream_answers_at_once_then_as_it_happens(self):
         n = changes.revision()
         changes.note("tasks", "before")
@@ -394,6 +522,18 @@ class OverHttp(unittest.TestCase):
     def test_too_many_are_refused(self):
         with mock.patch.object(changes, "STREAMS_MAX", 0):
             self.assertEqual(self.get("/api/events")[0], 503)
+
+    def test_no_thread_to_be_had_is_a_refusal_and_the_next_one_tries_again(self):
+        self.assertTrue(until(lambda: changes._THREAD is None or changes.stream_count() == 0))
+        changes.note("tasks")
+        self.assertTrue(until(lambda: changes._THREAD is None))
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            ours, theirs = socket.socketpair()
+            self.addCleanup(ours.close)
+            self.addCleanup(theirs.close)
+            self.assertFalse(changes.add_stream(ours, changes.revision()))
+        self.assertEqual(changes.stream_count(), 0)
+        self.event(self.stream())
 
     def test_a_stopping_server_ends_the_streams(self):
         r = self.stream()

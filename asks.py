@@ -1515,7 +1515,8 @@ def warm_cards(summary: dict) -> None:
 
     def run():
         try:
-            _room_cards(summary)
+            cards, _sids = _room_cards(summary)
+            changes.note_new("inbox", f"cards#{rid}", cards, rid)     # they land after the answer that asked
         except Exception as e:      # noqa: BLE001 — the next poll tries again
             print(f"[asks] {rid}: cards not read: {e!r}", flush=True)
         finally:
@@ -1637,7 +1638,7 @@ def open_by_room(summaries: list[dict], now: float | None = None) -> dict[str, l
     with _d.holding(_LOCK):
         if now - _RESULT[0] < CACHE_S and changes.fresh(_RESULT_REV):
             return _RESULT[1]
-        out, rev = {}, changes.revision()       # worked out from the ledgers and rooms alone
+        out, rev = {}, changes.asked()          # the summaries are the caller's: as new as it was asked for
         for s in summaries:
             if not s.get("launched", True) or _d.normalize_workflow(s.get("workflow")) == "done":
                 continue

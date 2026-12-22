@@ -129,7 +129,7 @@ _ASK = threading.local()        # .rev: what this thread's request must not be o
 def at_least(rev: int | None):
     """This request heard of ``rev``: a kept answer worked out before it will
     not do (:func:`fresh`). 0 or None: any kept answer will, as ever."""
-    was = getattr(_ASK, "rev", 0)
+    was = asked()
     _ASK.rev = min(rev or 0, revision())    # a number ahead of the hub's asks for now
     try:
         yield
@@ -137,9 +137,14 @@ def at_least(rev: int | None):
         _ASK.rev = was
 
 
+def asked() -> int:
+    """The revision this request must be as new as; 0 when it names none."""
+    return getattr(_ASK, "rev", 0)
+
+
 def fresh(built: int) -> bool:
     """Whether an answer marked ``built`` (:func:`building`) will do."""
-    return built >= getattr(_ASK, "rev", 0)
+    return built >= asked()
 
 
 @contextlib.contextmanager
@@ -148,7 +153,7 @@ def building():
     request that names a revision the mark is the revision now, and the kept
     answers it is made from must be as new. For any other it is 0: they may
     be older, so it says nothing about how new this one is."""
-    if not getattr(_ASK, "rev", 0):
+    if not asked():
         yield 0
         return
     now = revision()
