@@ -278,6 +278,24 @@ class Transcripts(Base):
         self.assertEqual([ix.db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("files", "chunks")],
                          [0, 0])
 
+    def test_one_gone_while_the_helper_was_off(self):
+        """Not in ``seen`` at the start: read in part, or with other Jira settings."""
+        half = json.dumps(user("beta")).encode()
+        for why, text, jira in (("half read", lines(user("alpha")) + half, {}),
+                                ("other Jira settings", lines(user("alpha")), {"jiraPrefixes": ["CD"]})):
+            with self.subTest(why):
+                self.write(self.a, text)
+                ix = self.index()
+                ix.round()
+                self.assertEqual(ix.db.execute("SELECT count(*) FROM files").fetchone()[0], 1)
+                os.unlink(self.a)
+                self.cfg.update(jira)
+                ix = self.index()
+                self.assertEqual(ix.seen, {})
+                ix.round()
+                self.assertEqual([ix.db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                                  for t in ("files", "chunks")], [0, 0])
+
     # -- the deep search's choice of files
 
     def deep(self, q, *files) -> list[str]:

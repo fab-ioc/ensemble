@@ -223,17 +223,19 @@ class Indexer:
     def forget(self) -> None:
         """The files that are gone. A folder that cannot be listed says nothing
         about its files."""
+        # From the table, not `seen`: that one leaves out what an earlier run read only in part.
+        kept = [p for p, in self.db.execute("SELECT path FROM files")]
         for root in (self.cfg["claude"], self.cfg["codex"]):
             if not os.path.isdir(root):
                 continue
             there = self.claude.files(fresh_s=60) if root == self.cfg["claude"] else self.codex.files(fresh_s=60)
             under = root.rstrip("/\\") + os.sep
-            for p in [p for p in self.seen if p.startswith(under) and p not in there and not os.path.exists(p)]:
+            for p in [p for p in kept if p.startswith(under) and p not in there and not os.path.exists(p)]:
                 with self.db:
                     self.db.execute("BEGIN IMMEDIATE")
                     self.db.execute("DELETE FROM chunks WHERE file IN (SELECT id FROM files WHERE path=?)", (p,))
                     self.db.execute("DELETE FROM files WHERE path=?", (p,))
-                del self.seen[p]
+                self.seen.pop(p, None)
 
     def file(self, path: str, agent: str) -> None:
         """Read on in one transcript, committed block by block."""
