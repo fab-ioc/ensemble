@@ -35,6 +35,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -342,6 +343,7 @@ def save(st: dict | None) -> None:
             durable.write_tmp(tmp, json.dumps(st, indent=1))
             os.replace(tmp, path)
         _CACHE = (str(path), st)
+    changes.note("sessions")
 
 
 def reset() -> None:

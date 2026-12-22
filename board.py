@@ -9,6 +9,7 @@ import threading
 import time
 
 import po_usage
+import changes
 import durable
 
 _d = None
@@ -121,6 +122,10 @@ def _save(state):
     tmp = path.with_suffix(".json.tmp")
     durable.write_tmp(tmp, json.dumps(state))
     tmp.replace(path)
+    # When each board was last looked at is no news: an idle hub looks too.
+    changes.note_new("tasks", path, lambda: {
+        pid: {k: v for k, v in rec.items() if k != "lastCheck"} if isinstance(rec, dict) else rec
+        for pid, rec in state.items()})
 
 
 def _ended_at(room, last_active, last_merge, now):

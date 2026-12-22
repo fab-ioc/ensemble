@@ -104,6 +104,7 @@ import time
 from pathlib import Path
 
 import points
+import changes
 import durable
 import turn_steps
 
@@ -377,6 +378,7 @@ def _save_side(room_id: str, side: dict) -> None:
         _SIDE[room_id] = (p.stat().st_mtime_ns, json.loads(json.dumps(side)))
     except OSError:
         _SIDE.pop(room_id, None)
+    changes.note("threads", room_id)
 
 
 def _side_sig(room_id: str) -> tuple:

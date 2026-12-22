@@ -63,7 +63,7 @@ class World:
             exists=lambda rid: rid in w.ledgers, load=lambda rid, shared=False: w.ledgers[rid],
             needs_you=real_points.needs_you, last_answer=real_points.last_answer,
             answer_balloon=real_points.answer_balloon, _first_words=lambda t, n=0: t[:n],
-            _LAST_DECISIONS={})
+            _LAST_DECISIONS={}, keep_decisions=lambda rid, dec: None)
         threads = types.SimpleNamespace(_INDEX={rid: ("sig", idx) for rid, idx in w.threads.items()},
                                         _LOCK=threading.Lock(), _BUILDING=set(),
                                         is_threaded=lambda rid: rid in w.threads or rid in w.cold,

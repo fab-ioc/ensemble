@@ -86,6 +86,7 @@ import time.
 """
 from __future__ import annotations
 
+import changes
 import json
 import os
 import threading
@@ -1125,7 +1126,8 @@ def _reserve(rid: str, info: dict) -> bool:
         if rid in _SWITCHING or any(r == rid for r, _ in [*_ROTATING, *_WATCHING]):
             return False
         _SWITCHING[rid] = {**info, "flags": {"stopped": False}, "startedAt": time.time()}
-        return True
+    changes.note("sessions", rid)
+    return True
 
 
 def _unreserve(rid: str, outcome: dict | None) -> None:
@@ -1134,6 +1136,7 @@ def _unreserve(rid: str, outcome: dict | None) -> None:
     if outcome is not None and st is not None:
         _LAST_SWITCH[rid] = {**{k: v for k, v in st.items() if k != "flags"},
                              **outcome, "endedAt": time.time()}
+    changes.note("sessions", rid)
 
 
 def switching(room_id: str) -> bool:
@@ -1464,6 +1467,7 @@ def _manual_switch(project: dict, rid: str, agent: str, model: str) -> dict:
                                               f"fresh PO would start knowing nothing."}
     with GATE:
         _SWITCHING[rid]["phase"] = "starting"
+    changes.note("sessions", rid)
     return _switch_po(project, room, part, agent, model, cause="manual",
                       extra={**asked, "wasLive": was_live})
 

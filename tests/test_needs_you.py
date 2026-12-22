@@ -15,7 +15,10 @@ import unittest
 from unittest import mock
 
 import asks
+import changes
 import chatroom
+import dashboard
+import inbox
 import points
 import tests.test_point_cards as point_cards
 from tests.test_points import _World, turn
@@ -353,6 +356,79 @@ class Decisions(point_cards.Resolver):
             needs = points.view(self.rid)['needs']
         self.assertFalse(asks.cards_ready(self.summary()))
         self.assertEqual(([c['mid'] for c in needs['decisions']], needs.get('pending')), (['c1'], True))
+
+    def test_a_list_read_behind_an_answer_counts_when_it_is_another(self):
+        self.addCleanup(points._LAST_DECISIONS.pop, self.rid, None)
+        self.addCleanup(dashboard._LAST_OPEN_CARDS.pop, self.rid, None)
+        self.say('c1', time.time(), 'Ask: Which one?\n- A\n- B')
+        asks.warm_cards(self.summary())
+        _join_cards()
+        waiting, pending = inbox._decisions(self.summary())
+        self.assertEqual(([c['mid'] for c in waiting], pending), (['c1'], False))
+        self.answer('c1')
+        chatroom.post_message(self.rid, 'user', 'A, please')
+        n = changes.revision()
+        # The card just answered is served while the cards are read again ...
+        waiting, pending = inbox._decisions(self.summary())
+        self.assertEqual(([c['mid'] for c in waiting], pending), (['c1'], True))
+        _join_cards()
+        # ... and the end of that read is a change of its own.
+        said = {(c['kind'], c['id']) for c in changes.since(n)['changes']}
+        self.assertLessEqual({(k, self.rid) for k in ('inbox', 'points', 'tasks', 'chat')}, said)
+        self.assertEqual(points._LAST_DECISIONS[self.rid], [])
+        # The same list again counts nothing, or each fetch would start the next.
+        n = changes.revision()
+        for _ in range(3):
+            asks._CARDS.pop(self.rid, None)
+            self.assertEqual(inbox._decisions(self.summary()), ([], True))
+            _join_cards()
+            self.assertEqual(inbox._decisions(self.summary()), ([], False))
+            self.assertEqual(points.view(self.rid)['needs']['decisions'], [])
+        self.assertEqual(changes.since(n)['changes'], [])
+
+    def test_time_alone_moves_no_counter(self):
+        # What a page polls, asked again hours later: no age in the kept lists.
+        self.addCleanup(points._LAST_DECISIONS.pop, self.rid, None)
+        self.addCleanup(dashboard._LAST_OPEN_CARDS.pop, self.rid, None)
+        now = time.time()
+        self.say('c1', now, 'Ask: Which one for #31?\n- A\n- B')
+        asks.warm_cards(self.summary())
+        _join_cards()
+
+        def poll():
+            self.assertEqual([c['mid'] for c in inbox._decisions(self.summary())[0]], ['c1'])
+            self.assertEqual([c['mid'] for c in points.view(self.rid)['needs']['decisions']], ['c1'])
+            asks._landed(self.rid)
+            for path in ('/api/inbox', '/api/attention', '/api/sessions', f'/api/room?id={self.rid}'):
+                self.assertEqual(self.call('GET', path)[0], 200, path)
+        poll()
+        _join_cards()
+        n = changes.revision()
+        for hours in (1, 30, 24 * 40):
+            asks._OPEN.pop(self.rid, None)          # worked out again, not kept
+            with mock.patch('time.time', return_value=now + hours * 3600):
+                poll()
+                _join_cards()
+        self.assertEqual(changes.since(n)['changes'], [])
+
+    def test_a_read_asked_for_while_reading_runs_once_more(self):
+        go, began = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(_room):
+            began.set()
+            go.wait(10)
+            return {}, set()
+        with mock.patch.object(asks, '_room_cards', side_effect=slow) as read, \
+                mock.patch.object(asks, '_landed') as landed:
+            asks.warm_cards(self.summary())
+            self.assertTrue(began.wait(10))
+            asks.warm_cards(self.summary())
+            asks.warm_cards(self.summary())
+            go.set()
+            _join_cards()
+        self.assertEqual((read.call_count, landed.call_count), (2, 2))
+        self.assertNotIn(self.rid, asks._WARMING | asks._WARM_AGAIN)
 
     def test_seen_endpoint(self):
         led = points.load(self.rid)

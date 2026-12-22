@@ -22,6 +22,7 @@ These pages follow the dashboard as you use it. Every picture shows a fictional 
 
 - [Developing Ensemble](contributing.md): run it from a clone, test it, cut a release
 - [Contributor guide](developer.md)
+- [What changed since N](changes.md): `/api/changes` and `/api/events`
 - [The hub's own readings](metrics.md): `/api/metrics` and `/api/debug/stacks`
 
 ![Paper-theme Recipe Box project in a demo hub](images/overview.png)

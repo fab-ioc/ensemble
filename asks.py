@@ -44,6 +44,7 @@ any other.
 from __future__ import annotations
 
 import bounded
+import changes
 import functools
 import re
 import os
@@ -754,6 +755,7 @@ _LOCK = threading.Lock()
 _SID_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessions")       # sid → (stat, [(mid, ts, [questions])])
 _ROOM_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.rooms")      # room id → (updatedAt, [(mid, ts, [questions])])
 _RESULT: tuple[float, dict] = (0.0, {})
+_RESULT_REV = 0         # its mark (changes.building)
 
 
 # P409: the pick-any asks of the cards read so far, {mid: {n}}, for the
@@ -1498,6 +1500,7 @@ def cards_ready(summary: dict) -> bool:
 
 
 _WARMING: set = set()
+_WARM_AGAIN: set = set()        # asked for once more while being read: what changed meanwhile is read too
 _WARM_LOCK = threading.Lock()
 
 
@@ -1507,19 +1510,43 @@ def warm_cards(summary: dict) -> None:
     poll never waits on it."""
     rid = (summary or {}).get("id", "")
     with _WARM_LOCK:
-        if not rid or rid in _WARMING:
+        if not rid:
+            return
+        if rid in _WARMING:
+            _WARM_AGAIN.add(rid)
             return
         _WARMING.add(rid)
 
     def run():
-        try:
-            _room_cards(summary)
-        except Exception as e:      # noqa: BLE001 — the next poll tries again
-            print(f"[asks] {rid}: cards not read: {e!r}", flush=True)
-        finally:
+        room = summary
+        while True:
+            try:
+                _room_cards(room)
+                _landed(rid)
+            except Exception as e:      # noqa: BLE001 — the next poll tries again
+                print(f"[asks] {rid}: cards not read: {e!r}", flush=True)
             with _WARM_LOCK:
-                _WARMING.discard(rid)
+                if rid not in _WARM_AGAIN:
+                    _WARMING.discard(rid)
+                    return
+                _WARM_AGAIN.discard(rid)
+            room = {"id": rid}          # as it is by now
     threading.Thread(target=run, name=f"cards-{rid}", daemon=True).start()
+
+
+def _landed(rid: str) -> None:
+    """The cards are read: work out what is open, as the room and its ledger
+    are now, and count it when it is another list than the one shown
+    meanwhile. Only then: an agent at work grows its transcript all the time,
+    and each fetch would start the next read."""
+    room = _d.chatroom.get_room(rid)
+    if room is None:
+        return
+    _d.points.keep_decisions(rid, decisions(room))
+    cards = open_cards(room)
+    if _d._LAST_OPEN_CARDS.get(rid, []) != cards:
+        _d._LAST_OPEN_CARDS[rid] = cards
+        changes.note("chat", rid)
 
 
 def balloon_asks(room_id: str, mid: str, room: dict | None = None) -> list[dict]:
@@ -1630,12 +1657,12 @@ def realign_all() -> None:
 def open_by_room(summaries: list[dict], now: float | None = None) -> dict[str, list[dict]]:
     """:func:`open_in` for every room, worked out at most every
     :data:`CACHE_S` (the attention poll asks every second and a half)."""
-    global _RESULT
+    global _RESULT, _RESULT_REV
     now = time.time() if now is None else now
     with _d.holding(_LOCK):
-        if now - _RESULT[0] < CACHE_S:
+        if now - _RESULT[0] < CACHE_S and changes.fresh(_RESULT_REV):
             return _RESULT[1]
-        out = {}
+        out, rev = {}, changes.asked()          # the summaries are the caller's: as new as it was asked for
         for s in summaries:
             if not s.get("launched", True) or _d.normalize_workflow(s.get("workflow")) == "done":
                 continue
@@ -1646,7 +1673,7 @@ def open_by_room(summaries: list[dict], now: float | None = None) -> dict[str, l
                 continue
             if got:
                 out[s["id"]] = got
-        _RESULT = (now, out)
+        _RESULT, _RESULT_REV = (now, out), rev
         return out
 
 

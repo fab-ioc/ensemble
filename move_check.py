@@ -44,6 +44,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import changes
 import threading
 import time
 from pathlib import Path
@@ -351,6 +352,7 @@ def _write_state(data: dict) -> None:
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     os.replace(tmp, p)
+    changes.note("settings")
 
 
 def log(msg: str) -> None:

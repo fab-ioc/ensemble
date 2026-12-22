@@ -40,6 +40,7 @@ import re
 import threading
 import time
 from pathlib import Path
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -244,6 +245,8 @@ def _save(d: dict) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(d, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        changes.note_new("inbox", f"{f}#inbox", d)      # the limit pass saves the same again
+        changes.note_new("sessions", f"{f}#sessions", d)
     except OSError:
         pass
 

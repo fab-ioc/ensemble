@@ -61,6 +61,7 @@ import unicodedata
 from datetime import datetime, timezone, timedelta
 
 import feedback
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -136,6 +137,8 @@ def _save(state: dict, strict: bool = False) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(state, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        # When GitHub was last asked is no news: that moves with every poll.
+        changes.note_new("inbox", f, lambda: {k: v for k, v in state.items() if k not in ("lastPoll", "lastGood")})
     except OSError as e:
         _log(f"cannot save what was seen: {e}")
         if strict:

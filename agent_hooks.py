@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import collections
 import re
+import changes
 import threading
 import time
 
@@ -197,6 +198,13 @@ def _effective(held: dict | None) -> dict | None:
     return out
 
 
+def _shown(state: dict | None) -> tuple:
+    """What of a state a page shows: not each tool call of a working agent."""
+    s = state or {}
+    return (s.get("state"), s.get("waits"), s.get("detail") if s.get("state") != "working" else "",
+            s.get("limit"), s.get("mode"), s.get("denied"))
+
+
 def record(payload, owner, now: float | None = None) -> dict:
     """Take one post of ``agent_hook.py``. ``owner(pty_id)`` returns the
     ``(room, identity)`` of a terminal the hub owns, or None. Returns
@@ -248,6 +256,9 @@ def record(payload, owner, now: float | None = None) -> dict:
             _STATES.pop(next(iter(_STATES)))
     changed = (before or {}).get("state") != (after or {}).get("state") or \
         (before or {}).get("at") != (after or {}).get("at")
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
     return {"ok": True, "state": (after or {}).get("state", ""), "changed": changed}
 
 
@@ -272,10 +283,15 @@ def invalidate(pty_id: str, at: float, own_only: bool = False) -> dict | None:
         held = _STATES.get(pty_id)
         if not held:
             return None
+        before = _effective(held)
         held["waits"][:] = [w for w in held["waits"] if w["at"] > at or (own_only and w["agent"])]
         if held["base"] and held["base"]["at"] <= at:
             held["base"]["stale"] = True
-        return _effective(held)
+        after, room = _effective(held), held["room"]
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
+    return after
 
 
 def set_limit(pty_id: str, hit: dict | None, session_id: str = "") -> dict | None:
@@ -291,11 +307,16 @@ def set_limit(pty_id: str, hit: dict | None, session_id: str = "") -> dict | Non
             return _effective(held) if held else None
         if session_id and held.get("sessionId") and held["sessionId"] != session_id:
             return _effective(held)
+        before = _effective(held)
         if hit:
             base["limit"] = {k: hit.get(k) for k in ("model", "family", "line", "resetAt", "at")}
         else:
             base.pop("limit", None)
-        return _effective(held)
+        after, room = _effective(held), held["room"]
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
+    return after
 
 
 def forget(pty_id: str) -> None:

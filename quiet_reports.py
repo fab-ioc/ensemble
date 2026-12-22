@@ -32,6 +32,7 @@ import threading
 import time
 from pathlib import Path
 
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -78,6 +79,7 @@ def _load() -> dict:
 def _save() -> None:
     try:
         durable.write_text(_state_file(), json.dumps(_STATE or {}, indent=1, ensure_ascii=False))
+        changes.note("inbox")
     except OSError as e:
         _log(f"cannot save the queue: {e}")
 

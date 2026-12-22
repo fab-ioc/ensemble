@@ -57,6 +57,7 @@ import bounded
 import po_usage
 from datetime import datetime, timedelta
 from pathlib import Path
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -235,6 +236,7 @@ def _save(state: dict) -> None:
         tmp = f.with_suffix(".json.tmp")
         durable.write_tmp(tmp, json.dumps(state, indent=2, ensure_ascii=False))
         tmp.replace(f)
+        changes.note_new("inbox", f, state)
     except OSError as e:
         _log(f"cannot save what was delivered: {e}")
 

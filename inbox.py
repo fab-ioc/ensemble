@@ -52,6 +52,7 @@ Clear all, another project).
 from __future__ import annotations
 
 import bounded
+import changes
 import threading
 import time
 
@@ -77,7 +78,7 @@ DEBUG_DAYS = 14                 # debug: asks left out are listed back to this m
 
 _LOCK = threading.Lock()
 _BUILD_LOCK = threading.Lock()  # one build at a time: concurrent misses wait for it (PO fix 3)
-_CACHE: dict[bool, tuple[float, dict]] = {}     # debug → (when, the unfiltered build)
+_CACHE: dict[bool, tuple[float, dict, int]] = {}     # debug → (when, the unfiltered build, its mark: changes.building)
 _GEN = [0]                      # bumped by forget(): a build begun before it is not kept
 COLD_THREADS_S = 30.0           # a PO chat not opened since start: its signature checked again after this
 _COLD_THREADS: dict[str, tuple[float, dict]] = bounded.BoundedDict(200, name="inbox.coldThreads")   # room id → (when checked, index) of that look
@@ -223,14 +224,16 @@ def _cap(t: str) -> str:
 def _decisions(s: dict) -> tuple[list, bool]:
     """A PO chat's Decisions as its Needs you shows them: ``(waiting,
     pending)``. The first read of a chat's cards can take seconds: read in the
-    background and use the last list worked out (as points._needs_view)."""
+    background and use the last list worked out (as points._needs_view); it is counted when it brings another list."""
     asks, points = _d.asks, _d.points
     rid = s["id"]
     if not asks.cards_ready(s):
         asks.warm_cards(s)
         return list(points._LAST_DECISIONS.get(rid) or []), True
     led = points.load(rid, shared=True) if points.exists(rid) else {}
-    return asks.decisions(s, led), False
+    now = asks.decisions(s, led)
+    points.keep_decisions(rid, now)
+    return list(now), False
 
 
 def _why_not_open(s: dict, led: dict, now: float) -> list[dict]:
@@ -322,6 +325,7 @@ def _read_threads(th_mod, rid: str) -> None:
         idx = th_mod.build(rid, show_progress=False, keep=False)
         with _LOCK:
             _COLD_THREADS[rid] = (time.time(), idx or {})
+        changes.note_new("inbox", f"cold-threads#{rid}", (idx or {}).get("sig"), rid)   # it lands after the answer
     except Exception as e:      # noqa: BLE001 — the next poll tries again
         print(f"[inbox] {rid}: threads not read: {e!r}", flush=True)
     finally:
@@ -703,17 +707,18 @@ def snapshot(project_id: str = "", debug: bool = False) -> dict:
         now = time.time()
         with _LOCK:
             hit = _CACHE.get(debug)
-        if not (hit and now - hit[0] < CACHE_S):
+        if not (hit and now - hit[0] < CACHE_S and changes.fresh(hit[2])):
             hub_metrics.acquire(_BUILD_LOCK)     # #485: a page that left stops waiting
             try:
                 with _LOCK:
                     hit = _CACHE.get(debug)
                 now = time.time()
-                if not (hit and now - hit[0] < CACHE_S):
+                if not (hit and now - hit[0] < CACHE_S and changes.fresh(hit[2])):
                     with _LOCK:
                         gen = _GEN[0]
-                    with hub_metrics.shared():      # kept for every reader: never cut short
-                        hit = (now, _build_all(debug, now))
+                    # kept for every reader: never cut short
+                    with hub_metrics.shared(), changes.building() as rev:
+                        hit = (now, _build_all(debug, now), rev)
                     with _LOCK:
                         if _GEN[0] == gen:  # a forget() during the build: it may be stale
                             _CACHE[debug] = hit

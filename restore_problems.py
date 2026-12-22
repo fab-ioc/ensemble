@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import changes
 import threading
 import time
 from pathlib import Path
@@ -47,6 +48,7 @@ def _write(data: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+    changes.note("inbox")
 
 
 def po_room(rid: str) -> str:

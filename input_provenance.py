@@ -12,6 +12,7 @@ does.  It stores the fields needed to prove who supplied it and to render it.
 """
 from __future__ import annotations
 
+import changes
 import bounded
 import hashlib
 import json
@@ -180,6 +181,7 @@ def record(room_id: str, identity: str, text: str, info: dict,
             with p.open("a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
         _CACHE[str(p)] = (signature(room_id), kept)
+    changes.note("chat", room_id)
     return dict(row)
 
 

@@ -45,6 +45,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+import changes
 import durable
 
 _d = None  # the dashboard module, set by bind()
@@ -124,6 +125,8 @@ def _save(room_id: str, items: list[dict]) -> None:
             tmp.unlink()
         except OSError:
             pass
+    changes.note("chat", room_id)
+    changes.note("inbox", room_id)      # a send not taken is on the attention list
 
 
 def _prune(items: list[dict], now: float) -> list[dict]:
