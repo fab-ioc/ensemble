@@ -274,6 +274,38 @@ class Watcher(unittest.TestCase):
         self.assertEqual(look(state="blocked", reason="no file 3"), [("attention", "")])
         self.assertEqual(look(state="blocked", reason="no file 4"), [("attention", "")])
 
+    def quick(self, ptys, statuses, files):
+        """What one quick look counts, with these agents and transcripts."""
+        room = {"participants": [{"kind": "agent", "identity": i, "agent": a, "sessionId": s, "ptyId": p}
+                                 for i, a, s, p in (("claude", "claude", "s1", "p1"), ("codex", "codex", "s2", "p2"))]}
+        codex = mock.Mock(rollouts_for_session=lambda sid: [sid])
+        with mock.patch.object(d.ptyrun, "list_sessions", lambda: [
+                    {"id": p, "alive": alive, "idleSeconds": idle, "meta": {"room": "r"}} for p, alive, idle in ptys]), \
+                mock.patch.object(d.attention, "_claude_status_by_session", lambda *a, **k: statuses), \
+                mock.patch.object(change_watch.chatroom, "get_room", lambda *a, **k: room), \
+                mock.patch.object(d, "find_transcript", lambda sid, **k: sid), \
+                mock.patch.object(d.agents, "get_agent", lambda kind: codex), \
+                mock.patch.object(change_watch, "_size", lambda f: files.get(f)):
+            return sorted(self.counted(change_watch.quick_look))
+
+    def test_the_quick_look(self):
+        with mock.patch.multiple(change_watch, _SAID=None, _TURNS=None, _CODEX={}):
+            ptys = [("p1", True, 9), ("p2", True, 9)]
+            st, files = {"s1": ("idle", 0)}, {"s1": 1, "s2": 1}
+            self.assertEqual(self.quick(ptys, st, files), [("said", ""), ("turn", "")], "the first look: any")
+            self.assertEqual(self.quick(ptys, st, files), [])
+            self.assertEqual(self.quick(ptys, st, {"s1": 2, "s2": 1}), [("said", "s1")], "Claude wrote")
+            self.assertEqual(self.quick(ptys, st, {"s1": 2, "s2": 2}), [("said", "s2")], "Codex wrote")
+            files = {"s1": 2, "s2": 2}
+            self.assertEqual(self.quick(ptys, {"s1": ("busy", 1)}, files), [("turn", "s1")], "Claude's own word")
+            st = {"s1": ("busy", 2)}
+            self.assertEqual(self.quick(ptys, st, files), [], "since when is no news")
+            ptys = [("p1", True, 9), ("p2", True, 0.1)]
+            self.assertEqual(self.quick(ptys, st, files), [("turn", "p2")], "the terminal prints")
+            self.assertEqual(self.quick([("p1", True, 9), ("p2", True, 1.9)], st, files), [], "still printing")
+            self.assertEqual(self.quick([("p1", True, 9), ("p2", True, 3)], st, files), [("turn", "p2")], "quiet")
+            self.assertEqual(self.quick([("p1", True, 9), ("p2", False, 3)], st, files), [("turn", "p2")], "ended")
+
     def test_an_error_in_one_part_leaves_the_others(self):
         with mock.patch.object(d, "transcript_stats", side_effect=OSError("x")), \
                 mock.patch.object(d.attention, "_claude_status_by_session", lambda *a, **k: {"s": (str(time.time()), 0)}), \

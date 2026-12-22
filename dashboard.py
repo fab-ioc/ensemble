@@ -24957,7 +24957,9 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_events(self, told: int | None) -> None:
         """SSE: what changed since ``told``, then each change as it happens.
         This thread answers once and ends; changes.py keeps the socket."""
-        if changes.full():
+        # A plain ThreadingHTTPServer (many tests) cannot keep the connection: its
+        # pages ask as they do without a line, not on one that drops each time.
+        if changes.full() or not hasattr(self.server, "hand_over"):
             self._send_json(503, {"error": "too_many_streams"})
             return
         first = changes.since(told)
