@@ -7,6 +7,7 @@ the caller's `n` bounds the finished tasks alone, and a task someone needs
 carries a spec's revision, not the spec: the Spec pane asks for the text."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import os

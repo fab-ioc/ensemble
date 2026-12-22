@@ -5,6 +5,7 @@ without a time, and the label in both a full balloon's and a row's header.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import subprocess

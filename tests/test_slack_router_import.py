@@ -1,6 +1,7 @@
 """#438 Stage B: the import of an old router's setup, read in place, and the comparison.
 
 Everything here is made up: no real Slack content, names or ids."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import hashlib
 import importlib.util
 import json

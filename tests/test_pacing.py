@@ -1,4 +1,5 @@
 """The burn rate, its seat rule and the brake on new work (#291)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import threading

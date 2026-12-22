@@ -1,4 +1,5 @@
 """Browser queue behavior while the hub socket is briefly unavailable."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import shutil
 import subprocess
 import unittest

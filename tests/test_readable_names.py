@@ -3,6 +3,7 @@ a Markdown heading, an HTML title, else the name with spaces; only the start
 of a file read; one read per file version."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile

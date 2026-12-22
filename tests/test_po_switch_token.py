@@ -4,6 +4,7 @@ started with CHAT_TOKEN empty, so it had no Ensemble tools); a launch or a
 resume of a seat that has no token is refused, never started deaf."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import types
 import unittest

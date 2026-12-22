@@ -2,6 +2,7 @@
 come back as a bodiless 304 while they have not changed: the page asks with
 the ETag of the copy it holds. #231: the browser does that by itself on
 HTTP/1.1 (tests/test_http11.py), so the page keeps no copy of its own."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import threading
 import unittest
 from pathlib import Path

@@ -14,6 +14,7 @@ as on the hub.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock

@@ -17,6 +17,7 @@ Run for real against git in a temp folder laid out like a projects root:
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

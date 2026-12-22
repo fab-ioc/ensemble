@@ -1,4 +1,5 @@
 """The latest channel mid survives an unchanged (including cached 304) poll."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 
 import dashboard

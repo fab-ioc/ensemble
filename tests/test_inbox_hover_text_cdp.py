@@ -34,6 +34,7 @@ Set ENSEMBLE_SHOTS=<dir> for a screenshot of a hovered row at each width.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import unittest
 

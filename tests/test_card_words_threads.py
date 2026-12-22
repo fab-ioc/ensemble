@@ -3,6 +3,7 @@ after it are one balloon on the page (session.html joinAskWords), so in a
 threaded PO chat they are always in one place (threads.assign)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 
 import threads

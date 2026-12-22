@@ -3,6 +3,7 @@ agents is never started by the hub, its usage is not read, and the last kind
 on cannot be switched off. Every case runs both ways (Codex off, Claude off)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import tempfile

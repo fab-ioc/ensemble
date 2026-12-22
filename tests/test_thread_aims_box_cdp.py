@@ -6,6 +6,7 @@ the conversation in the project's tab (PD.thrIn), or as a tab of its own
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

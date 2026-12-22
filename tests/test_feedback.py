@@ -1,3 +1,4 @@
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import subprocess

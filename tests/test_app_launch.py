@@ -1,5 +1,6 @@
 """The built app's start (app_launch): what holds the port, what the person is
 told, stopping an older hub, and a hub that stops while starting."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import errno
 import http.server
 import json

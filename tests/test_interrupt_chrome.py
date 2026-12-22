@@ -1,4 +1,5 @@
 """Stop and Escape in a real Chrome chat at laptop and phone sizes."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

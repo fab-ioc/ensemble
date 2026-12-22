@@ -7,6 +7,7 @@ each open's first answer, as the page asks for it, and its polls.
 
     PYTHONPATH="<repo>;<repo>/tests" py -m unittest test_open_budgets
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

@@ -1,6 +1,7 @@
 """Structured questions, routing, fallback cards, and click acknowledgement."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import types
 import io
 import json

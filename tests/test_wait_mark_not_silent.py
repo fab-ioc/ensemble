@@ -8,6 +8,7 @@ task; once the mark has ended it counts again.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import time
 import unittest
 from pathlib import Path

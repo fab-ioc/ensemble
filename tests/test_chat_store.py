@@ -2,6 +2,7 @@
 the PO queue and the cards' mark goes through chat_store. The first half reads
 the hub's code and fails for a change that goes round the store; the second
 makes each kind of change and sees the store told."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import ast
 import contextlib
 import io

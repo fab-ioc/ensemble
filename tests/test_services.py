@@ -5,6 +5,7 @@ says. Its checks run in the test's thread (tick(background=False) or
 run_check); a PO is "idle" or "busy" as the test says, and what the hub would
 type into it is captured.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import shutil

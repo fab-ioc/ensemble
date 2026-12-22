@@ -8,6 +8,7 @@ screen it leaves up as a stalled seat. Every config here lives in a temporary
 folder; the real home is never read or written.
 """
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import itertools
 import json
 import os

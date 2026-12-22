@@ -1,4 +1,5 @@
 """A chat interrupt targets only a live working agent and is a person action."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import io
 import json

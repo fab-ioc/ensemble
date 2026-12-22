@@ -7,6 +7,7 @@ make no row. A person's own conversation keeps its row. Deep search leaves the
 same ones out of Past sessions."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import itertools
 import json
 import os

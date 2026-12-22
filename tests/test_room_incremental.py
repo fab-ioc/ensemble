@@ -1,4 +1,5 @@
 """Room index and cursor safety on a growing chat."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import tempfile

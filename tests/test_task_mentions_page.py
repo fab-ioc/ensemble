@@ -20,6 +20,7 @@ Chrome. The chip and card behaviour itself: tests/test_task_chip_page.py.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

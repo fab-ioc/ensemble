@@ -1,6 +1,7 @@
 """First-run setup uses Settings' persisted keys and only opens on a new hub."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import tempfile

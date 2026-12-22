@@ -5,6 +5,7 @@ thread's tab of its own (pdThreadTab, a Ctrl-click) is what goes to a window.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

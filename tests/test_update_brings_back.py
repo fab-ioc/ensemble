@@ -14,6 +14,7 @@ running before it.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import http.client
 import json
 import os

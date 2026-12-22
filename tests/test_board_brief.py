@@ -1,4 +1,5 @@
 """The PO's bounded board snapshot, its prompt routes, and advisory archive ask."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import tempfile
 import time

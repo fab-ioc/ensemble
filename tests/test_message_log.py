@@ -3,6 +3,7 @@
 A post appends one line; a message taken back writes the log again; a room
 file from before keeps its messages until its first write, which keeps a copy
 of the original. A damaged or missing log never stops the room from reading."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import unittest

@@ -1,7 +1,8 @@
 """A test never writes the person's own hub (#450, P531).
 
-The run has a home of its own: before any test module imports the hub, HOME
-(and USERPROFILE, and the temp folder) point at a throwaway folder, so the
+The run has a home of its own (own_home.py, which every test file imports
+first, so it holds under any runner): before any test module imports the hub,
+HOME (and USERPROFILE, and the temp folder) point at a throwaway folder, so the
 hub's ~/.ensemble, settings.json and ~/EnsembleProjects are that folder's, and
 a hub a test starts as a subprocess inherits it. Nothing here writes the
 person's own settings.json or projects folder, not even to put a value back:
@@ -15,34 +16,32 @@ made it (or the first test of a class whose setUpClass made it), or the run,
 and names it. Folders are never deleted here: a real project made during the
 run has a project.json and is not counted.
 
-Nor the project repo's git config (#455): git_env.isolate() strips the GIT_DIR
-and other GIT_* a `git bisect run`, `git rebase -x` or a hook hands the run, and
+Nor the project repo's git config (#455): git_env.isolate(), which own_home
+calls, strips the GIT_DIR and other GIT_* a `git bisect run`, `git rebase -x` or a hook hands the run, and
 gives git a global config of its own; the guard below fails a test that still
 changed the repo's shared .git/config (core.bare, [user], ...) and puts it back
 (or says it could not, and fails every test after it until it can).
 """
-import atexit
 import hashlib
 import json
 import os
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import own_home  # noqa: E402  (before any test module: the run's own home, git isolated)
 import git_env  # noqa: E402
 
-_LEAKED = git_env.isolate()
 _GIT_GUARD = git_env.ConfigGuard([
     git_env.common_config(git_env.ROOT),
-    git_env.gitdir_config(_LEAKED.get("GIT_DIR")),
+    git_env.gitdir_config(own_home.LEAKED.get("GIT_DIR")),
     *os.environ.get("ENSEMBLE_TEST_GUARD_GIT_CONFIG", "").split(os.pathsep),
 ])
 
-REAL_HOME = Path.home()
+REAL_HOME = own_home.REAL_HOME
+TEST_HOME = own_home.TEST_HOME
 SETTINGS = REAL_HOME / ".ensemble" / "settings.json"
 
 
@@ -78,34 +77,6 @@ def _entries(root: Path) -> set:
 _SUM = _checksum(SETTINGS)
 _ROOTS = _real_roots()
 _SEEN = {root: _entries(root) for root in _ROOTS}
-
-# P531: the run's own home, set before any test module imports the hub (the
-# hub reads Path.home() at import). The temp folder is inside it, so a test's
-# temp folder is a folder of the hub's (throwaway) home.
-# The run's home is in a temp folder the hub knows as one (its folders are then
-# a throwaway home's own): a TMPDIR elsewhere (a CI scratch folder) on POSIX
-# gives way to /tmp.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import temp_folders  # noqa: E402
-
-_BASE = tempfile.gettempdir()
-if os.name != "nt" and os.path.isdir("/tmp") and not temp_folders.temp_folder_of(
-        _BASE, home="", roots=temp_folders.POSIX_PLACES):
-    _BASE = "/tmp"
-TEST_HOME = Path(tempfile.mkdtemp(prefix="ens-home-", dir=_BASE)).resolve()
-(TEST_HOME / "tmp").mkdir()
-# A hub that has a settings file, as the person's has: with none the hub is new
-# (dashboard._SETUP_FRESH_AT_BOOT) and its setup wizard covers every page.
-(TEST_HOME / ".ensemble").mkdir()
-(TEST_HOME / ".ensemble" / "settings.json").write_text("{}", encoding="utf-8")
-for _key in ("HOME", "USERPROFILE"):
-    os.environ[_key] = str(TEST_HOME)
-for _key in ("TMPDIR", "TEMP", "TMP"):
-    os.environ[_key] = str(TEST_HOME / "tmp")
-tempfile.tempdir = None
-atexit.register(shutil.rmtree, TEST_HOME, True)
-assert Path.home() == TEST_HOME, "the run's home did not take"
-assert "dashboard" not in sys.modules, "the hub was imported before the run had its own home"
 
 
 def _wrote_the_persons_hub() -> list:

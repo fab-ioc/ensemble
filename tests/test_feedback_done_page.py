@@ -5,6 +5,7 @@ send keeps the text, the next open is blank, and an unsent draft is labelled
 and can be cleared. Computer (1440) and phone (390) widths.
 
 GitHub and the relay are stubbed: nothing here can file a real issue."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import threading
 import unittest

@@ -18,6 +18,7 @@ then redid a whole check pass. Three cuts, each kept honest here:
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import time

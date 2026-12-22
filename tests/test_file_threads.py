@@ -6,6 +6,7 @@ since is said; and a send into a thread from the file view is that thread's
 reply, as one typed in the thread's own box."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import time
 from urllib.parse import quote
 from unittest import mock

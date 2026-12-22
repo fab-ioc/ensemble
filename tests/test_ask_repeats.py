@@ -9,6 +9,7 @@ card's link, i.e. its chip. A fresh session's brief lists its open cards.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import re
 import shutil
 import types

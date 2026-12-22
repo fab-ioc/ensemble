@@ -1,5 +1,6 @@
 """A point's question card (#206): the agent's card that follows a point,
 and a point chip that lands on it while it waits ("the P515 card" always)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import subprocess

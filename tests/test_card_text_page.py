@@ -5,6 +5,7 @@ the point chip naming the same message is not shown again, no "http" is in
 the card's text, the chip in an option lands on its message without
 answering the card, and an option's links sit beside its answer button, not
 in it: Tab reaches each, Enter on the button answers."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

@@ -2,6 +2,7 @@
 its messages; the room's file and log stay as they are and are read whole
 only when the task is opened or changed. The cards are kept in a file, used
 only while the room file is the one they were made from."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import time

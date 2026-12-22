@@ -1,6 +1,7 @@
 """The move check (#331): paths from another machine, broken worktrees and
 conversations under an old slug. Throwaway state only: a fake hub module, a
 temp projects root, temp git repositories."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

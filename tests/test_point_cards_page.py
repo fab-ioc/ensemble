@@ -1,6 +1,7 @@
 """A point chip whose point waits on a question card (#206), over CDP on an
 isolated hub at 1440 and 390 px: the chip's card offers the question first
 and his message second, and each lands centred on what it names."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

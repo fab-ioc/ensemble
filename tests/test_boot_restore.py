@@ -12,6 +12,7 @@ not arrive raise an alarm (P190).
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import time

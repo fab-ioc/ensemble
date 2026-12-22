@@ -3,6 +3,7 @@
 An agent's tool call finds its room from the index, the project files are
 parsed again only when they change, the stall check looks only at running
 rooms, and old launch files are removed."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import tempfile

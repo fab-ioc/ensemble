@@ -2,6 +2,7 @@
 (every answer says where it ends, a body is always read before the answer),
 an idle connection is closed after KEEPALIVE_IDLE_S, a stopping server closes
 the ones it holds, and a browser revalidates a GET answer by itself."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import gzip
 import http.client
 import json

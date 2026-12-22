@@ -4,6 +4,7 @@ Settings reports it on when that unit is enabled, and the toggle enables or
 disables it. A checkout's service, and a source checkout, are left alone."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import subprocess
 import sys

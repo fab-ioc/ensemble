@@ -1,6 +1,7 @@
 """Dock v0.14.1 and Ensemble's IntelliJ Dark theme contract."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import unittest
 from pathlib import Path
