@@ -160,10 +160,10 @@ def slides(small):
 
 def pictures(video: Path, work: Path, threads: int, length: float) -> bool:
     """False: an earlier run made them."""
-    import av
     done, new = work / "pictures", work / "pictures-new"
     if done.is_dir():
         return False
+    import av
     small, times, keys = looks(video, threads, length)
     found = slides(small)
     del small

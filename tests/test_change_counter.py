@@ -424,7 +424,7 @@ NOT_COUNTED = {
         state_db._mark_told""",
     "video captures (#510): no page shows them yet, their page's task adds the kind": """
         captures._save captures.piece captures.note_reading capture_jobs._Jobs.alone capture_jobs._Jobs.run
-        capture_tools.note capture_tools.fetch capture_tools._uv capture_tools.make
+        capture_tools.note capture_tools.fetch capture_tools._held capture_tools._uv capture_tools.make
         capture_worker.main capture_worker.sound capture_worker.write""",
     "logs": """
         agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run dashboard.RotatingLog.__init__
