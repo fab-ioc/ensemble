@@ -11,7 +11,8 @@ monitor, no boot restore. The PO chats named by --live get a stand-in agent
 (a terminal that takes what is typed and says nothing), so a send to them
 is typed in as it is to a running PO.
 
-Every request is timed (from its request line to its answer) and written to
+Every request is timed (from its request line to its answer; with
+ENSEMBLE_FRONT_DOOR=1 at the front door, both servers together) and written to
 DIR/requests.jsonl; DIR/lag.jsonl has, per second, how late a 2 ms sleep
 woke (the interpreter held by something else: what a page waits on too).
 """
@@ -73,20 +74,28 @@ def parse_request(self):
 _one = D.Handler.handle_one_request
 
 
+def _answer_note(method: str, target: str, seconds: float) -> None:
+    path, _, query = target.partition("?")
+    _note({"at": round(time.time() - T0, 3), "m": method, "p": path, "q": query[:300],
+           "ms": round(seconds * 1000, 1)})
+
+
 def handle_one_request(self):
+    if type(self.connection).__name__ == "LinkEnd":
+        return _one(self)       # behind the front door, which times it (ED-500)
     _tl.t = None
     try:
         _one(self)
     finally:
         t = getattr(_tl, "t", None)
         if t is not None and getattr(self, "path", ""):
-            path, _, query = str(self.path).partition("?")
-            _note({"at": round(time.time() - T0, 3), "m": self.command, "p": path, "q": query[:300],
-                   "ms": round((time.perf_counter() - t) * 1000, 1)})
+            _answer_note(self.command, str(self.path), time.perf_counter() - t)
 
 
 D.Handler.parse_request = parse_request
 D.Handler.handle_one_request = handle_one_request
+if hasattr(D, "front_door"):    # the front door's answers, its own time with today's server's
+    D.front_door.ON_ANSWER = _answer_note
 # Chrome here is a child of this session's agent: not an agent's request.
 D.Handler._agent_peer = lambda self, *a, **k: ""
 try:

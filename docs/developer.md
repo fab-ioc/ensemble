@@ -16,11 +16,13 @@ The repository keeps these root modules in place because tests, packaging and im
 | `session.html` | A task's or PO's chat page |
 | `fileview.html` | The file viewer that links open in |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
+| `front_door.py`, `front_door_app.py` | Which server listens on the port, and the Starlette front door, off by default ([front-door.md](front-door.md)) |
 | `changes.py` | The change counter: every save counted, "what changed since N" ([changes.md](changes.md)) |
 | `change_watch.py` | Looks, while a page listens, at what changes without a save (transcripts, clock states, page files) and counts it |
 | `static/hub-line.js` | The browser's one live line to the hub, and which list is read when |
 | `chat_store.py` | The one door for saves of a chat, its points, threads, sends and cards ([changes.md](changes.md#the-chat-store)) |
 | `state_db.py` | The database beside the hub's files: writing, checks and the way back ([database.md](database.md)) |
+| `db_lists.py`, `list_facts.py` | The task and project lists read from that database, side by side with the files first; what the lists say from a chat's messages ([database.md](database.md#where-the-lists-are-read-from)) |
 | `indexer.py`, `index_reader.py`, `transcript_facts.py` | The indexer helper, a program of its own that reads transcripts and chats for the session list and the search; the hub's side of it; what is read from a transcript line ([indexer.md](indexer.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
 | `ensemble_tools.py` | The `ensemble_*` MCP tools and their role checks |
@@ -46,6 +48,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `install-systemd.sh` | Linux: the systemd user unit (`ensemble` starts and stops there too) |
 | `restart_guard.py` | Linux: moves a project's long-running processes out of the hub's cgroups before its unit stops |
 | `requirements.txt` | `pywinpty` / `ptyprocess` |
+| `requirements-front-door.txt` | The front door's packages, pinned with hashes |
 | `ensemble_app.py`, `app_launch.py`, `app_version.py`, `app_update.py`, `app_setup.py` | The built app: its entry, start, version, Update now from GitHub Releases, agent check and start at sign-in |
 | `packaging/`, `.github/workflows/release.yml` | The PyInstaller build, the Windows installer (Inno Setup) and the release workflow |
 | `LICENSE` | MIT |
