@@ -33,6 +33,7 @@ the doorbell live in ``dashboard.py`` (which injects a ``ring`` callback).
 """
 from __future__ import annotations
 
+import contextlib
 import bounded
 import json
 import copy
@@ -415,9 +416,16 @@ def message_index(messages, mid: str, below: int | None = None) -> int | None:
     return next((i for i, m in enumerate(messages or []) if m.get("id") == mid and (below is None or i < below)), None)
 
 
+def moment(messages):
+    """A ``with`` around looking for a message's place and reading by it: a
+    message taken back in between would leave another one there."""
+    return messages.moment() if hasattr(messages, "moment") else contextlib.nullcontext()
+
+
 def message_by_id(messages, mid: str) -> dict | None:
-    at = message_index(messages, mid)
-    return None if at is None else messages[at]
+    with moment(messages):
+        at = message_index(messages, mid)
+        return None if at is None else messages[at]
 
 
 def _now() -> float:

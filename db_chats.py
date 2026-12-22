@@ -111,35 +111,78 @@ class Messages(collections.abc.Sequence):
     as they are asked for. A message's place in the chat is its row's ``seq``;
     messages are only added, so the rows stay this chat's while its last one
     is where it was. When it is not (a message was taken back), or the
-    database cannot be read any more, ``files()`` gives them all instead: one
-    who holds this never sees an error."""
+    database cannot be read any more, ``files()`` gives them all from then
+    on, and this is that list, its length too. A place found before that may
+    be another message's after it: who looks for one and then reads by it does
+    both in one :meth:`moment`."""
 
     def __init__(self, room_id: str, got: tuple, total: int, last: str, files):
         self.room_id, self.total = room_id, total
         self._got, self._last, self._files = got, last, files
         self._all: list[dict] | None = None
+        self._store: state_db.Store | None = None       # inside a moment(): what it reads from
+
+    def _check(self, store) -> None:
+        at = store.conn.execute("SELECT id FROM messages WHERE chat=? AND seq=?",
+                                (self.room_id, self.total - 1)).fetchone()
+        if self.total and (at is None or at[0] != self._last):
+            raise NotNow("messages of the chat were taken back while it was read")
+
+    def _from_files(self, why: Exception) -> None:
+        db_lists.fell_back(str(why), KEY)
+        self._all = list(self._files())[:self.total]
+        self.total = len(self._all)
+
+    @contextlib.contextmanager
+    def moment(self):
+        """What is read inside is of one and the same moment of the chat."""
+        if self._all is not None or self._store is not None:
+            yield
+            return
+        reading = _reading(*self._got)
+        try:
+            store = reading.__enter__()
+        except NotNow as e:
+            self._from_files(e)
+            yield
+            return
+        try:
+            try:
+                self._check(store)
+                self._store = store
+            except (NotNow, sqlite3.Error) as e:
+                self._from_files(e)
+            yield
+        finally:
+            self._store = None
+            with contextlib.suppress(NotNow):       # what was read stays good
+                reading.__exit__(None, None, None)
+
+    def _ask(self, read):
+        """``read(store)``; None when the files gave the messages (``_all``)."""
+        if self._all is None:
+            try:
+                if self._store is not None:
+                    return read(self._store)
+                with _reading(*self._got) as store:
+                    self._check(store)
+                    return read(store)
+            except (NotNow, sqlite3.Error, ValueError) as e:
+                self._from_files(e)
+        return None
 
     def _rows(self, where: str = "", args: tuple = (), tail: str = "ORDER BY seq") -> list[dict] | None:
         """The messages ``where`` finds; None when the files gave them all."""
-        if self._all is None:
-            try:
-                with _reading(*self._got) as store:
-                    at = store.conn.execute("SELECT id FROM messages WHERE chat=? AND seq=?",
-                                            (self.room_id, self.total - 1)).fetchone()
-                    if self.total and (at is None or at[0] != self._last):
-                        raise NotNow("messages of the chat were taken back while it was read")
-                    return [json.loads(b) for b, in store.conn.execute(
-                        f"SELECT body FROM messages WHERE chat=? AND seq<? {where and 'AND (' + where + ')'} {tail}",
-                        (self.room_id, self.total, *args))]
-            except NotNow as e:
-                db_lists.fell_back(str(e), KEY)
-                self._all = list(self._files())[:self.total]
-        return None
+        return self._ask(lambda store: [json.loads(b) for b, in store.conn.execute(
+            f"SELECT body FROM messages WHERE chat=? AND seq<? {where and 'AND (' + where + ')'} {tail}",
+            (self.room_id, self.total, *args))])
 
     def __len__(self) -> int:
         return self.total
 
     def __getitem__(self, i):
+        if self._all is not None:
+            return self._all[i]
         if isinstance(i, slice):
             start, stop, step = i.indices(self.total)
             if step != 1:
@@ -147,47 +190,53 @@ class Messages(collections.abc.Sequence):
             if start >= stop:
                 return []
             got = self._rows("seq>=? AND seq<?", (start, stop))
-            return self._all[start:stop] if got is None else got
+            return self._all[i] if got is None else got
         at = i + self.total if i < 0 else i
         if not 0 <= at < self.total:
             raise IndexError(i)
-        return self[at:at + 1][0]
+        got = self._rows("seq=?", (at,))
+        return self._all[i] if got is None else got[0]
+
+    def _next(self, last: dict | None, start: int) -> int:
+        """Where one who goes through the chat goes on in the files' list:
+        after ``last``, the message at ``start - 1`` before."""
+        if last is None:
+            return 0
+        at = chatroom.message_index(self._all, last.get("id"))
+        return max(0, start - 1) if at is None else at + 1      # it is the one taken back
 
     def __iter__(self):
-        got = []
+        got: list[dict] = []
         for start in range(0, self.total, CHUNK):
-            if self._all is not None:
-                yield from self._all[start:]
+            page = self._rows("seq>=? AND seq<?", (start, start + CHUNK)) if self._all is None else None
+            if page is None:
+                yield from self._all[self._next(got[-1] if got else None, start):]
                 return
-            page = self[start:start + CHUNK]
             got += page
             yield from page
         if self._all is None:
             self._all = got             # gone through once: kept for the rest of the request
 
     def __reversed__(self):
-        size, end = 20, self.total      # most look for something near the end
+        size, end, last = 20, self.total, None      # most look for something near the end
         while end > 0:
             start = max(0, end - size)
-            yield from reversed(self[start:end])
-            end, size = start, CHUNK
+            page = self._rows("seq>=? AND seq<?", (start, end)) if self._all is None else None
+            if page is None:
+                at = len(self._all) if last is None else chatroom.message_index(self._all, last.get("id"))
+                yield from reversed(self._all[:end if at is None else at])
+                return
+            yield from reversed(page)
+            end, size, last = start, CHUNK, page[0]
 
     def index_of(self, mid: str, below: int | None = None) -> int | None:
         """The place of a message, None when it is not in the chat (or not
         above ``below``)."""
-        below = self.total if below is None else below
-        if self._all is None:
-            try:
-                with _reading(*self._got) as store:
-                    # A few rows at most hold an id, so the index gives them all.
-                    at = [s for s, b in store.conn.execute(
-                        "SELECT seq, body FROM messages WHERE chat=? AND id=?", (self.room_id, mid))
-                        if s < below and json.loads(b).get("id") == mid]
-                    return min(at, default=None)
-            except NotNow as e:
-                db_lists.fell_back(str(e), KEY)
-                self._all = list(self._files())[:self.total]
-        return next((i for i, m in enumerate(self._all[:below]) if m.get("id") == mid), None)
+        # A few rows at most hold an id, so the index gives them all.
+        got = self._ask(lambda store: [seq for seq, b in store.conn.execute(
+            "SELECT seq, body FROM messages WHERE chat=? AND id=?", (self.room_id, mid))
+            if seq < (self.total if below is None else below) and json.loads(b).get("id") == mid])
+        return chatroom.message_index(self._all, mid, below) if got is None else min(got, default=None)
 
     def where(self, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
         """The messages ``keep`` says yes to, of the first ``below``, looked
@@ -266,6 +315,7 @@ class Compare(db_lists.Compare):
         super().__init__(None, None, tell)
         self.want: set[str] = set()
         self.upto: dict[str, tuple[int, str]] = {}      # room id -> (messages found the same, the last one's id)
+        self.passed: set[str] = set()                   # chats the last look could not compare
 
     def soon(self, room_id: str = "") -> None:
         if room_id:
@@ -283,11 +333,20 @@ class Compare(db_lists.Compare):
         self.looking = set()
         while self.want:
             self.looking.add(self.want.pop())
-        return super()._once()
+        try:
+            return super()._once()
+        except NotNow:
+            self.want |= self.looking       # nothing to compare with now: the next time
+            raise
+
+    def not_compared(self) -> int:
+        """How many chats the last look passed over; the files answer for them."""
+        return len(self.passed)
 
     def _look(self) -> tuple[list[dict], int]:
         db_lists._settled(False)            # nothing to compare with: said once, not per chat
         found, compared = [], 0
+        self.passed = set()
         for rid in sorted(self.looking):
             for look in (self._chat, self._records):
                 try:
@@ -296,7 +355,8 @@ class Compare(db_lists.Compare):
                     d = {"what": "chat", "room": rid, "revision": chatroom.room_revision(rid), "field": "(saved)",
                          "files": "as shown", "database": str(e)}
                 except NotNow:
-                    continue                # the files would answer for it
+                    self.passed.add(rid)    # the files would answer for it
+                    continue
                 if d is None:
                     continue                # seen before, or gone
                 compared += look == self._chat

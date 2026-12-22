@@ -131,14 +131,73 @@ class Reading(Chats):
                 both(lambda p: dashboard.room_older_page(p, before, 30, more.get("upto", ""), "r", more.get("after", "")))
         self.assertEqual(self.fell(), 0)
 
-    def test_a_message_taken_back_meanwhile(self):
-        page, files = self.page(), self.files()
-        self.room(A, log_of(MANY - 5), updatedAt=time.time())
+    def without(self, *gone):
+        """Those messages are taken back, in the files and the database."""
+        log = "".join(s for s in log_of(MANY).splitlines(True) if json.loads(s)["id"] not in gone)
+        self.room(A, log, updatedAt=time.time())
         state_db.note("chat", A, whole=True)
         self.assertTrue(state_db._WRITER.flush())
+
+    def test_a_message_taken_back_meanwhile(self):
+        old = self.files()
+        reads = {"the last ones": lambda p: p[-10:], "the last": lambda p: p[-1], "all": list,
+                 "backwards": lambda p: list(reversed(p)), "one": lambda p: p[200],
+                 "a place": lambda p: chatroom.message_index(p, "m300"),
+                 "the cards": lambda p: chatroom.messages_where(
+                     p, lambda m: isinstance(m.get("asks"), list), chatroom.ROWS_CARDS)}
+        pages = {name: self.page() for name in reads}
+        self.without("m100", *(f"m{i}" for i in range(MANY - 5, MANY)))
+        files = self.files()
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(page[-10:], files[MANY - 10:MANY - 5])      # what there is now, never an error
-        self.assertEqual(self.fell(), 1)
+            for name, read in reads.items():        # what there is now, never an error
+                self.assertEqual(read(pages[name]), read(files), name)
+                self.assertEqual(len(pages[name]), len(files), name)
+        self.assertEqual((self.fell(), len(old)), (len(reads), MANY))
+
+    def test_one_taken_back_while_the_chat_is_gone_through(self):
+        for gone in ("m100", "m199", "m249", "m250", "m300"):
+            for way in (iter, reversed):
+                with self.subTest(gone=gone, way=way.__name__), contextlib.redirect_stdout(io.StringIO()):
+                    self.without()
+                    page, want = self.page(), [m["id"] for m in way(self.files())]
+                    it = way(page)
+                    seen = [next(it)["id"] for _ in range(200)]
+                    self.without(gone)
+                    seen += [m["id"] for m in it]
+                    # one already given or read stays; no other is left out or given twice
+                    self.assertIn(seen, (want, [m for m in want if m != gone]))
+
+    def test_one_taken_back_between_two_reads(self):
+        """The place of a message is another's then: a link, an older page and
+        the PO messages above one are read at one moment (review 1)."""
+        old = self.files()
+        find = db_chats.Messages.index_of
+        reads = [lambda p: chatroom.message_by_id(p, "m300"),
+                 lambda p: dashboard.room_older_page(p, "m300", 30, "", "r"),
+                 lambda p: dashboard.room_older_page(p, "m300", 30, "m20", "r"),
+                 lambda p: dashboard.room_older_page(p, "m300", 30, "", "r", "m150"),
+                 lambda p: dashboard.room_pm_index(p, "m300")]
+        for i, read in enumerate(reads):
+            self.without()
+            page, cut = self.page(), []
+
+            def found(m, *a):
+                at = find(m, *a)
+                if not cut:
+                    cut.append(1)
+                    self.without("m7")
+                return at
+            with self.subTest(i), mock.patch.object(db_chats.Messages, "index_of", found), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(read(page), read(old))
+                self.assertTrue(cut)
+                self.assertEqual(chatroom.message_by_id(page, "m301"), old[301])    # after it too
+
+    def test_an_error_inside_a_moment_is_the_callers(self):
+        page = self.page()
+        with self.assertRaises(ValueError), page.moment():
+            raise ValueError("mine")
+        self.assertEqual((page[3]["id"], self.fell(), len(db_chats._FREE)), ("m3", 0, 1))
 
     def test_messages_added_meanwhile_do_not_change_it(self):
         page, files = self.page(), self.files()
@@ -258,6 +317,24 @@ class SideBySide(Chats):
         db_lists.leave(self.dir, "chats")
         self.assertFalse(db_lists.switched(self.dir, "chats"))
 
+    def test_chats_wait_while_there_is_nothing_to_compare_with(self):
+        self.chats.want.add(A)
+        with mock.patch.object(db_lists, "_settled", side_effect=db_lists.NotNow("later")):
+            with self.assertRaises(db_lists.NotNow):
+                self.chats._once()
+        self.assertEqual(self.chats.want, {A})
+        self.chats._once()
+        self.assertEqual((self.chats.want, A in self.chats.equal), (set(), True))
+
+    def test_a_chat_that_cannot_be_compared_is_counted(self):
+        self.sql("UPDATE messages SET id=NULL WHERE chat=? AND id='m1'", B)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            db_lists.switch(self.dir, self.chats, lambda: None)
+            self.assertTrue(until(lambda: not db_lists._SWITCHING, 30))
+        self.assertEqual(self.status()["chats"]["switched"]["notCompared"], 1)
+        self.assertIn("1 not compared, read from the files", out.getvalue())
+
 
 class OnThePage(tm.MadeThreads):
     """The threads' own tests with the chats read from the database, and
@@ -268,7 +345,6 @@ class OnThePage(tm.MadeThreads):
         p = mock.patch.object(dashboard, "chats_from", lambda: self.mode)
         p.start()
         self.addCleanup(p.stop)
-        self.addCleanup(state_db.stop)
         self.addCleanup(db_chats.close)
         db_lists._FELLS.clear()
         for name, value in (("_NEXT_CHECK", 0.0), ("MERGE_S", 0.0)):
@@ -276,6 +352,7 @@ class OnThePage(tm.MadeThreads):
             p.start()
             self.addCleanup(p.stop)
         super().setUp()
+        self.addCleanup(state_db.stop)      # before the folder goes: it writes there
         folder = dashboard.DASHBOARD_DIR
         with contextlib.redirect_stdout(io.StringIO()):
             state_db.switch(True, folder, lambda text: True)
@@ -329,6 +406,22 @@ class OnThePage(tm.MadeThreads):
         self.make([self.m("Make the chart"), self.m("Re P1")])
         self.assertEqual(dashboard.chat_records(self.rid), (points.load(self.rid), threads.load_side(self.rid)))
 
+    def test_a_thread_renamed_while_its_records_are_read(self):
+        """The name is applied to the index that build made (review 1)."""
+        self.make([self.m("Make the chart"), self.m("Re P1")])
+        tid, read = "m:" + self.m("Make the chart"), dashboard.chat_records
+
+        def renamed(rid):
+            got = read(rid)
+            side = threads.load_side(rid)
+            side["names"][tid] = "Named meanwhile"      # threads.rename, in another request
+            threads._save_side(rid, side)
+            return got
+        threads.forget()
+        with mock.patch.object(threads, "RECORDS", renamed):
+            idx = threads.build(self.rid)
+        self.assertEqual(threads._names_now(self.rid, idx)["threads"][tid]["title"], "Named meanwhile")
+
 
 class TheChatsSetting(TheSetting):
     """The lists' tests of the setting hold for the chats' row too."""
@@ -355,7 +448,9 @@ class TheChatsSetting(TheSetting):
         db_lists._put_status(dashboard.DASHBOARD_DIR, "chats", switched={"at": 1.0, "copy": "x"})
         self.assertEqual(dashboard.chats_from(), "database")
         dashboard.save_settings({"database": False})
-        dashboard.switch_database()
+        with mock.patch.object(db_chats, "close") as chats, mock.patch.object(db_lists, "close") as lists:
+            dashboard.switch_database()
+        self.assertTrue(chats.called and lists.called)      # no connection stays open (review 1)
         dashboard.save_settings({"database": True})
         self.assertEqual(dashboard.chats_from(), "side")
 

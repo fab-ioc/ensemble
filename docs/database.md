@@ -187,7 +187,12 @@ always read the files.
 
 **Side by side** compares a chat after it was shown: its messages (after the
 first time only the new ones) and, in a chat with threads, the ledger and the
-threads' record. Choosing *Database* compares every chat first. The differences
+threads' record. Choosing *Database* compares every chat first. How
+many could not be compared (a damaged line, no log of its own; the files answer
+for them) is in the hub's log and as `switched.notCompared` in
+`GET /api/health`. An older message that goes wrong in the database alone is not
+seen by side by side after the first time; the nightly check, which compares
+everything, finds it. The differences
 are in `chats-differences.jsonl`, shown by *See them*
 (`GET /api/database/differences?of=chats`). `GET /api/health` has it under
 `database.chats`, with the fields above.

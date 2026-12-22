@@ -329,6 +329,10 @@ class Compare:
         self._record(new)
         return found
 
+    def not_compared(self) -> int:
+        """How many the last look could not compare."""
+        return 0
+
     def _look(self) -> tuple[list[dict], int]:
         """What differs now, and how many tasks and project lists were compared."""
         revs: dict[str, str] = {}
@@ -516,7 +520,7 @@ def switch(folder: Path, compare: Compare, done) -> str:
 
 
 def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
-    key = compare.key
+    key, passed = compare.key, 0
     try:
         with _CHECKS:
             copy = state_db.full_copy(folder)
@@ -525,6 +529,7 @@ def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
             if not why and (found := compare.now()):
                 d = found[0]
                 why = f"Side by side found {len(found)} difference{'s' * (len(found) != 1)} (first: {d['field']})."
+            passed = compare.not_compared()
             why = why or refusal(folder)
     except NotNow as e:
         why = f"{e}."
@@ -537,13 +542,15 @@ def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
             if why:
                 _put_status(folder, key, refused={"at": time.time(), "why": why})
             else:
-                _put_status(folder, key, switched={"at": time.time(), "copy": str(copy)})
+                _put_status(folder, key, switched={"at": time.time(), "copy": str(copy), "notCompared": passed})
                 done()
         except Exception as e:              # noqa: BLE001
             print(f"[{key}] not switched to the database: {e!r}", flush=True)
         finally:
             _SWITCHING.pop(key, None)
-    print(f"[{key}] not switched to the database: {why}" if why else f"[{key}] read from the database now", flush=True)
+    print(f"[{key}] not switched to the database: {why}" if why else
+          f"[{key}] read from the database now" + (f"; {passed} not compared, read from the files" if passed else ""),
+          flush=True)
 
 
 def _roundtrip(folder: Path) -> str:

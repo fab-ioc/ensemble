@@ -7105,14 +7105,24 @@ def tell_po_database(text: str) -> bool:
     return bool(res)
 
 
+def _let_go_database() -> None:
+    """No connection of a reader stays open to a database that is left, or put
+    aside for a new one (Windows does not rename an open file)."""
+    db_lists.close()
+    db_chats.close()
+
+
 def switch_database(*, by_person: bool = False) -> None:
     """The database writing follows its setting, which counts only while
     Experimental is on. ``by_person``: switched on just now, which also
     starts it again after a failure. Never raises."""
     try:
         on = load_settings().get("database") is True and experimental.enabled()
+        if by_person:
+            _let_go_database()
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
+            _let_go_database()
             db_lists.leave(DASHBOARD_DIR, "lists", db_chats.KEY)    # on again, each needs its copy and checks again
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
@@ -15505,12 +15515,13 @@ def room_window(out: dict, n: int) -> dict:
     needs from the older ones comes as a summary: how many there are, the PO
     messages a link may name."""
     every = out.get("messages") or []
-    shown = every[-n:] if n else []
-    rest = len(every) - len(shown)
-    out["messages"] = shown
-    out["window"] = {"total": len(every), "before": rest}
-    if rest:
-        out["pmIndex"] = _pm_index(every, rest)
+    with chatroom.moment(every):
+        shown = every[-n:] if n else []
+        rest = len(every) - len(shown)
+        out["messages"] = shown
+        out["window"] = {"total": len(every), "before": rest}
+        if rest:
+            out["pmIndex"] = _pm_index(every, rest)
     return out
 
 
@@ -15590,8 +15601,9 @@ def lite_window(out: dict, n: int, budget: int) -> dict:
 def room_pm_index(messages, before_id: str) -> list[dict]:
     """``pmIndex`` for the messages above ``before_id`` (the oldest the page
     holds): what a link to an older PO message needs to name it."""
-    at = chatroom.message_index(messages, before_id)
-    return _pm_index(messages, at) if at else []
+    with chatroom.moment(messages):
+        at = chatroom.message_index(messages, before_id)
+        return _pm_index(messages, at) if at else []
 
 
 def _hub_card_in(room: dict | None, mid: str) -> bool:
@@ -15830,26 +15842,27 @@ def room_older_page(messages, before: str, n: int, upto: str, revision: str,
     before it and ROOM_LINK_BELOW after, and ``gap``, the messages between
     it and ``before`` not sent (#247 review 4). ``after``: the ``n`` after
     that one, as the reader scrolls down such a window, and the gap left."""
-    idx = chatroom.message_index(messages, before)
-    if idx is None:
-        return {"messages": [], "before": 0, "missing": True, "revision": revision}
-    n = n or 100
-    if after:
-        a = chatroom.message_index(messages, after, idx)
-        if a is None:
-            return {"messages": [], "gap": 0, "missing": True, "revision": revision}
-        end = min(idx, a + 1 + n)
-        return {"messages": messages[a + 1:end], "gap": idx - end, "revision": revision}
-    start = max(0, idx - n)
-    if upto:
-        j = chatroom.message_index(messages, upto, idx)
-        if j is not None:
-            start = min(start, max(0, j - 5))
-            end = j + 1 + ROOM_LINK_BELOW
-            if idx - end > n:
-                return {"messages": messages[start:end], "before": start, "gap": idx - end,
-                        "revision": revision}
-    return {"messages": messages[start:idx], "before": start, "revision": revision}
+    with chatroom.moment(messages):
+        idx = chatroom.message_index(messages, before)
+        if idx is None:
+            return {"messages": [], "before": 0, "missing": True, "revision": revision}
+        n = n or 100
+        if after:
+            a = chatroom.message_index(messages, after, idx)
+            if a is None:
+                return {"messages": [], "gap": 0, "missing": True, "revision": revision}
+            end = min(idx, a + 1 + n)
+            return {"messages": messages[a + 1:end], "gap": idx - end, "revision": revision}
+        start = max(0, idx - n)
+        if upto:
+            j = chatroom.message_index(messages, upto, idx)
+            if j is not None:
+                start = min(start, max(0, j - 5))
+                end = j + 1 + ROOM_LINK_BELOW
+                if idx - end > n:
+                    return {"messages": messages[start:end], "before": start, "gap": idx - end,
+                            "revision": revision}
+        return {"messages": messages[start:idx], "before": start, "revision": revision}
 
 
 def load_sessions(n: int = 200) -> list[dict]:
@@ -26130,6 +26143,7 @@ class Handler(BaseHTTPRequestHandler):
             if load_settings().get("database") is not True or not experimental.enabled():
                 why = "Saving to a database as well is off."
             elif do == "start":
+                _let_go_database()
                 why = state_db.start_again(DASHBOARD_DIR, tell_po_database)
             else:
                 why = "" if state_db.check_now() else "Nothing is being written to the database."

@@ -204,6 +204,7 @@ class Rooms(Lists):
         for f in (code, self.root):
             os.utime(f, (old, old))
         state_db.note_projects()
+        self.assertTrue(state_db._WRITER.flush())       # else it may be put right after the next line
         self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-Bad"])
         self.assertEqual(self.check()["differences"], 2)

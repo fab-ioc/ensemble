@@ -1925,6 +1925,7 @@ class Endpoints(tp._World):
 
     def poll(self):
         """A poll once the chat's threads are current (the first serves the last ones)."""
+        self.settle()           # one started before, of an older chat
         with mock.patch.object(threads, "REBUILD_GAP", 0.0):    # a slow build (a busy machine) holds the next back
             dashboard._annotate_room_liveness(chatroom.get_room(self.rid), with_points=True)
             self.settle()

@@ -2070,12 +2070,13 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         if hit is not None and hit[0] == sig:
             return hit[1]
     t0 = time.time()
+    # The record's signature as of the names this build applies, taken before
+    # they are read (issue 51 review 1): a rename saved while it runs then
+    # differs, and the index served meanwhile (:func:`_names_now`) takes the
+    # new name.
+    names_sig = _side_sig(room_id)
     held = RECORDS(room_id) if RECORDS else None
     led = held[0] if held else points.load(room_id)
-    # The record's signature as of the names this build applies (issue 51
-    # review 1): a rename saved while it runs then differs, and the index
-    # served meanwhile (:func:`_names_now`) takes the new name.
-    names_sig = _side_sig(room_id)
     side = held[1] if held else load_side(room_id)
     key = "thread:" + room_id
     waited = [0.0]
