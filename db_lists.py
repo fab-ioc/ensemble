@@ -64,6 +64,7 @@ class _Held:
         self.writer, self.dir = writer, Path(state_dir)
         self.store = state_db.Store(self.dir / state_db.DB_NAME, read_only=True)
         self.version = None                                     # PRAGMA data_version of the cards
+        self.repairs = state_db.repairs()                       # when they were read
         self.stats: dict[str, tuple] = {}                       # room id -> (stat of its file, of its log)
         self.cards: dict[str, tuple[str, dict]] = {}            # room id -> (revision, card)
 
@@ -80,15 +81,21 @@ def close() -> None:
             h.store.close()
 
 
-def _held(trusted: bool) -> _Held:
-    """The reader of the database being written now, everything saved so far
-    in it. ``trusted``: only while its last check found no difference."""
-    global _HELD
+def _settled(trusted: bool) -> tuple:
+    """The writer and its folder, everything saved so far in the database.
+    ``trusted``: only while its last check found no difference. Called without
+    _LOCK: those who wait for a busy writer wait together, not in a row."""
     got = state_db.reader(SETTLE_S)
     if got is None:
         raise NotNow("the database is not being written, or was not up to date in time")
     if trusted and not state_db.may_read():
         raise NotNow("the last check of the database found differences, or none was made yet")
+    return got
+
+
+def _held(got: tuple) -> _Held:
+    """The reader of that database. Under _LOCK."""
+    global _HELD
     if _HELD is None or _HELD.writer is not got[0]:
         close()
         _HELD = _Held(*got)
@@ -135,8 +142,14 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
 
 
 def _refresh(h: _Held) -> None:
-    """Read the rooms whose file or log changed since the last time."""
+    """Read the rooms whose file or log changed since the last time; all of
+    them after a check put the database right."""
     conn = h.store.conn
+    repairs = state_db.repairs()            # before the rows: a later one is seen next time
+    if repairs != h.repairs:
+        h.repairs, h.version = repairs, None
+        h.stats.clear()
+        h.cards.clear()
     version = conn.execute("PRAGMA data_version").fetchone()[0]
     if version == h.version:
         return
@@ -165,9 +178,10 @@ def _refresh(h: _Held) -> None:
 def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
     """Every room as a card, newest first, as chatroom.list_rooms(copy_rooms=
     False) gives them (read them, never change them). Raises NotNow."""
+    got = _settled(trusted)
     with _LOCK:
         try:
-            h = _held(trusted)
+            h = _held(got)
             _refresh(h)
         except (sqlite3.Error, OSError, RuntimeError) as e:
             raise _failed(e) from e
@@ -183,10 +197,11 @@ def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool 
     """The bytes of the project.json files at ``paths`` and of the state
     folder's ``records`` (projects.json ...), by path; one that is not there
     is left out. Raises NotNow when they are not the files' of this moment."""
-    with _LOCK:
-        try:
-            for attempt in range(2):
-                h = _held(trusted)
+    for attempt in range(2):
+        got = _settled(trusted)
+        with _LOCK:
+            try:
+                h = _held(got)
                 conn = h.store.conn
                 conn.execute("BEGIN")
                 try:
@@ -201,14 +216,14 @@ def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool 
                         return out
                 finally:
                     conn.execute("COMMIT")
-                if not attempt:             # written a moment ago, or by another program
-                    for r in records:
-                        if held[r] != want[r]:
-                            state_db.note(state_db.area_of(r)[0])
-                    state_db.note_projects()
-            raise NotNow("the project files changed while they were read")
-        except (sqlite3.Error, OSError, RuntimeError) as e:
-            raise _failed(e) from e
+            except (sqlite3.Error, OSError, RuntimeError) as e:
+                raise _failed(e) from e
+        if not attempt:                     # written a moment ago, or by another program
+            for r in records:
+                if held[r] != want[r]:
+                    state_db.note(state_db.area_of(r)[0])
+            state_db.note_projects()
+    raise NotNow("the project files changed while they were read")
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +308,6 @@ class Compare:
             if not found:
                 break
         new = [d for d in found if (d["what"], d.get("room"), d.get("revision"), d["field"]) not in self.logged]
-        self.logged.update((d["what"], d.get("room"), d.get("revision"), d["field"]) for d in new)
         self._record(new)
         return found
 
@@ -343,12 +357,12 @@ class Compare:
     # -- what it found
 
     def _record(self, new: list[dict]) -> None:
-        got = state_db.reader()
-        if got is None:
-            return
-        folder, now = got[1], time.time()
+        folder, now = state_db.folder(), time.time()
+        if folder is None:
+            return                          # switched off: the next look finds them again
         if new:
             _log(folder, [{"at": now, **d} for d in new])
+            self.logged.update((d["what"], d.get("room"), d.get("revision"), d["field"]) for d in new)
             self.counts["differences"] += len(new)
         if not new and self.saved and time.monotonic() - self.saved < STATUS_EVERY_S:
             return
@@ -356,7 +370,6 @@ class Compare:
         had = state_db.read_status(folder).get("lists") or {}
         side = had.get("side") or {"since": now, "compared": 0, "differences": 0}
         side = {**side, "at": now, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
-        self.counts = dict.fromkeys(self.counts, 0)
         if new and not side.get("told"):
             d = new[0]
             what = f"task `{d['room']}`" if d["what"] == "task" else "the project list"
@@ -365,6 +378,7 @@ class Compare:
                 f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
                 f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings."))
         state_db.update_status(folder, lists={**had, "side": side})
+        self.counts = dict.fromkeys(self.counts, 0)
 
     def status(self, folder: Path) -> dict:
         """The counts so far, for the setting's line."""
@@ -525,8 +539,9 @@ def _roundtrip(folder: Path) -> str:
 
 
 def leave(folder: Path) -> None:
-    """The person chose the files or side by side: a switch under way is
-    dropped, and the next one makes its own copy and checks."""
+    """The person chose the files or side by side, or the writing was switched
+    off: a switch under way is dropped, and the next one makes its own copy
+    and checks."""
     global _SWITCHING
     with _SWITCH_LOCK:
         _SWITCHING = None

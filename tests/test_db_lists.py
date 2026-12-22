@@ -5,6 +5,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import io
 import json
+import os
 import shutil
 import threading
 import time
@@ -187,6 +188,65 @@ class Rooms(Lists):
         self.assertIsNone(db_lists._HELD)
 
 
+    def test_a_row_the_check_put_right_is_read_again(self):
+        self.room(A, line(1), title="Right")
+        code = self.project("One")
+        self.trusted()
+        db_lists.rooms()
+        dashboard._projects_from_database()
+        self.sql("UPDATE chats SET head=json_set(head, '$.title', 'WRONG')")
+        self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
+        db_lists.close()
+        dashboard._PROJECTS_CACHE.clear()
+        self.assertEqual(db_lists.rooms()[0]["title"], "WRONG")
+        old = time.time() - 60          # settled files: the project list is kept
+        for f in (code, self.root):
+            os.utime(f, (old, old))
+        state_db.note_projects()
+        self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
+        self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-Bad"])
+        self.assertEqual(self.check()["differences"], 2)
+        self.assertEqual(self.check()["differences"], 0)
+        self.assertTrue(until(state_db.may_read))
+        self.assertEqual(db_lists.rooms()[0]["title"], "Right")
+        self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-One"])
+
+    def test_a_busy_writer_is_waited_for_once_and_by_all_together(self):
+        self.room(A, line(1))
+        self.trusted()
+        go, busy = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def damage(_store):
+            busy.set()
+            go.wait(20)
+            return ""
+        with mock.patch.object(state_db.Store, "damage", damage), mock.patch.object(db_lists, "SETTLE_S", 0.5):
+            state_db.check_now()
+            self.assertTrue(busy.wait(10))
+            self.saved(A)
+            took = []
+
+            def ask():
+                t = time.monotonic()
+                with contextlib.suppress(db_lists.NotNow):
+                    db_lists.rooms()
+                    return
+                took.append(time.monotonic() - t)
+            threads = [threading.Thread(target=ask) for _ in range(6)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            self.assertEqual(len(took), 6)
+            self.assertLess(max(took), 1.2)             # not 0.5 s more for each
+            took.clear()
+            self.saved(A)
+            ask()
+            self.assertLess(took[0], 0.2)               # nobody waits for it again
+            go.set()
+            self.assertTrue(state_db._WRITER.flush(20))
+        self.assertEqual(len(db_lists.rooms()), 1)      # and it is read again by itself
+
+
 class Projects(Lists):
     def both(self):
         a = dashboard.load_projects()
@@ -285,6 +345,32 @@ class SideBySide(Lists):
         self.assertEqual(self.compare.now()[0]["field"], "title")
         self.assertEqual((len(self.log()), len(self.po)), (2, 1))       # the second only counted
         self.assertEqual(self.compare.status(self.dir)["differences"], 2)
+
+    def test_a_save_on_its_way_does_not_lose_a_difference(self):
+        self.room(A, line(1))
+        self.trusted()
+        self.sql("UPDATE chats SET head=json_set(head, '$.title', 'Other')")
+        look = self.compare._look
+
+        def then_a_save():
+            out = look()
+            w = state_db._WRITER
+            with w.cond:
+                w.told += 1                             # told, and not in yet
+            return out
+        with mock.patch.object(self.compare, "_look", then_a_save), mock.patch.object(db_lists, "COMPARE_TRIES", 1):
+            self.assertEqual(len(self.compare.now()), 1)
+        self.assertEqual((len(self.log()), len(self.po)), (1, 1))
+        self.assertEqual(self.compare.status(self.dir)["differences"], 1)
+
+    def test_one_that_could_not_be_logged_is_logged_the_next_time(self):
+        self.room(A, line(1))
+        self.trusted()
+        self.sql("UPDATE chats SET head=json_set(head, '$.title', 'Other')")
+        with mock.patch.object(db_lists, "_log", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.compare.now()
+        self.compare.now()
+        self.assertEqual((len(self.log()), len(self.po)), (1, 1))
 
     def test_one_that_moves_is_left_for_the_next_time(self):
         self.room(A, line(1))
@@ -451,6 +537,25 @@ class TheSetting(Hub):
         dashboard.save_settings({"database": False})
         self.assertEqual(dashboard.lists_from(), "files")
 
+    def test_a_request_refused_for_something_else_changes_nothing(self):
+        dashboard.save_settings({"experimental": True, "database": True})
+        with mock.patch.object(db_lists, "leave") as leave, mock.patch.object(db_lists, "switch", return_value="") as go, \
+                mock.patch.object(dashboard, "agent_models_error", return_value="No such model."):
+            for value in ("files", "side", "database"):
+                self.assertEqual(self.put(value), (400, "No such model."))
+            self.assertEqual((leave.called, go.called), (False, False))
+
+    def test_the_writing_switched_off_asks_for_the_checks_again(self):
+        folder = dashboard.DASHBOARD_DIR
+        dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "database"})
+        db_lists._put_status(folder, switched={"at": 1.0, "copy": "x"})
+        dashboard.switch_database()
+        self.assertEqual(dashboard.lists_from(), "database")
+        dashboard.save_settings({"database": False})
+        dashboard.switch_database()
+        dashboard.save_settings({"database": True})
+        self.assertEqual(dashboard.lists_from(), "side")
+
     def test_page_or_po_only(self):
         dashboard.save_settings({"experimental": True, "database": True})
         self.page = False
@@ -467,6 +572,13 @@ class TheSetting(Hub):
 
 
 class Later(unittest.TestCase):
+    def test_another_answer_is_counted(self):
+        with mock.patch.object(index_reader.changes, "note") as note, index_reader.list_reading():
+            for key, had in (("same", {"a": 1}), ("other", {"a": 2})):
+                self.assertTrue(index_reader.later(("k", key), lambda: {"a": 1}, had, f"session-{key}"))
+            self.assertTrue(until(lambda: not index_reader._LATER))
+        self.assertEqual([c.args for c in note.call_args_list], [("sessions", "session-other")])
+
     def test_only_while_a_list_is_built_and_once_per_file(self):
         self.assertFalse(index_reader.later(("k", "x"), lambda: None))
         go, ran = threading.Event(), []

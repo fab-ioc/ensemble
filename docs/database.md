@@ -134,7 +134,8 @@ nothing.
 facts of its messages, and the project list. Only a task that changed is looked
 at again. What differs is looked at up to three times, because it may be moving.
 A difference goes to `lists-differences.jsonl` in the state folder (the newest
-2000; the value of a token or a password is never written), which *See them*
+2000; a value under a name with token, secret, password or API key in it is
+hidden, but up to 80 characters of a message can be in it), which *See them*
 (`GET /api/database/differences`) shows as text. The PO is told of the first.
 
 **Choosing Database** is refused while the writing is off, stopped, filling or
@@ -142,13 +143,17 @@ checking, or when the last check found differences or was made by another versio
 of the facts. Otherwise the hub makes a full copy, runs the round trip in a
 program of its own, compares side by side once, and only then changes the
 setting. The files are read until that is done. Choosing something else
-meanwhile drops it. `"database"` written into the settings by hand counts as
+meanwhile drops it. So does switching the writing off: on again, the lists are
+read side by side until *Database* is chosen once more. `"database"` written into the settings by hand counts as
 side by side.
 
 **Falling back.** The database answers only while it is up to date with the
 saves and `state_db.may_read()` is true. At any other moment (the writing
 stopped, a check found differences, a save not in it within a second) that one
 answer comes from the files, and it goes back by itself. `fellBack` counts them.
+Once a list waited that second in vain, the next ones take the files at once
+until those saves are in. After a check that put the database right, everything
+is read from it again.
 
 **The facts.** What a list says from a chat's messages (its last activity, its
 last message and so on) is worked out from the messages once and carried on with

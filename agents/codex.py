@@ -327,7 +327,8 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
                 return copy.copy(res)
         if hit and hit[1] is not None:
             import index_reader     # as in _indexed
-            if index_reader.later(("rollout", str(path)), lambda: _parse_rollout(path)):
+            if index_reader.later(("rollout", str(path)), lambda: _parse_rollout(path), copy.copy(hit[1]),
+                                  hit[1].session_id):
                 return copy.copy(hit[1])
     res = _parse_rollout_uncached(path)
     if sig is not None:

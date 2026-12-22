@@ -654,6 +654,7 @@ class Writer:
         self.want_check = False
         self.closing = False
         self.told = self.taken = 0          # saves told so far, and those of them that are in
+        self.late = 0                       # the saves somebody waited for in vain
         self.want_look = False              # a project.json was written
         self.hurry = False                  # a list waits for what was told (settle)
         self.looked = time.monotonic()
@@ -681,13 +682,20 @@ class Writer:
             self.cond.notify_all()
 
     def settle(self, timeout: float) -> bool:
-        """Wait until every save told before now is in: a list read after a save shows it."""
+        """Wait until every save told before now is in: a list read after a save shows it.
+        Once one waited in vain (a long check), nobody waits again until those saves are in."""
         with self.cond:
             told = self.told
             if self.taken < told:
                 self.hurry = True
                 self.cond.notify_all()
-            return self.cond.wait_for(lambda: self.taken >= told or self.closing, timeout) and not self.closing
+            if self.taken < self.late:
+                return False
+            if self.cond.wait_for(lambda: self.taken >= told or self.closing, timeout):
+                return not self.closing
+            if timeout > 0:
+                self.late = max(self.late, told)
+            return False
 
     def _pause(self, seconds: float) -> None:
         """Sleep, unless a list waits for what was told."""
@@ -883,6 +891,7 @@ class Writer:
         self._pause(min(1.0, time.monotonic() - since))
 
     def _check(self) -> None:
+        global _REPAIRS
         self.phase = "checking"
         began, t0 = time.time(), time.monotonic()
         damage = self.store.damage()
@@ -922,6 +931,11 @@ class Writer:
             ours = [d["path"] for d in differences if area_of(d["path"])]
             self._refuse_lost(ours)
             self._take([(p, True) for p in ours])
+            # A row can be wrong while its file's time and size are right.
+            self.store.conn.executemany("DELETE FROM project_files WHERE path=?",
+                                        [(d["path"],) for d in differences if d["path"] not in ours])
+            self._take_projects()
+            _REPAIRS += 1
             told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}; all of them are in "
@@ -1065,6 +1079,21 @@ def reader(settle_s: float = 0.0) -> tuple[object, "Path"] | None:
     if w is None or not w.ready or not w.settle(settle_s):
         return None
     return w, w.dir
+
+
+def folder() -> "Path | None":
+    """The state folder whose database is written now, up to date or not."""
+    w = _WRITER
+    return w.dir if w else None
+
+
+_REPAIRS = 0
+
+
+def repairs() -> int:
+    """How often a check put the database right in this program. What was read
+    before is read again then: a repair changes no file's time or size."""
+    return _REPAIRS
 
 
 def _say(w: Writer, text: str) -> bool:

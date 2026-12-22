@@ -19,6 +19,7 @@ from pathlib import Path
 
 import app_version
 import bounded
+import changes
 import global_search
 import indexer
 
@@ -238,14 +239,15 @@ def list_reading():
         _LIST.on = was
 
 
-def later(key: tuple, work) -> bool:
+def later(key: tuple, work, had=None, session: str = "") -> bool:
     """Whether ``work`` (a whole read of a transcript, which keeps its answer)
-    is done behind the list being built; the caller then answers what it knew."""
+    is done behind the list being built; the caller then answers ``had``, what
+    it knew. Another answer is counted: that list is out of date."""
     if not getattr(_LIST, "on", False):
         return False
     with _LATER_LOCK:
         begin = not _LATER
-        _LATER.setdefault(key, work)
+        _LATER.setdefault(key, (work, had, session))
     if begin:
         threading.Thread(target=_read_later, name="transcripts-later", daemon=True).start()
     return True
@@ -258,7 +260,9 @@ def _read_later() -> None:
         if key is None:
             return
         try:
-            _LATER[key]()
+            work, had, session = _LATER[key]
+            if work() != had:
+                changes.note("sessions", session)
         except Exception as e:      # noqa: BLE001 — the earlier answer stays
             print(f"[indexer] {key}: not read: {e!r}", flush=True)
         with _LATER_LOCK:

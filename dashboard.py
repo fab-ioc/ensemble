@@ -1341,7 +1341,9 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         _COST_CACHE[jsonl_path] = (mtime, kept["r"])
         _SAID_AT[jsonl_path] = float(kept.get("s") or 0.0)
         return kept["r"]
-    if cached and index_reader.later(("cost", str(jsonl_path)), lambda: compute_session_cost(jsonl_path)):
+    if cached and index_reader.later(("cost", str(jsonl_path)),
+                                     lambda: (compute_session_cost(jsonl_path), _SAID_AT.get(jsonl_path)),
+                                     (cached[1], _SAID_AT.get(jsonl_path)), jsonl_path.stem):
         return cached[1]
     cost = transcript_facts.Cost()
     try:
@@ -1753,7 +1755,9 @@ def compute_codex_session_cost(session_id: str) -> dict:
     cached = _CODEX_COST_CACHE.get(session_id)
     if cached and cached[0] == sig and session_id in _CODEX_SAID_AT:
         return cached[1]
-    if cached and index_reader.later(("codexcost", session_id), lambda: compute_codex_session_cost(session_id)):
+    if cached and index_reader.later(("codexcost", session_id),
+                                     lambda: (compute_codex_session_cost(session_id), _CODEX_SAID_AT.get(session_id)),
+                                     (cached[1], _CODEX_SAID_AT.get(session_id)), session_id):
         return cached[1]
     by_model: dict[str, dict[str, int]] = {}
     said = 0.0
@@ -7098,8 +7102,10 @@ def switch_database(*, by_person: bool = False) -> None:
     Experimental is on. ``by_person``: switched on just now, which also
     starts it again after a failure. Never raises."""
     try:
-        state_db.switch(load_settings().get("database") is True and experimental.enabled(),
-                        DASHBOARD_DIR, tell_po_database, by_person=by_person)
+        on = load_settings().get("database") is True and experimental.enabled()
+        state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
+        if not on:
+            db_lists.leave(DASHBOARD_DIR)       # on again, the lists need their copy and checks again
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
@@ -7738,9 +7744,10 @@ def load_projects(texts=None) -> list[dict]:
     hub's lock in 15 min (#256). ``texts``: what gives the files' bytes in
     place of the disk (listed_projects); a change always reads the disk."""
     slot = "database" if texts else "hit"
+    repairs = state_db.repairs() if texts else 0        # a check that put it right: read again
     with _PROJECTS_CACHE_LOCK:
         hit = _PROJECTS_CACHE.get(slot)
-    if hit and _projects_files_sig(hit["dirs"]) == hit["files"]:
+    if hit and hit["repairs"] == repairs and _projects_files_sig(hit["dirs"]) == hit["files"]:
         now = time.monotonic()
         if now - hit["checked"] < PROJECTS_FOLDERS_RECHECK_S:
             return copy.deepcopy(hit["out"])
@@ -7752,7 +7759,7 @@ def load_projects(texts=None) -> list[dict]:
     out = _load_projects_uncached(dirs, codes, texts)
     files = _projects_files_sig(dirs)
     entry = {"files": files, "folders": _projects_folders_sig(codes, out), "dirs": dirs,
-             "codes": codes, "out": copy.deepcopy(out), "checked": time.monotonic()}
+             "codes": codes, "out": copy.deepcopy(out), "checked": time.monotonic(), "repairs": repairs}
     with _PROJECTS_CACHE_LOCK:
         _PROJECTS_CACHE[slot] = entry if _settled(files) else None
     return out
@@ -14745,7 +14752,8 @@ def _jira_scan(jsonl_path, reader, kept: str, known: list[str] | None = None, ag
                 return sorted(reader.found)
     except OSError:
         pass
-    if known is not None and index_reader.later((kept, str(jsonl_path)), lambda: again(jsonl_path)):
+    if known is not None and index_reader.later((kept, str(jsonl_path)), lambda: again(jsonl_path), known,
+                                                jsonl_path.stem):
         return None
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
@@ -22805,17 +22813,6 @@ class Handler(BaseHTTPRequestHandler):
                         and (experimental.enabled() or data.get(experimental.SETTING) is True)):
                     self._send_json(409, {"error": "not_done", "message": "Saving to a database as well is off."})
                     return
-                if data["readListsFrom"] == "database":
-                    if lists_from() == "database":
-                        why = ""
-                    else:
-                        why = db_lists.switch(DASHBOARD_DIR, LISTS_COMPARE, _lists_switched)
-                    if why:
-                        self._send_json(409, {"error": "not_done", "message": why})
-                        return
-                    data = {k: v for k, v in data.items() if k != "readListsFrom"}
-                else:
-                    db_lists.leave(DASHBOARD_DIR)
             if "indexer" in data:
                 # #493: as "database", whose helper it keeps off.
                 refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
@@ -22877,6 +22874,15 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
+            # #494: acted on only now that nothing else of the request is refused.
+            if data.get("readListsFrom") == "database":
+                why = "" if lists_from() == "database" else db_lists.switch(DASHBOARD_DIR, LISTS_COMPARE, _lists_switched)
+                if why:
+                    self._send_json(409, {"error": "not_done", "message": why})
+                    return
+                data = {k: v for k, v in data.items() if k != "readListsFrom"}
+            elif "readListsFrom" in data:
+                db_lists.leave(DASHBOARD_DIR)
             if "experimental" in data:
                 # #437: a Service's post or typed line checks Experimental under
                 # this lock, so once the switch-off returns none goes out.
