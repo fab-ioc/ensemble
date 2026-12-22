@@ -219,6 +219,66 @@ class TheNowLine(unittest.TestCase):
         self.give(t, self.task, states(time.time())["note"][0])
         self.b.until(t, f"{hidden} && !{HEAD}.classList.contains('now-warn')", 5)
 
+    def test_an_ask_closed_while_away_is_not_said_on_return(self):
+        """Its chat in the middle (a new frame each time), then in a tab of its own (one frame, lent)."""
+        frame = "document.querySelector('#detail-panel iframe.dp-session').contentWindow"
+        ready = f"{frame}.eval('typeof ROOM_OBJ === \"object\" && !!ROOM_OBJ && !REFRESH_BUSY')"
+        go = lambda room: f"openDetail(ALL_ROWS.find(r => r.roomId === '{room}').sessionId), 0"
+        for own_tab in (False, True):
+            with self.subTest(own_tab=own_tab):
+                t = self.open(self.task)
+                if own_tab:
+                    self.b.ev(t, f"pdChatOpen('{self.task}'), 0")
+                    self.b.until(t, "!!document.querySelector('#detail-panel iframe.dp-session.pd-adopted')")
+                self.b.until(t, ready)
+                self.give(t, self.task, states(time.time())["nothing"][0])
+                stop = "tick = () => {}; refresh = async () => {};"
+                ask = json.dumps({"id": "ask-1", "ts": time.time() - 60, "line": "Which one?"})
+                self.b.ev(t, f"window.CHAT = {frame}, {frame}.eval({json.dumps(f'{stop} ROOM_OBJ = {{...ROOM_OBJ, openAsk: {ask}}}; showAskLine(LAST_ITEMS)')}), 0")
+                self.b.until(t, f"{HEAD}.textContent.includes('Which one?')", 5)
+                self.b.ev(t, go(self.loose))
+                self.b.until(t, f"document.querySelector('#detail-panel iframe.dp-session')?.dataset.room === '{self.loose}'")
+                if own_tab:
+                    self.b.ev(t, "CHAT.eval('ROOM_OBJ.openAsk = null; showAskLine(LAST_ITEMS)'), 0")
+                self.b.ev(t, go(self.task))
+                self.b.until(t, f"document.querySelector('#detail-panel iframe.dp-session')?.dataset.room === '{self.task}' && {ready}")
+                self.assertEqual(self.b.ev(t, f"{frame} === window.CHAT"), own_tab, "the frame this case is about")
+                time.sleep(0.5)
+                self.assertNotIn("Which one?", self.b.ev(t, f"{HEAD}?.textContent || ''"))
+
+    def test_an_old_to_do_item_is_doubted_or_passed_over(self):
+        t = self.open(self.task)
+        now = time.time()
+        row = states(now)["nothing"][0]
+        todo = {"now": "Old item", "next": "", "at": now - 18000}
+        step = {"words": "edited a file", "at": now - 20}
+        for doing, since, want in (
+                ({"todo": todo, "step": step}, now - 600, "Now Last step: edited a file (no note yet)|Next not written yet|20 s ago"),
+                ({"todo": todo}, now - 600, "Now Old item (from its to-do list)||5 h ago?"),
+                ({"todo": todo, "step": step}, now - 20000, "Now Old item (from its to-do list)||5 h ago?")):
+            with self.subTest(want=want):
+                self.give(t, self.task, {**row, "doing": doing, "runSince": since})
+                self.assertEqual(self.line(t), want)
+
+    def test_a_new_step_leaves_what_is_read_alone(self):
+        t = self.open(self.task)
+        now = time.time()
+        row = {**states(now)["step"][0], "lastAgent": "See [the notes](https://example.com/) for more."}
+        self.give(t, self.task, row)
+        self.b.ev(t, f"""(() => {{ const d = {HEAD}; d.open = true; window.OLD = d;
+          const a = d.querySelector('.dp-summary-t a'); a.focus(); getSelection().selectAllChildren(a.parentElement); }})()""")
+        kept = f"[{HEAD} === OLD, OLD.open, getSelection().toString().trim(), document.activeElement === OLD.querySelector('.dp-summary-t a')]"
+        want = [True, True, "See the notes for more.", True]
+        self.assertEqual(self.b.ev(t, kept), want)
+        self.give(t, self.task, {"doing": {"step": {"words": "ran a command", "at": now}}})
+        self.assertIn("ran a command", self.line(t))
+        self.assertEqual(self.b.ev(t, kept), want, "a new step")
+        self.give(t, self.task, states(now)["idle"][0] | {"lastAgent": row["lastAgent"]})
+        self.assertIn("idle since", self.b.ev(t, "document.querySelector('#detail-panel .dp-meta').textContent"))
+        self.assertEqual(self.b.ev(t, kept), want, "another state in the row above")
+        self.give(t, self.task, {"lastAgent": "Something else."})
+        self.assertIn("Something else.", self.b.ev(t, "OLD.querySelector('.dp-summary-t').textContent"))
+
     def test_the_projects_panel_and_the_board_card(self):
         t = self.open(self.loose)
         row = f"""(() => {{ const b = document.querySelector('#ld-projs [data-ldp-room="{self.loose}"]');

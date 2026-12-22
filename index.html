@@ -7481,12 +7481,15 @@ function nowLine(r, ask) {
   }
   if (r.isLive && r.status === 'busy') {
     const did = r.doing || {}, todo = did.todo, step = did.step;
+    const past = at => Date.now() / 1000 - at > NOW_OLD_S || !!(r.runSince && at < r.runSince);
     if (st.now) {
       const at = st.stepAt || st.at;
       return { k: 'working', label: 'Now', text: st.now, next, at,
-        old: Date.now() / 1000 - at > NOW_OLD_S || !!(r.runSince && at < r.runSince) };
+        old: past(at) };
     }
-    if (todo && todo.now) return { k: 'working', label: 'Now', text: todo.now, src: 'from its to-do list', next: todo.next || next, at: todo.at };
+    // An item from before this turn may be long done: a step taken since is the newer fact.
+    const left = todo && r.runSince && todo.at < r.runSince && step && step.words && step.at > todo.at;
+    if (todo && todo.now && !left) return { k: 'working', label: 'Now', text: todo.now, src: 'from its to-do list', next: todo.next || next, at: todo.at, old: past(todo.at) };
     if (step && step.words) return { k: 'working', label: 'Now', text: 'Last step: ' + step.words, src: 'no note yet', next: next || null, at: step.at };
     return { k: 'working', label: 'Now', text: '', src: 'no note yet', next: next || null };
   }
@@ -7768,6 +7771,41 @@ function dpWsMount(ws, sid) {
   wsMount(ws.querySelector('.wsp'), { kind: 'task', sid });
   return true;
 }
+// The header drawn again. Its now line is a disclosure being read: it stays in
+// the page, and only the part of it that changed is written, so a new step
+// takes neither a selection nor the focus nor the place read. This top belongs
+// to one room; a room switch creates a new top.
+function topDraw(top, html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const fresh = tpl.content.querySelector('.dp-summary-phone'), report = top.querySelector('.dp-summary-phone');
+  const parts = d => ({ sum: withoutAgo(d.querySelector('summary').innerHTML), body: d.querySelector('.dp-summary-t').innerHTML });
+  const now = fresh && parts(fresh);
+  const kept = report && fresh ? report.closest('.dp-summary') : null;
+  const around = [...tpl.content.children].filter(x => !x.contains(fresh));
+  const aroundSig = withoutAgo(around.map(x => x.outerHTML).join(''));
+  const focus = focusKeyIn(top);
+  if (!kept) top.innerHTML = html;
+  else {
+    if (aroundSig !== top._around) {
+      [...top.children].forEach(x => { if (x !== kept) x.remove(); });
+      kept.before(...around);
+    }
+    report.className = fresh.className;
+    for (const k of ['data-ask-room', 'data-ask-at']) {
+      if (fresh.hasAttribute(k)) report.setAttribute(k, fresh.getAttribute(k)); else report.removeAttribute(k);
+    }
+    const was = report._parts || {}, body = report.querySelector('.dp-summary-t'), at = body.scrollTop;
+    const inReport = report.contains(top.ownerDocument.activeElement);
+    if (was.sum !== now.sum) report.querySelector('summary').innerHTML = fresh.querySelector('summary').innerHTML;
+    if (was.body !== now.body) { body.innerHTML = now.body; body.scrollTop = at; }
+    if (inReport && !report.contains(top.ownerDocument.activeElement)) report.querySelector('summary').focus({ preventScroll: true });
+  }
+  top._around = aroundSig;
+  const shown = top.querySelector('.dp-summary-phone');
+  if (shown) shown._parts = now;
+  if (focus && !top.contains(top.ownerDocument.activeElement)) restoreFocus(top, focus);
+}
 function renderDetail() {
   const sid = SELECTED_SID;
   if (!sid) { closeDetail(); return; }
@@ -7796,6 +7834,7 @@ function renderDetail() {
   if (panel.dataset.shell !== sid) {
     pdFrameReturn(panel);   // the last task's chat goes back to its tab (#386)
     panel.dataset.shell = sid;
+    CHAT_ASK = null;        // the last task's: this one's chat says its own
     delete panel.dataset.topPending;
     // The last task's panes, wherever they are (a tool of the dock).
     Object.values(panel._panes || {}).forEach(x => x.remove());
@@ -7818,29 +7857,8 @@ function renderDetail() {
     if (top.querySelector(DP_MENU_OPEN) || SessionActions.openIn(top) || (THEME_MENU && top.contains(THEME_MENU._amFrom))) {
       panel.dataset.topPending = '1';     // apply once the menu closes
     } else {
-      const focus = focusKeyIn(top);
-      // A status tick must not close the report or move the passage being read.
-      // This top belongs to one room; a room switch creates a new top above.
-      const report = top.querySelector('.dp-summary-phone');
-      const reportScroll = report?.querySelector('.dp-summary-t')?.scrollTop || 0;
-      const reportFocused = report?.contains(top.ownerDocument.activeElement);
+      topDraw(top, topHtml);
       top._html = topSig;
-      top.innerHTML = topHtml;
-      const freshReport = top.querySelector('.dp-summary-phone');
-      if (report && freshReport) {
-        report.className = freshReport.className;
-        for (const k of ['data-ask-room', 'data-ask-at']) {
-          if (freshReport.hasAttribute(k)) report.setAttribute(k, freshReport.getAttribute(k)); else report.removeAttribute(k);
-        }
-        if (report.innerHTML !== freshReport.innerHTML) {
-          report.querySelector('summary').innerHTML = freshReport.querySelector('summary').innerHTML;
-          report.querySelector('.dp-summary-t').innerHTML = freshReport.querySelector('.dp-summary-t').innerHTML;
-        }
-        freshReport.replaceWith(report);
-        report.querySelector('.dp-summary-t').scrollTop = reportScroll;
-        if (reportFocused) report.querySelector('summary').focus({ preventScroll:true });
-      }
-      restoreFocus(top, focus);
       delete panel.dataset.topPending;
       // The chat says its open ask itself only while this header does not.
       try { panel.querySelector('iframe.dp-session')?.contentWindow.placeAsk?.(); } catch (e) {}
@@ -8541,7 +8559,7 @@ function taskState(r) {
   const why = a && a.reason ? ': ' + a.reason : '';
   // A block is what you must act on: it shows even while the agent works.
   if (st === 'blocked') return { k: 'waiting', dot: swTone(st), word: 'Waiting on you', tip: 'blocked' + why };
-  if (r.isLive && r.status === 'busy') return { k: 'working', dot: 'working', word: 'Working' + (r.runSince ? ' since ' + clockOf(r.runSince) : ''), tip: 'working: an agent is in a turn now' };
+  if (r.isLive && r.status === 'busy') return { k: 'working', dot: 'working', word: 'Working' + (r.runSince ? ' since ' + clockDay(r.runSince) : ''), tip: 'working: an agent is in a turn now' };
   if (st === 'waiting_for_you' || st === 'blocked')
     return { k: 'waiting', dot: swTone(st), word: 'Waiting on you', tip: (st === 'blocked' ? 'blocked' : 'waiting for you') + why };
   const w = r.waitingOnPo;
@@ -8553,7 +8571,7 @@ function taskState(r) {
     return { k: 'waiting', dot: 'neutral', word, tip: word + (r.waitMark.what ? ': ' + r.waitMark.what : '') };
   }
   if (r.isLive && r.runState === 'command') return { k: 'idle', dot: 'idle', word: commandWords(r), tip: commandTip(r) };
-  if (r.isLive && r.idleSince) return { k: 'idle', dot: 'idle', word: 'Idle since ' + clockOf(r.idleSince), tip: 'idle: an agent is open and has done nothing since then' };
+  if (r.isLive && r.idleSince) return { k: 'idle', dot: 'idle', word: 'Idle since ' + clockDay(r.idleSince), tip: 'idle: an agent is open and has done nothing since then' };
   if (r.isLive) return { k: 'idle', dot: 'idle', word: 'Idle', tip: 'idle: an agent is open, not working' };
   return { k: 'stopped', dot: 'off', word: 'Stopped', tip: 'stopped: no agent is running; a reply resumes it' };
 }
@@ -16995,6 +17013,8 @@ function pdFrameLend(act, room) {
   act.textContent = '';
   pdMove(act, f);
   f.classList.add('pd-adopted');
+  // What it said of its ask while in its tab was not for this panel's header.
+  try { f.contentWindow.tellAsk?.(); } catch (e) {}
   return true;
 }
 function pdFrameReturn(panel, keep) {

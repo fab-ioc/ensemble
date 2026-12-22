@@ -471,11 +471,14 @@ note yet"), or "no note yet"; else a finished task's `Result`, or `Last` and wha
 
 - Say where the words come from when they are not the agent's note. Never guess: a plan line is marked
   as current only when it equals `now`, or stands before the line that equals `next`.
-- A working task's note older than `NOW_OLD_S`, or from before it last began to work, gets a `?` and
-  the warning colour on its age.
+- A working task's note or to-do item older than `NOW_OLD_S`, or from before it last began to work,
+  gets a `?` and the warning colour on its age. A step taken since goes before such an item.
+- A finished task keeps its `Result` until it works again or writes a newer note: an answer it gives
+  after its report does not replace it.
 - Only an ask of the person takes the warning pair (`--c-warning-bg`, `--c-warning-fg`), edge to edge
   of the header at every width. A wait for the PO does not.
-- Rows never change height with the state, and an open disclosure stays open through updates.
+- Rows never change height with the state. The disclosure stays in the page through updates
+  (`topDraw`): open, at its place read, with its selection and focus.
 - It is drawn from the list the page already reads: no poll of its own.
 
 ### Unread dot

@@ -6286,20 +6286,28 @@ function renderBubbles(items, opt = {}) {
 }
 // The line above the conversation. Nothing clickable is replaced on a timer:
 // it is rewritten only when what it says or links to changes.
-let ASK_SIG = '';
+let ASK_SIG = null;         // null: nothing said yet, so "no ask" is said too
 function showAskLine(items) {
   const el = $('#ask-line'), ask = ROOM_OBJ && ROOM_OBJ.openAsk;
-  if (!el) return;
+  if (!el || !ROOM_OBJ) return;
   const mid = ask ? askBalloon(ask, items || LAST_ITEMS || [], SOLO_MODE) : '';
   const sig = ask ? [ask.id, ask.ts, ask.line, ask.to, mid, new Date().toDateString()].join('|') : '';
   document.querySelectorAll('#msgs .msg[data-mid]').forEach(b => b.classList.toggle('needs-answer', !!mid && b.dataset.mid === mid));
   if (sig === ASK_SIG) return;
   ASK_SIG = sig;
   el.hidden = !ask;
-  if (window.parent !== window) window.parent.postMessage({type:'chat-open-ask', roomId:ROOM, open:!!ask,
-    ...(ask ? {line:String(ask.line || ask.text || ''), to:ask.to || '', ts:Number(ask.ts) || 0, mid} : {})}, location.origin);
+  tellAsk(mid);
   el.innerHTML = ask ? askLineHtml(ask, mid, m => refHref(ROOM, m)) : '';
   if (typeof placeAsk === 'function') placeAsk();
+}
+// The page around this chat hears of its ask, or that it has none: at every
+// change, and again when it takes this frame into the task's panel.
+function tellAsk(mid) {
+  if (window.parent === window || !ROOM_OBJ) return;
+  const ask = ROOM_OBJ.openAsk;
+  if (ask && mid == null) mid = askBalloon(ask, LAST_ITEMS || [], SOLO_MODE);
+  window.parent.postMessage({type:'chat-open-ask', roomId:ROOM, open:!!ask,
+    ...(ask ? {line:String(ask.line || ask.text || ''), to:ask.to || '', ts:Number(ask.ts) || 0, mid} : {})}, location.origin);
 }
 // The dashboard's header of the task says the same ask in its own line
 // (ED-507): said once, so this one shows only while that one is not on screen.
