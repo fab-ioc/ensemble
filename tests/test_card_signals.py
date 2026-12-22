@@ -10,6 +10,7 @@
 The page's side (the dot, the chip) is tests/test_card_signals_page.py."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

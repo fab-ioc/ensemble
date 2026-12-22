@@ -7,6 +7,7 @@ context's ``model`` returns what a test sets per purpose and keeps every call.
 The three filter cases are the old router's real ones (slack-man-gaps.md,
 gap 6), with made-up names, threads and ids."""
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import sys

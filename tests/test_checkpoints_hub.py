@@ -3,6 +3,7 @@ turn end each take one checkpoint; restore and undo are page-only, refused
 while an agent works, and tell the owner."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import sys

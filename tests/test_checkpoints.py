@@ -1,5 +1,6 @@
 """Per-turn checkpoints of a task's git workspace (ED-197): snapshot, restore
 and undo on a throwaway repo."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import shutil
 import subprocess

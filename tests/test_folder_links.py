@@ -5,6 +5,7 @@ walks through a link; the backup keeps every link out (git for Windows walks
 into a junction and adds what it points to); the transcript table follows a
 linked project folder, its walk being one level deep. Real junctions, in
 folders under the temp folder only."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import subprocess
 import sys

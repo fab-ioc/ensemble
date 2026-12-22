@@ -1,5 +1,6 @@
 """The front door (ED-500): the same answers and the same rights as today's
 server, whichever of the two listens on the port."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import http.client
 import io

@@ -16,6 +16,7 @@ of each width and theme is left there.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import re
 import sys

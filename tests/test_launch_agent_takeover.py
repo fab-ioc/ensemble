@@ -1,6 +1,7 @@
 """#186: a checkout's LaunchAgent has the app's label (install-launchd.sh writes
 com.ensemble.dashboard too). It is told apart by its program, never
 overwritten or deleted, only moved aside, and the app's own takes its place."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import plistlib
 import sys
 import tempfile

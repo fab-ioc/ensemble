@@ -7,6 +7,7 @@ and a replay of 2026-09-30, when Codex spent 79% of its week by 11:00.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import threading

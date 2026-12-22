@@ -21,6 +21,8 @@ import threading
 import time
 from pathlib import Path
 
+import home_guard  # noqa: F401  (refuses a test that has the person's own home)
+
 from . import themes
 
 HOME = Path.home()

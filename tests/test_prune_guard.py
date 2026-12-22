@@ -7,6 +7,7 @@ message that says why and what to do instead.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import time
 import unittest
 from unittest import mock

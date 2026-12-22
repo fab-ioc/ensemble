@@ -16,6 +16,7 @@ searches the text of the Workspace's files:
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import io
 import json

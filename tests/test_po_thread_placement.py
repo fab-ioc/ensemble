@@ -10,6 +10,7 @@
 * the PO moves its own message (``moved``), and puts a card in a thread
   (``ensemble_ask thread``).
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile

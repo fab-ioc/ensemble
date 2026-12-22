@@ -8,6 +8,7 @@ port right after the old hub is gone, its closed connections in TIME_WAIT.
 
 Every port here is a free one the OS hands out, never the live hub's.
 """
+import own_home  # noqa: F401  (first: this run gets its own home)
 import errno
 import os
 import socket

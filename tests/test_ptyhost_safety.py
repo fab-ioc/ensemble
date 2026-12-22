@@ -1,4 +1,5 @@
 """Recovery rules for the detached PTY owner."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 from pathlib import Path

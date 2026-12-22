@@ -4,6 +4,7 @@ carry ``title`` when the readable name differs, never inside a git checkout;
 after a save; the Documents list carries ``readable`` and ``ref``."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import sys

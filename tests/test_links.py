@@ -16,6 +16,7 @@ The linkify checks run the shared block in Node and are skipped without it.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import html
 import os
 import json

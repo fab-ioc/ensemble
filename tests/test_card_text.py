@@ -21,6 +21,7 @@ The card in a browser: tests/test_card_text_page.py. Skipped without Node.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import re
 import shutil
 import unittest

@@ -4,6 +4,7 @@ end in "wait", and both it and the handover ask name the ``## Due`` section
 was never run)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 from pathlib import Path
 from unittest import mock

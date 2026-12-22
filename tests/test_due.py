@@ -3,6 +3,7 @@ whose time has come is typed once into its idle agent, a busy one is left, a PO
 that is not running gets a chat line instead, and nothing old is delivered."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import tempfile

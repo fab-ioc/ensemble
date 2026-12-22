@@ -2,6 +2,7 @@
 past the limit, and the replay at a lower one (#290)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import sys
 import unittest

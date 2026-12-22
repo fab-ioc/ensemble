@@ -7,6 +7,7 @@ tested in Chrome (tests/test_project_workspace_cdp.py).
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import shutil
 import subprocess

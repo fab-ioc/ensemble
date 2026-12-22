@@ -13,6 +13,7 @@ same way; a wh-question that names no options keeps a comment box alone.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import sys

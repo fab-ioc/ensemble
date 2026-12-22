@@ -2,6 +2,7 @@
 to the preferred kind while it is usable, else the other kind with a reason."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import unittest

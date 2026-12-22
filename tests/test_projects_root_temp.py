@@ -7,6 +7,7 @@ person's settings or projects folder, not even to put a value back.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import hashlib
 import json
 import ntpath
@@ -271,7 +272,7 @@ class TheRunHasItsOwnHome(unittest.TestCase):
             settings.write_text(json.dumps({"projectsRoot": LEFTOVER, "theme": "light"}), encoding="utf-8")
             run = td / "run"
             run.mkdir()
-            for name in ("conftest.py", "git_env.py"):
+            for name in ("conftest.py", "own_home.py", "git_env.py"):
                 (run / name).write_bytes((ROOT / "tests" / name).read_bytes())
             (run / "test_inner.py").write_text(textwrap.dedent(f"""
                 import json
@@ -315,7 +316,7 @@ class TheRunHasItsOwnHome(unittest.TestCase):
             before = hashlib.sha256(settings.read_bytes()).hexdigest()
             run = td / "run"
             run.mkdir()
-            for name in ("conftest.py", "git_env.py"):
+            for name in ("conftest.py", "own_home.py", "git_env.py"):
                 (run / name).write_bytes((ROOT / "tests" / name).read_bytes())
             (run / "test_inner.py").write_text("def test_nothing():\n    pass\n", encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("ENSEMBLE_", "PYTEST_"))}

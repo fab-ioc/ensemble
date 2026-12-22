@@ -7,6 +7,7 @@ another process is not a running session.
 
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import time
 import types
 import unittest

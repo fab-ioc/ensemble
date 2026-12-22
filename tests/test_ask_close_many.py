@@ -12,6 +12,7 @@ its Undo and puts the ledger back exactly as it was.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import copy
 import time
 import unittest

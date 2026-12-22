@@ -3,6 +3,7 @@ anonymous calls is reached (403 rate limit exceeded, or 429), the check fails
 gracefully and says so, with when to try again (#480)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import http.server
 import os
 import sys

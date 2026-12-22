@@ -7,6 +7,7 @@ folder and first words (old_po_room). A conversation nobody named is titled by
 its first words (firstWords)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import tempfile
 import unittest

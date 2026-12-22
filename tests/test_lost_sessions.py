@@ -4,6 +4,7 @@ the token limit from its handover, said once in the chat; Settings reads
 and raises Claude Code's cleanupPeriodDays."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
 import time

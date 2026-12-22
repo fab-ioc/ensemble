@@ -2,6 +2,7 @@
 how much the task agents and POs already hand to it (#320, #457)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import sys

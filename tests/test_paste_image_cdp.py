@@ -7,6 +7,7 @@ clipboard is read instead); text pastes as ever. Send delivers an "[image]
 <path>.png" line for each picture."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

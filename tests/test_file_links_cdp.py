@@ -4,6 +4,7 @@ chip goes once the file is there, a missing file opens a panel that lists the
 files of that name, and a link to a file that moved opens it: since #450 the
 page's link opens it at its fixed path (``data-fixed-from`` keeps the path as
 written), and the path as written still opens it with a note."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import subprocess

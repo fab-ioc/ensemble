@@ -3,6 +3,7 @@ the one switch path rotation._switch_po), and the one-terminal-per-seat
 invariant around it: the launch guard, Stop, the detector, the room write."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import sys

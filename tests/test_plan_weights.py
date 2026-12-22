@@ -1,4 +1,5 @@
 """Subscription detection and weighted seat selection for ED-203."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import base64
 import json
 import tempfile

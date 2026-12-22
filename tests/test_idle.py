@@ -5,6 +5,7 @@ agent is doing is set per test: screen clock, transcript, a turn running.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import time
 import types

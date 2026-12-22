@@ -29,7 +29,7 @@ From the repository root:
 python3 -m pytest -q tests -k "not _cdp"
 ```
 
-`python3 -m unittest discover -s tests` runs the same tests without pytest. The `_cdp` tests drive a headless Chrome and skip without Node or Chrome. The [developer guide](developer.md#run-the-tests) says what the tests need and how to run one.
+Every test file starts with `import own_home`, so a run never touches your own hub. The `_cdp` tests drive a headless Chrome and skip without Node or Chrome. The [developer guide](developer.md#run-the-tests) says what the tests need and how to run one.
 
 ## Build the app
 

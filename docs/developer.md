@@ -89,10 +89,12 @@ That is the start, not the whole job. Today these parts of the hub name Claude a
 From the repository root, run:
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -m pytest -q tests
 ```
 
-On Windows, use `py -m unittest discover -s tests`. The suite uses the Python standard library. Page JavaScript tests need Node on `PATH`; some tests need Git. The test suite uses fake agents and must not launch real ones.
+Install pytest first (`python3 -m pip install pytest`). On Windows, use `py -m pytest -q tests`. For one file: `python3 -m pytest -q tests/test_x.py`. Page JavaScript tests need Node on `PATH`; some tests need Git. The test suite uses fake agents and must not launch real ones.
+
+A test run never uses your own hub. Every test file starts with `import own_home`, which gives the run a throwaway home folder before any hub code is imported; the hub's own code refuses to be imported by a test file without it. In a new test file, make it the first import, or run `python3 tests/own_home.py`, which adds the line wherever it is missing. `tests/test_own_home.py` checks this.
 
 ## Refresh the guide screenshots
 
@@ -102,7 +104,7 @@ Install Chrome or Chromium, Node 20+ and Pillow (`python3 -m pip install Pillow`
 python3 tools/doc_shots/run.py
 ```
 
-This creates a fresh fictional hub under `/tmp`, on port 8791, with stand-ins for `claude`, `codex` and `tailscale`. It never uses the live hub or a real agent account. Headless Chrome uses port 9341. Override occupied ports with `--port` and `--chrome-port`. The command rebuilds every `docs/images/*.png` shot and checks that each page has the Paper theme and contains none of the known personal-data markers. The images are palettized and optimized with Pillow. Review a contact sheet or the images themselves after UI changes, then run `python3 -m unittest tests.test_readme.Readme.test_relative_links_and_images_resolve_to_tracked_files` to check links.
+This creates a fresh fictional hub under `/tmp`, on port 8791, with stand-ins for `claude`, `codex` and `tailscale`. It never uses the live hub or a real agent account. Headless Chrome uses port 9341. Override occupied ports with `--port` and `--chrome-port`. The command rebuilds every `docs/images/*.png` shot and checks that each page has the Paper theme and contains none of the known personal-data markers. The images are palettized and optimized with Pillow. Review a contact sheet or the images themselves after UI changes, then run `python3 -m pytest -q tests/test_readme.py -k test_relative_links_and_images_resolve_to_tracked_files` to check links.
 
 ## Releasing
 

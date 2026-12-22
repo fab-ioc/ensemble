@@ -6,6 +6,7 @@ from what arrived. Three hubs on one fake channel: Linux and Windows are in
 Every id, name and text here is made up: the repo is public."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import threading
 import time

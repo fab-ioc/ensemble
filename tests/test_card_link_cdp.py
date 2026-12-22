@@ -8,6 +8,7 @@ opening an empty thread beside the chat. Skipped without Node and Chrome.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import shutil

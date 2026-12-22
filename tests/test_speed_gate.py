@@ -1,5 +1,6 @@
 """The speed check before a merge (#486): what it blocks and what it lets
 through, judged on two replays' summaries (no hub runs here)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import argparse
 import json
 import os

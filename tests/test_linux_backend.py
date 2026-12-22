@@ -13,6 +13,7 @@ The live proof (port 8798 under a transient unit) is in the task's report.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import io
 import json
 import os

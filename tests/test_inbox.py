@@ -2,6 +2,7 @@
 existing sources. The sources are stubbed: each keeps its own rules for what
 is open, tested where it lives (asks, points, attention); here the folding,
 the kinds and the project of each row."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import threading
 import time
 import types

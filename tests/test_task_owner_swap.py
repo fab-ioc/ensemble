@@ -1,5 +1,6 @@
 """A stopped worktree task can swap its owner and on-mention reviewer."""
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import tempfile
 import types
 import unittest

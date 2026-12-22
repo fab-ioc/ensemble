@@ -12,6 +12,7 @@ Set ENS_TABLES_SHOT to a folder to keep the 390 px chat as a PNG there.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import base64
 import json
 import os

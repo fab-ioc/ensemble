@@ -23,6 +23,7 @@ Skipped without Node or Chrome.
 """
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import unittest
 
 from tests import test_phone_focus as focus
