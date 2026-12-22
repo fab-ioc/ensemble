@@ -54,7 +54,7 @@ class NotNow(Exception):
 
 
 class NotRead(NotNow):
-    """It should have answered, and reading it failed: a damaged row, an error of sqlite."""
+    """It should have answered, and reading it failed: a damaged or missing row, an error of sqlite."""
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +141,8 @@ def _failed(e: Exception) -> NotNow:
         return e
     if isinstance(e, (sqlite3.Error, OSError, RuntimeError)):
         close()
+    if isinstance(e, sqlite3.OperationalError) and "is locked" in str(e):
+        return NotNow(f"the database is busy ({e})")        # it passes: no difference to log or to tell
     return NotRead(f"the database was not read ({type(e).__name__}: {e})")
 
 
@@ -160,7 +162,7 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
         if logged:
             state = store.facts_of(room_id)
             if state is None:
-                raise NotNow(f"what the lists say from the messages of {room_id} is not in the database")
+                raise NotRead(f"what the lists say from the messages of {room_id} is not in the database")
         elif chatroom._logged_count(room) > 0:
             return None                     # its log is missing: the room is not read
         if isinstance(inline, list):        # an older hub wrote them beside the log
@@ -310,8 +312,8 @@ class Compare:
     """The files' lists against the database's. ``from_files(revisions)``
     gives the rooms as the hub lists them today, ``projects(database)`` the
     project list from either side, ``tell(text)`` tells the PO (True when told).
-    Another thing read from the database has its own (``db_chats.Compare``),
-    with its own ``key`` in the status file and its own log."""
+    What else is read from the database has its own (``db_inbox.Compare``,
+    ``db_chats.Compare``), with its own ``key`` in the status file and its own log."""
 
     key = "lists"
     log_name = LOG_NAME

@@ -253,6 +253,17 @@ class Reading(Chats):
             self.assertEqual(dashboard.chat_snapshot(A)[2], files)
         self.assertGreater(self.fell(), 0)
 
+    def test_no_connection_stays_open_when_the_writing_ends(self):
+        """Windows renames no open file: a damaged database could not be put aside."""
+        self.page()
+        self.assertEqual(len(db_chats._FREE), 1)
+        kept = db_chats._FREE[0][1]
+        with contextlib.redirect_stdout(io.StringIO()):
+            state_db._stopped(state_db._WRITER, "a test")
+            self.assertTrue(until(lambda: not db_chats._FREE))
+        with self.assertRaisesRegex(Exception, "closed"):
+            kept.conn.execute("SELECT 1")
+
     def test_many_at_once(self):
         files, wrong = self.files(), []
 
@@ -499,11 +510,7 @@ class TheChatsSetting(TheSetting):
         db_lists._put_status(dashboard.DASHBOARD_DIR, "chats", switched={"at": 1.0, "copy": "x"})
         self.assertEqual(dashboard.chats_from(), "database")
         dashboard.save_settings({"database": False})
-        kept = mock.Mock()
-        db_chats._FREE.append((object(), kept))
         dashboard.switch_database()
-        kept.close.assert_called_once()                     # no connection stays open (review 1)
-        self.assertEqual(db_chats._FREE, [])
         dashboard.save_settings({"database": True})
         self.assertEqual(dashboard.chats_from(), "side")
 
