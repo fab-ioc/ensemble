@@ -165,7 +165,7 @@ class EachKind(Counted):
             alive = True
 
             def create(self, *a, **k):
-                return mock.Mock(id="p1", meta={"room": "r1"})
+                return mock.Mock(id="p1")
 
             def kill(self, _id):
                 return True
@@ -176,7 +176,8 @@ class EachKind(Counted):
         hub = d.OneProxyPerPty(host)
         hub.LIST_TTL_S = 0
         with mock.patch.object(d.agent_launch, "guard_spawn"):
-            self.assertIn(("sessions", "r1"), self.changed(lambda: hub.create(["x"])))
+            self.assertIn(("sessions", "r1"), self.changed(
+                lambda: hub.create(["x"], meta={"room": "r1"})))
         hub.list_sessions()
         self.assertEqual(self.changed(hub.list_sessions), set())
         host.alive = False

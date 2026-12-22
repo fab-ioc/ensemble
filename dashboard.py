@@ -17723,7 +17723,7 @@ class OneProxyPerPty:
             self._list = None
             self._gen += 1
             self._gone.discard(proxy.id)
-        changes.note("sessions", (proxy.meta or {}).get("room", ""))
+        changes.note("sessions", (kwargs.get("meta") or {}).get("room", ""))
         return self._keep(proxy)
 
     def get(self, pty_id):
