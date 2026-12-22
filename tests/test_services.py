@@ -820,6 +820,8 @@ class PersonNotices(Hub):
         self.assertEqual([c["healthCard"]["kind"] for c in cards], ["down", "again"])
         led = dashboard.points.load(rid)["asks"]
         self.assertTrue(led[cards[0]["id"]]["0"].get("closed"), "the older card is closed: one open at a time")
+        self.assertEqual((led[cards[0]["id"]]["0"]["closedBy"], led[cards[0]["id"]]["0"]["closedWhy"]),
+                         ("hub", "replaced"), "still down: a newer card took its place")
         self.plan()
         for i in range(10):                      # works again at 10:41; up for 9 minutes: not said yet
             service_hub.run_check("sample", MON_10 + 2460 + 60 * i)
@@ -829,7 +831,9 @@ class PersonNotices(Hub):
         cards = self.cards(rid)
         self.assertEqual([c["healthCard"]["kind"] for c in cards], ["down", "again", "up"], "works again: once")
         self.assertIn("**Sample works again** since 10:41", cards[2]["text"])
-        self.assertTrue(led and dashboard.points.load(rid)["asks"][cards[1]["id"]]["0"].get("closed"))
+        got = dashboard.points.load(rid)["asks"][cards[1]["id"]]["0"]
+        self.assertTrue(got.get("closed"))
+        self.assertEqual((got["closedBy"], got["closedWhy"]), ("hub", "over"))
         self.assertEqual(self.typed, [], "no card wakes the PO")
 
     def test_nothing_outside_hours_and_a_sleep_counts_for_nothing(self):

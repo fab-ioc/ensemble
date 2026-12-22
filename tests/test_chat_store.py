@@ -510,6 +510,7 @@ class EachChangePassesTheStore(unittest.TestCase):
         one(lambda: pt.answer_ask(rid, "m1", 0, {"option": "Yes", "key": "k4"}))
         one(lambda: pt.close_ask(rid, "m2", 0, "Which?"))
         self.assertTrue(one(lambda: pt.unclose_ask(rid, "m2", 0, force=True)))
+        one(lambda: pt.close_ask(rid, "m2", 0, "Which?", hub_why="over"))
         one(lambda: pt.close_asks(rid, [("m3", 0, "What?")], "b1"))
         self.assertTrue(one(lambda: pt.reopen_asks(rid, [("m3", 0)], "b1", 60)))
         before = one(lambda: pt.clear_decisions(rid))

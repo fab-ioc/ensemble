@@ -1482,9 +1482,14 @@ def answer_ask(room_id: str, mid: str, n: int, answer: dict, now: float | None =
 
 
 def close_ask(room_id: str, mid: str, n: int, question: str, now: float | None = None,
-              *, notice_key: str = "") -> dict | None:
-    """Close an unanswered card once, retaining its state for every device."""
-    return answer_ask(room_id, mid, n, {"closed": True, "question": question,
+              *, notice_key: str = "", hub_why: str = "") -> dict | None:
+    """Close an unanswered card once, retaining its state for every device.
+    ``closedBy`` says who closed it: the ``person``, or the ``hub`` when
+    ``hub_why`` is given, which ``closedWhy`` keeps: ``over`` (the problem the
+    card was about is over) or ``replaced`` (a newer card of the hub's says
+    the latest). An entry from before has neither: the person's."""
+    who = {"closedBy": "hub", "closedWhy": hub_why} if hub_why else {"closedBy": "person"}
+    return answer_ask(room_id, mid, n, {"closed": True, "question": question, **who,
                                         **({"noticeKey": notice_key} if notice_key else {})}, now)
 
 
@@ -1504,12 +1509,13 @@ def refresh_close_ask_time(room_id: str, mid: str, n: int, now: float | None = N
 
 def unclose_ask(room_id: str, mid: str, n: int, now: float | None = None,
                 *, force: bool = False, notice_key: str = "") -> bool:
-    """Reopen a closed card during Undo, or roll back its failed notice."""
+    """Reopen a closed card during Undo, or roll back its failed notice. One
+    the hub closed by itself stays closed: Undo takes back the person's close."""
     now = time.time() if now is None else now
     with _LOCK:
         led = load(room_id)
         got = (led["asks"].get(mid) or {}).get(str(n))
-        if (not isinstance(got, dict) or not got.get("closed")
+        if (not isinstance(got, dict) or not got.get("closed") or got.get("closedBy") == "hub"
                 or (notice_key and got.get("noticeKey") != notice_key)
                 or (not force and now - float(got.get("at") or 0) > 10)):
             return False
@@ -1533,7 +1539,8 @@ def close_asks(room_id: str, cards, batch: str, now: float | None = None) -> lis
         for mid, n, question in cards:
             if str(n) in (led["asks"].get(mid) or {}):
                 continue
-            led["asks"].setdefault(mid, {})[str(n)] ={"closed": True, "question": question, "quiet": True, "batch": batch, "at": now}
+            led["asks"].setdefault(mid, {})[str(n)] = {"closed": True, "question": question, "closedBy": "person",
+                                                             "quiet": True, "batch": batch, "at": now}
             out.append((mid, n))
         if out:
             _save(room_id, led)
