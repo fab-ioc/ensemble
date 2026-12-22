@@ -21,6 +21,8 @@ datas += [(str(ROOT / "static"), "static"), (str(ROOT / "skills"), "skills")]
 # app cannot answer /api/version, so no update to it would ever install, and
 # its PTY host never starts.
 datas += [(str(ROOT / "backends" / name), "backends") for name in ("ptyhost.py", "ptyrun.py")]
+# Video captures (#511): run by, and installed into, an environment of their own.
+datas += [(str(ROOT / name), ".") for name in ("capture_worker.py", "requirements-captures.txt")]
 
 MAC = sys.platform == "darwin"
 

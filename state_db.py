@@ -1362,8 +1362,8 @@ def health(state_dir: Path) -> dict:
 
 # Not state: logs, caches, what is made again at a start, the copies
 # themselves, and the code of an Ensemble installed in the state folder. Nor the
-# video captures (#510): one that is deleted must be nowhere, and each is large.
-COPY_SKIP = {"captures", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
+# video captures (#510): one that is deleted must be nowhere, and each is large; nor what reads them.
+COPY_SKIP = {"captures", "capture-tools", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
              "agents", "backends", "docs", "hooks", "packaging", "relay", "skills", "static", "tests", "tools"}
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 

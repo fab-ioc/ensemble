@@ -422,7 +422,9 @@ NOT_COUNTED = {
     "the database beside the files: it reads what was saved and counted": """
         state_db._put state_db.full_copy state_db.record_check state_db.update_status
         state_db._mark_told""",
-    "video captures (#510): no page shows them yet, their page's task adds the kind": "captures._save captures.piece",
+    "video captures (#510): no page shows them yet, their page's task adds the kind": """
+        captures._save captures.piece captures.note_reading capture_jobs._Jobs.alone capture_jobs._Jobs.run
+        capture_tools.note capture_tools.fetch capture_tools._uv capture_tools.make""",
     "logs": """
         agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run dashboard.RotatingLog.__init__
         dashboard.RotatingLog._rotate dashboard.RotatingLog.write dashboard._update_log

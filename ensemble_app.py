@@ -72,6 +72,14 @@ def _indexer(argv: list[str]) -> None:
     sys.exit(indexer.main())
 
 
+def _capture_tools(argv: list[str]) -> None:
+    # Makes the environment that reads video captures (#511, docs/captures.md).
+    import capture_tools
+    code = capture_tools.main(argv[1:])
+    sys.stdout.flush()
+    os._exit(code)
+
+
 def _app_update(argv: list[str]) -> None:
     import app_update
     sys.exit(app_update.main(argv))
@@ -113,6 +121,7 @@ SCRIPTS = {
     "workspace_search": _workspace_search,
     "global_search": _global_search,
     "indexer": _indexer,
+    "capture_tools": _capture_tools,
     "state_db": _state_db,
 }
 

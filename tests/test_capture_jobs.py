@@ -1,0 +1,455 @@
+"""What is made from a video capture (#511): the hub's side with a stand-in program, the tools' setup
+from a local server, and the picture and transcript rules.
+
+The rules' tests need numpy, and ``Whole`` the real tools: ``ENSEMBLE_CAPTURE_TOOLS=<a capture-tools
+folder>`` and ``ENSEMBLE_CAPTURE_VIDEO=<out.webm>`` made by tools/make_test_capture.py. Without them
+those are skipped.
+"""
+import own_home  # noqa: F401  (first: a throwaway home)
+
+import contextlib
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import capture_jobs  # noqa: E402
+import capture_tools  # noqa: E402
+import capture_worker  # noqa: E402
+import captures  # noqa: E402
+import test_captures  # noqa: E402
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+P = {"proj-1"}
+# Stands in for capture_worker.py: the video's bytes say what to do.
+FAKE = r'''
+import json, os, sys, threading, time
+from pathlib import Path
+d = Path(sys.argv[1])
+def hub():
+    while os.read(0, 4096): pass
+    os._exit(0)
+threading.Thread(target=hub, daemon=True).start()
+def tell(**w): print(json.dumps(w), flush=True)
+with open(d.parent.parent / "ran", "a") as f: f.write(f"{d.name} {os.getpid()}\n")
+do = (d / sys.argv[2]).read_text()
+tell(step="transcript", at=.5)
+if do == "wait": time.sleep(60)
+if do == "crash": os._exit(7)
+if do == "refuse":
+    tell(failed="bad_video", reason="The video could not be read."); os._exit(1)
+(d / "pictures").mkdir(); (d / "pictures" / "0001-00-00-00.jpg").write_bytes(b"x" * 10)
+(d / "transcript.txt").write_text("[00:00:01] Others: Hello.\n")
+(d / "transcript.json").write_text("{}")
+os._exit(0)
+'''
+
+
+class Jobs(test_captures.Store):
+    def setUp(self):
+        super().setUp()
+        fake = self.dir / "fake.py"
+        fake.write_text(FAKE, encoding="utf-8")
+        self.ready = True
+        for where, what, to in ((capture_jobs, "WORKER", fake), (capture_jobs, "NOTE_S", .1),
+                                (capture_jobs, "HUB", True),
+                                (capture_tools, "python", lambda s: Path(sys.executable)),
+                                (capture_tools, "ready", lambda s: self.ready)):
+            p = mock.patch.object(where, what, to)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(capture_jobs.switch, False, self.dir)
+
+    def on(self):
+        capture_jobs.switch(True, self.dir)
+
+    def off(self):
+        capture_jobs.switch(False, self.dir)
+
+    def done(self, does="ok"):
+        cid = self.new()
+        self.put(cid, 0, does.encode())
+        self.finish(cid, pieces=1)
+        capture_jobs.look()
+        return cid
+
+    def reading(self, cid):
+        return capture_jobs.shown(self.dir, self.status(cid))["reading"]
+
+    def until(self, f, what=""):
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if f():
+                return
+            time.sleep(.03)
+        self.fail(what or "it never happened")
+
+    def ran(self):
+        try:
+            return [x.split() for x in (self.dir / "ran").read_text().splitlines()]
+        except FileNotFoundError:
+            return []
+
+    def test_a_finished_capture_is_read_by_itself_and_its_sizes_are_told_apart(self):
+        self.on()
+        cid = self.done()
+        self.until(lambda: self.reading(cid) == {"state": "done"})
+        self.until(lambda: not (self.root / cid / captures.READING).exists())
+        s = self.status(cid)["sizes"]
+        self.assertEqual((s["pictures"], s["transcript"]), (10, len("[00:00:01] Others: Hello.\n{}")))
+        self.refused("already_read", capture_jobs.retry, self.dir, cid)
+
+    def test_one_at_a_time_oldest_first(self):
+        a, b = self.done("wait"), self.done()
+        self.on()
+        self.until(lambda: self.reading(a).get("at") == .5)
+        self.assertEqual(self.reading(b), {"state": "waiting"})
+        self.assertEqual([c for c, _ in self.ran()], [a])
+        captures.delete(self.dir, a)            # as another process of the hub would: noticed
+        self.until(lambda: self.reading(b) == {"state": "done"})
+        self.assertNotIn(a, self.left())
+
+    def test_nothing_starts_without_the_tools(self):
+        self.ready = False
+        self.on()
+        cid = self.done()
+        with mock.patch.object(capture_tools, "unsupported", return_value=""):
+            self.assertEqual(self.reading(cid), {"state": "needs_tools", "tools": "missing"})
+        with mock.patch.object(capture_tools, "unsupported", return_value="Not here."):
+            self.assertEqual(self.reading(cid), {"state": "needs_tools", "tools": "unsupported"})
+        time.sleep(.3)
+        self.assertEqual(self.ran(), [])
+        self.assertFalse((self.dir / capture_tools.FOLDER).exists())
+
+    def test_a_failure_says_why_and_can_be_tried_again(self):
+        self.on()
+        cid = self.done("refuse")
+        self.until(lambda: self.reading(cid)["state"] == "failed")
+        self.assertEqual(self.reading(cid), {"state": "failed", "code": "bad_video",
+                                             "reason": "The video could not be read."})
+        time.sleep(.3)
+        self.assertEqual(len(self.ran()), 1)            # not by itself
+        (self.root / cid / "video.webm").write_text("ok")
+        capture_jobs.retry(self.dir, cid)
+        self.until(lambda: self.reading(cid) == {"state": "done"})
+
+    def test_one_that_crashes_is_a_failure_with_a_reason(self):
+        self.on()
+        cid = self.done("crash")
+        self.until(lambda: self.reading(cid)["state"] == "failed")
+        self.assertEqual(self.reading(cid)["code"], "ended")
+        self.assertIn("unexpectedly", self.reading(cid)["reason"])
+
+    def test_a_hub_that_ends_leaves_no_program_and_the_next_one_goes_on(self):
+        self.on()
+        cid = self.done("wait")
+        self.until(lambda: self.reading(cid).get("at") == .5)
+        pid = int(self.ran()[0][1])
+        self.off()
+        if os.name != "nt":
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        (self.root / cid / "video.webm").write_text("ok")
+        self.on()
+        self.until(lambda: self.reading(cid) == {"state": "done"})
+
+    def test_it_stops_trying_what_never_gets_anywhere(self):
+        cid = self.done("wait")
+        captures.note_reading(self.dir, cid, state="working", starts=capture_jobs.STARTS_MAX)
+        self.on()
+        self.until(lambda: self.reading(cid)["state"] == "failed")
+        self.assertEqual(self.reading(cid)["code"], "gave_up")
+        self.assertEqual(self.ran(), [])
+
+    def test_deleting_ends_it_and_leaves_nothing(self):
+        self.on()
+        cid = self.done("wait")
+        self.until(lambda: self.reading(cid).get("at") == .5)
+        with capture_jobs.let_go(cid):
+            self.assertEqual(capture_jobs._JOBS.cid, "")        # ended before anything is removed
+            captures.delete(self.dir, cid)
+        time.sleep(.4)
+        self.assertEqual(self.left(), [])
+        self.assertEqual(len(self.ran()), 1)
+
+    def test_deleting_the_video_alone_ends_it_too(self):
+        self.on()
+        cid = self.done("wait")
+        self.until(lambda: self.reading(cid).get("at") == .5)
+        with capture_jobs.let_go(cid):
+            captures.delete_video(self.dir, cid, P)
+        self.assertEqual(self.reading(cid), {"state": "none"})
+        self.refused("no_video", capture_jobs.retry, self.dir, cid)
+
+    def test_a_late_note_does_not_bring_a_deleted_capture_back(self):
+        cid = self.done()
+        captures.delete(self.dir, cid)
+        self.refused("no_such_capture", captures.note_reading, self.dir, cid, state="working")
+        self.assertEqual(self.left(), [])
+
+    def test_one_that_says_nothing_is_ended(self):
+        with mock.patch.object(capture_jobs, "SILENT_S", .6):
+            self.on()
+            cid = self.done("wait")
+            self.until(lambda: self.reading(cid)["state"] == "failed")
+        self.assertEqual(self.reading(cid)["code"], "hangs")
+
+    def test_a_test_s_hub_starts_nothing(self):
+        with mock.patch.object(capture_jobs, "HUB", False):
+            self.on()
+        self.assertIsNone(capture_jobs._JOBS)
+
+
+class Tools(unittest.TestCase):
+    """The setup, with files of its own from a local server in place of the published ones."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix="ens-capture-tools-", ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.dir = Path(t.name)
+        self.web = {"model.bin": os.urandom(3_000_000)}
+        self.asked, self.cut = [], [0]
+        me = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                me.asked.append((self.path, self.headers.get("Range"), dict(self.headers)))
+                data = me.web[self.path[1:]]
+                at = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+                self.send_response(206 if at else 200)
+                self.send_header("Content-Length", str(len(data) - at))
+                self.end_headers()
+                self.wfile.write(data[at:at + me.cut[0]] if me.cut[0] else data[at:])
+
+            def log_message(self, *a):
+                pass
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        self.url = f"http://127.0.0.1:{s.server_port}/model.bin"
+        self.sha = hashlib.sha256(self.web["model.bin"]).hexdigest()
+        p = mock.patch.object(capture_tools, "tell")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fetch(self):
+        capture_tools.fetch(self.url, self.dir / "model.bin", self.sha, 3_000_000, "model")
+
+    def test_a_download_cut_short_goes_on_where_it_was(self):
+        self.cut[0] = 1_200_000
+        with contextlib.suppress(capture_tools.Failed, OSError, http.client.HTTPException):
+            self.fetch()
+        self.assertFalse((self.dir / "model.bin").exists())
+        self.cut[0] = 0
+        self.fetch()
+        self.assertEqual((self.dir / "model.bin").read_bytes(), self.web["model.bin"])
+        self.assertEqual(self.asked[1][1], "bytes=1200000-")
+        self.assertEqual(self.asked[0][2].get("User-Agent"), capture_tools.USER_AGENT)
+
+    def test_another_file_is_never_used(self):
+        self.web["model.bin"] = os.urandom(3_000_000)
+        with self.assertRaises(capture_tools.Failed) as e:
+            self.fetch()
+        self.assertEqual(e.exception.code, "bad_download")
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_the_states_a_panel_shows(self):
+        d = self.dir / capture_tools.FOLDER
+        state = lambda: capture_tools.state(self.dir)       # noqa: E731
+        with mock.patch.object(capture_tools, "unsupported", return_value=""):
+            self.assertEqual(state(), {"state": "missing", "download": capture_tools.DOWNLOAD})
+            self.assertFalse(d.exists())
+            self.assertEqual(capture_jobs.tools_do(self.dir, "setup"), {"state": "installing", "step": "program", "at": 0})
+            capture_tools.note(self.dir, state="failed", code="no_network", reason="No connection.")
+            self.assertEqual((state()["state"], state()["reason"]), ("failed", "No connection."))
+            capture_jobs.tools_do(self.dir, "setup")
+            self.assertEqual(state()["state"], "installing")
+            self.assertEqual(capture_jobs.tools_do(self.dir, "cancel")["state"], "missing")
+            exe = capture_tools.python(self.dir)
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            (d / "env.json").write_text(json.dumps({"version": capture_tools.ENV_VERSION}))
+            self.assertEqual(state()["state"], "no_model")
+            (d / "model.json").write_text(json.dumps({"revision": capture_tools.MODEL_REVISION}))
+            self.assertEqual(state(), {"state": "ready"})
+            (d / "env.json").write_text(json.dumps({"version": 0}))
+            self.assertEqual(state()["state"], "missing")
+
+    def test_a_setup_that_fails_says_why(self):
+        jobs = capture_jobs._Jobs(self.dir)
+        capture_tools.ask(self.dir)
+        say = f"import json; print(json.dumps({{'failed': 'no_network', 'reason': 'No connection.'}})); raise SystemExit(1)"
+        with mock.patch.object(capture_jobs.app_version, "script_argv", return_value=[sys.executable, "-c", say]):
+            self.assertTrue(jobs.one())
+        s = capture_tools._json(self.dir / capture_tools.FOLDER / "setup.json")
+        self.assertEqual((s["state"], s["code"], s["reason"]), ("failed", "no_network", "No connection."))
+
+    def test_the_pins_are_whole(self):
+        for name, sha in capture_tools.UV.values():
+            self.assertRegex(sha, r"\A[0-9a-f]{64}\Z")
+            self.assertTrue(name.startswith("uv-"))
+        text = (ROOT / "requirements-captures.txt").read_text(encoding="utf-8")
+        for name in ("faster-whisper", "av", "pillow", "numpy"):
+            self.assertRegex(text, rf"(?m)^{name}==\S+ \\$")
+
+
+class Addresses(test_captures.Addresses):
+    """The new addresses, with the checks of the others: they are in the same two lists."""
+
+    def test_the_tools_are_asked_for_by_a_person(self):
+        with mock.patch.object(capture_tools, "unsupported", return_value=""):
+            st, d = self.ask("GET", "/api/captures/tools")
+            self.assertEqual((st, d["tools"]["state"]), (200, "missing"))
+            st, d = self.ask("POST", "/api/captures/tools", {"do": "setup"})
+            self.assertEqual((st, d["tools"]["state"]), (200, "installing"))
+            st, d = self.ask("POST", "/api/captures/tools", {"do": "cancel"})
+            self.assertEqual((st, d["tools"]["state"]), (200, "missing"))
+            self.assertEqual(self.ask("POST", "/api/captures/tools", {"do": "x"})[0], 400)
+        self.on = False
+        self.assertEqual(self.ask("GET", "/api/captures/tools")[0], 404)
+
+    def test_reading_again_is_refused_without_a_video(self):
+        cid = self.ask("POST", "/api/captures/start", {})[1]["capture"]["id"]
+        st, d = self.ask("POST", "/api/captures/read", {"id": cid})
+        self.assertEqual((st, d["error"]), (409, "no_video"))
+        self.assertEqual(self.ask("POST", "/api/captures/read", {"id": "../x"})[0], 404)
+
+
+for _n in dir(test_captures.Addresses):         # run once, where they are
+    if _n.startswith("test_") and _n not in vars(Addresses):
+        setattr(Addresses, _n, None)
+
+
+class Words(unittest.TestCase):
+    """The transcript's rules: plain Python."""
+
+    @staticmethod
+    def say(who, start, text, step=.3):
+        return [[who, round(start + k * step, 2), round(start + (k + 1) * step, 2), " " + w]
+                for k, w in enumerate(text.split())]
+
+    def lines(self, *words):
+        return [(x["who"], x["text"]) for x in capture_worker.transcript({"words": sum(words, [])})]
+
+    def test_what_the_microphone_heard_from_the_loudspeakers_is_kept_once(self):
+        text = "We measured the pond twice last week."
+        self.assertEqual(self.lines(self.say("others", 5, text), self.say("me", 5.1, text)), [("others", text)])
+        # with a word misheard
+        self.assertEqual(self.lines(self.say("others", 5, text), self.say("me", 5.1, text.replace("pond", "bond"))),
+                         [("others", text)])
+
+    def test_what_i_said_in_the_same_breath_stays(self):
+        got = self.lines(self.say("others", 5, "The roof has to wait."),
+                         self.say("me", 5.1, "The roof has to wait. I can order the paint on Monday then."))
+        self.assertEqual(got, [("others", "The roof has to wait."), ("me", "I can order the paint on Monday then.")])
+
+    def test_the_same_words_later_are_mine(self):
+        got = self.lines(self.say("others", 5, "On Monday then."), self.say("me", 9, "On Monday then."))
+        self.assertEqual(got, [("others", "On Monday then."), ("me", "On Monday then.")])
+
+    def test_one_common_word_at_the_same_time_is_not_taken_from_me(self):
+        got = self.lines(self.say("others", 5, "Look at the drawing now please"), self.say("me", 5, "I like the colour a lot"))
+        self.assertIn(("me", "I like the colour a lot"), got)
+
+    def test_lines_are_in_order_with_their_times(self):
+        w = self.say("me", 8, "Yes.") + self.say("others", 1, "First.") + self.say("others", 20, "Last.")
+        self.assertEqual([(x["start"], x["who"]) for x in capture_worker.transcript({"words": w})],
+                         [(1, "others"), (8, "me"), (20, "others")])
+
+
+@unittest.skipUnless(np, "numpy is not here")
+class Slides(unittest.TestCase):
+    """The picture rules on small grey pictures."""
+
+    def setUp(self):
+        self.rng = np.random.default_rng(3)
+
+    def page(self, k):
+        p = np.full((90, 160), 250, np.uint8)
+        r = np.random.default_rng(100 + k)
+        for y in range(20, 60, 10):
+            p[y:y + 3, 10:10 + r.integers(40, 90)] = r.integers(20, 120)
+        p[8:13, 10:30 + 9 * (k % 5)] = 40
+        return p
+
+    def film(self, pages, cam=True):
+        out = []
+        for k in pages:
+            p = self.page(k).copy()
+            if cam:
+                p[68:88, 128:157] = self.rng.integers(60, 200, (20, 29))
+            out.append(p)
+        return np.stack(out)
+
+    def test_one_per_slide_and_none_for_the_webcam(self):
+        got = capture_worker.slides(self.film([1] * 40 + [2] * 15 + [3] * 60))
+        self.assertEqual([(a, again) for a, _, again in got], [(0, []), (40, []), (55, [])])
+
+    def test_a_slide_shown_again_is_the_same_picture(self):
+        got = capture_worker.slides(self.film([1] * 30 + [2] * 30 + [1] * 30))
+        self.assertEqual([(a, again) for a, _, again in got], [(0, [60]), (30, [])])
+
+    def test_only_webcams_give_one_picture(self):
+        f = self.rng.integers(0, 255, (90, 90, 160)).astype(np.uint8)
+        self.assertEqual(len(capture_worker.slides(f)), 1)
+
+    def test_nothing_and_one_look(self):
+        self.assertEqual(capture_worker.slides(np.zeros((0, 90, 160), np.uint8)), [])
+        self.assertEqual(capture_worker.slides(self.film([1])), [(0, 0, [])])
+
+
+TOOLS, VIDEO = os.environ.get("ENSEMBLE_CAPTURE_TOOLS"), os.environ.get("ENSEMBLE_CAPTURE_VIDEO")
+
+
+@unittest.skipUnless(TOOLS and VIDEO, "needs the speech tools and a generated recording")
+class Whole(unittest.TestCase):
+    """The real program on a generated recording, against what was said and shown in it."""
+
+    def test_it(self):
+        t = tempfile.TemporaryDirectory(prefix="ens-capture-whole-", ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        d = Path(t.name) / "cap"
+        d.mkdir()
+        shutil.copy(VIDEO, d / "video.webm")
+        state = Path(TOOLS).parent
+        with subprocess.Popen([str(capture_tools.python(state)), "-I", str(ROOT / "capture_worker.py"), str(d), "video.webm",
+                               str(capture_tools.model(state)), str(capture_jobs.threads())], stdin=subprocess.PIPE) as p:
+            code = p.wait()
+        self.assertEqual(code, 0)
+        truth = json.loads(Path(VIDEO).with_suffix(".truth.json").read_text(encoding="utf-8"))
+        shown = json.loads((d / "pictures" / "pictures.json").read_text(encoding="utf-8"))["pictures"]
+        self.assertEqual(len(shown), len(truth["slides"]))
+        for a, b in zip(shown, truth["slides"]):
+            self.assertAlmostEqual(a["time"], b, delta=2)
+            self.assertTrue((d / "pictures" / a["file"]).is_file())
+        lines = json.loads((d / "transcript.json").read_text(encoding="utf-8"))["lines"]
+
+        def words(rows, who):
+            return [w for x in rows if x["who"] == who for w in map(capture_worker.plain, x["text"].split()) if w]
+        for who in ("others", "me"):
+            m = capture_worker.difflib.SequenceMatcher(None, words(truth["said"], who), words(lines, who), autojunk=False)
+            self.assertGreater(m.ratio(), .95, who)
+        self.assertFalse((d / "transcript-work").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
