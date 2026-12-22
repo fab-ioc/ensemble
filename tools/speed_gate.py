@@ -39,9 +39,8 @@ endpoint's two p95 ratios (branch over main), averaged geometrically, over
 answers over 5 s (more than main) in both checks. A replay that did not run
 to its end, or a main that was not asked its polls 100 times, is an error,
 not a pass; so is a branch that would pass but whose page did not show its
-chat (at the start or after the replay's reload), asked /api/room under a
-tenth as often as on main, or one of the board's lists (LISTENED) hardly more
-than the replay's two page loads ask it.
+chat (at the start or after the replay's reload), or asked /api/room or one of
+the board's lists hardly more than a page that hears nothing does (LISTENED).
 
 Why these thresholds and not "a quarter slower" (calibration, #486): the
 same code replayed twice gives each endpoint's p95 within about 20% of the
@@ -55,6 +54,9 @@ Caught, with the recorded times scaled: the whole hub 1.5 times slower 84%,
 sessions), 1.5 times 39 to 52%.
 
 What it misses: small slowdowns, and
+- since the chat listens too (#490) /api/live and /api/ptys are asked about 40
+  times in a replay, so they are judged on answers over 5 s only; /api/room and
+  /api/room/channel (228 and 244 times) are still judged on their p95;
 - the fast polls (/api/live, /api/ptys, /api/room/thread: p95 around 20 to 30
   ms) must get more than 20 ms slower: twice as slow is caught 62, 59 and 12%
   of the time. /api/room/thread is also asked under 100 times, so not judged,
@@ -134,11 +136,13 @@ RESERVED_PORTS = {8765, 8799}
 
 REPLAY = ROOT / "tools" / "perf_po_chat.py"
 POLLS = ("GET /api/room",)            # a replay that ran asks these min-n times
-# What the board reads only when the hub says it changed (#488): asked far less
-# often than by a main from before that. The replay's two page loads and the slow
-# look at a quiet list give up to about ten; a board that hears asked 29 to 46 times.
-LISTENED = ("GET /api/sessions", "GET /api/projects", "GET /api/attention")
-LISTENED_MIN = 15
+# What a page reads only when the hub says it changed, and the least times a page
+# that hears asks for it in a replay (or as often as on main, if that is less).
+# The board's lists (#488): the two page loads and the slow look at a quiet list
+# give up to about ten, a board that hears 29 to 46. The chat (#490): one that
+# hears nothing asked 35 times (its loads and its own sends), one that hears 228,
+# one from before that, every 2 s, about 430.
+LISTENED = {"GET /api/room": 80, "GET /api/sessions": 15, "GET /api/projects": 15, "GET /api/attention": 15}
 
 
 class CouldNotMeasure(Exception):
@@ -340,18 +344,13 @@ def measured(main: dict, a) -> None:
 
 def still_polls(main: dict, branch: dict) -> None:
     """A branch that passes must have shown its chat, also after the reload,
-    and still have asked the polls (a tenth of main's count): a broken page
-    asks nothing, slow or not. The board's lists (LISTENED) must have been
-    asked LISTENED_MIN times (or as often as on main, if that is less): fewer is
-    a board that loads and then hears nothing. A step that drops one of POLLS on purpose changes POLLS with
-    it."""
+    and have asked for what it listens to as often as LISTENED says: fewer is a
+    page that is broken, or that loads and then hears nothing."""
     if not branch.get("drawn", True):
         raise CouldNotMeasure("the branch's page did not show its chat")
     m, b = _rows(main), _rows(branch)
-    gone = [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in POLLS
-            if b.get(ep, {}).get("n", 0) < m[ep]["n"] / 10]
-    gone += [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in LISTENED
-             if b.get(ep, {}).get("n", 0) < min(LISTENED_MIN, m.get(ep, {}).get("n", 0))]
+    gone = [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep, least in LISTENED.items()
+            if b.get(ep, {}).get("n", 0) < min(least, m.get(ep, {}).get("n", 0))]
     if gone:
         raise CouldNotMeasure(f"the branch's page almost stopped asking: {', '.join(gone)}")
 

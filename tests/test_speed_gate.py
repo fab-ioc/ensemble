@@ -266,8 +266,14 @@ class Load(unittest.TestCase):
             G.still_polls(main, summary(room, ("GET /api/sessions", 6, 100, 900)))
         with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/sessions 0 "):
             G.still_polls(main, summary(room))
-        with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/room 30 "):
-            G.still_polls(main, summary(("GET /api/room", 30, 100, 900), ("GET /api/sessions", 40, 100, 900)))
+
+    def test_a_chat_that_listens_asks_less_but_not_never(self):
+        lists = ("GET /api/sessions", 40, 100, 900)
+        for n in (430, 228):            # a main from before the chat listened, and since
+            main = summary(("GET /api/room", n, 100, 900), lists)
+            G.still_polls(main, summary(("GET /api/room", 200, 100, 900), lists))
+            with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/room 35 "):     # it hears nothing
+                G.still_polls(main, summary(("GET /api/room", 35, 100, 900), lists))
 
     def test_a_chat_not_drawn_after_the_reload_is_no_pass(self):
         main = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 140, 100, 900))
