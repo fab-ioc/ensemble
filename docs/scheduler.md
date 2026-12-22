@@ -28,7 +28,7 @@ hub then runs the same code for the named chats only, and decides again itself.
   resumed) it asks for, at most every 5 seconds: `_live` in `scheduler_hub.py`.
   While a restart waits, nothing is looked at.
 - **Nothing is missed for good.** Each live chat is named once in 30 minutes for the
-  idle, silence and points checks, whatever the look said.
+  idle, silence, points and rotation checks, whatever the look said.
 
 A job's code changes in one place, its own module. New code that acts in a way
 neither block knows must be added to `block`. `tests/test_scheduler_looks.py` runs
