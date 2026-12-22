@@ -936,8 +936,8 @@ class Writer:
                                         [(d["path"],) for d in differences if d["path"] not in ours])
             self._take_projects()
             self._drain()                   # a file held open by another program is taken again here
-            if self.dirty:
-                return                      # closed meanwhile: not put right
+            if self.closing:
+                return                      # maybe not put right
             _REPAIRS += 1
             told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "

@@ -352,6 +352,29 @@ class Projects(Lists):
             self.assertTrue(until(lambda: state_db.repairs() > before))
         self.assertEqual(counts, [before] * 3)
 
+    def test_a_save_just_after_the_repair_hides_nothing(self):
+        self.room(A, line(1))
+        self.trusted()
+        with contextlib.closing(sqlite3.connect(self.dir / state_db.DB_NAME)) as c, c:
+            c.execute("UPDATE chats SET head=replace(head, 'claude', 'clouds')")
+        self.told.clear()
+        before, drain, refuse, repairing = state_db.repairs(), state_db.Writer._drain, state_db.Writer._refuse_lost, []
+
+        def begins(w, paths):
+            repairing.append(1)
+            return refuse(w, paths)
+
+        def then_a_save(w):
+            drain(w)
+            if repairing:
+                repairing.clear()
+                self.saved(A)
+        with mock.patch.object(state_db.Writer, "_refuse_lost", begins), \
+                mock.patch.object(state_db.Writer, "_drain", then_a_save), contextlib.redirect_stdout(io.StringIO()):
+            self.check()
+        self.assertEqual(state_db.repairs(), before + 1)
+        self.assertEqual(len(self.told), 1)
+
     def test_all_rooms_are_the_same_with_their_messages(self):
         now = time.time()
         self.room(A, line(1) + line(2), updatedAt=now)
