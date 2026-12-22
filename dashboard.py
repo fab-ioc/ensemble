@@ -2601,6 +2601,7 @@ def settings_for_page() -> dict:
     if not allowed:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
+        out.pop("indexer", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3400,7 +3401,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn",
-                 "experimental", "database"):
+                 "experimental", "database", "indexer"):
             v = bool(v)
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -22602,6 +22603,12 @@ class Handler(BaseHTTPRequestHandler):
                 refusal = ((self._restart_refusal() if self._bearer_token() else self._page_refusal())
                            or (None if data["database"] is not True or experimental.enabled()
                                or data.get(experimental.SETTING) is True else DATABASE_REFUSAL))
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
+            if "indexer" in data:
+                # #493: as "database", whose helper it keeps off.
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
