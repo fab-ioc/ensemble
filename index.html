@@ -18663,6 +18663,45 @@ function pdToolRemember() {
   if (id) pdShown(id);
   else barCrumbs();
 }
+// A task in no project has no Board (ED-507): not in the tools, not in a
+// phone's tabs. Left open, it closes there and the conversation has the width
+// (a phone shows Chat); back in a project it is where it was, open again if it
+// was open. Only a Board out in its own window stays: that is a window of the
+// person's, not a tool of this task. Called on every dock change, so it does
+// nothing unless what is wanted changed.
+function pdBoardSync() {
+  const d = PD.dock;
+  if (!d || PD.boardSync || !document.body.classList.contains('po-dock')) return;
+  const r = pdTask() && rowBySid(SELECTED_SID);
+  const want = !(r && taskNoProject(r)), has = d.title('board') != null;
+  if (want === has || (has && d.popWindow('board'))) return;
+  PD.boardSync = true;
+  try {
+    if (!want) {
+      const open = d.flyOpen() === 'board', front = d.frontOf('board') === 'board';
+      PD.boardFront = front;
+      // Closed by the page, not the person: cd-tool-open keeps it (pdToolRemember).
+      if (open) PD.flySeen = '';
+      d.removePanel('board');
+      // Out of the dock its element waits where it came from: it is still drawn.
+      document.getElementById('po-dock-panels').appendChild(PD.els.board);
+      if (d.narrow() && front) d.activate('po-chat');
+      return;
+    }
+    // Added, a panel comes to the front of its stack or slides out: what was
+    // there stays, unless the Board was it.
+    const fly = d.flyOpen(), fronts = [...new Set(PD_TOOLS.concat('po-chat').filter(id => d.title(id) != null).map(id => d.frontOf(id)).filter(Boolean))];
+    d.addPanel(pdPanelDef('board'));
+    if (d.narrow()) { const f = fronts.find(id => id !== 'board'); if (f) d.activate(f); return; }
+    if (d.isAuto('board')) {
+      if (fly) d.openFly(fly);
+      else if (pdToolSaved() !== 'board') d.closeFly();
+    } else if (!PD.boardFront) {
+      const f = fronts.find(id => id !== 'board' && d.frontOf(id) === 'board');
+      if (f) d.activate(f);
+    }
+  } finally { PD.boardSync = false; }
+}
 // A click in a conversation's frame, told once it is over (session.html; the
 // frame is marked data-pressed meanwhile, which Dock's modalSelector counts as
 // a modal, so the press itself closes nothing and the conversation does not
@@ -18964,6 +19003,7 @@ function pdMove(parent, el, before) {
 // another page, or over a phone's open task), or out of sight (pd-off) while
 // the panel is hidden or in its own window. It moves only when that changes.
 function pdPlaceChat() {
+  pdBoardSync();
   const ph = PD.els['po-chat'];
   const dock = document.body.classList.contains('po-dock') && !!PD.dock;
   const task = dock && pdTask();
@@ -28361,8 +28401,12 @@ function barTopTask() {
   if (!barTabsOn() || !pdMid()) return null;
   const r = rowBySid(SELECTED_SID);
   if (!r) return null;
+  return taskNoProject(r) ? r : null;
+}
+// Whether a task is in no project: it has no PO, no board and no roadmap.
+function taskNoProject(r) {
   const pj = projectOfRoom(r.roomId) || wsProjectForRow(r);
-  return !pj || pj.id === UNASSIGNED_ID ? r : null;
+  return !pj || pj.id === UNASSIGNED_ID;
 }
 // The room whose threads thread ▾ lists: the conversation in the project's
 // tab (the PO's, or a task in no project that is the top level).
