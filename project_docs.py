@@ -17,6 +17,7 @@ and the tests use it without the hub.
 """
 from __future__ import annotations
 
+import bounded
 import copy
 import os
 import re
@@ -195,7 +196,8 @@ def _rel(path: str, base: Path) -> str:
 
 
 # list_documents_cached: {(docs_dir, code_docs, limit): (built at, the folders' mtimes then, answer)}
-_LIST_CACHE: dict[tuple, tuple[float, tuple, dict]] = {}
+_LIST_CACHE: dict[tuple, tuple[float, tuple, dict]] = bounded.BoundedDict(  # #485: fresh 5 s
+    1000, name="project_docs.lists", max_age_s=300)
 _LIST_LOCK = threading.Lock()
 _LIST_BUILDS: dict[tuple, threading.Lock] = {}
 LIST_TTL_S = 5.0     # an edit in place, or a file deeper down, shows after this

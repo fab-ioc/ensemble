@@ -33,6 +33,7 @@ the doorbell live in ``dashboard.py`` (which injects a ``ring`` callback).
 """
 from __future__ import annotations
 
+import bounded
 import json
 import copy
 import os
@@ -55,7 +56,9 @@ DEFAULT_MAX_HOPS = 24
 _LOCK = threading.RLock()
 # A stat is cheap; parsing a 10 MB room on each browser poll is not. Entries
 # are replaced as a unit, including their small metadata index.
-_INDEX: dict[str, dict] = {}
+# #485: per room; the limit is many times a hub's rooms (~1,200): room_index
+# reads every room, so a limit under that would read them all again each time.
+_INDEX: dict[str, dict] = bounded.BoundedDict(20_000, name="chatroom.index")
 _CHANGES: dict[str, list[tuple[str, str, set[str]]]] = {}
 _INDEX_LOCK = threading.RLock()
 _TOKEN_ROOMS: dict[str, str] = {}       # bearer token -> the room it was last found in
@@ -175,7 +178,7 @@ ARCHIVE_VETO: list = []
 # CARD_KEY ("turns" is always there).
 CARD_FACTS: list = []
 CARD_KEY = "_card"
-_CARDS: dict[str, dict] = {}            # room id -> {"sig": size:mtime of its file, "card": {...}}
+_CARDS: dict[str, dict] = bounded.BoundedDict(20_000, name="chatroom.cards")            # room id -> {"sig": size:mtime of its file, "card": {...}}
 _CARDS_STATE = {"dir": "", "dirty": False, "saved": 0.0, "swept": 0.0}
 _FULL: dict[str, tuple[int, int, dict]] = {}    # room id -> (size, mtime, whole room), newest last
 

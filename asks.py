@@ -43,6 +43,7 @@ any other.
 """
 from __future__ import annotations
 
+import bounded
 import functools
 import re
 import os
@@ -750,14 +751,14 @@ def of_message(message: dict, eligible: bool = True) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 _LOCK = threading.Lock()
-_SID_CACHE: dict[str, tuple] = {}       # sid → (stat, [(mid, ts, [questions])])
-_ROOM_CACHE: dict[str, tuple] = {}      # room id → (updatedAt, [(mid, ts, [questions])])
+_SID_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessions")       # sid → (stat, [(mid, ts, [questions])])
+_ROOM_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.rooms")      # room id → (updatedAt, [(mid, ts, [questions])])
 _RESULT: tuple[float, dict] = (0.0, {})
 
 
 # P409: the pick-any asks of the cards read so far, {mid: {n}}, for the
 # Inbox row's "pick any" (a card's tuple keeps only its questions).
-_MULTI: dict[str, set] = {}
+_MULTI: dict[str, set] = bounded.BoundedDict(50_000, name="asks.multi")   # #485: grows with cards
 
 
 def _marked(mid: str, ts: float, text: str, who: str, message: dict | None = None) -> tuple | None:
@@ -903,10 +904,10 @@ def _approved_settles(room_id: str, mid: str, n: int, room: dict | None = None) 
 _RE_POINT = re.compile(r"^(?:[ \t]*[-*+][ \t]+|[ ]{0,3})(?:[-*+][ \t]+|#{1,6}[ \t]+)*(?:(?:\*\*|__)[ \t]*)?re[ \t]+"
                        r"(P\d{1,5}[a-z]?(?:[ \t]*(?:,|&|/|and)[ \t]*P\d{1,5}[a-z]?)*)(?![\w])", re.I)
 _POINT_ID = re.compile(r"P\d{1,5}[a-z]?", re.I)
-_CARDS: dict[str, tuple] = {}   # room id → (signature, {mid: (ts, [questions], {pid: [n]})})
-_SID_CARDS: dict[str, tuple] = {}   # sid → (stat, [(mid, ts, [questions], {pid: [n]}, text)])
-_OPEN: dict[str, tuple] = {}    # room id → (key, open_cards' list)
-_REPS: dict[str, dict] = {}     # room id → {mid: {"lines": [[line, end, [[mid, n]]]], "qs": [...]}} (P325)
+_CARDS: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.cards")   # room id → (signature, {mid: (ts, [questions], {pid: [n]})})
+_SID_CARDS: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.sessionCards")   # sid → (stat, [(mid, ts, [questions], {pid: [n]}, text)])
+_OPEN: dict[str, tuple] = bounded.BoundedDict(20_000, name="asks.open")    # room id → (key, open_cards' list)
+_REPS: dict[str, dict] = bounded.BoundedDict(20_000, name="asks.repeats")     # room id → {mid: {"lines": [[line, end, [[mid, n]]]], "qs": [...]}} (P325)
 
 
 def _room_of(summary: dict | None) -> dict | None:
@@ -1231,7 +1232,7 @@ def decisions(summary: dict, led: dict | None = None) -> list[dict]:
 # rule (:func:`repeats_since`) keeps its card.
 
 REPEATS_SINCE_NAME = "ask-repeats-since"
-_SINCE: dict[str, float] = {}
+_SINCE: dict[str, float] = bounded.BoundedDict(20_000, name="asks.since")
 
 
 def same_ask(a: str, b: str) -> bool:

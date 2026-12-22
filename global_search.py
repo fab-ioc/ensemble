@@ -27,6 +27,7 @@ Two halves, so typing never waits on gigabytes:
 """
 from __future__ import annotations
 
+import bounded
 import json
 import os
 import re
@@ -117,7 +118,11 @@ def snippet(text: str, terms: list[str], pad: int = SNIPPET_PAD) -> str:
 
 # ---- Rooms: tasks, POs and their chats (the quick half) ------------------------
 
-_ROOM_CACHE: dict[str, tuple[tuple[int, int], dict | None]] = {}
+# #485: every room with every message (~300 MB on a hub of 1,200 rooms), for
+# a search. Kept 15 minutes from its read: a search after that reads the rooms
+# again (0.4 s for all of them on a copy of the live state).
+_ROOM_CACHE: dict[str, tuple[tuple[int, int], dict | None]] = bounded.BoundedDict(
+    20_000, name="global_search.rooms", max_age_s=900)
 _ROOM_LOCK = threading.Lock()      # the hub's request threads share the cache
 
 
@@ -229,7 +234,7 @@ def _room_entries(rooms_dir: Path, extra, read=None) -> list[dict]:
             _ROOM_CACHE[key] = hit
         if hit[1] is not None:
             out.append(hit[1])
-    for k in [k for k in _ROOM_CACHE if k not in live]:
+    for k in [k for k in list(_ROOM_CACHE) if k not in live]:   # list(): the age sweep may let one go meanwhile
         del _ROOM_CACHE[k]
     return out
 

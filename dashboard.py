@@ -70,6 +70,9 @@ from backends.shared import (
 )
 # Images pasted into a chat box, kept for the agent.
 import attachments
+import bounded
+import hub_metrics
+hub_metrics.limit_malloc_arenas()     # first, before the hub starts its threads (#485)
 import project_icon
 # An initiative's icon drawn by an AI model (#335).
 import icon_gen
@@ -877,7 +880,7 @@ def unrecorded_room_ptys(room: dict) -> list[str]:
     return [x["id"] for x in room_ptys(room.get("id", "")) if x["id"] not in known]
 
 
-_LAST_OPEN_CARDS: dict[str, list[dict]] = {}
+_LAST_OPEN_CARDS: dict[str, list[dict]] = bounded.BoundedDict(20_000, name="dashboard.lastOpenCards")
 
 
 def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool = False) -> dict:
@@ -1213,13 +1216,18 @@ def pid_alive(pid: int) -> bool:
     return BACKEND.process_alive(pid)
 
 
-_CWD_CACHE: dict[str, str] = {}
+# #485: the caches kept per transcript or per folder hold at most what a
+# hub's history needs many times over (a live hub knew ~8,400 files), and
+# the oldest written go first: a miss costs a look into filefacts or a read.
+_PER_FILE_MAX = 20_000
+_CWD_CACHE: dict[str, str] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.cwd")
 
 
 def cwd_of(path: Path) -> str:
     key = str(path)
-    if key in _CWD_CACHE:
-        return _CWD_CACHE[key]
+    known = _CWD_CACHE.get(key)
+    if known is not None:
+        return known
     # A transcript's folder is its first line that names one: once found, its
     # later growth cannot change it, so an earlier hub's answer stands (ED-200).
     cwd = filefacts.get("cwd", key, None)
@@ -1276,12 +1284,15 @@ def _pricing_for_model(model_id: str) -> tuple[float, float, float, float] | Non
     return None
 
 
-_COST_CACHE: dict[Path, tuple[float, dict]] = {}  # jsonl_path -> (mtime, result)
+_COST_CACHE: dict[Path, tuple[float, dict]] = bounded.BoundedDict(  # jsonl_path -> (mtime, result)
+    _PER_FILE_MAX, name="dashboard.cost")
 # When a conversation last said something to read: the time of its last
 # assistant text, found by the cost pass over the same lines (so it costs no
 # read of its own). transcript path / codex session id -> epoch seconds.
-_SAID_AT: dict[Path, float] = {}
-_CODEX_SAID_AT: dict[str, float] = {}
+# Bounded as the cost caches are; a cost answer is reused only while its
+# said-at is still here (#485), so letting one go never loses the other.
+_SAID_AT: dict[Path, float] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.saidAt")
+_CODEX_SAID_AT: dict[str, float] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.codexSaidAt")
 
 
 def compute_session_cost(jsonl_path: Path | None) -> dict:
@@ -1297,7 +1308,7 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         return empty
     mtime = stt.st_mtime
     cached = _COST_CACHE.get(jsonl_path)
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == mtime and jsonl_path in _SAID_AT:
         return cached[1]
     # What an earlier hub read of this file, while it is unchanged (ED-200).
     sig = filefacts.sig_of(stt)
@@ -1372,9 +1383,10 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         "tokens": total_tokens,
         "byModel": breakdown,
     }
+    said_at = _turn_epoch(said) if said else 0.0
     _COST_CACHE[jsonl_path] = (mtime, result)
-    _SAID_AT[jsonl_path] = _turn_epoch(said) if said else 0.0
-    filefacts.put("cost", jsonl_path, sig, {"r": result, "s": _SAID_AT[jsonl_path]})
+    _SAID_AT[jsonl_path] = said_at
+    filefacts.put("cost", jsonl_path, sig, {"r": result, "s": said_at})
     return result
 
 
@@ -1626,9 +1638,10 @@ def find_transcript(session_id: str, *, immediate: bool = True, cwd: str = "") -
     return None
 
 
-_CODEX_ROLLOUT_PATHS: dict[str, tuple[float, list[Path]]] = {}
+_CODEX_ROLLOUT_PATHS: dict[str, tuple[float, list[Path]]] = bounded.BoundedDict(
+    _PER_FILE_MAX, name="dashboard.codexRolloutPaths")
 _CODEX_ROLLOUT_TTL_S = 30
-_CODEX_COST_CACHE: dict[str, tuple[tuple, dict]] = {}
+_CODEX_COST_CACHE: dict[str, tuple[tuple, dict]] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.codexCost")
 
 
 def _codex_rollouts(session_id: str) -> list[Path]:
@@ -1768,7 +1781,7 @@ def compute_codex_session_cost(session_id: str) -> dict:
     if not sig:
         return empty
     cached = _CODEX_COST_CACHE.get(session_id)
-    if cached and cached[0] == sig:
+    if cached and cached[0] == sig and session_id in _CODEX_SAID_AT:
         return cached[1]
     by_model: dict[str, dict[str, int]] = {}
     said = 0.0
@@ -1826,7 +1839,7 @@ def compute_room_cost(room: dict, *, immediate: bool = False, files: dict | None
             path = _TRANSCRIPT_PATHS.get(sid) if files is not None else None
             listed = files.get(str(path)) if path is not None else None
             cached = _COST_CACHE.get(path) if listed else None
-            if cached and cached[0] == listed[0]:
+            if cached and cached[0] == listed[0] and path in _SAID_AT:   # #485: reused only with its said-at
                 costs.append(cached[1])
             else:
                 costs.append(compute_session_cost(find_transcript(sid, immediate=immediate)))
@@ -2187,8 +2200,8 @@ def iter_user_turns(path: Path):
 
 
 # str(path) -> [bytes consumed, first, last, count, max_len, file identity]
-_FLU_CACHE: dict[str, list] = {}
-_FLU_KEPT: set[str] = set()     # handed to filefacts by this process
+_FLU_CACHE: dict[str, list] = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.flu")
+_FLU_KEPT = bounded.BoundedSet(_PER_FILE_MAX, name="dashboard.fluKept")     # handed to filefacts by this process
 
 
 def _flu_take(st: list, raw: bytes, max_len: int) -> None:
@@ -7542,7 +7555,7 @@ def session_agent(part: dict, sid: str) -> str:
 # ---------------------------------------------------------------------------
 # Projects — group sessions/rooms by their git repo root (the "project").
 # ---------------------------------------------------------------------------
-_GIT_ROOT_CACHE: dict = {}
+_GIT_ROOT_CACHE: dict = bounded.BoundedDict(4000, name="dashboard.gitRoot")   # cwd -> its top-level
 _GIT_STAT_CACHE: dict = {}   # root -> (ts, changed_count)
 
 
@@ -7550,8 +7563,9 @@ def git_root(cwd: str) -> str:
     """The git top-level for ``cwd`` (cached), or ``cwd`` itself if not a repo."""
     if not cwd:
         return ""
-    if cwd in _GIT_ROOT_CACHE:
-        return _GIT_ROOT_CACHE[cwd]
+    known = _GIT_ROOT_CACHE.get(cwd)
+    if known is not None:
+        return known
     root = cwd
     try:
         out = _run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
@@ -12023,6 +12037,7 @@ def build_projects() -> dict:
     needs_you = 0
     agents_live = 0
     for s in rows:
+        hub_metrics.checkpoint()        # #485: a page that left stops this build
         sid = s.get("roomId") or s.get("sessionId") or ""
         pid = links.get(sid) or _project_for_cwd(s.get("cwd", ""), projects_reg)
         if pid in hidden or s.get("roomId") in hidden_po:
@@ -12062,6 +12077,7 @@ def build_projects() -> dict:
     total_changed = 0
     counted: set[str] = set()       # a code folder several projects share counts once
     for gid, g in groups.items():
+        hub_metrics.checkpoint()
         g["changed"] = git_changed_count(g["path"]) if (g.get("isGit") and g.get("path")) else 0
         if g["changed"] and _norm_folder(g["path"]) not in counted:
             counted.add(_norm_folder(g["path"]))
@@ -14488,8 +14504,8 @@ def extract_jira_tickets(*texts: str) -> list[str]:
     return sorted(found)
 
 
-_JIRA_CREATED_CACHE: dict = {}  # path -> (mtime, [tickets])
-_JIRA_USER_CACHE: dict = {}     # path -> (mtime, [tickets])
+_JIRA_CREATED_CACHE: dict = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.jiraCreated")  # path -> (mtime, [tickets])
+_JIRA_USER_CACHE: dict = bounded.BoundedDict(_PER_FILE_MAX, name="dashboard.jiraUser")     # path -> (mtime, [tickets])
 
 
 _JIRA_USER_TURN_MAX_CHARS = 600
@@ -14968,6 +14984,25 @@ SESSION_LIST_MAX_AGE = 365 * 86400
 _SESS_GEN = 0
 _SESS_CACHE: dict[int, tuple[float, int, list]] = {}
 _SESS_LOCKS: dict[int, threading.Lock] = {}
+# The lists kept per n (#485): a page's ?n= is rounded up to one of these, so
+# _SESS_CACHE, _SESS_LOCKS, SESSIONS_FEEDS and _SLIM_MEMO hold at most six
+# lists whatever a client asks (each n was kept for good before).
+SESSIONS_NS = (50, 100, 200, 300, 500, 1000)
+
+
+def sessions_n(raw) -> int:
+    """The n a /api/sessions request is answered for: its ?n= rounded up
+    to one of SESSIONS_NS (at most the last); 200 for none or a bad one."""
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 200
+    if n <= 0:
+        return 200
+    return next((k for k in SESSIONS_NS if n <= k), SESSIONS_NS[-1])
+
+
+bounded.register("dashboard.sessionLists", lambda: {"entries": len(_SESS_CACHE), "limit": len(SESSIONS_NS)})
 _SESS_FIRST_SAVED = False
 _SESS_BOOT: set[int] = set()
 
@@ -15571,7 +15606,7 @@ def load_sessions(n: int = 200) -> list[dict]:
         hit = _SESS_CACHE.get(n)
         if hit and hit[1] == _SESS_GEN:
             return [dict(r) for r in hit[2]]
-        lock.acquire()
+        hub_metrics.acquire(lock)       # #485: a page that left stops waiting
     handed = False
     try:
         hit = _SESS_CACHE.get(n)
@@ -15585,7 +15620,8 @@ def load_sessions(n: int = 200) -> list[dict]:
                                  name=f"sessions-{n}", daemon=True).start()
                 handed = True
         else:
-            rows = _refresh_sessions_locked(n, hit)
+            with hub_metrics.shared():      # kept for every reader: never cut short
+                rows = _refresh_sessions_locked(n, hit)
     finally:
         if not handed:
             lock.release()
@@ -15757,6 +15793,25 @@ chatroom.CARD_FACTS.append(_message_facts)
 _HOLDS: dict[str, tuple[str, tuple[set, set, set]]] = {}
 _FACTS: dict[str, tuple[str, dict]] = {}
 _COLD_ROWS: dict[str, tuple[tuple, dict]] = {}
+
+
+def _register_cache_readings() -> None:
+    """/api/metrics' caches (#485, docs/metrics.md): the bounded ones list
+    themselves; these kept their own limits (an lru_cache, a cap in code)."""
+    r = bounded.register
+    r("dashboard.turns", lambda: {"entries": len(_TURNS_CACHE), "weight": _TURNS_CACHE_SIZE[0],
+                                  "weightLimit": _TURNS_CACHE_CHARS})
+    r("dashboard.roomStatus", lambda: {"entries": len(_ROOM_STATUS), "limit": 32})
+    r("dashboard.coldRows", lambda: {"entries": len(_COLD_ROWS), "limit": None})
+    r("filefacts.facts", lambda: {"entries": len(filefacts._FACTS or ()), "limit": None})
+    r("readable_names.cache", lambda: {"entries": len(readable_names._CACHE), "limit": readable_names.CACHE_MAX})
+    for name, fn in (("readable_names.fromName", readable_names.from_name), ("points.asksAction", points.asks_action),
+                     ("asks.sameAsk", asks._same_ask), ("digest.mergedAt", digest._merged_at),
+                     ("digest.inCode", digest._in_code), ("digest.roots", digest._roots)):
+        r(name, bounded.lru_reading(fn))
+
+
+_register_cache_readings()
 
 
 def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set, set, set]]:
@@ -17441,6 +17496,8 @@ def _load_restart_caches() -> None:
         return
     for key, rows in cached["sessions"].items():
         n = int(key)
+        if n not in SESSIONS_NS:
+            continue        # an earlier hub's list for an n no longer kept (#485)
         _SESS_CACHE[n] = (time.time(), _SESS_GEN, _without_closed(rows))
         _SESS_BOOT.add(n)
     with _TRANSCRIPT_INDEX_LOCK:
@@ -20431,12 +20488,16 @@ def holding(lock):
     nothing under it yields to pages: the page waiting on the lock counts as
     being answered, so the yield would wait up to its ``most_s`` for a request
     that is waiting on it (#247, every 50 messages of a chat's asks)."""
-    with lock:
+    # #485: a page's request whose client goes while it waits stops waiting.
+    hub_metrics.acquire(lock)
+    try:
         _HOLDING.n = getattr(_HOLDING, "n", 0) + 1
         try:
             yield
         finally:
             _HOLDING.n -= 1
+    finally:
+        lock.release()
 
 
 def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0) -> None:
@@ -20539,16 +20600,25 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(KEEPALIVE_IDLE_S)
         except OSError:
             pass
+        gone = False
         try:
             super().handle_one_request()
-        except OSError:
-            # The browser dropped a connection it kept: nothing was asked.
-            if not self._waiting:
+        except Exception as e:      # noqa: BLE001 — re-raised unless the client went
+            if hub_metrics.is_gone_error(e):
+                # #485: the client went (a page gave up, a tab closed): the
+                # work stopped at a check point, or its answer found no one.
+                # Nothing to tell, so no traceback; /api/metrics counts it.
+                gone = not self._waiting
+                self.close_connection = True
+            elif isinstance(e, OSError) and self._waiting:
+                # The browser dropped a connection it kept: nothing was asked.
+                self.close_connection = True
+            else:
                 raise
-            self.close_connection = True
         finally:
             self._waiting = False
             began = _ANSWERING.pop(threading.get_ident(), None)
+            hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
             if began is not None:
                 _ANSWERED[0] = time.monotonic()
                 # A slow answer, in the log (#251: a page gives a send up
@@ -20580,6 +20650,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if not super().parse_request():
             return False
+        hub_metrics.begin(self.command, self.path, self.connection)
         raw = self.headers.get("Content-Length")
         try:
             length = int(raw) if raw is not None else 0
@@ -21105,6 +21176,7 @@ class Handler(BaseHTTPRequestHandler):
         return not any(q.get(k) for k in DELTA_PARAMS)
 
     def _send_json(self, code: int, payload):
+        hub_metrics.checkpoint()        # #485: nobody to send it to: not encoded
         body = json.dumps(payload).encode()
         etag = weak_etag(body) if self._revalidates(code) else ""
         if etag and etag_matches(self.headers.get("If-None-Match"), etag):
@@ -21260,6 +21332,23 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
             return
+        if p == "/api/metrics":
+            # #485: the hub's own readings (docs/metrics.md); cheap at any time.
+            self._send_json(200, hub_metrics.snapshot())
+            return
+        if p == "/api/debug/stacks":
+            # #485: every thread's stack, for a hub that froze. This machine only.
+            if not self._is_local():
+                self._send_json(403, {"error": "loopback_only"})
+                return
+            body = hub_metrics.stacks_text().encode("utf-8", "replace")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if p == "/api/health":
             # Where a starting hub is (startup.py); cheap at any time.
             with _CHAT_REPAIRS_LOCK:
@@ -21392,7 +21481,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/sessions":
             # Blank values kept: the page's first poll is "since=" (#228).
             q = parse_qs(u.query, keep_blank_values=True)
-            n = int(q.get("n", ["200"])[0])
+            n = sessions_n(q.get("n", ["200"])[0])
             if "since" in q:
                 # The page's poll (#228): slim rows, and only what changed
                 # since the answer it holds (listdelta).
@@ -21791,7 +21880,10 @@ class Handler(BaseHTTPRequestHandler):
             self._history_get(p, parse_qs(u.query))
             return
         if p == "/api/rooms":
-            rooms = [_annotate_room_liveness(r) for r in chatroom.list_rooms()]
+            rooms = []
+            for r in chatroom.list_rooms():
+                hub_metrics.checkpoint()        # #485: a page that left stops here
+                rooms.append(_annotate_room_liveness(r))
             self._send_json(200, rooms)
             return
         if p == "/api/room":
@@ -22094,6 +22186,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     out = threads.thread_view(rid, room, arg("t"), arg("mid"), n, before,
                                               arg("from"), arg("upto"), arg("after"), arg("to"))
+            except hub_metrics.ClientGone:
+                raise
             except Exception as e:      # noqa: BLE001 — the page shows the whole chat
                 print(f"[threads] {rid}: {p} failed: {e!r}", flush=True)
                 self._send_json(500, {"error": "not_read"})
@@ -27711,6 +27805,12 @@ class HubServer(ThreadingHTTPServer):
         self.stopping = True
         super().shutdown()
         self.close_idle()
+
+    def handle_error(self, request, client_address):
+        # #485: a client that left is not an error (the BrokenPipe tracebacks).
+        if hub_metrics.is_gone_error(sys.exc_info()[1]):
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self):
         self.stopping = True

@@ -33,13 +33,15 @@ ap.add_argument("--live", default="")
 ap.add_argument("--active", type=float, default=0,
                 help="every N s each --live chat's PO writes (a turn in its session, a message in the chat), "
                      "as a PO at work does (#484)")
+ap.add_argument("--repo", default="",
+                help="the checkout whose dashboard serves (default: this one), e.g. main's for a before run (#485)")
 args = ap.parse_args()
 
 home = Path(args.home).resolve()
 if home == Path.home().resolve() or not (home / ".snapshot").exists():
     sys.exit(f"{home} is not a snapshot (tools/perf_snapshot.py makes one)")
 os.environ.update(USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / ".codex"))
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import dashboard as D  # noqa: E402
@@ -219,6 +221,68 @@ def do_POST(self):
 
 
 D.Handler.do_POST = do_POST
+_get = D.Handler.do_GET
+
+
+def do_GET(self):
+    if str(self.path).split("?", 1)[0] == "/__replay/memory":
+        if self.client_address[0] != "127.0.0.1":
+            return self._send_json(403, {"error": "loopback only"})
+        return self._send_json(200, _memory())
+    return _get(self)
+
+
+D.Handler.do_GET = do_GET
+
+
+def _memory() -> dict:
+    """/__replay/memory (#485): resident memory, threads, and every
+    module-level cache of the hub's own modules (a dict, set, deque or
+    lru_cache at module level) with its entries and deep size. The same
+    walk on any checkout, so a before run on main is measured as the after
+    one is. Slow (seconds on a big hub): asked a few times a run."""
+    import collections
+    import functools
+    import gc
+    import types
+    skip = (types.ModuleType, types.FunctionType, type, types.BuiltinFunctionType,
+            types.MethodType, threading.Thread, types.CodeType, types.FrameType)
+
+    def deep(root) -> int:
+        seen, stack, total = set(), [root], 0
+        while stack:
+            o = stack.pop()
+            if id(o) in seen or (o is not root and isinstance(o, skip)):
+                continue
+            seen.add(id(o))
+            total += sys.getsizeof(o, 0)
+            stack.extend(gc.get_referents(o))
+        return total
+
+    caches = []
+    for name, mod in list(sys.modules.items()):
+        f = str(getattr(mod, "__file__", "") or "")
+        if not f.startswith(str(ROOT)) or "/tools/" in f.replace("\\", "/"):
+            continue
+        for attr, v in list(vars(mod).items()):
+            if isinstance(v, (dict, set, collections.deque)) and not attr.startswith("__"):
+                n = len(v)
+            elif isinstance(v, functools._lru_cache_wrapper):
+                n = v.cache_info().currsize
+            else:
+                continue
+            if n:
+                caches.append({"name": f"{name}.{attr}", "entries": n, "bytes": deep(v)})
+    caches.sort(key=lambda c: -c["bytes"])
+    rss = 0
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return {"rssBytes": rss, "threads": threading.active_count(),
+            "cachesBytes": sum(c["bytes"] for c in caches), "caches": caches[:60]}
 
 # What main() starts that a replay must not.
 D.attach_pty_host = lambda: ptyrun.use_local()

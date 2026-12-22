@@ -8524,7 +8524,8 @@ function thrWatch(mid) {
     if (THR_REPAIR_TIMER) { clearTimeout(THR_REPAIR_TIMER); THR_REPAIR_TIMER = 0; }
   }
   if (THR_REPAIR_FAIL?.mid === latest && Date.now() < THR_REPAIR_FAIL.until) return;
-  if (!THR_REPAIR_TIMER) THR_REPAIR_TIMER = setTimeout(() => { THR_REPAIR_TIMER = 0; thrRepair(); }, 3200);
+  // A hidden tab repairs nothing: it is checked again when it is shown (#485).
+  if (!THR_REPAIR_TIMER) THR_REPAIR_TIMER = setTimeout(() => { THR_REPAIR_TIMER = 0; if (!document.hidden) thrRepair(); }, 3200);
 }
 function chatCatchup(cause, mid) {
   postOk('/api/page-log', { what: 'chat-catchup', cause,
@@ -8630,7 +8631,7 @@ async function thrRepair() {
 }
 // The guard also checks the rendered DOM between channel polls. A cached 304
 // can keep returning the same payload after a local draw was lost.
-setInterval(() => { if (THR_LATEST_MID) thrWatch(THR_LATEST_MID); }, 2000);
+setInterval(() => { if (THR_LATEST_MID && !document.hidden) thrWatch(THR_LATEST_MID); }, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && THR_LATEST_MID) thrWatch(THR_LATEST_MID); });
 window.addEventListener('focus', () => { if (THR_LATEST_MID) thrWatch(THR_LATEST_MID); });
 const thrLast = () => ((THR_VIEW && THR_VIEW.items) || []).slice(-1).map(t => t.mid)[0] || '';
@@ -9960,6 +9961,8 @@ function roomWatch(mid) {
     ROOM_MISSING = { mid: ROOM_LATEST_MID, at: Date.now() };
   if (!ROOM_REPAIR_TIMER) ROOM_REPAIR_TIMER = setTimeout(() => {
     ROOM_REPAIR_TIMER = 0;
+    // A hidden tab repairs nothing: it is checked again when it is shown (#485).
+    if (document.hidden) return;
     if (!ROOM_MISSING || ROOM_WIN || thrMidDrawn(ROOM_MISSING.mid)) return;
     const missing = ROOM_MISSING.mid;
     ROOM_MISSING = null;
@@ -9971,7 +9974,7 @@ function roomWatch(mid) {
     chatCatchup('task-latest', missing);
   }, 3200);
 }
-setInterval(() => { if (ROOM_LATEST_MID) roomWatch(ROOM_LATEST_MID); }, 2000);
+setInterval(() => { if (ROOM_LATEST_MID && !document.hidden) roomWatch(ROOM_LATEST_MID); }, 2000);
 async function refresh() {
   if (REFRESH_BUSY) { REFRESH_AGAIN = true; return; }
   REFRESH_BUSY = true;
@@ -14014,7 +14017,8 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
   async function poll() {
     if (S.reloading || !PAGE) return;
     if (S.pending) { maybe(); return; }
-    if (S.checking || Date.now() - S.checkedAt < CHECK_MS) return;
+    // A hidden tab asks at most once a minute, and again when it is shown (#485).
+    if (S.checking || Date.now() - S.checkedAt < (document.hidden ? Math.max(CHECK_MS, 60000) : CHECK_MS)) return;
     S.checking = true; S.checkedAt = Date.now();
     try {
       const r = await fetch('/api/config', { cache: 'no-store' });
@@ -14028,7 +14032,7 @@ const ensUpd = window.ensUpd = (() => {   // a window property too: a host page 
     } catch (e) {}
     finally { S.checking = false; }
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) maybe(); else poll(); });
   return Object.assign(S, { deps, changed, holdingText, busy, idleFor, savePlace, reload, restore, poll, maybe, showLine });
 })();
 // ---- Page update: end shared block ------------------------------------------
@@ -14109,6 +14113,8 @@ function chatResumed() {
   if (THREAD_MODE && THR_LATEST_MID) thrWatch(THR_LATEST_MID);
   else if (THR_ANY) thrAnyWatch({latestAnyMid: THR_ANY.mid,
     latestAnyThread: THR_ANY.thread, latestAnyRole: THR_ANY.role});
+  // A repair a hidden tab put off is looked at again now (#485).
+  if (ROOM_LATEST_MID) roomWatch(ROOM_LATEST_MID);
 }
 window.addEventListener('focus', chatResumed);
 window.addEventListener('pageshow', e => { if (e.persisted) chatResumed(); });

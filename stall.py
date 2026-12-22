@@ -45,6 +45,7 @@ Two more ways a task stops without saying so (ED-159):
 """
 from __future__ import annotations
 
+import bounded
 import json
 import threading
 import time
@@ -348,7 +349,8 @@ def _wake_po(room: dict, rec: dict, now: float) -> bool:
 # A silent owner (ED-159)
 # ---------------------------------------------------------------------------
 
-_COMMIT_CACHE: dict[str, tuple[float, float]] = {}   # cwd -> (read at, commit time)
+_COMMIT_CACHE: dict[str, tuple[float, float]] = bounded.BoundedDict(  #
+    4000, name="stall.commits", max_age_s=600)   # cwd -> (read at, commit time)
 
 
 def commit_at(cwd: str, now: float | None = None) -> float:
