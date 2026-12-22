@@ -376,6 +376,19 @@ class FrontDoorTests(unittest.TestCase):
             self.assertTrue(wait(lambda: changes.stream_count() == 0))
             self.assertEqual(noted, want)
 
+    def test_small_writes_are_not_held_back(self):
+        """Without TCP_NODELAY every answer at the door took 40 ms more."""
+        seen, made = [], front_door_app.Connection.connection_made
+
+        def connection_made(conn, transport):
+            made(conn, transport)
+            sock = transport.get_extra_info("socket")
+            seen.append(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+        with mock.patch.object(front_door_app.Connection, "connection_made", connection_made):
+            with serving(self.door) as server:
+                self.assertEqual(ask(server, "GET", "/api/health")[0], 200)
+        self.assertTrue(seen and all(seen), seen)
+
     def test_an_idle_connection_is_closed(self):
         with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.4), serving(self.door) as s:
             silent = socket.create_connection(s.server_address[:2], timeout=5)

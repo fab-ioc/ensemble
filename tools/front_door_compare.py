@@ -1,6 +1,7 @@
 """The front door against today's server: the same answers, and how long each takes (ED-500).
 
     PYTHON tools/front_door_compare.py [--snapshot ~/e265] [--port 8795] [--n 300] [--out FILE.json]
+                                        [--time-only PATH,PATH]
 
 PYTHON has the front door's packages (requirements-front-door.txt). One hub
 runs on a copy of the snapshot (tools/perf_hub.py) with the front door on
@@ -40,6 +41,8 @@ TIMED = ["/api/health", "/api/changes", "/api/version", "/api/live", "/api/proje
          "/api/sessions", "/"]
 # Of the connection, not of the answer; a length may be sent in chunks instead.
 HOP = {"date", "connection", "keep-alive", "transfer-encoding", "content-length", "server"}
+# Today's server is asked on a port of its own, and says so.
+OWN = {("/api/config", "body.port")}
 
 
 def serve(port: int, argv: list) -> None:
@@ -100,7 +103,7 @@ def compare(port: int, method: str, path: str, headers=None, body=None) -> dict:
     for _ in range(6):
         was, door, now = (parts(ask(p, method, path, headers, body)) for p in (port + 1, port, port + 1))
         moving |= differs(was, now)
-        d = differs(was, door) & differs(now, door)
+        d = {k for k in differs(was, door) & differs(now, door) if (path, k) not in OWN}
         left = d if left is None else left & d
         if not left - moving:
             break
@@ -144,6 +147,7 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8795)
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--out", default="")
+    ap.add_argument("--time-only", default="", metavar="PATH,PATH", help="time these, compare nothing")
     a = ap.parse_args()
     if {a.port, a.port + 1} & {8765, 8797, 8799, 8443}:
         sys.exit(f"port {a.port} or {a.port + 1} is the live hub's or a check's")
@@ -179,12 +183,13 @@ def main() -> int:
                  ("GET", "/api/projects", {"Host": "elsewhere.example"}, None),
                  ("GET", "/api/projects", {"X-Forwarded-For": "100.64.0.9"}, None),
                  ("OPTIONS", "/api/projects", None, None), ("DELETE", "/api/nothing-here", None, None)]
-        same = [compare(a.port, *x) for x in asks]
+        same = [] if a.time_only else [compare(a.port, *x) for x in asks]
         for r in same:
             print(f"  {r['method']:<8}{r['path']:<40}{r['status']:>4} {r['doorStatus']:>4}  "
                   + ("DIFFERS: " + ", ".join(r["different"]) if r["different"] else "same")
                   + (f" ({r['moving']} values move by themselves)" if r["moving"] else ""), flush=True)
-        times = [measure(a.port, p, a.n, c) for c in (1, 8) for p in TIMED]
+        times = [measure(a.port, p, a.n, c) for c in (1, 8)
+                 for p in (a.time_only.split(",") if a.time_only else TIMED)]
         print(f"\n{'endpoint':<20}{'clients':>8}{'n':>6}{'today p50':>11}{'door p50':>10}{'today p95':>11}{'door p95':>10}")
         for r in times:
             print(f"{r['path']:<20}{r['clients']:>8}{r['n']:>6}{r['today']['p50']:>11}{r['door']['p50']:>10}"

@@ -45,6 +45,9 @@ import hub_metrics
 
 HEAD_MAX = 1 << 18              # a request's or an answer's headers, at most
 CHUNK = 1 << 16
+# An answer of a megabyte (the session list) in as few turns of the event loop
+# as it can: each turn may wait for a busy thread to give up the interpreter.
+PIECE = 1 << 20
 STOP_S = 2.0                    # a stopping server waits this long for answers being sent
 # Answered here only as a GET of exactly this path; anything else about them
 # (a HEAD, an escaped spelling) is today's server's to answer.
@@ -102,6 +105,12 @@ class Connection(H11Protocol):
         if not self.peer or not self.here:
             transport.abort()       # nobody can say who it is: no request is taken
             return
+        transport.set_write_buffer_limits(high=PIECE)
+        # Head and body go out in two writes: with Nagle's algorithm the second
+        # waits about 40 ms for the client's ack. asyncio sets this itself only
+        # on a socket made with proto=IPPROTO_TCP, and socketserver's has 0.
+        with contextlib.suppress(OSError):
+            transport.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self._wait_for_request()
 
     def data_received(self, data: bytes) -> None:
@@ -237,7 +246,7 @@ async def _relay(method: str, link: Link, send) -> bool:
     length = names.get(b"content-length")
     left = 0 if method == "HEAD" or status in (204, 304) else None if length is None else int(length)
     while left is None or left > 0:
-        data = await link.reader.read(CHUNK if left is None else min(left, CHUNK))
+        data = await link.reader.read(PIECE if left is None else min(left, PIECE))
         if not data:
             if left is None:
                 break               # its length is where it ends
@@ -455,7 +464,9 @@ def over(base: type) -> type:
             end = LinkEnd(theirs, here, peer)
             try:
                 ours.setblocking(False)
-                link = Link(*await asyncio.open_connection(sock=ours, limit=HEAD_MAX))
+                end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 * PIECE)
+                link = Link(*await asyncio.open_connection(sock=ours, limit=PIECE))
+                link.writer.transport.max_size = PIECE      # what one turn takes in
                 self.process_request(end, peer)     # today's server: a thread, as for any client
             except BaseException:
                 ours.close()
