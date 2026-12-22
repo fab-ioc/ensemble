@@ -13,7 +13,7 @@ serve one upload (#503, #505).
             meta.json           name, project, dates, length, state
             parts/000000 ...    the pieces, until finish joins them
             video.webm          the joined video (or .mp4)
-            transcript*         } added by the steps that read the video; their
+            transcript*         } made from the video by capture_worker.py (#511);
             pictures/           } sizes are told apart in a row's ``sizes``
         .lock-cap-<16 hex>      held while a capture is changed; gone with it
         .gone-<random>          a capture on its way out (see ``delete``)
@@ -289,7 +289,97 @@ def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = No
             "lengthAbout": length is None or bool(meta.get("lengthAbout")),
             "state": state, "size": sum(sizes.values()), "sizes": sizes,
             "hasVideo": state == "done" and _video(d, meta).is_file(),
+            "reading": _reading(d, meta),
             "lost": len(meta.get("lost") or [])}
+
+
+# ---------------------------------------------------------------------------
+# What is made from the video: its transcript and its pictures (#511)
+# ---------------------------------------------------------------------------
+
+READING = "transcript-state.json"
+READING_QUIET_S = 60.0          # said to be working, but nothing was noted for this long: its hub is gone
+
+
+def _reading(d: Path, meta: dict) -> dict:
+    """``state``: none (no finished video), waiting, working with ``step`` and
+    ``at`` (0 to 1), done, or failed with a ``code`` and a plain ``reason``."""
+    if (d / "transcript.json").is_file():
+        return {"state": "done"}
+    if meta.get("state") != "done" or not _video(d, meta).is_file():
+        return {"state": "none"}
+    if fslinks.is_link(_video(d, meta)):        # ``video`` gives none either
+        return {"state": "none"}
+    r = _reading_file(d)
+    if r.get("state") == "failed":
+        return {"state": "failed", "code": r.get("code"), "reason": r.get("reason")}
+    if r.get("state") == "working" and abs(time.time() - (r.get("noted") or 0)) < READING_QUIET_S:
+        return {"state": "working", "step": r.get("step"), "at": r.get("at")}
+    return {"state": "waiting"}
+
+
+def _reading_file(d: Path) -> dict:
+    try:
+        r = json.loads((d / READING).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return r if isinstance(r, dict) else {}
+
+
+def note_reading(state_dir, cid, **what) -> None:
+    """Write down what the reading is at; nothing: forget it. Under the lock, so
+    a capture that is deleted meanwhile does not come back as a folder."""
+    with _locked(state_dir, cid) as d:
+        if what:
+            if not _video(d, _known(d)).is_file():
+                raise Refused(404, "no_video", "This recording has no finished video.")
+            durable.write_text(d / READING, json.dumps({**what, "noted": time.time()}, ensure_ascii=False))
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(d / READING)
+
+
+def reading_starts(state_dir, cid) -> int:
+    n = _reading_file(_folder(state_dir, cid)).get("starts")
+    return n if isinstance(n, int) else 0
+
+
+def has_transcript(state_dir, cid) -> bool:
+    return (_folder(state_dir, cid) / "transcript.json").is_file()
+
+
+def read_again(state_dir, cid) -> None:
+    """After a failure: it waits again. What was done before is gone on with."""
+    d = _folder(state_dir, cid)
+    r = _reading(d, _known(d))
+    if r["state"] == "done":
+        raise Refused(409, "already_read", "This recording has its transcript.")
+    if r["state"] == "none":
+        raise Refused(409, "no_video", "This recording has no finished video to read.")
+    if r["state"] == "failed":
+        note_reading(state_dir, cid)
+
+
+def unread(state_dir) -> list[str]:
+    """The captures waiting to be read, oldest first."""
+    try:
+        names = os.listdir(_root(state_dir))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        with contextlib.suppress(Refused, OSError):
+            d = _folder(state_dir, n)
+            meta = _meta(d)
+            # One that says "working" is nobody's any more: whoever asks holds the jobs' lock.
+            if _reading(d, meta)["state"] in ("waiting", "working"):
+                out.append((_seconds_of(meta), n))
+    return [n for _, n in sorted(out)]
+
+
+def _seconds_of(meta: dict) -> float:
+    v = meta.get("created")
+    return float(v) if isinstance(v, (int, float)) else 0.0
 
 
 def rows(state_dir, projects: Collection[str], project: str | None = None) -> list[dict]:
@@ -562,13 +652,15 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
 
 
 def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
-    """Remove the video alone; what was made from it stays."""
+    """Remove the video alone; what was made from it stays, but for the work of
+    an unfinished transcript, which holds the recording's whole sound."""
     with _locked(state_dir, cid) as d:
         meta = _known(d)
         if meta.get("state") != "done":
             raise Refused(409, "not_finished", "This recording is not finished: finish it first, or delete all of it.")
         try:
-            fslinks.remove_tree(_video(d, meta))
+            for p in (d / "transcript-work", d / READING, _video(d, meta)):
+                fslinks.remove_tree(p)
         except OSError as e:
             raise Refused(409, "not_deleted", f"The video could not be deleted ({e.strerror or e}). Try again.")
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)

@@ -72,6 +72,14 @@ def _indexer(argv: list[str]) -> None:
     sys.exit(indexer.main())
 
 
+def _capture_tools(argv: list[str]) -> None:
+    # Makes the environment that reads video captures (#511, docs/captures.md).
+    import capture_tools
+    code = capture_tools.main(argv[1:])
+    sys.stdout.flush()
+    os._exit(code)
+
+
 def _scheduler(argv: list[str]) -> None:
     # Looks over the chats for the hub's timed jobs (#499, docs/scheduler.md).
     import scheduler
@@ -119,6 +127,7 @@ SCRIPTS = {
     "workspace_search": _workspace_search,
     "global_search": _global_search,
     "indexer": _indexer,
+    "capture_tools": _capture_tools,
     "scheduler": _scheduler,
     "state_db": _state_db,
 }
