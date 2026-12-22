@@ -15927,8 +15927,8 @@ def _message_facts(room: dict) -> dict:
     # The issue view's summary answers "what did this task do", so it
     # needs the last thing an AGENT said. `last` is the last message
     # from anyone, which would happily caption your own question as
-    # "what happened".
-    last_agent = next((m for m in reversed(msgs)
+    # "what happened". A progress line says what is going on, not that.
+    last_agent = next((m for m in reversed(said)
                        if m.get("from") != "user" and (m.get("text") or "").strip()), None)
     return {"turns": len(msgs), "first": first_txt, "last": last_txt,
             "lastAgent": ((last_agent or {}).get("text") or "")[:400],

@@ -16,6 +16,7 @@ import chatroom
 import dashboard
 import ensemble_tools
 import lost_sessions
+import points
 import quiet_reports
 import reader_nudge
 import stall
@@ -204,6 +205,20 @@ class LastWord(unittest.TestCase):
         self.assertNotIn(self.PROGRESS["text"], brief)
         facts = dashboard._message_facts(self.room(self.PROGRESS, mode="solo"))
         self.assertEqual((facts["first"], facts["last"]), ("", ""))
+        done = self.said("claude", "user", "It is blue", ts=200.0)
+        facts = dashboard._message_facts(self.room(done, self.PROGRESS))
+        self.assertEqual((facts["last"], facts["lastAgent"]), ("It is blue", "It is blue"))
+
+    def test_what_the_person_said_before_it_is_still_taken_in_as_a_point(self):
+        task = self.said("user", "claude", "Build the list", ts=150.0)
+        asked = self.said("user", "claude", "Do it in blue")
+        for name, messages, texts in (("asked", (task, asked, self.PROGRESS), ["Do it in blue"]),
+                                      ("progress first", (self.PROGRESS, asked), ["Do it in blue"]),
+                                      ("only the task", (task, self.PROGRESS), [])):
+            with self.subTest(name):
+                led = points._empty("room-1")
+                self.assertEqual(points._adopt(led, self.room(*messages)), bool(texts))
+                self.assertEqual([p["text"] for p in led["points"]], texts)
 
 
 class Told(unittest.TestCase):

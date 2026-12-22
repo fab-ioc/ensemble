@@ -1290,7 +1290,9 @@ def _adopt(led: dict, room: dict, pre: list | None = None) -> bool:
         p = _new_point(led, text, owner, _d._turn_epoch(t.get("timestamp")) or time.time(), "", sid, mid=mid)
     else:
         msgs = [m for m in room.get("messages") or [] if m.get("kind") not in ("notice",)]
-        if not msgs or msgs[-1].get("from") != human or len(msgs) == 1:
+        first = msgs[0] if msgs else None
+        msgs = [m for m in msgs if not _d.chatroom.is_progress(m)]      # not a reply
+        if not msgs or msgs[-1].get("from") != human or msgs[-1] is first:
             return False        # the room's first message is its task
         m = msgs[-1]
         text = (m.get("text") or "").strip()
