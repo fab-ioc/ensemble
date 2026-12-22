@@ -3247,11 +3247,12 @@ def checkpoint_tick() -> None:
 def checkpoint_scheduler() -> None:
     def loop():
         while True:
-            try:
-                if not scheduler_hub.takes():       # else asked for by the scheduler helper
+            if scheduler_hub.begin("checkpoints"):  # else asked for by the scheduler helper
+                try:
                     checkpoint_tick()
-            except Exception as e:                           # noqa: BLE001
-                print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+                except Exception as e:                       # noqa: BLE001
+                    print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+                scheduler_hub.done("checkpoints")
             time.sleep(CHECKPOINT_TICK_S)
     threading.Thread(target=loop, name="checkpoints", daemon=True).start()
 

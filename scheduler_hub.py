@@ -91,12 +91,31 @@ JOBS = {
     "checkpoints": ("checkpoints", lambda ids, data: _d.checkpoint_tick(), False),
 }
 _LANES: dict[str, queue.Queue] = {}
+_TURNS = {lane: threading.Lock() for lane, _fn, _held in JOBS.values()}
 _LANES_LOCK = threading.Lock()
 RAN: dict[str, dict] = {}           # job -> {n, at, ms, longest}: for /api/health
 
 
 def _log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] scheduler: {msg}", flush=True)
+
+
+def begin(*lanes: str) -> bool:
+    """Whether one of the hub's own loops may run its jobs now: not while the
+    helper asks for them, nor beside one it asked for that is not over yet.
+    True: ``done`` must follow."""
+    if takes():
+        return False
+    got = [n for n in lanes if _TURNS[n].acquire(blocking=False)]
+    if len(got) == len(lanes):
+        return True
+    done(*got)
+    return False
+
+
+def done(*lanes: str) -> None:
+    for n in lanes:
+        _TURNS[n].release()
 
 
 def _lane(name: str) -> queue.Queue:
@@ -106,33 +125,38 @@ def _lane(name: str) -> queue.Queue:
         q = _LANES.get(name)
         if q is None:
             q = _LANES[name] = queue.Queue()
-            threading.Thread(target=_work, args=(q,), name=f"scheduler-{name}", daemon=True).start()
+            threading.Thread(target=_work, args=(q, _TURNS[name]), name=f"scheduler-{name}", daemon=True).start()
         return q
 
 
-def _work(q: queue.Queue) -> None:
+def _work(q: queue.Queue, turn) -> None:
     while True:
-        helper, proc, msg = q.get()
-        job = msg.get("job")
-        if helper.proc is not proc or helper.stop.is_set():
-            continue                # that helper is gone: the next one looks again
-        _, fn, held = JOBS[job]
-        out = {"id": msg.get("id"), "ok": True}
-        began = time.monotonic()
-        try:
-            if held and _d.restart_drain.holding():
-                out.update(ok=False, held=True)
-            else:
-                got = fn(msg.get("ids") or [], msg.get("data") or {})
-                if job == "live":
-                    out["data"] = got
-        except Exception as e:      # noqa: BLE001 — the lane goes on
-            out.update(ok=False, error=repr(e)[:200])
-            _log(f"{job} failed: {e!r}"[:300])
-        ms = round((time.monotonic() - began) * 1000, 1)
-        rec = RAN.setdefault(job, {"n": 0, "at": 0, "ms": 0, "longest": 0})
-        rec.update(n=rec["n"] + 1, at=time.time(), ms=ms, longest=max(ms, rec["longest"]))
-        helper.answer(proc, out)
+        asked = q.get()
+        with turn:                  # the hub's own loop may be at these jobs still
+            _run(*asked)
+
+
+def _run(helper: "_Helper", proc, msg: dict) -> None:
+    job = msg.get("job")
+    if helper.proc is not proc or helper.stop.is_set():
+        return                  # that helper is gone: the next one looks again
+    _, fn, held = JOBS[job]
+    out = {"id": msg.get("id"), "ok": True}
+    began = time.monotonic()
+    try:
+        if held and _d.restart_drain.holding():
+            out.update(ok=False, held=True)
+        else:
+            got = fn(msg.get("ids") or [], msg.get("data") or {})
+            if job == "live":
+                out["data"] = got
+    except Exception as e:      # noqa: BLE001 — the lane goes on
+        out.update(ok=False, error=repr(e)[:200])
+        _log(f"{job} failed: {e!r}"[:300])
+    ms = round((time.monotonic() - began) * 1000, 1)
+    rec = RAN.setdefault(job, {"n": 0, "at": 0, "ms": 0, "longest": 0})
+    rec.update(n=rec["n"] + 1, at=time.time(), ms=ms, longest=max(ms, rec["longest"]))
+    helper.answer(proc, out)
 
 
 # ---- The process ----------------------------------------------------------------------

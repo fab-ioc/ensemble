@@ -920,8 +920,11 @@ def start_redeliverer() -> None:
         while True:
             time.sleep(REDELIVER_EVERY_S)
             # Nothing typed while a restart drains; the scheduler helper has the clock.
-            if not _d.restart_drain.holding() and not _d.scheduler_hub.takes():
-                redeliver_tick()
+            if not _d.restart_drain.holding() and _d.scheduler_hub.begin("sends"):
+                try:
+                    redeliver_tick()
+                finally:
+                    _d.scheduler_hub.done("sends")
     threading.Thread(target=loop, daemon=True, name="sends-redeliver").start()
 
 

@@ -921,11 +921,12 @@ def start() -> None:
 
     def loop():
         while True:
-            try:
-                if not _d.scheduler_hub.takes():    # else asked for by the scheduler helper
+            if _d.scheduler_hub.begin("notify"):    # else asked for by the scheduler helper
+                try:
                     tick()
-            except Exception as e:      # noqa: BLE001 — keep the loop alive
-                _log(f"check failed: {e.__class__.__name__}: {str(e)[:200]}")
+                except Exception as e:      # noqa: BLE001 — keep the loop alive
+                    _log(f"check failed: {e.__class__.__name__}: {str(e)[:200]}")
+                _d.scheduler_hub.done("notify")
             time.sleep(TICK_S)
 
     threading.Thread(target=loop, daemon=True, name="notify").start()

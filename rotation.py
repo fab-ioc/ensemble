@@ -2821,11 +2821,12 @@ def start_scheduler() -> None:
         while True:
             time.sleep(TICK_S)
             # No handover while a restart drains; the scheduler helper has the clock.
-            if _d.restart_drain.holding() or _d.scheduler_hub.takes():
+            if _d.restart_drain.holding() or not _d.scheduler_hub.begin("rotation"):
                 continue
             try:
                 _tick()
             except Exception as e:          # keep the loop alive
                 _log(f"scheduler error: {str(e)[:200]}")
+            _d.scheduler_hub.done("rotation")
 
     threading.Thread(target=loop, daemon=True, name="po-rotation").start()

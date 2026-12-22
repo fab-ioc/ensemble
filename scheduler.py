@@ -95,6 +95,7 @@ def block(d) -> None:
         refuse(d.ptyhost.Proxy, name)
     prox = d.ptyhost.Proxy
     prox.last_input = property(prox.last_input.fget, lambda self, value: _act("last_input"))
+    d.rotation._log = lambda *a: None               # a line a minute for every PO, of no use twice
     d.turnstore.put = lambda *a, **k: None          # only a cache: the hub fills it
 
 
@@ -150,7 +151,6 @@ class Line:
         self.lock = threading.Lock()
         self.next = 0
         self.waiting: dict[int, dict] = {}      # id -> {job, event, answer}
-        self.busy: set[str] = set()             # jobs the hub is still at
 
     def say(self, obj: dict) -> None:
         data = json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n"
@@ -163,9 +163,13 @@ class Line:
             self.next += 1
             n = self.next
             slot = self.waiting[n] = {"job": job, "event": threading.Event(), "answer": None}
-            self.busy.add(job)
         self.say({"id": n, "job": job, "ids": ids, "data": data})
         return slot
+
+    def busy(self, job: str) -> bool:
+        """Whether the hub is still at something asked of it for ``job``."""
+        with self.lock:
+            return any(slot["job"] == job for slot in self.waiting.values())
 
     def ask(self, job: str, timeout: float = 30):
         slot = self.send(job)
@@ -175,8 +179,6 @@ class Line:
     def heard(self, msg: dict) -> None:
         with self.lock:
             slot = self.waiting.pop(msg.get("id"), None)
-            if slot:
-                self.busy.discard(slot["job"])
         if slot:
             slot["answer"] = msg
             slot["event"].set()
@@ -198,6 +200,15 @@ class Scheduler:
         self.sig = None
         self.changed_at = self.notified_at = 0.0
         self.late_look = False
+        self.said: dict[str, tuple] = {}        # what -> (the line, when)
+
+    def note(self, what: str, line: str) -> None:
+        """To the log, the same about the same thing once an hour."""
+        old, at = self.said.get(what, ("", 0.0))
+        now = time.monotonic()
+        if line != old or now - at > 3600:
+            self.said[what] = (line, now)
+            log(f"{what}: {line}")
 
     # -- what only the hub's memory has
 
@@ -239,7 +250,7 @@ class Scheduler:
     def name(self, job: str, named: dict[str, str], data=None) -> None:
         for rid, why in named.items():
             if why != "net":
-                log(f"{job}: {rid}: {why}")
+                self.note(f"{job}: {rid}", why)
         self.line.send(job, sorted(named), data)
 
     # -- one look each
@@ -429,7 +440,7 @@ class Scheduler:
 
         def look():
             snap = d.inbox.snapshot()
-            pos = [d.points._session_stat(d.points._po_session(p["poRoomId"]))
+            pos = [d.points._session_stat(notify._po_session(p["poRoomId"]))
                    for p in d.load_projects() if p.get("poRoomId")]
             return json.dumps([notify.row_events(snap.get("rows") or []), bool(snap.get("pending")),
                                bool(snap.get("error")), sorted(str(x) for x in devs), pos],
@@ -448,7 +459,7 @@ class Scheduler:
     # -- the clock
 
     def run_job(self, job: str, fn, live: bool) -> None:
-        if job in self.line.busy or (live and not self.refresh()):
+        if self.line.busy(job) or (live and not self.refresh()):
             return
         who, now = threading.current_thread().name, time.time()
         self.looking[who] = time.monotonic()
@@ -457,7 +468,7 @@ class Scheduler:
         except Act as e:
             log(f"{job}: an effect outside a rehearsal, refused: {e}")
         except Exception as e:      # noqa: BLE001 — the other jobs go on
-            log(f"{job}: look failed: {e!r}")
+            self.note(job, f"look failed: {e!r}")
         finally:
             began = self.looking.pop(who)
         took = time.monotonic() - began

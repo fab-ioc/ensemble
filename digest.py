@@ -962,7 +962,7 @@ def start_scheduler() -> None:
             # Each keeps its state on disk and fires after the restart.
             # The scheduler helper has the clock (scheduler_hub.py): it asks for
             # each of these when it is due.
-            if _d.restart_drain.holding() or _d.scheduler_hub.takes():
+            if _d.restart_drain.holding() or not _d.scheduler_hub.begin("main", "quick"):
                 time.sleep(TICK_S)
                 continue
             try:
@@ -1034,6 +1034,7 @@ def start_scheduler() -> None:
                 _d.plan_picture.maybe_tick()
             except Exception as e:
                 _log(f"plan picture check error: {str(e)[:200]}")
+            _d.scheduler_hub.done("main", "quick")
             time.sleep(TICK_S)
 
     threading.Thread(target=loop, daemon=True, name="po-digest").start()
