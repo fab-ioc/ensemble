@@ -414,9 +414,10 @@ class Indexer:
 
 # ---- The program -------------------------------------------------------------------
 
-def take_lock(state: Path):
-    """This state folder's one indexer, or None. Held until the process ends."""
-    path = state / "cache" / LOCK_NAME
+def take_lock(state: Path, name: str = LOCK_NAME):
+    """This state folder's one indexer (or the one helper ``name`` stands
+    for), or None. Held until the process ends."""
+    path = state / "cache" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     f = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "rb+", buffering=0)
     try:

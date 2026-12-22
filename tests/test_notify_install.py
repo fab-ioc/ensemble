@@ -48,6 +48,13 @@ class Packaging(unittest.TestCase):
         # The build stops when the package is missing, not ships a hub that cannot notify.
         self.assertRegex(spec, r"import cryptography\.hazmat\.bindings\._rust[\s\S]*?raise SystemExit")
 
+    def test_the_front_door_is_built_in_and_every_build_starts_it(self):
+        spec, wf = text("packaging/ensemble.spec"), text(".github/workflows/release.yml")
+        self.assertRegex(spec, r"import front_door_app[\s\S]*?raise SystemExit")
+        self.assertRegex(spec, r"hiddenimports = .*\+ FRONT_DOOR")
+        self.assertEqual(wf.count("--require-hashes --only-binary=:all: -r requirements-front-door.txt"), 3)
+        self.assertEqual(wf.count("tests/release_front_door_smoke.py --exe dist/"), 3)
+
     def test_release_workflow_mac_universal2_and_smoke_checks(self):
         wf = text(".github/workflows/release.yml")
         mac = wf[wf.index("  macos:"):wf.index("  windows:") if wf.index("  windows:") > wf.index("  macos:") else len(wf)]

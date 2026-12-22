@@ -296,10 +296,32 @@ def check(project, now=None):
         _save(state)
 
 
+def interval_s(project):
+    return (_d.digest.interval_min(project) or _d.digest.DEFAULT_INTERVAL_MIN) * 60
+
+
 def maybe_tick():
     now = time.time()
     state = _load()
     for project in _d.load_projects():
-        minutes = _d.digest.interval_min(project) or _d.digest.DEFAULT_INTERVAL_MIN
-        if now - state.get(project["id"], {}).get("lastCheck", 0) >= minutes * 60:
+        if now - state.get(project["id"], {}).get("lastCheck", 0) >= interval_s(project):
             check(project, now)
+
+
+def settle(pid, was, rec):
+    """The scheduler helper's look at one project (scheduler.py), begun from
+    the note of ``was``. ``rec``: it found nothing to do, and this is the note
+    to keep; None: there is something, so the check runs here. A note written
+    since makes the look worth nothing: the helper looks again when it is due."""
+    project = next((p for p in _d.load_projects() if p["id"] == pid), None)
+    if project is None:
+        return
+    with _LOCK:
+        state = _load()
+        if state.get(pid, {}).get("lastCheck", 0) != was:
+            return
+        if rec is None:
+            check(project)
+        else:
+            state[pid] = rec
+            _save(state)
