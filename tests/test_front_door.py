@@ -1,0 +1,365 @@
+"""The front door (ED-500): the same answers and the same rights as today's
+server, whichever of the two listens on the port."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import changes  # noqa: E402
+import dashboard  # noqa: E402
+import front_door  # noqa: E402
+import startup  # noqa: E402
+
+try:
+    import front_door_app
+except ImportError:
+    front_door_app = None
+
+PLAIN = next(c for c in dashboard.HubServer.__mro__ if c.__name__ == "HubServer")
+TOKEN = "t0ken-for-the-front-door-test"
+TAILNET = ("100.64.7.7", 40123)
+LOOPBACK_HOST = "127.0.0.1"
+
+
+class Echo(dashboard.Handler):
+    """Today's Handler, and what it saw of a request."""
+
+    def do_GET(self):
+        if self.path.startswith("/t/seen"):
+            return self._send_json(200, {
+                "client": list(self.client_address[:2]), "server": list(self._server_end()),
+                "local": self._is_local(), "path": self.path, "headers": self.headers.items(),
+                "here": list(self.connection.getsockname()[:2])})
+        if self.path == "/t/broken":
+            self.send_response(200)
+            self.send_header("Content-Length", "10")
+            self.end_headers()
+            self.wfile.write(b"abc")
+            self.close_connection = True
+            return None
+        if self.path == "/t/dropped":
+            self.close_connection = True
+            return None
+        if self.path == "/t/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                for i in range(400):
+                    self.wfile.write(b"data: %d\n\n" % i)
+                    time.sleep(0.02)
+            self.server.streams_ended.append(self.path)
+            return None
+        return super().do_GET()
+
+    def do_POST(self):
+        if self.path == "/t/refuse":
+            return self._send_json(413, {"error": "too_large"})
+        if self.path == "/t/post":
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.server.posted.append(body)
+            return self._send_json(200, {"n": len(body), "sum": sum(body) % 65521})
+        return super().do_POST()
+
+    def log_message(self, *a):
+        pass
+
+
+@contextlib.contextmanager
+def serving(cls, peer=None, handler=Echo):
+    server = cls(("127.0.0.1", 0), handler)
+    server.posted, server.streams_ended = [], []
+    patches = []
+    if peer and cls is PLAIN:
+        real = server.get_request
+        server.get_request = lambda: (real()[0], peer)
+    elif peer:
+        made = front_door_app.Connection.connection_made
+
+        def connection_made(self, transport):
+            made(self, transport)
+            self.peer = peer
+        patches.append(mock.patch.object(front_door_app.Connection, "connection_made", connection_made))
+    for p in patches:
+        p.start()
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(5)
+        for p in patches:
+            p.stop()
+        assert not t.is_alive(), "the server did not stop"
+
+
+def ask(server, method, path, headers=None, body=None, conn=None):
+    c = conn or http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+    try:
+        c.request(method, path, body=body, headers=headers or {})
+        r = c.getresponse()
+        return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read()
+    finally:
+        if conn is None:
+            c.close()
+
+
+def wait(what, s=5):
+    end = time.monotonic() + s
+    while time.monotonic() < end:
+        if what():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class ChooseTests(unittest.TestCase):
+    def test_off_is_todays_server_itself(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop(front_door.ENV, None)
+            for setting in (False, None, "", "yes", 1):
+                self.assertIs(front_door.choose(PLAIN, setting), PLAIN)
+            os.environ[front_door.ENV] = "0"
+            self.assertIs(front_door.choose(PLAIN, True), PLAIN)
+        self.assertIs(dashboard._SETTINGS_DEFAULTS["frontDoor"], False)
+
+    def test_off_loads_none_of_it(self):
+        out = subprocess.run(
+            [sys.executable, "-c", "import sys, dashboard, front_door\n"
+             "front_door.choose(dashboard.HubServer, False)\n"
+             "print([m for m in ('starlette', 'uvicorn', 'front_door_app') if m in sys.modules])"],
+            cwd=ROOT, capture_output=True, text=True, env={**os.environ, front_door.ENV: ""}, timeout=60)
+        self.assertEqual(out.stdout.strip(), "[]", out.stderr)
+
+    def test_packages_missing_says_what_to_install_and_starts_todays(self):
+        said = io.StringIO()
+        with mock.patch.dict(sys.modules, {"front_door_app": None}), \
+                mock.patch.dict(os.environ, {front_door.ENV: "1"}), contextlib.redirect_stdout(said):
+            self.assertIs(front_door.choose(PLAIN), PLAIN)
+        self.assertIn("requirements-front-door.txt", said.getvalue())
+        self.assertIn("pip install", said.getvalue())
+
+    def test_every_pinned_package_has_hashes(self):
+        lines = front_door.REQUIREMENTS.read_text().replace("\\\n", " ").splitlines()
+        pins = [x for x in lines if x and not x.startswith("#")]
+        self.assertGreaterEqual(len(pins), 7)
+        for line in pins:
+            self.assertRegex(line, r"^[a-z0-9_]+==[0-9.]+ .*--hash=sha256:[0-9a-f]{64}")
+
+
+@unittest.skipIf(front_door_app is None, "the front door's packages are not installed")
+class FrontDoorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.door = front_door_app.over(PLAIN)
+        cls.patches = [mock.patch.object(dashboard, "ACCESS_TOKEN", TOKEN),
+                       mock.patch.object(startup, "is_ready", lambda: True)]
+        for p in cls.patches:
+            p.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in cls.patches:
+            p.stop()
+
+    VARY = ("date", "transfer-encoding")
+
+    def both(self, *asks, peer=None):
+        """Each request's answer from today's server and through the door."""
+        with serving(PLAIN, peer) as a, serving(self.door, peer) as b:
+            for ask_ in asks:
+                pa, pb = [ask(s, *ask_) for s in (a, b)]
+                for r in (pa, pb):
+                    for k in self.VARY:
+                        r[1].pop(k, None)
+                    for k, v in r[1].items():     # the cookie is named by the port
+                        r[1][k] = v.replace(str(a.server_address[1]), "PORT").replace(
+                            str(b.server_address[1]), "PORT")
+                yield ask_, pa, pb
+
+    def test_same_answers(self):
+        asks = [("GET", "/api/changes"), ("GET", "/api/changes?since=0"), ("GET", "/api/health"),
+                ("HEAD", "/api/health"), ("HEAD", "/api/events"), ("GET", "/api/version"),
+                ("GET", "/"), ("GET", "/session"), ("GET", "/fileview"), ("GET", "/static/hub-line.js"),
+                ("HEAD", "/static/hub-line.js"), ("GET", "/nope"), ("GET", "/api/%68ealth"),
+                ("GET", "/api/health/"), ("POST", "/api/health", {}, b"{}"), ("OPTIONS", "/"),
+                ("PATCH", "/x", {}, b"12"), ("POST", "/t/refuse", {}, b"x" * 5000)]
+        for ask_, a, b in self.both(*asks):
+            with self.subTest(ask_[:2]):
+                self.assertEqual(a[:2], b[:2])
+                if "health" not in ask_[1]:
+                    self.assertEqual(a[2], b[2])
+
+    def test_metrics_and_health_fields(self):
+        for ask_, a, b in self.both(("GET", "/api/metrics"), ("GET", "/api/health")):
+            self.assertEqual((a[0], sorted(json.loads(a[2]))), (b[0], sorted(json.loads(b[2]))))
+            self.assertEqual(set(a[1]), set(b[1]))
+
+    def test_an_unchanged_answer_is_a_304_at_the_door_too(self):
+        with serving(self.door) as s:
+            _, h, _ = ask(s, "GET", "/api/changes")
+            code, _, body = ask(s, "GET", "/api/changes", {"If-None-Match": h["etag"]})
+            self.assertEqual((code, body), (304, b""))
+
+    def test_tailnet_rights_are_todays(self):
+        port_free = {"Host": LOOPBACK_HOST}
+        proxied = [{"X-Forwarded-For": "127.0.0.1"}, {"Forwarded": "for=127.0.0.1"},
+                   {"X-Real-IP": "127.0.0.1"}, {"X-Forwarded-Host": "127.0.0.1"}, {}]
+        paths = [*front_door_app.NATIVE, "/", "/api/settings", "/api/sessions", "/api/debug/stacks",
+                 "/api/file?path=/etc/hostname", "/api/file/download?path=/etc/hostname", "/fileview"]
+        asks = [("GET", p, {**port_free, **x}) for p in paths for x in proxied]
+        asks += [("POST", "/api/restart/prepare", port_free, b"{}"), ("PUT", "/api/settings", port_free, b"{}"),
+                 ("POST", "/mcp", port_free, b"{}")]
+        for ask_, a, b in self.both(*asks, peer=TAILNET):
+            with self.subTest(ask_[:3]):
+                self.assertEqual((a[0], b[0]), (401, 401))
+                self.assertEqual(a, b)
+
+    def test_a_token_opens_the_door_and_no_more(self):
+        tok = {"X-Ensemble-Token": TOKEN}
+        wrong = {"X-Ensemble-Token": TOKEN + "x"}
+        asks = [("GET", "/api/changes?since=0", tok), ("GET", "/api/changes?since=0", wrong),
+                ("GET", "/api/changes?since=0", {"Cookie": f"ensemble_token={TOKEN}"}),
+                ("GET", "/api/changes?since=0", {"Authorization": f"Bearer {TOKEN}"}),
+                ("GET", f"/api/changes?token={TOKEN}&since=0"), ("GET", f"/?token={TOKEN}"),
+                ("GET", "/api/debug/stacks", tok)]
+        got = [(a, b) for _, a, b in self.both(*asks, peer=TAILNET)]
+        for a, b in got:
+            self.assertEqual(a, b)
+        self.assertEqual([a[0] for a, _ in got], [200, 401, 200, 200, 303, 303, 403])
+
+    def test_a_proxy_here_or_another_host_name_is_not_local(self):
+        asks = [("GET", p, h) for p in ("/api/health", "/api/changes", "/api/settings")
+                for h in ({"X-Forwarded-For": "100.64.1.1"}, {"Tailscale-User-Login": "a@b"},
+                          {"Host": "evil.example"})]
+        for ask_, a, b in self.both(*asks):
+            with self.subTest(ask_):
+                self.assertEqual((a[0], b[0]), (401, 401))
+
+    def test_todays_server_sees_the_clients_own_connection(self):
+        with serving(self.door) as s:
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
+            for n in range(2):      # the second one over the kept link
+                _, _, body = ask(s, "GET", "/t/seen?q=a%20b&token=", {"X-Two": "1", "Cookie": "a=b"}, conn=c)
+                seen = json.loads(body)
+                self.assertEqual(seen["client"], list(c.sock.getsockname()))
+                self.assertEqual(seen["server"], list(c.sock.getpeername()))
+                self.assertEqual(seen["here"], list(c.sock.getpeername()))
+                self.assertTrue(seen["local"])
+                self.assertEqual(seen["path"], "/t/seen?q=a%20b&token=")
+                self.assertIn(["x-two", "1"], seen["headers"])
+            self.assertEqual(len(s.open_handlers), 1)
+            c.close()
+            self.assertTrue(wait(lambda: not s.open_handlers), "the link outlived its client")
+
+    def test_a_body_arrives_whole(self):
+        with serving(self.door) as s:
+            for size in (1, 70_000, 5_000_000):
+                body = os.urandom(size)
+                code, _, got = ask(s, "POST", "/t/post", body=body)
+                self.assertEqual((code, json.loads(got)), (200, {"n": size, "sum": sum(body) % 65521}))
+
+    def test_a_client_that_sends_and_leaves_is_heard(self):
+        with serving(self.door) as s:
+            for i in range(30):
+                with socket.create_connection(s.server_address[:2]) as c:
+                    c.sendall(b"POST /t/post HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello")
+            self.assertTrue(wait(lambda: len(s.posted) == 30), len(s.posted))
+            self.assertEqual(set(s.posted), {b"hello"})
+
+    def test_expect_continue(self):
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(b"POST /t/post HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n")
+            self.assertTrue(c.recv(100).startswith(b"HTTP/1.1 100"))
+            c.sendall(b"abc")
+            self.assertTrue(c.recv(4000).startswith(b"HTTP/1.1 200"))
+
+    def test_a_chunked_body_is_refused_as_today(self):
+        sent = (b"POST /t/post HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                b"3\r\nabc\r\n0\r\n\r\n")
+        for cls in (PLAIN, self.door):
+            with serving(cls) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+                c.sendall(sent)
+                got = b"".join(iter(lambda: c.recv(4000), b""))
+                self.assertTrue(got.startswith(b"HTTP/1.1 200"), got)
+                self.assertIn(b'"n": 0', got)
+
+    def test_a_broken_off_answer_breaks_off(self):
+        for cls in (PLAIN, self.door):
+            with serving(cls) as s:
+                with self.assertRaises(http.client.IncompleteRead):
+                    ask(s, "GET", "/t/broken")
+                with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
+                    ask(s, "GET", "/t/dropped")
+
+    def test_a_stream_flows_and_ends_with_its_client(self):
+        with serving(self.door) as s:
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+            c.request("GET", "/t/stream")
+            r = c.getresponse()
+            began = time.monotonic()
+            self.assertEqual(r.read1(100)[:9], b"data: 0\n\n")
+            self.assertLess(time.monotonic() - began, 1)
+            r.close()
+            c.close()
+            self.assertTrue(wait(lambda: s.streams_ended, 3), "the stream went on without its reader")
+
+    def test_the_live_line(self):
+        with serving(self.door) as s:
+            before = threading.active_count()
+            conns = []
+            for _ in range(5):
+                c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+                c.request("GET", "/api/events?since=0", headers={"Last-Event-ID": str(changes.since(None)["rev"])})
+                r = c.getresponse()
+                self.assertEqual((r.status, r.getheader("Content-Type"), r.getheader("Cache-Control")),
+                                 (200, "text/event-stream", "no-store"))
+                self.assertIn(b"data: ", r.read1(4000))
+                conns.append((c, r))
+            self.assertEqual(len(s.open_handlers), 0)
+            self.assertLessEqual(threading.active_count(), before + 3)
+            changes.note("chat", "room-0a0a0a0a")
+            for _, r in conns:
+                self.assertIn(b"room-0a0a0a0a", r.read1(4000))
+            with mock.patch.object(changes, "full", lambda: True):
+                self.assertEqual(ask(s, "GET", "/api/events")[0], 503)
+            for c, r in conns:
+                r.close()
+                c.close()
+            changes.note("chat", "room-0b0b0b0b")
+            self.assertTrue(wait(lambda: changes.stream_count() == 0), "streams outlived their readers")
+
+    def test_an_idle_connection_is_closed(self):
+        with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.4), serving(self.door) as s:
+            silent = socket.create_connection(s.server_address[:2], timeout=5)
+            self.assertEqual(silent.recv(1), b"")
+            silent.close()
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+            ask(s, "GET", "/t/seen", conn=c)
+            time.sleep(0.3)         # the link is too old to use; the connection is not
+            self.assertEqual(ask(s, "GET", "/t/seen", conn=c)[0], 200)
+            self.assertEqual(c.sock.recv(1), b"")
+            c.close()
+
+    def test_todays_server_takes_the_port_if_the_door_fails(self):
+        with mock.patch.object(front_door_app, "make_app", side_effect=RuntimeError("broken")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with serving(self.door) as s:
+                self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

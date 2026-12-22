@@ -106,6 +106,14 @@ tempfile.tempdir = None
 atexit.register(shutil.rmtree, TEST_HOME, True)
 assert Path.home() == TEST_HOME, "the run's home did not take"
 assert "dashboard" not in sys.modules, "the hub was imported before the run had its own home"
+# ENSEMBLE_FRONT_DOOR=1 runs the whole suite against the new front door (ED-500):
+# the hubs a test makes in this process too, not only those started as a program.
+if os.environ.get("ENSEMBLE_FRONT_DOOR") == "1":
+    import dashboard  # noqa: E402
+    import front_door  # noqa: E402
+    _plain = dashboard.HubServer
+    dashboard.HubServer = front_door.choose(_plain)
+    assert dashboard.HubServer is not _plain, "the front door's packages are missing"
 
 
 def _wrote_the_persons_hub() -> list:
