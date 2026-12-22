@@ -8,6 +8,7 @@
 #   ensemble status
 #   ensemble logs       # tail -f the log file
 #   ensemble open       # open the dashboard in the default browser
+#   ensemble db ...     # the database beside the files: status, check, rebuild (docs/database.md)
 #   ensemble update [--port N]  # pull the latest code and restart (Update now)
 #
 # Port: --port, else ENSEMBLE_PORT, else (all but start) the port the hub last
@@ -300,11 +301,12 @@ case "$action" in
   logs)    cmd_logs ;;
   open)    cmd_open ;;
   update)  cmd_update "$@" ;;
+  db)      exec python3 "$DIR/state_db.py" "$@" ;;
   -h|--help|help)
-    sed -n '2,19p' "$0"
+    sed -n '2,20p' "$0"
     ;;
   *)
-    echo "Usage: $0 {start [--port N] | stop | restart [--port N] | status | logs | open | update [--port N]}" >&2
+    echo "Usage: $0 {start [--port N] | stop | restart [--port N] | status | logs | open | update [--port N] | db ...}" >&2
     exit 2
     ;;
 esac

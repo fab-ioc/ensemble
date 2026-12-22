@@ -146,7 +146,8 @@ modules never call `changes.note`.
 - **A record deleted** is told with `chat_store.saved(area, room_id, None)`.
 
 `chat_store.saved` hears of every one of these saves, after the file is on
-disk. A new kind of record gets its line in `chat_store.KINDS`.
+disk, and tells [the database beside the files](database.md), where that is on.
+A new kind of record gets its line in `chat_store.KINDS`.
 `tests/test_chat_store.py` fails for code that writes one of these files itself,
 and for a room changed in memory outside `change_room`; a change of a working
 copy is listed there with its reason.
