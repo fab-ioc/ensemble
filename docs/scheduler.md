@@ -28,7 +28,8 @@ hub then runs the same code for the named chats only, and decides again itself.
   resumed) it asks for, at most every 5 seconds: `_live` in `scheduler_hub.py`.
   While a restart waits, nothing is looked at.
 - **Nothing is missed for good.** Each live chat is named once in 30 minutes for the
-  idle, silence, points and rotation checks, whatever the look said.
+  idle, silence, points and rotation checks, whatever the look said. As often the hub
+  itself reads which POs are at a usage limit.
 
 A job's code changes in one place, its own module. New code that acts in a way
 neither block knows must be added to `block`. `tests/test_scheduler_looks.py` runs
@@ -38,7 +39,9 @@ the tests of the jobs again the helper's way, and fails when a look misses one.
 
 Each job has a lane (`JOBS`): one thread, one job at a time. The hub's own loops
 take the same lane's turn (`begin`, `done`) and skip theirs while the helper serves,
-or while a job it asked for is not over. So switching the helper on or off, or its
+or while a job it asked for is not over. Digests, wakes and the small checks share one
+lane, as they share one thread in the hub: they type to the same POs, and a digest
+that found the line taken would note its news as told without a wake. So switching the helper on or off, or its
 death, runs nothing twice.
 
 ## The process
@@ -51,15 +54,20 @@ nothing is half done, for it does nothing. It runs at a low priority.
 - **It dies or hangs** (no beat for a minute): it is started again after 2, 5, 15,
   60, then every 300 seconds. The hub leaves its jobs to it for one minute, then
   runs them itself until it is back.
+- **Its looks keep failing** (one job three times in a row, or the request for the
+  hub's memory): it says so with its beat, the hub logs it and runs all jobs itself.
+  The helper goes on trying, nothing it asks for is run meanwhile, and when every look
+  works again it has the jobs back.
 - **One per state folder**: a lock held while it runs. A second one ends with exit
   code 3. Exit code 4: there is no terminal host to look at, or it was replaced; 5:
   it would read another state folder.
 - **The setting goes off**, or the hub ends: the helper ends.
 
-`GET /api/health` has it under `scheduler`: `state` (`off`, `on`, `down`), `starts`,
+`GET /api/health` has it under `scheduler`: `state` (`off`, `on`, `failing`, `down`), `starts`,
 `pid`, `lastError`, and `jobs`: for each, how often the hub ran it (`n`), when last
 (`at`), how long that took (`ms`) and the longest. Which chat was named, and why, is
-in `logs/scheduler.log`.
+in `logs/scheduler.log` (4 MB and one older file, written by the hub from what the
+helper prints).
 
 ## What stays in the hub
 

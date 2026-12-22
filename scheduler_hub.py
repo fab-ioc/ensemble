@@ -25,6 +25,7 @@ SILENT_S = 60                       # no beat for this long: ended and started a
 BOOT_S = 180                        # the first beat may take this long (a slow disk)
 GRACE_S = 60                        # gone for this long: the hub runs the jobs itself
 END_S = 3
+LOG_BYTES = 1 << 22
 HUB = False                         # a hub's main sets it: a test's hub starts no helper by its settings
 
 _d = None
@@ -75,6 +76,8 @@ def _sends(ids, data) -> None:
 
 # job -> (its lane, what runs it, whether a draining restart holds it). A lane
 # is one thread: its jobs run one after the other, and no job beside itself.
+# "quick" types to POs as "digest" does: beside it, a digest would find the PO's
+# line taken, and its changes would be noted as told without a wake.
 JOBS = {
     "live": ("live", _live, False),
     "digest": ("main", lambda ids, data: _d.digest.run_due(ids[0], data.get("tasks")), True),
@@ -83,7 +86,7 @@ JOBS = {
     "idle": ("main", lambda ids, data: _d.idle.tick(only=set(ids)), True),
     "points": ("main", lambda ids, data: _d.points.tick(only=set(ids)), True),
     "plan": ("main", lambda ids, data: _d.plan_picture.maybe_tick(only=set(ids)), True),
-    "quick": ("quick", _quick, True),
+    "quick": ("main", _quick, True),
     "rotation": ("rotation", lambda ids, data: _d.rotation.tick_named(ids, data), True),
     "notify": ("notify", lambda ids, data: _d.notify.tick(), False),
     "services": ("services", lambda ids, data: _d.service_hub.tick(), False),
@@ -140,6 +143,9 @@ def _run(helper: "_Helper", proc, msg: dict) -> None:
     job = msg.get("job")
     if helper.proc is not proc or helper.stop.is_set():
         return                  # that helper is gone: the next one looks again
+    if helper.failing and job != "live":        # the hub's own loops have the jobs
+        helper.answer(proc, {"id": msg.get("id"), "ok": False, "held": True})
+        return
     _, fn, held = JOBS[job]
     out = {"id": msg.get("id"), "ok": True}
     began = time.monotonic()
@@ -172,6 +178,7 @@ class _Helper:
         self.served_at = 0.0        # when it last served, on the monotonic clock
         self.starts = 0
         self.last_error = ""
+        self.failing = ""           # its looks fail: which and why, by its own beat
         self.heard = 0.0
         self.write_lock = threading.Lock()
         self.thread = threading.Thread(target=self.watch, name="scheduler-helper", daemon=True)
@@ -206,28 +213,30 @@ class _Helper:
         logs.mkdir(parents=True, exist_ok=True)
         # A new hub has no chats folder: reading them makes it, which the helper may not.
         (Path(self.cfg["state"]) / "rooms").mkdir(parents=True, exist_ok=True)
-        log = logs / "scheduler.log"
-        with contextlib.suppress(OSError):
-            if log.stat().st_size > 1 << 22:
-                os.replace(log, logs / "scheduler.log.1")
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
-        with open(log, "ab") as err:
-            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                    creationflags=flags)
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=flags)
         self.proc, self.heard = proc, time.monotonic()
         self.starts += 1
         threading.Thread(target=self.guard, args=(proc,), name="scheduler-guard", daemon=True).start()
+        logger = threading.Thread(target=keep_log, args=(proc.stderr, logs / "scheduler.log"),
+                                  name="scheduler-log", daemon=True)
+        logger.start()
         try:
             proc.stdin.write(json.dumps(self.cfg).encode("utf-8") + b"\n")
             proc.stdin.flush()
             for raw in proc.stdout:
                 try:
                     msg = json.loads(raw)
-                    beat, job = bool(msg.get("beat")), msg.get("job")
+                    beat, job, failing = bool(msg.get("beat")), msg.get("job"), str(msg.get("failing") or "")
                 except (ValueError, AttributeError):
                     continue
                 if beat:
                     self.heard = self.served_at = time.monotonic()
+                    if bool(failing) != bool(self.failing):
+                        _log(f"its looks fail, the hub runs the jobs itself: {failing}" if failing
+                             else "its looks work again, it has the jobs")
+                    self.failing = failing
                     if not self.serving:
                         self.serving, self.last_error = True, ""
                 elif job in JOBS:
@@ -244,6 +253,7 @@ class _Helper:
                 proc.kill()
                 proc.wait()
             proc.stdout.close()
+            logger.join(2)
         if proc.returncode:
             self.last_error = f"exit code {proc.returncode}"
         return proc.returncode
@@ -266,6 +276,19 @@ class _Helper:
                     with contextlib.suppress(OSError):
                         proc.kill()
                 return
+
+
+def keep_log(stream, path: Path) -> None:
+    """What the helper prints, to its log: 4 MB and one older file, also
+    while it runs. A log that cannot be written never stops the helper."""
+    out = None
+    with stream:
+        for raw in stream:
+            with contextlib.suppress(OSError):
+                out = out or _d.RotatingLog(path, max_bytes=LOG_BYTES, backups=1)
+                out.write(raw.decode("utf-8", errors="replace"))
+    if out is not None and out._stream is not None:
+        out._stream.close()
 
 
 _LOCK = threading.Lock()
@@ -294,19 +317,20 @@ def end() -> None:
 def takes() -> bool:
     """Whether the hub's own timed loops leave their turn to the helper: while
     it serves, and shortly after it died, for it is back within seconds and
-    catches up. Gone for longer, the hub runs the jobs itself."""
+    catches up. Gone for longer, or alive with looks that keep failing, the
+    hub runs the jobs itself."""
     h = _HELPER
-    return h is not None and (h.serving or (h.served_at > 0 and time.monotonic() - h.served_at < GRACE_S))
+    return h is not None and not h.failing and (h.serving or (h.served_at > 0 and time.monotonic() - h.served_at < GRACE_S))
 
 
 def health() -> dict:
     h = _HELPER
     if h is None:
         return {"state": "off"}
-    out = {"state": "on" if h.serving else "down", "starts": h.starts,
+    out = {"state": "down" if not h.serving else "failing" if h.failing else "on", "starts": h.starts,
            "jobs": {k: dict(v) for k, v in list(RAN.items())}}
     if h.serving and h.proc is not None:
         out["pid"] = h.proc.pid
-    if h.last_error:
-        out["lastError"] = h.last_error
+    if h.failing or h.last_error:
+        out["lastError"] = h.failing or h.last_error
     return out

@@ -137,6 +137,30 @@ class TheProgram(unittest.TestCase):
         self.assertIsNotNone(proc.poll())
         self.assertFalse(hub.takes())
 
+    def test_looks_that_keep_failing_give_the_jobs_back(self):
+        lane, live, held = hub.JOBS["live"]
+        said = []
+
+        def broken(ids, data):
+            raise OSError("no memory to read")
+        with mock.patch.dict(hub.JOBS, {"live": (lane, broken, held)}), mock.patch.object(hub, "_log", said.append):
+            hub.switch(True, self.cfg)
+            now = until(lambda: hub.health()["state"] == "failing" and hub.health())
+            self.assertIn("no memory to read", now["lastError"])
+            self.assertFalse(hub.takes())
+            self.assertTrue(hub.begin("services"))      # the hub's own loops run
+            hub.done("services")
+            self.assertTrue(any("the hub runs the jobs itself: live: " in s for s in said), said)
+            until(lambda: not hub._LANES["services"].qsize())
+            self.asked.calls.clear()
+            time.sleep(6)                               # a turn of the services, every 5 s
+            self.assertEqual(self.asked.calls, [])      # and what it still asks for is not run twice
+        self.assertEqual(hub.health()["starts"], 1)
+        now = self.serving()                            # it went on trying
+        self.assertNotIn("lastError", now)
+        self.assertTrue(hub.takes())
+        until(lambda: self.asked.of("services"))
+
     def test_one_per_state_folder(self):
         lock = indexer.take_lock(self.state, scheduler.LOCK_NAME)
         r = subprocess.run([sys.executable, str(ROOT / "scheduler.py")], input=json.dumps(self.cfg).encode() + b"\n",
@@ -276,6 +300,54 @@ class WhoseTurn(unittest.TestCase):
             hub.done("sends")
             until(lambda: len(ran) == 2)
 
+    def test_a_digest_and_what_else_types_to_a_po_take_turns(self):
+        # Beside it, a digest would find the PO's line taken and note its news as told.
+        going, go, ran = threading.Event(), threading.Event(), []
+
+        def quick(ids, data):
+            going.set()
+            go.wait(10)
+            ran.append("quick")
+        jobs = {"quick": (hub.JOBS["quick"][0], quick, True),
+                "digest": (hub.JOBS["digest"][0], lambda ids, data: ran.append("digest"), True)}
+        with mock.patch.dict(hub.JOBS, jobs), \
+                mock.patch.object(dashboard.restart_drain, "holding", return_value=False):
+            for n, job in enumerate(jobs):
+                hub._lane(hub.JOBS[job][0]).put((self.helper, None, {"id": n, "job": job}))
+            self.assertTrue(going.wait(10))
+            time.sleep(0.2)
+            self.assertEqual(ran, [])
+            go.set()
+            until(lambda: len(self.answers) == 2)
+        self.assertEqual(ran, ["quick", "digest"])
+
+    def test_its_log_is_capped_while_it_runs(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "LOG_BYTES", 1000):
+            log = Path(d) / "scheduler.log"
+            log.write_bytes(b"old\n" * 400)
+            r, w = os.pipe()
+            t = threading.Thread(target=hub.keep_log, args=(os.fdopen(r, "rb"), log))
+            t.start()
+            with os.fdopen(w, "wb", buffering=0) as out:
+                for n in range(200):
+                    out.write(f"line {n} \u00e9\n".encode())
+                until(lambda: log.exists() and "line 199" in log.read_text(encoding="utf-8"))    # still running
+                self.assertLessEqual(log.stat().st_size, 1000)
+                self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["scheduler.log", "scheduler.log.1"])
+                self.assertLessEqual((Path(d) / "scheduler.log.1").stat().st_size, 1000)
+            t.join(10)
+            self.assertFalse(t.is_alive())
+
+    def test_a_log_that_cannot_be_written_never_stops_it(self):
+        r, w = os.pipe()
+        t = threading.Thread(target=hub.keep_log, args=(os.fdopen(r, "rb"), Path("/no/such/folder/scheduler.log")))
+        t.start()
+        with os.fdopen(w, "wb", buffering=0) as out:
+            for _ in range(200):
+                out.write(b"x" * 1000 + b"\n")          # more than the pipe holds
+        t.join(10)
+        self.assertFalse(t.is_alive())
+
     def test_a_restart_drain_an_error_and_a_helper_that_is_gone(self):
         ran = []
 
@@ -297,7 +369,7 @@ class WhoseTurn(unittest.TestCase):
         class Over(BaseException):
             pass
         for mod, start, what, lanes in (
-                (digest, "start_scheduler", (digest, "_tick"), ("main", "quick")),
+                (digest, "start_scheduler", (digest, "_tick"), ("main",)),
                 (rotation, "start_scheduler", (rotation, "_tick"), ("rotation",)),
                 (dashboard.notify, "start", (dashboard.notify, "tick"), ("notify",)),
                 (dashboard.sends, "start_redeliverer", (dashboard.sends, "redeliver_tick"), ("sends",)),
@@ -409,6 +481,23 @@ class TheJobs(unittest.TestCase):
             digest.note_next()          # the helper had the clock, and went
             digest._tick()
             check.assert_not_called()
+
+    def test_three_failed_looks_in_a_row_are_told_until_one_works(self):
+        def bad(now):
+            raise ValueError("odd file")
+        for look, told in ((bad, False), (bad, False), (lambda now: None, False),
+                           (bad, False), (bad, False), (bad, True), (bad, True)):
+            self.sched.run_job("idle", look, False)
+            self.sched.run_job("stall", lambda now: None, False)    # another's success does not hide it
+            self.assertEqual("idle: ValueError('odd file')" in self.sched.failing(), told)
+        self.sched.run_job("idle", lambda now: None, False)
+        self.assertEqual(self.sched.failing(), "")
+
+    def test_a_restart_that_waits_is_no_failure(self):
+        self.line.ask = lambda job: {"ok": True, "data": {"holding": True}}
+        for _ in range(5):
+            self.sched.run_job("idle", lambda now: self.fail("looked"), True)
+        self.assertEqual(self.sched.failing(), "")
 
     def test_every_live_room_is_named_once_in_half_an_hour(self):
         rooms = [f"room-{n}" for n in range(300)]
@@ -540,6 +629,24 @@ class Rotations(unittest.TestCase):
             rotation._TASK_STATE["room-7/claude"] = {"phase": "asked"}
             rotation.tick_named(ids, data)
             self.assertEqual(self.checked, [("switch", "p2"), "room-7/claude"])
+
+    def test_the_hub_reads_the_limits_itself_once_in_half_an_hour(self):
+        # PO rotation off: only a limit names a PO, and this look sees none.
+        line = Line()
+        s = scheduler.Scheduler(dashboard, line, 0)
+        with mock.patch.object(rotation, "threshold", return_value=0), \
+                mock.patch.object(rotation, "task_threshold", return_value=0), \
+                mock.patch.object(rotation, "usage_blocked", return_value={}), \
+                mock.patch.object(scheduler, "log", lambda msg: None), blocked():
+            for minute in range(90):
+                s.rotation(1000.0 + minute * 60)
+        asked = [n for n, (_job, ids, data) in enumerate(line.sent) if data["limits"]]
+        self.assertEqual([b - a for a, b in zip(asked, asked[1:])], [30] * (len(asked) - 1))
+        self.assertEqual((len(asked), asked[0] < 30), (3, True))
+        self.blocked = {"room-2": {"state": "blocked"}}
+        with mock.patch.object(rotation, "threshold", return_value=0):
+            rotation.tick_named(*line.sent[asked[0]][1:])
+        self.assertEqual(self.checked, [("switch", "p2")])
 
     def test_owners_that_cannot_be_read_are_not_forgotten(self):
         line = Line()

@@ -31,6 +31,7 @@ OTHER_STATE = 5             # this program would read another state folder than 
 BEAT_S = 5
 HUNG_S = 300                # one look this long: no more beats, so the hub ends this process
 LIVE_S = 5                  # what only the hub's memory has is asked again after this
+FAILS = 3                   # looks failed in a row: the hub is told, and runs the jobs itself
 NET = 30                    # every live room is named once in this many minutes, whatever the look says
 
 
@@ -231,6 +232,7 @@ class Scheduler:
         self.late_look = False
         self.said: dict[str, tuple] = {}        # what -> (the line, when)
         self.named_at: dict[tuple, float] = {}  # (job, what) -> when it was last named
+        self.fails: dict[str, tuple] = {}       # job -> (how often in a row it failed, the last why)
 
     def note(self, what: str, line: str) -> None:
         """To the log, the same about the same thing once an hour."""
@@ -239,6 +241,19 @@ class Scheduler:
         if line != old or now - at > 3600:
             self.said[what] = (line, now)
             log(f"{what}: {line}")
+
+    def fared(self, job: str, why: str = "") -> None:
+        """``job`` did its look ("") or failed at it."""
+        if why:
+            self.fails[job] = (self.fails.get(job, (0, ""))[0] + 1, why)
+            self.note(job, f"look failed: {why}")
+        else:
+            self.fails.pop(job, None)
+
+    def failing(self) -> str:
+        """The jobs whose looks keep failing. They are still tried: one that
+        works again is out of here, and with the last the hub gives its jobs back."""
+        return "; ".join(f"{job}: {why}" for job, (n, why) in sorted(self.fails.copy().items()) if n >= FAILS)[:300]
 
     # -- what only the hub's memory has
 
@@ -249,7 +264,9 @@ class Scheduler:
         if not self.live or now - self.live_at >= LIVE_S:
             ans = self.line.ask("live")
             if not ans or not ans.get("ok"):
+                self.fared("live", str((ans or {}).get("error") or "the hub did not answer"))
                 return False
+            self.fared("live")
             self.live, self.live_at = ans["data"], now
         live = self.live
         if live["holding"]:
@@ -419,6 +436,9 @@ class Scheduler:
         if why:
             self.note("rotation: limits", f"left to the hub: {why}")
             blocked = None
+        # Who is at a limit is all that names a PO while PO rotation is off, and
+        # this look may miss one: the hub reads it too, every NET minutes.
+        limits = blocked is None or self.netted("rotation", "limits", now)
         named, readings, owners = {}, {}, []
 
         def check(key: str, states: dict, sid_key: str, subject) -> None:
@@ -452,7 +472,9 @@ class Scheduler:
                 check(owners[-1], rot._TASK_STATE, owners[-1],
                       lambda rid=rid, ident=ident: rot._owner_subject(rid, ident))
         self.name("rotation", named, now, {"at": now, "owners": owners, "readings": readings,
-                                            "limits": blocked is None})
+                                            "limits": limits})
+        if limits:
+            self.named_at["rotation", "limits"] = now
 
     def plan(self, now: float) -> None:
         plan = self.d.plan_picture
@@ -506,16 +528,19 @@ class Scheduler:
     # -- the clock
 
     def run_job(self, job: str, fn, live: bool) -> None:
-        if self.line.busy(job) or (live and not self.refresh()):
+        if self.line.busy(job):
             return
         who, now = threading.current_thread().name, time.time()
         self.looking[who] = time.monotonic()
         try:
+            if live and not self.refresh():
+                return
             fn(now)
+            self.fared(job)
         except Act as e:
-            log(f"{job}: an effect outside a rehearsal, refused: {e}")
+            self.fared(job, f"an effect outside a rehearsal, refused: {e}")
         except Exception as e:      # noqa: BLE001 — the other jobs go on
-            self.note(job, f"look failed: {e!r}")
+            self.fared(job, repr(e)[:200])
         finally:
             began = self.looking.pop(who)
         took = time.monotonic() - began
@@ -559,7 +584,7 @@ class Scheduler:
         while True:
             now = time.monotonic()
             if all(now - t < HUNG_S for t in list(self.looking.values())):
-                self.line.say({"beat": 1})
+                self.line.say({"beat": 1, "failing": self.failing()})
             time.sleep(BEAT_S)
 
 
