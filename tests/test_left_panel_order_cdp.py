@@ -242,8 +242,9 @@ async function main() {
       const sess = rows.find(r => r.sid === 'sess-337');
       o.session = sess ? { row: sess, ...(await hover(p, sess.cx, sess.cy)) } : null;
       await away(p);
-      await p.evalIn('_refreshInFlight = false, 0');
-      // the next poll drops the injected session: its row goes and the inbox moves up, so measure after that
+      // the next read of the list drops the injected session: its row goes and the inbox moves up, so measure after that.
+      // Asked for here: with a live line (/api/events) the page reads the list only when something changed
+      await p.evalIn('(_refreshInFlight = false, refresh({now: true}), 0)');
       await p.until(`!document.querySelector('#ld-projs [data-ldp-sid="sess-337"]')`, 20000);
       await p.evalIn(`(() => { ldpScope('project'); ldSelSet(${JSON.stringify(P[A.delta])}); ibxRepaint(); return 0; })()`);
       await sleep(600);
