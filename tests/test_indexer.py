@@ -14,6 +14,7 @@ import inspect
 import io
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -195,6 +196,32 @@ class Transcripts(Base):
         self.same(self.a, True)
         self.assertEqual(ix.db.execute("SELECT count(*) FROM files").fetchone()[0], 1)
 
+    def test_changed_at_the_same_size(self):
+        """Only the time says so: changed in place far from its end, then
+        another file in its place."""
+        self.write(self.a, lines(user("alpha one"), user("the end " * 20)))
+        ix = self.index()
+        ix.round()
+        self.serve()
+        size = self.a.stat().st_size
+        self.assertEqual((self.deep("alpha", self.a), self.deep("gamma", self.a)), ([str(self.a)], []))
+        self.write(self.a, lines(user("gamma one"), user("the end " * 20)), "r+b")
+        self.assertEqual(self.deep("gamma", self.a), [str(self.a)])
+        self.assertEqual(self.same(self.a, False)["words"][0], "gamma one")
+        ix.round()
+        self.assertEqual(self.same(self.a, True)["words"][0], "gamma one")
+        self.assertEqual((self.deep("alpha", self.a), self.deep("gamma", self.a)), ([], [str(self.a)]))
+
+        new = self.a.with_suffix(".new")
+        self.write(new, lines(user("delta one"), user("the end " * 20)))
+        os.replace(new, self.a)
+        self.assertEqual(self.a.stat().st_size, size)
+        self.assertEqual(self.deep("delta", self.a), [str(self.a)])
+        self.same(self.a, False)
+        ix.round()
+        self.assertEqual(self.same(self.a, True)["words"][0], "delta one")
+        self.assertEqual(self.deep("delta", self.a), [str(self.a)])
+
     def test_a_rollout(self):
         self.write(self.r, lines({"type": "session_meta", "payload": {
             "id": "s-1", "cwd": "/work/two", "timestamp": "2026-12-01T10:00:00Z"}}, rollout("one")))
@@ -235,9 +262,10 @@ class Transcripts(Base):
                 mock.patch.object(dashboard, "JIRA_PREFIXES", frozenset({"CD"})):
             self.assertEqual(self.same(self.a)["urls"], ["CD-5"])       # the old index's are not used
             ix = self.index()
-            ix.seen.clear()
             ix.round()
             self.assertEqual(self.same(self.a, True)["urls"], ["CD-5"])
+            facts, = ix.db.execute("SELECT facts FROM files").fetchone()
+            self.assertEqual(json.loads(facts)["jk"], indexer.jira_key(*ix.jira))
 
     def test_a_file_that_is_gone(self):
         self.write(self.a, lines(user("alpha")))
@@ -270,17 +298,17 @@ class Transcripts(Base):
             with self.subTest(q):
                 got = self.deep(q)
                 self.assertEqual([p for p in got if p in want], want)       # never one too few
-                if want != [a, r] and q not in ("PERCHÉ", '100% "', "and"):
-                    # the picture's bytes keep the rollout in for a word alone
-                    self.assertLessEqual(set(got), set(want) | {r})
+                self.assertLessEqual(set(got), set(want) | {r})     # its long word keeps the rollout in
                 groups = global_search.parse_query(q)
                 for p, agent in ((a, "claude"), (r, "codex")):
                     if global_search.scan_file(p, agent, groups):
                         self.assertIn(p, got)
-        self.assertEqual(self.deep('"here, zzz"'), [])
+        # a phrase that runs into the long word, which is not indexed
+        self.assertTrue(global_search.scan_file(r, "codex", global_search.parse_query('"here, xqq"')))
+        self.assertEqual(self.deep('"here, xqq"'), [r])
         # one the helper has not read to its end stays, whatever it holds
         self.write(self.a, lines(user("zebra")), "ab")
-        self.assertEqual(self.deep('"no such words"'), [a])
+        self.assertEqual(self.deep('"no such words"', self.a), [a])
         new = self.proj / "p" / "b.jsonl"
         self.write(new, lines(user("x")))
         self.assertEqual(self.deep('"no such words"', new), [str(new)])
@@ -312,6 +340,7 @@ class Rooms(Base):
                 self.assertEqual([{k: v for k, v in e.items() if k not in ("msgs", "spec", "specLow")} for e in got[0]],
                                  [{k: v for k, v in e.items() if k not in ("msgs", "spec", "specLow")} for e in plain])
                 self.assertEqual(got[1], tasks)
+                self.assertEqual(list(got[1]), list(tasks))
                 self.assertEqual(len(got[2]), len(msgs))
                 top = global_search.ITEMS_MAX
                 self.assertEqual(got[2][:top], msgs[:top])
@@ -337,6 +366,26 @@ class Rooms(Base):
         self.room("room-3", [f"brakes {i}" for i in range(81)])
         ix.rooms()
         self.assertEqual(ix.db.execute("SELECT max(id) FROM msgs").fetchone()[0], top + 1)
+        self.same()
+
+    def test_messages_of_one_time(self):
+        def room(n, last="brakes"):
+            self.room(f"room-{n}", [f"brakes {i}" for i in range(19)] + [last])
+            p = self.rooms / f"room-{n}.json"
+            d = json.loads(p.read_text())
+            for m in d["messages"]:
+                m["ts"] = 100
+            self.write(p, json.dumps(d).encode())
+        for n in (3, 1, 6, 2, 5, 4):
+            room(n)
+        ix = self.index()
+        ix.rooms()
+        self.serve()
+        self.assertGreater(6 * 20, global_search.ITEMS_MAX)     # the limit cuts through them
+        self.same()
+        room(2, "brakes changed")
+        self.same()
+        ix.rooms()
         self.same()
 
     def test_many_changed_rooms_and_a_broken_one(self):
@@ -400,6 +449,29 @@ class TheFile(Base):
             indexer.clean)) + indexer.SCHEMA + repr(sorted(global_search.SKIP_FIELDS))
         got = hashlib.sha256(src.replace("\r\n", "\n").encode()).hexdigest()[:16]
         self.assertEqual((indexer.VERSION, got), self.KEPT)
+
+
+class TheDeepSearchBefore(Base):
+    """A deep search with no file to read still takes the place of the box's
+    one before it, and gives way to a newer one."""
+
+    def test_it_ends_and_a_newer_one_stays(self):
+        def running(seq):
+            p = dashboard._ws_search_start("find:box", seq, [sys.executable, "-c", "import time; time.sleep(60)"])
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            return p
+        self.addCleanup(dashboard._WS_SEARCHES.pop, "find:box", None)
+        with mock.patch.object(index_reader, "transcripts", lambda files, groups: []), \
+                mock.patch.object(dashboard, "_find_files", lambda: []), \
+                mock.patch.object(dashboard, "_FIND_DEEP_CACHE", {}):
+            old = running(1)
+            code, got = dashboard._find_deep("no such words", "box", 2)
+            self.assertEqual((code, got["found"]), (200, []))
+            self.assertIsNotNone(old.wait(10))
+            newer = running(4)
+            self.assertEqual(dashboard._find_deep("no such words", "box", 3)[0], 409)
+            self.assertIsNone(newer.poll())
 
 
 class TheProcess(Base):
@@ -473,6 +545,18 @@ class TheProcess(Base):
         with mock.patch.object(index_reader, "SILENT_S", -1), mock.patch.object(index_reader, "RETRY_S", (0.1,)):
             index_reader.switch(True, self.cfg)
             self.until(lambda: index_reader.health()["starts"] >= 2)
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP"), "POSIX")
+    def test_one_that_hangs_is_killed(self):
+        index_reader.switch(True, self.cfg)
+        self.on()
+        proc = index_reader._HELPER.proc
+        self.addCleanup(proc.kill)
+        os.kill(proc.pid, signal.SIGSTOP)       # does not even hear that it is to end
+        with mock.patch.object(index_reader, "SILENT_S", 0.5), mock.patch.object(index_reader, "END_S", 0.2), \
+                mock.patch.object(index_reader, "RETRY_S", (0.1,)):
+            self.until(lambda: index_reader.health()["starts"] >= 2)
+        self.assertEqual(proc.wait(1), -signal.SIGKILL)
 
     def test_the_hub_s_setting(self):
         calls = []
