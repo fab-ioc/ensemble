@@ -123,6 +123,7 @@ import backup
 # A session's files copied into the documents project it becomes the PO of.
 import bringfiles
 import fslinks
+import chat_log
 import chatroom
 # The PO's timed progress digest (only when something changed).
 import digest
@@ -7910,6 +7911,16 @@ def chats_from() -> str:
     return _read_from("readChatsFrom", db_chats.KEY)
 
 
+def chats_leave_memory() -> bool:
+    """Whether the hub keeps no whole chat in memory (#497): while its lists,
+    its Inbox and its chats are all read from the database. With any of them
+    on the files or side by side, every open chat is held as ever."""
+    return lists_from() == inbox_from() == chats_from() == "database"
+
+
+chatroom.LEAN = chats_leave_memory
+
+
 def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -> tuple[dict | None, str, list]:
     """A room, its revision and its messages to send: from the database only
     what is asked of them is read (db_chats.Messages), else they are the
@@ -12339,7 +12350,7 @@ def _export_task_chats() -> int:
             "createdAt": room.get("createdAt"), "updatedAt": room.get("updatedAt"),
             "participants": [{k: p.get(k) for k in ("identity", "agent", "model", "role")}
                              for p in room.get("participants", []) if p.get("kind") == "agent"],
-            "messages": room.get("messages", []),
+            "messages": list(room.get("messages") or []),
         }
         try:
             Path(folder).mkdir(parents=True, exist_ok=True)
@@ -21653,7 +21664,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_json(self, code: int, payload):
         hub_metrics.checkpoint()        # #485: nobody to send it to: not encoded
-        body = json.dumps(payload).encode()
+        body = json.dumps(payload, default=chat_log.plain).encode()
         etag = weak_etag(body) if self._revalidates(code) else ""
         if etag and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
