@@ -76,7 +76,7 @@ class TheLibraryDoesIt(unittest.TestCase):
         self.assertIn("if (r) { try { d.setTitle(id, pdRowTitle(r)); } catch (err) {} }", INDEX)
         # When: the middle changes, and after each refresh of the rows (a rename).
         self.assertIn("if (PD.dock) pdPopChat(ph.ownerDocument !== document);\n  pdSyncTitles();", INDEX)
-        self.assertIn("if (SELECTED_SID) renderDetail();\n    pdSyncTitles();", INDEX)
+        self.assertIn("if (SELECTED_SID) renderDetail();\n  pdSyncTitles();", INDEX)
         # Ensemble's own Panels menu names a panel as the dock does now.
         self.assertIn("${esc(PD.dock.title(id) || PD_TITLES[id])}</button>", INDEX)
 

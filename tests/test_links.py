@@ -1408,7 +1408,8 @@ class HubMachineActions(unittest.TestCase):
         never answers only until its own time is up."""
         src = PAGES["index.html"].replace("\r\n", "\n")
         defs = [(ROOT / "static" / "filelinks.js").read_text(encoding="utf-8"),
-                re.search(r"^let _refreshInFlight = .*$", src, re.M).group(0), top_level_function(src, "refresh")]
+                re.search(r"^let _refreshInFlight = .*$", src, re.M).group(0), *(top_level_function(src, f) for f in ("refresh", "placeRows", "paintList", "listExtras")),
+                *(re.search(rf"^(?:const|let) {v} = .*$", src, re.M).group(0) for v in ("LISTED_ORDER", "listHovered", "_listPaintedAt"))]
         out = subprocess.run([NODE, "-e", REAL_REFRESH_JS % "\n".join(defs)], capture_output=True, text=True,
                              encoding="utf-8", timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)

@@ -659,6 +659,7 @@ def run_action(name: str, action: str, args: dict | None = None):
             if name in _RUNNING:
                 raise ActionError("A check of this Service is running now. Try again when it has finished.")
             _RUNNING.add(name)
+        changes.note("settings", name)      # its row says it is checking
     try:
         out = fn(setup_dir(name), projects, args if isinstance(args, dict) else {})
         if posts and isinstance(out, dict):
@@ -695,6 +696,7 @@ def run_action(name: str, action: str, args: dict | None = None):
         if exclusive:
             with _RUN_LOCK:
                 _RUNNING.discard(name)
+            changes.note("settings", name)
 
 
 # ---------------------------------------------------------------------------
@@ -743,6 +745,7 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
         if name in _RUNNING:
             return None
         _RUNNING.add(name)
+    ran = False
     try:
         now = time.time() if now is None else now
         m = manifest(name)
@@ -751,6 +754,7 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
         sched = schedule_of(m)
         if not force and not is_due(name, now, m):
             return None
+        ran = True
         _update_state(name, lastStart=now)
         setup_dir(name).mkdir(parents=True, exist_ok=True)
         ctx = Ctx(m, now, sched)
@@ -785,6 +789,8 @@ def run_check(name: str, now: float | None = None, *, force: bool = False) -> di
     finally:
         with _RUN_LOCK:
             _RUNNING.discard(name)
+        if ran:
+            changes.note("settings", name)      # its row no longer says it is checking
 
 
 def running(name: str) -> bool:

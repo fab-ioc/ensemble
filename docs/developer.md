@@ -17,6 +17,8 @@ The repository keeps these root modules in place because tests, packaging and im
 | `fileview.html` | The file viewer that links open in |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
 | `changes.py` | The change counter: every save counted, "what changed since N" ([changes.md](changes.md)) |
+| `change_watch.py` | Looks, while a page listens, at what changes without a save (transcripts, clock states, page files) and counts it |
+| `static/hub-line.js` | The browser's one live line to the hub, and which list is read when |
 | `chat_store.py` | The one door for saves of a chat, its points, threads, sends and cards ([changes.md](changes.md#the-chat-store)) |
 | `state_db.py` | The database beside the hub's files: writing, checks and the way back ([database.md](database.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |

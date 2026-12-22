@@ -135,8 +135,8 @@ async function main() {
     out.handKept = await ev(inV(`localStorage.getItem('cd-fvd:' + fvList())`));
     // 7. A box under each chat (#407), a thread in a tab of its own: the tray
     // goes to that tab while it is in front, to the project's tab once that is.
-    // The hub's saved choice wins over the page's cache: set both, as a save does.
-    await ev(`ldtOpen(${P}, ''); if (PREFS) PREFS.sendBox = 'pane'; localStorage.setItem('cd-send-box', 'pane'); apLook(); 0`);
+    // Saved on the hub, as a person's save is: the page reads the hub's settings again at any time.
+    await ev(`(async () => { ldtOpen(${P}, ''); PREFS = await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sendBox: 'pane' }) }); localStorage.setItem('cd-send-box', 'pane'); apLook(); return 0; })()`);
     // Forget step 6's pick by hand, as a fresh panel would.
     await ev(inV(`HAND = null; loadDest(); 1`));
     await until(`document.documentElement.dataset.sendBox === 'pane' && !(PD.thrIn && pdThreadInShown())`, 'pane boxes');

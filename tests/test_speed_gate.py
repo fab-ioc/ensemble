@@ -256,6 +256,19 @@ class Load(unittest.TestCase):
                 self.assertFalse(G.judge(main, s, opts())["pass"])
                 self.assertEqual(s["drawn"], shown)
 
+    def test_a_board_that_listens_asks_its_lists_less_but_not_never(self):
+        main = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 140, 100, 900))
+        room = ("GET /api/room", 380, 100, 900)
+        G.still_polls(main, summary(room, ("GET /api/sessions", 40, 100, 900)))
+        G.still_polls(summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 9, 100, 900)),
+                      summary(room, ("GET /api/sessions", 9, 100, 900)))
+        with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/sessions 6 "):     # its page loads only
+            G.still_polls(main, summary(room, ("GET /api/sessions", 6, 100, 900)))
+        with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/sessions 0 "):
+            G.still_polls(main, summary(room))
+        with self.assertRaisesRegex(G.CouldNotMeasure, "GET /api/room 30 "):
+            G.still_polls(main, summary(("GET /api/room", 30, 100, 900), ("GET /api/sessions", 40, 100, 900)))
+
     def test_a_chat_not_drawn_after_the_reload_is_no_pass(self):
         main = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 140, 100, 900))
         for steps in ((), ({"at": 321, "do": "open", "ok": False},)):

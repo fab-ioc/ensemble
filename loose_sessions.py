@@ -180,12 +180,25 @@ def _within(c: str, folders) -> bool:
         cur = up
 
 
+def _with_parents(folders) -> set:
+    """``folders`` (each a _key) and every folder above one of them: ``k`` is
+    in it exactly when some folder is ``_within`` ``{k}``."""
+    out = set()
+    for cur in folders:
+        while cur and cur not in out:
+            out.add(cur)
+            cur = os.path.dirname(cur)
+    return out
+
+
 def task_folders(rooms: list[dict], project_dirs, home=None, root=None) -> frozenset:
     """Each task's folder (``taskDir``), as a _key, and where it is on this
     machine when it was recorded on another (``map_old_path``, as a
     conversation's folder is), but never one that is, or holds, a project's
     own folder: a person works there."""
-    pj = {_key(p) for p in project_dirs if p}
+    # The projects' folders and every folder above one, worked out once: asking
+    # task by project instead was two thirds of building the sessions list.
+    holds = _with_parents({_key(p) for p in project_dirs if p})
     out = set()
     for rm in rooms:
         td = rm.get("taskDir") if isinstance(rm, dict) else ""
@@ -194,7 +207,7 @@ def task_folders(rooms: list[dict], project_dirs, home=None, root=None) -> froze
         names = _candidates(td, home, root)
         # One alias a project's folder, or holding one: none of them is kept
         # (the old copy of a moved project is still a person's folder).
-        if any(k in pj or any(_within(p, {k}) for p in pj) for k in names):
+        if any(k in holds for k in names):
             continue
         out.update(names)
     return frozenset(out)

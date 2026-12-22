@@ -418,6 +418,12 @@ const changed = { ...same, 'session.html': 'aab' };
   p = fakePage(); p.onDisk = same; p.fetches = 0; const f1 = p.fetch; p.fetch = async () => { p.fetches++; return f1(); };
   now += 30_000; await Promise.all([p.ensUpd.poll(), p.ensUpd.poll()]); out.singleFlight = p.fetches;
   now += 29_000; await tick(p); now += 1_000; await tick(p); out.cadence = p.fetches;
+  // It says whether the hub answered: a failed ask, or one too soon, is no answer (#488: HubLine asks again).
+  p = fakePage(); p.onDisk = same; const f2 = p.fetch; out.answered = [];
+  out.answered.push(await p.ensUpd.poll());
+  now += 30_000; p.fetch = async () => ({ ok: false, status: 503 }); out.answered.push(await p.ensUpd.poll());
+  now += 30_000; p.fetch = async () => { throw new TypeError('gone'); }; out.answered.push(await p.ensUpd.poll());
+  now += 30_000; p.fetch = f2; out.answered.push(await p.ensUpd.poll());
 
   // A one-line field in a dialog (a task's title) left for another field (blur
   // fires change) is still in hand: the line, no reload, hidden or not; the
@@ -539,6 +545,9 @@ class Rules(unittest.TestCase):
 
     def test_a_url_to_come_back_to_is_followed(self):
         self.assertEqual(self.got["url"], {"replaced": "/fileview?path=a&st=%7B%7D", "reloads": 1})
+
+    def test_a_failed_ask_is_not_an_answer(self):
+        self.assertEqual(self.got["answered"], [False, False, False, True])
 
     def test_one_request_at_a_time_every_30s(self):
         self.assertEqual(self.got["singleFlight"], 1)

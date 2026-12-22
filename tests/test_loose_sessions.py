@@ -7,6 +7,7 @@ make no row. A person's own conversation keeps its row. Deep search leaves the
 same ones out of Past sessions."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import sys
@@ -69,6 +70,26 @@ class Folders(unittest.TestCase):
         rooms = [{"taskDir": "/p/A/task1"}, {"taskDir": "/p/A"}, {"taskDir": "/p"}, {"taskDir": ""}, {}]
         got = ls.task_folders(rooms, ["/p/A"])
         self.assertEqual(got, frozenset({ls._key("/p/A/task1")}))
+
+    def test_task_folders_answer_as_when_each_project_was_asked(self):
+        # Every folder of up to three names, as a task's and as a project's:
+        # left out exactly when it is, or holds, a project's own folder.
+        names = ["a", "b", "ab"]
+        every = ["/"] + ["/" + "/".join(t) for n in (1, 2, 3) for t in itertools.product(names, repeat=n)]
+        for projects in ([], ["/"], ["/a"], ["/a/b"], ["/ab/a/b", "/b"], ["/a/b/", "", None], ["rel/x"]):
+            keys = [ls._key(p) for p in projects if p]
+            want = {ls._key(t) for t in every if not any(ls._within(k, {ls._key(t)}) for k in keys)}
+            self.assertEqual(ls.task_folders([{"taskDir": t} for t in every], projects), want, projects)
+
+    def test_task_folders_do_not_walk_up_once_per_task_and_project(self):
+        # 1,200 tasks and 50 projects made 290,000 steps, on every read of the
+        # sessions list (#488).
+        rooms = [{"taskDir": f"/r/P{i % 50}/task{i}"} for i in range(1200)]
+        with mock.patch.object(ls, "_within", side_effect=AssertionError("asked task by project")), \
+                mock.patch.object(ls.os.path, "dirname", wraps=os.path.dirname) as up:
+            got = ls.task_folders(rooms, [f"/r/P{i}" for i in range(50)])
+        self.assertEqual(len(got), 1200)
+        self.assertLess(up.call_count, 500)
 
     def test_a_task_folder_here_or_moved_from_another_machine(self):
         root = Path("/home/u/EnsembleProjects")

@@ -75,6 +75,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import changes
 import plan_weights
 
 # Written by usage_statusline.py, the status-line command of hub-launched
@@ -1298,7 +1299,9 @@ def refresh() -> dict:
         _STATE["plans"] = plans
         _STATE["checkedAt"] = time.time()
         _STATE["state"] = "ready"
-        return _snapshot_locked(on)
+        snap = _snapshot_locked(on)
+    changes.note("usage")           # every reading: the page shows how old it is
+    return snap
 
 
 def _kinds_on() -> frozenset:

@@ -111,6 +111,28 @@ class Ring(Counted):
                 d.save_projects(d.load_projects())
         self.assertEqual(chatroom.get_room(room["id"])["messages"][-1]["text"], "kept all the same")
 
+    def test_a_message_outlives_an_error_in_the_comparison(self):
+        """What a write changed is worked out after the file is in place: an
+        error there is a change of anything, never a failed save."""
+        room = chatroom.create_room("Compared", [{"identity": "claude", "agent": "claude"}])
+        rid = room["id"]
+        self.addCleanup(chatroom.delete_room, rid)
+        chatroom.post_message(rid, "user", "first")
+        zips = []
+
+        def broken(*a):
+            zips.append(a)
+            if len(zips) > 1:       # the first is the message log's own, before the save
+                raise RuntimeError("cannot compare")
+            return zip(*a)
+        with mock.patch.object(changes, "_SAID", set()), contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(chatroom, "zip", broken, create=True):
+            self.assertEqual(self.changed(lambda: chatroom.post_message(rid, "user", "second")),
+                             {("chat", rid), ("inbox", rid)})
+        self.assertIn("a change was not counted", out.getvalue())
+        self.assertNotIn(rid, chatroom._CHANGES)        # its readers reload the chat whole
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid)["messages"]][-2:], ["first", "second"])
+
     def test_many_writers_lose_nothing(self):
         n = changes.revision()
         ts = [threading.Thread(target=lambda: [changes.note("chat", "r") for _ in range(200)])
@@ -539,7 +561,7 @@ class OverHttp(unittest.TestCase):
         before = threading.active_count()
         rs = [self.stream() for _ in range(20)]
         [self.event(r) for r in rs]
-        self.assertTrue(until(lambda: threading.active_count() <= before + 1),
+        self.assertTrue(until(lambda: threading.active_count() <= before + 2),
                         [t.name for t in threading.enumerate()])
         self.assertEqual(changes.stream_count(), 20)
         changes.note("chat", "all")
