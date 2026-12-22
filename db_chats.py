@@ -61,6 +61,9 @@ def close() -> None:
         store.close()
 
 
+state_db.LET_GO.append(close)
+
+
 @contextlib.contextmanager
 def _reading(writer, folder: Path):
     """A connection of that writer's database, on one moment of it."""

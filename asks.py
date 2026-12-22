@@ -46,6 +46,7 @@ from __future__ import annotations
 import bounded
 import changes
 import chat_store
+import db_inbox
 import functools
 import json
 import re
@@ -792,6 +793,14 @@ def _session_asks(room: dict, sid: str, who: str, has_po: bool | None = None) ->
     return found
 
 
+def could_ask(m: dict) -> bool:
+    """What an ask's message is in any room (:func:`message_asks`; the
+    database keeps where these are, inbox_facts.py)."""
+    return (m.get("kind") not in ("report", "notice")
+            and m.get("askAudience") != "po" and not m.get("rang")
+            and (m.get("to") or "").lower() in ("", "all", "user"))
+
+
 def message_asks(room: dict, has_po: bool | None = None) -> list[tuple]:
     """A room's agents' messages that mark asks: ``[(mid, ts, [questions],
     who)]``, from what the room holds (a team's messages)."""
@@ -803,10 +812,7 @@ def message_asks(room: dict, has_po: bool | None = None) -> list[tuple]:
         if n % 50 == 0:
             _d.yield_to_pages()         # read behind a page: it stands aside (#247)
         if (m.get("from") in agents or _d.chatroom.is_hub_card(m)) \
-                and (not has_po or m.get("askAudience") == "user") \
-                and m.get("kind") not in ("report", "notice") \
-                and m.get("askAudience") != "po" and not m.get("rang") \
-                and (m.get("to") or "").lower() in ("", "all", "user"):
+                and (not has_po or m.get("askAudience") == "user") and could_ask(m):
             x = _marked(m.get("id", ""), float(m.get("ts") or 0), m.get("text") or "",
                         m.get("from") or "", m)
             if x and x[0]:
@@ -819,7 +825,7 @@ def _room_asks(summary: dict) -> list[tuple]:
     has_po = bool(summary["po"]) if "po" in summary else bool(_d.room_po_id(summary))
     agents = [p for p in summary.get("participants", []) if p.get("kind") == "agent"]
     if (summary.get("mode") or "") == "solo":
-        room = _d.chatroom.get_room(rid, copy_room=False)
+        room = _room_of({"id": rid})
         if room is None:
             return []
         out = message_asks(room, has_po)
@@ -832,7 +838,7 @@ def _room_asks(summary: dict) -> list[tuple]:
     hit = _ROOM_CACHE.get(rid)
     if hit is not None and hit[0] == summary.get("updatedAt"):
         return hit[1]
-    room = _d.chatroom.get_room(rid, copy_room=False)
+    room = _room_of({"id": rid})
     found = message_asks(room, has_po) if room else []
     _ROOM_CACHE[rid] = (summary.get("updatedAt"), found)
     return found
@@ -864,7 +870,7 @@ def open_in(summary: dict, now: float | None = None) -> list[dict]:
     marked = _room_asks(summary)
     if not marked:
         return []
-    led = _d.points.load(rid, shared=True) if _d.points.exists(rid) else {}
+    led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     answered_at = answered_by_message(summary)
     try:
@@ -893,7 +899,7 @@ def open_in(summary: dict, now: float | None = None) -> list[dict]:
 
 
 def _approved_settles(room_id: str, mid: str, n: int, room: dict | None = None) -> bool:
-    found = balloon_asks(room_id, mid, room)
+    found = balloon_asks(room_id, mid, room or _room_of({"id": room_id}))
     return n < len(found) and found[n]["recommended"] >= 0
 
 
@@ -921,7 +927,7 @@ def _room_of(summary: dict | None) -> dict | None:
     full of point chips read it once per chip, #247)."""
     if summary and "messages" in summary and "participants" in summary:
         return summary
-    return _d.chatroom.get_room_snapshot((summary or {}).get("id", ""))[0]
+    return db_inbox.room((summary or {}).get("id", ""))
 
 
 def _heads(text: str) -> list[tuple[int, list[str]]]:
@@ -1013,12 +1019,24 @@ def _cards_sig(room: dict | None) -> tuple[list, list, tuple]:
                 if sid and sid not in seen:
                     seen.add(sid)
                     sids.append((sid, p.get("identity") or ""))
-    sig = (room.get("updatedAt"), len(room.get("messages") or []), tuple(s for s, _w in sids),
+    msgs = room.get("messages") or []
+    sig = (room.get("updatedAt"), getattr(msgs, "total", len(msgs)), tuple(s for s, _w in sids),
            tuple(tuple(_d.points._session_stat(sid) or ()) for sid in current if sid))
     return sids, current, sig
 
 
-def _room_cards(summary: dict) -> tuple[dict, set]:
+class _Read:
+    """What a room's cards were read from: its messages and its sessions. The
+    Inbox's room may hold only some of its messages (db_inbox.Short)."""
+
+    def __init__(self, msgs, ids: set):
+        self.ids, self.holds = ids, getattr(msgs, "holds", None)
+
+    def __contains__(self, mid) -> bool:
+        return mid in self.ids or (self.holds is not None and self.holds(mid))
+
+
+def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
     """A room's question cards with the points they say ``Re`` to:
     ``{mid: (ts, [questions], {pid: [ask n]})}``, its asks of every session
     (also those the chat has rotated out of), and the sessions read. Read
@@ -1028,7 +1046,7 @@ def _room_cards(summary: dict) -> tuple[dict, set]:
     rid = summary.get("id", "")
     room = _room_of(summary)
     if room is None:
-        return {}, set()
+        return {}, _Read([], set())
     sids, _current, sig = _cards_sig(room)
     hit = _CARDS.get(rid)
     if hit is not None and hit[0] == sig:
@@ -1059,7 +1077,7 @@ def _room_cards(summary: dict) -> tuple[dict, set]:
         print(f"[asks] {rid}: repeats not worked out: {e!r}", flush=True)
         _REPS[rid] = {}
         failed = True
-    out = (cards, set(texts) | {s for s, _w in sids})
+    out = (cards, _Read(room.get("messages") or [], set(texts) | {s for s, _w in sids}))
     if not failed:
         _CARDS[rid] = (sig, out)
     return out
@@ -1082,7 +1100,7 @@ def point_card(summary: dict, point: dict) -> dict | None:
     cards, read = _room_cards(summary)
     answers = {a["mid"]: float(a.get("at") or 0) for a in point.get("answers") or [] if a.get("mid")}
     since = float(point.get("createdAt") or 0)
-    led = _d.points.load(rid, shared=True) if _d.points.exists(rid) else {}
+    led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     best = None
     for mid in set(answers) | {m for m, c in cards.items() if pid in c[2]}:
@@ -1154,7 +1172,7 @@ def _open_cards(rid: str, room: dict, led: dict | None) -> list[dict]:
     if not cards:
         return []
     if led is None:
-        led = _d.points.load(rid, shared=True) if _d.points.exists(rid) else {}
+        led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     pts = led.get("points") or []
     by_id = {p.get("id"): p for p in pts}
@@ -1352,7 +1370,7 @@ def _find_repeats(rid: str, cards: dict, src: dict, room: dict | None = None) ->
     cand = {m for m, t in src.items() if t and float(cards[m][0] or 0) >= since}
     if not cand:
         return {}
-    led = _d.points.load(rid, shared=True) if _d.points.exists(rid) else {}
+    led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     typed = _typed_times(rid, led)
     last = max(float(cards[m][0] or 0) for m in cand)
@@ -1546,7 +1564,7 @@ def _landed(rid: str) -> None:
     are now, and count it when it is another list than the one shown
     meanwhile. Only then: an agent at work grows its transcript all the time,
     and each fetch would start the next read."""
-    room = _d.chatroom.get_room(rid)
+    room = _room_of({"id": rid})
     if room is None:
         return
     _d.points.keep_decisions(rid, decisions(room))

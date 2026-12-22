@@ -800,8 +800,39 @@ def _look_provider(rid: str, now: float) -> str:
     return ""
 
 
-def tick(now: float | None = None) -> dict[str, str]:
-    """Look at every task once. Returns {roomId: what was done}."""
+def look_at(rid: str, state: dict, now: float, statuses: dict) -> list[str] | None:
+    """One task: what was done, None when it is not running."""
+    if rid in state:
+        state[rid]["current"] = False   # until this look finds it stopped again
+    # Every look needs the task running. Asked once here, on the
+    # indexed room, instead of five copies of every room ever made
+    # (~0.6 s a minute over 732 rooms, #256).
+    try:
+        room = _d.chatroom.get_room(rid, public=False, copy_room=False, messages=False)
+        if not room or not _d._room_is_live(room):
+            return None
+    except Exception as e:
+        _log(f"{rid}: {str(e)[:200]}")
+        return None
+    dids = []
+    for look in (lambda: _d.first_run.look(rid, now),
+                 lambda: _look_provider(rid, now),
+                 lambda: _look(rid, state, now), lambda: _look_limit(rid, now),
+                 lambda: _look_silent(rid, state, now, statuses),
+                 lambda: _look_permission(rid, state, now, statuses)):
+        try:
+            did = look()
+        except Exception as e:      # one task must not stop the others
+            _log(f"{rid}: {str(e)[:200]}")
+            continue
+        if did:
+            dids.append(did)
+    return dids
+
+
+def tick(now: float | None = None, only: set | None = None) -> dict[str, str]:
+    """Look at every task once. Returns {roomId: what was done}. ``only``: the
+    rooms the scheduler helper named (scheduler.py), all others are as they were."""
     now = time.time() if now is None else now
     with _LOCK:
         state = _load()
@@ -816,36 +847,13 @@ def tick(now: float | None = None) -> dict[str, str]:
             _d.provider_retry.prune_rooms(set(ids))
         except OSError as e:
             _log(f"provider retry prune failed: {str(e)[:200]}")
+        look_ids = ids if only is None else [r for r in ids if r in only]
         try:
-            statuses = _d.attention._claude_status_by_session()
+            statuses = _d.attention._claude_status_by_session() if look_ids else {}
         except Exception:
             statuses = {}
-        for rid in ids:
-            if rid in state:
-                state[rid]["current"] = False   # until this look finds it stopped again
-            # Every look needs the task running. Asked once here, on the
-            # indexed room, instead of five copies of every room ever made
-            # (~0.6 s a minute over 732 rooms, #256).
-            try:
-                room = _d.chatroom.get_room(rid, public=False, copy_room=False, messages=False)
-                if not room or not _d._room_is_live(room):
-                    continue
-            except Exception as e:
-                _log(f"{rid}: {str(e)[:200]}")
-                continue
-            dids = []
-            for look in (lambda: _d.first_run.look(rid, now),
-                         lambda: _look_provider(rid, now),
-                         lambda: _look(rid, state, now), lambda: _look_limit(rid, now),
-                         lambda: _look_silent(rid, state, now, statuses),
-                         lambda: _look_permission(rid, state, now, statuses)):
-                try:
-                    did = look()
-                except Exception as e:      # one task must not stop the others
-                    _log(f"{rid}: {str(e)[:200]}")
-                    continue
-                if did:
-                    dids.append(did)
+        for rid in look_ids:
+            dids = look_at(rid, state, now, statuses)
             if dids:
                 out[rid] = "; ".join(dids)
                 _log(f"{rid}: {out[rid]}")

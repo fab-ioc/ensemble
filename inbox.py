@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import bounded
 import changes
+import db_inbox
 import threading
 import time
 
@@ -230,7 +231,7 @@ def _decisions(s: dict) -> tuple[list, bool]:
     if not asks.cards_ready(s):
         asks.warm_cards(s)
         return list(points._LAST_DECISIONS.get(rid) or []), True
-    led = points.load(rid, shared=True) if points.exists(rid) else {}
+    led = db_inbox.ledger(rid)
     now = asks.decisions(s, led)
     points.keep_decisions(rid, now)
     return list(now), False
@@ -432,9 +433,9 @@ def _build_all(debug: bool = False, now: float | None = None) -> dict:
         if not s:
             continue
         try:
-            if not pts_mod.exists(rid):
+            led = db_inbox.ledger(rid)
+            if not led:
                 continue
-            led = pts_mod.load(rid, shared=True)
             items: list[dict] = []
             by_amid: dict[str, dict] = {}
             for p in led.get("points") or []:

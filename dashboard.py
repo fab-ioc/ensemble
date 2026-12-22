@@ -45,8 +45,10 @@ import feedback
 import file_refs
 import link_check
 import link_notes
+import inbox_facts
 import list_facts
 import db_chats
+import db_inbox
 import db_lists
 import file_owner
 import front_door
@@ -75,6 +77,7 @@ from backends.shared import (
 # Images pasted into a chat box, kept for the agent.
 import attachments
 import bounded
+import captures
 import change_watch
 import changes
 import hub_metrics
@@ -200,6 +203,7 @@ import listdelta
 import workspace_search
 import global_search
 import index_reader
+import scheduler_hub
 import indexer
 # Headless PTY runtime — dashboard-owned agent processes streamed to the browser.
 from backends import ptyrun, ptyhost
@@ -257,6 +261,7 @@ service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
+scheduler_hub.bind(sys.modules[__name__])
 model_limit.bind(sys.modules[__name__])
 provider_retry.bind(sys.modules[__name__])
 permission_mode.bind(sys.modules[__name__])
@@ -2346,11 +2351,17 @@ _SETTINGS_DEFAULTS = {
     # Where the task and project lists are read from (#494, db_lists.py):
     # files, side (by side) or database; counts only while "database" does.
     "readListsFrom": "files",
+    # The same for the Inbox and "needs you" (#495, db_inbox.py).
+    "readInboxFrom": "files",
     # The same for the chats: their messages and threads (#496, db_chats.py).
     "readChatsFrom": "files",
     # The indexer helper (#493, index_reader.py) goes with "database"; false
     # here keeps it off alone.
     "indexer": True,
+    # The scheduler helper (#499, scheduler_hub.py): the timed jobs' clock and
+    # their looking over every chat run in a program of its own. Counts only
+    # while experimental.enabled().
+    "scheduler": False,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -2604,8 +2615,10 @@ def settings_for_page() -> dict:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
         out.pop("readListsFrom", None)
+        out.pop("readInboxFrom", None)
         out.pop("readChatsFrom", None)
         out.pop("indexer", None)
+        out.pop("scheduler", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3229,17 +3242,26 @@ def _checkpoint_sweep() -> None:
             pass
 
 
+_CHECKPOINT_SWEPT = 0.0
+
+
+def checkpoint_tick() -> None:
+    global _CHECKPOINT_SWEPT
+    _checkpoint_codex_tick()
+    if time.time() - _CHECKPOINT_SWEPT > CHECKPOINT_SWEEP_S:
+        _CHECKPOINT_SWEPT = time.time()
+        _checkpoint_sweep()
+
+
 def checkpoint_scheduler() -> None:
     def loop():
-        last_sweep = 0.0
         while True:
-            try:
-                _checkpoint_codex_tick()
-                if time.time() - last_sweep > CHECKPOINT_SWEEP_S:
-                    last_sweep = time.time()
-                    _checkpoint_sweep()
-            except Exception as e:                           # noqa: BLE001
-                print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+            if scheduler_hub.begin("checkpoints"):  # else asked for by the scheduler helper
+                try:
+                    checkpoint_tick()
+                except Exception as e:                       # noqa: BLE001
+                    print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+                scheduler_hub.done("checkpoints")
             time.sleep(CHECKPOINT_TICK_S)
     threading.Thread(target=loop, name="checkpoints", daemon=True).start()
 
@@ -3405,7 +3427,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
-                 "experimental", "database", "indexer"):
+                 "experimental", "database", "indexer", "scheduler"):
             v = bool(v)
         if k in READ_SETTINGS and v not in db_lists.MODES:
             continue
@@ -7105,25 +7127,15 @@ def tell_po_database(text: str) -> bool:
     return bool(res)
 
 
-def _let_go_database() -> None:
-    """No connection of a reader stays open to a database that is left, or put
-    aside for a new one (Windows does not rename an open file)."""
-    db_lists.close()
-    db_chats.close()
-
-
 def switch_database(*, by_person: bool = False) -> None:
     """The database writing follows its setting, which counts only while
     Experimental is on. ``by_person``: switched on just now, which also
     starts it again after a failure. Never raises."""
     try:
         on = load_settings().get("database") is True and experimental.enabled()
-        if by_person:
-            _let_go_database()
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
-            _let_go_database()
-            db_lists.leave(DASHBOARD_DIR, "lists", db_chats.KEY)    # on again, each needs its copy and checks again
+            db_lists.leave(DASHBOARD_DIR, "lists", db_inbox.KEY, db_chats.KEY)    # on again, each needs its copy and checks again
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
@@ -7133,6 +7145,10 @@ def _lists_switched() -> None:
     """Every check before it went well: the lists come from the database."""
     save_settings({"readListsFrom": "database"})
     changes.note("tasks")
+
+
+def _inbox_switched() -> None:
+    save_settings({"readInboxFrom": "database"})
 
 
 def _chats_switched() -> None:
@@ -7154,6 +7170,18 @@ def switch_indexer() -> None:
                              "jiraBase": JIRA_BASE or "", "jiraPrefixes": sorted(JIRA_PREFIXES)})
     except Exception as e:      # noqa: BLE001 — the hub reads the transcripts itself
         print(f"[indexer] not switched: {e!r}", flush=True)
+
+
+def switch_scheduler() -> None:
+    """The scheduler helper (#499, scheduler_hub.py) follows its setting. Only
+    of a hub (main), never of a test's. Never raises."""
+    if not scheduler_hub.HUB:
+        return
+    try:
+        scheduler_hub.switch(load_settings().get("scheduler") is True and experimental.enabled(),
+                             {"state": str(DASHBOARD_DIR), "port": HUB_PORT, "started": digest._STARTED})
+    except Exception as e:      # noqa: BLE001 — the hub runs its jobs itself
+        print(f"[scheduler] not switched: {e!r}", flush=True)
 
 
 def append_review_log(room: dict, entry: str) -> Path:
@@ -7830,6 +7858,14 @@ def lists_from() -> str:
     return _read_from("readListsFrom", "lists")
 
 
+def inbox_from() -> str:
+    """Where the Inbox and "needs you" are read from now (#495)."""
+    return _read_from("readInboxFrom", db_inbox.KEY)
+
+
+db_inbox.mode = inbox_from
+
+
 def chats_from() -> str:
     """Where the chats' messages and threads are read from now (#496)."""
     return _read_from("readChatsFrom", db_chats.KEY)
@@ -7951,9 +7987,21 @@ LISTS_COMPARE = db_lists.Compare(
     lambda database: _projects_from_database(trusted=False) if database else load_projects(),
     lambda text: tell_po_database(text))
 CHATS_COMPARE = db_chats.Compare(lambda text: tell_po_database(text))
+
+
+def _asked_in(room: dict) -> dict:
+    """What waits for the person in a chat, from the room alone, for a task
+    with a PO, one without and a PO's chat (db_inbox.Compare)."""
+    return {"plain": attention._summarize(room, "", False), "withPo": attention._summarize(room, "po", False),
+            "isPo": attention._summarize(room, "", True),
+            "asks": asks.message_asks(room, False), "asksWithPo": asks.message_asks(room, True)}
+
+
+INBOX_COMPARE = db_inbox.COMPARE = db_inbox.Compare(_asked_in, lambda text: tell_po_database(text))
 # Each setting of what is read from the database: where it is now, its
 # comparison, and what the checks before the switch end with.
 READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
+                 "readInboxFrom": (inbox_from, INBOX_COMPARE, _inbox_switched),
                  "readChatsFrom": (chats_from, CHATS_COMPARE, _chats_switched)}
 
 
@@ -9571,6 +9619,10 @@ _FILE_NAME_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1,
                        *(f"lpt{i}" for i in range(1, 10))}
 _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
+# Video captures (#510, captures.py; docs/captures.md).
+CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video"})
+CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete"))
+_CAPTURE_BODY_MAX = 64 * 1024
 _UPLOAD_DRAIN_MAX = 4 * file_history.MAX_FILE_BYTES   # a refused body past this is not read at all
 
 
@@ -10325,6 +10377,10 @@ def _task_index() -> list[dict]:
     (points.task_lookup, #256); read only."""
     out: list[dict] = []
     seen = set()
+    # The first look reads every room, and from the files that is every chat's
+    # whole history; the database has them without it. Later only a room that
+    # changed is read, which the hub has in memory.
+    held = db_inbox.heads() if not _TASK_INDEX else {}
     # #484: looked at most once a second (a write by this hub at once): each
     # poll of an open chat asks two or three times, and each look stats the
     # rooms under the table's lock, so the polls of a busy hub queued on it.
@@ -10340,7 +10396,9 @@ def _task_index() -> list[dict]:
         # Read in place: a first call reads every room, and a copy of each
         # doubled a cold chat's first open (#247). The entry copies what it keeps,
         # none of it messages: a finished task's card will do (#256).
-        room = chatroom.get_room(rid, copy_room=False, messages=False)
+        e = held.get(rid)
+        room = (e["room"] if e and f":{e['signature']}".endswith(f":{sig[1]}:{sig[2]}")     # of this very file
+                else chatroom.get_room(rid, copy_room=False, messages=False))
         if room is None:
             continue
         rep = room.get("lastReport") if isinstance(room.get("lastReport"), dict) else {}
@@ -16048,7 +16106,7 @@ def _keeps_room_whole(room: dict) -> bool:
 
 chatroom.ARCHIVE_VETO.append(_keeps_room_whole)
 chatroom.CARD_FACTS.append(_message_facts)
-state_db.FACTS = (list_facts.VERSION, list_facts.fold)
+state_db.FACTS = inbox_facts.FACTS
 
 
 # Per room, by its revision (#256): what the task list works out of a room
@@ -20930,7 +20988,7 @@ def health_payload() -> dict:
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
             "database": database_health(), "indexer": index_reader.health(),
-            "frontDoor": front_door.health()}
+            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -21704,6 +21762,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
             return
+        if p in CAPTURE_GETS and experimental.enabled():
+            self._captures_get(p, u)            # #510; off: an unknown address
+            return
         if p == "/api/metrics":
             # #485: the hub's own readings (docs/metrics.md); cheap at any time.
             self._send_json(200, hub_metrics.snapshot())
@@ -21737,8 +21798,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/database/differences":
             # #494: the log of side by side, for the setting's "See them".
-            # #496: ?of=chats the chats' own.
-            of = ((db_chats.LOG_NAME, "chats") if parse_qs(u.query).get("of", [""])[0] == db_chats.KEY else ())
+            # ?of=inbox the Inbox's own (#495), ?of=chats the chats' (#496).
+            of = {db_inbox.KEY: (db_inbox.LOG_NAME, "Inbox"), db_chats.KEY: (db_chats.LOG_NAME, "chats")}.get(
+                parse_qs(u.query).get("of", [""])[0], ())
             body = db_lists.differences_text(DASHBOARD_DIR, *of).encode("utf-8", "replace")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -22925,6 +22987,12 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "scheduler" in data:
+                # #499: as "indexer"; it counts only while Experimental is on.
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
             if "startAtSignIn" in data:
                 # The PO may manage hub restart policy through its bearer token;
                 # page callers must also pass the peer-process check.
@@ -22981,9 +23049,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
             # #494: acted on only now that nothing else of the request is refused.
-            for setting, (now, compare, done) in READ_SETTINGS.items():
+            # A switch can be refused: one per request, and before anything of it is done.
+            to_db = [s for s, (now, _c, _d) in READ_SETTINGS.items() if data.get(s) == "database" and now() != "database"]
+            if len(to_db) > 1:
+                self._send_json(400, {"error": "one_at_a_time",
+                                      "message": "Switch one thing at a time to the database."})
+                return
+            for setting, (_now, compare, done) in sorted(READ_SETTINGS.items(), key=lambda kv: kv[0] not in to_db):
                 if data.get(setting) == "database":
-                    why = "" if now() == "database" else db_lists.switch(DASHBOARD_DIR, compare, done)
+                    why = db_lists.switch(DASHBOARD_DIR, compare, done) if setting in to_db else ""
                     if why:
                         self._send_json(409, {"error": "not_done", "message": why})
                         return
@@ -22999,6 +23073,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings(data)
             if "database" in data or "experimental" in data or "indexer" in data:
                 switch_database(by_person=data.get("database") is True)
+            if "scheduler" in data or "experimental" in data:
+                switch_scheduler()
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
@@ -25590,6 +25666,148 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "room": rid, **res, "url": attachment_url(rid, res["name"])})
 
+    def _captures_post(self, p: str, u) -> None:
+        """The writes of captures.py. For the page only, never an agent: a
+        capture in no project is the person's alone. /piece?id=&n= takes the
+        piece itself as its body, the others JSON: /start {name, project,
+        type}, /finish {id, pieces, length, partial}, /change {id, project,
+        name}, /delete {id, what: "video" | "all"}."""
+        raw = self.headers.get("Content-Length")
+        ln = int(raw) if raw is not None and str(raw).strip().isdigit() else -1
+        got = [0]
+
+        def read(n: int) -> bytes:
+            chunk = self.rfile.read(n)
+            got[0] += len(chunk)
+            return chunk
+        try:
+            op = p.rsplit("/", 1)[1]
+            # A piece comes every few seconds for hours, and looking up the
+            # process that sent it costs most of a second: for a piece the
+            # page's key and origin do, with an id only the page was told.
+            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if op == "piece" \
+                else self._page_refusal()
+            if why:
+                raise captures.Refused(403, "page_only", why)
+            if op == "piece":
+                q = parse_qs(u.query, keep_blank_values=True)
+                res = captures.piece(DASHBOARD_DIR, (q.get("id") or [""])[0], (q.get("n") or [""])[0], ln, read)
+            else:
+                if ln > _CAPTURE_BODY_MAX:
+                    raise captures.Refused(413, "too_large", "The request is too large.")
+                try:
+                    data = json.loads(read(ln)) if ln > 0 else {}
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    raise captures.Refused(400, "bad_json", "The request was not understood.")
+                res = self._captures_do(op, data)
+        except captures.Refused as e:
+            self._send_json(e.status, e.payload())
+            self._files_drain(max(ln, 0) - got[0])
+            return
+        if got[0] < ln:
+            # A piece that is here already: its bytes are dropped before the
+            # answer, so the browser's connection stays good for the next one.
+            while got[0] < ln and read(min(ln - got[0], _UPLOAD_CHUNK)):
+                pass
+        self._send_json(200, res)
+
+    def _page_key_ok(self) -> bool:
+        """The cheap part of _page_refusal: the page's key, from its own origin."""
+        key = self._cookie(self._ui_cookie())
+        return bool(key) and not self._bearer_token() and self._same_origin_request() and _same_secret(key, _UI_KEY)
+
+    def _captures_do(self, op: str, data: dict) -> dict:
+        projects = {x["id"] for x in load_projects()}
+        cid = data.get("id")
+        if op == "start":
+            res = captures.start(DASHBOARD_DIR, projects, data.get("name"), data.get("project"), data.get("type"))
+        elif op == "finish":
+            res = captures.finish(DASHBOARD_DIR, cid, projects, data.get("pieces"), data.get("length"),
+                                  data.get("partial") is True)
+        elif op == "change":
+            to = {k: data[k] for k in ("project", "name") if k in data}
+            if not to:
+                raise captures.Refused(400, "nothing_to_change", "Say the project or the name.")
+            res = captures.change(DASHBOARD_DIR, cid, projects, **to)
+        elif data.get("what") == "video":
+            res = captures.delete_video(DASHBOARD_DIR, cid, projects)
+        elif data.get("what") == "all":
+            return captures.delete(DASHBOARD_DIR, cid)
+        else:
+            raise captures.Refused(400, "bad_what", "what: video or all")
+        return {"ok": True, "capture": res}
+
+    def _captures_get(self, p: str, u) -> None:
+        """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
+        /api/captures/status?id=[&pieces=], /api/captures/video?id=. For the
+        page only, as the writes."""
+        q = parse_qs(u.query, keep_blank_values=True)
+
+        def arg(k: str) -> str:
+            return (q.get(k) or [""])[0]
+        try:
+            if not self._page_read_ok() or self._agent_peer():
+                raise captures.Refused(403, "page_only", "Only the dashboard page can show this.")
+            if p.endswith("/video"):
+                self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
+                return
+            projects = {x["id"] for x in load_projects()}
+            if p.endswith("/status"):
+                res = {"ok": True, "capture": captures.status(DASHBOARD_DIR, arg("id"), projects, arg("pieces"))}
+            else:
+                # A project asked for by an empty id is not a request for all.
+                if "project" in q and not arg("project"):
+                    raise captures.Refused(400, "bad_project", "Say which project, or unassigned=1.")
+                which = arg("project") if "project" in q else "" if arg("unassigned") == "1" else None
+                res = {"ok": True, "captures": captures.rows(DASHBOARD_DIR, projects, which)}
+        except captures.Refused as e:
+            self._send_json(e.status, e.payload())
+            return
+        self._send_json(200, res)
+
+    def _captures_video(self, path: Path, kind: str) -> None:
+        """A video, or the one range of it a player asks for, read in pieces."""
+        try:
+            fh = open(path, "rb")
+        except OSError:
+            raise captures.Refused(404, "no_video", "This recording has no finished video.")
+        with fh:
+            size = os.fstat(fh.fileno()).st_size
+            a, b, code = 0, size - 1, 200
+            m = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", (self.headers.get("Range") or "").strip())
+            if m and (m[1] or m[2]):
+                if m[1]:
+                    a, b = int(m[1]), min(int(m[2]) if m[2] else size - 1, size - 1)
+                else:
+                    a = max(0, size - int(m[2]))
+                if a > b:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                code = 206
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            fh.seek(a)
+            left = b - a + 1
+            while left > 0:
+                chunk = fh.read(min(left, _UPLOAD_CHUNK))
+                if not chunk:
+                    self.close_connection = True
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def _page_read_ok(self) -> bool:
         """A GET only the page may make (#329, #335): its key cookie, from its own
         origin (a same-origin GET or an <img> sends no Origin, so Sec-Fetch-Site
@@ -25956,7 +26174,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_POST()
         finally:
-            invalidate_session_listing()
+            # A capture's pieces come every few seconds for hours, and change no session listing.
+            if urlparse(self.path).path != "/api/captures/piece":
+                invalidate_session_listing()
 
     def _push_post(self, p: str, data) -> None:
         """/api/notify/{status,subscribe,unsubscribe,remove,test,seen}: this
@@ -26116,6 +26336,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/room/attachment":
             self._attachment_upload(u)
             return
+        if p in CAPTURE_POSTS and experimental.enabled():
+            # #510. Off, these fall through to what any unknown address answers.
+            self._captures_post(p, u)
+            return
         ln = int(self.headers.get("Content-Length", "0"))
         if p == "/api/projects/icon" and ln > project_icon.MAX_BODY:
             self._send_json(413, {"error": "too_big", "message": project_icon.REFUSALS["too_big"]})
@@ -26148,7 +26372,6 @@ class Handler(BaseHTTPRequestHandler):
             if load_settings().get("database") is not True or not experimental.enabled():
                 why = "Saving to a database as well is off."
             elif do == "start":
-                _let_go_database()
                 why = state_db.start_again(DASHBOARD_DIR, tell_po_database)
             else:
                 why = "" if state_db.check_now() else "Nothing is being written to the database."
@@ -28649,6 +28872,10 @@ def main():
     # indexer helper (#493).
     index_reader.HUB = True
     switch_database()
+    # The scheduler helper (#499), when its setting is on: it asks for the
+    # jobs of the loops started here, which then leave them to it.
+    scheduler_hub.HUB = True
+    switch_scheduler()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
     service_hub.start_scheduler()
@@ -28693,6 +28920,7 @@ def main():
     except KeyboardInterrupt:
         print()
         index_reader.end()
+        scheduler_hub.end()
         db_lists.close()
         db_chats.close()
         state_db.stop()

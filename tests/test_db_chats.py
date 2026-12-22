@@ -499,9 +499,11 @@ class TheChatsSetting(TheSetting):
         db_lists._put_status(dashboard.DASHBOARD_DIR, "chats", switched={"at": 1.0, "copy": "x"})
         self.assertEqual(dashboard.chats_from(), "database")
         dashboard.save_settings({"database": False})
-        with mock.patch.object(db_chats, "close") as chats, mock.patch.object(db_lists, "close") as lists:
-            dashboard.switch_database()
-        self.assertTrue(chats.called and lists.called)      # no connection stays open (review 1)
+        kept = mock.Mock()
+        db_chats._FREE.append((object(), kept))
+        dashboard.switch_database()
+        kept.close.assert_called_once()                     # no connection stays open (review 1)
+        self.assertEqual(db_chats._FREE, [])
         dashboard.save_settings({"database": True})
         self.assertEqual(dashboard.chats_from(), "side")
 

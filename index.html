@@ -6035,10 +6035,12 @@ window.DOC_LISTENERS_PAUSED = false;
       <p class="cfg-hint" id="pref-database-hint">Every save goes to the files as today, and also to one database file beside them.</p>
       <div class="db-st" id="pref-database-st" hidden><p role="status"></p><button type="button" class="po-btn def" id="pref-database-do"></button></div>
       <div class="pick-ask" id="pref-database-ask" role="alertdialog" aria-labelledby="pref-database-ask-q" aria-describedby="pref-database-ask-why" hidden><b id="pref-database-ask-q">Are the files right as they are?</b><span class="cfg-hint" id="pref-database-ask-why">Starting again makes the database follow the files as they are now. What only the database still holds is then gone from it.</span><div class="actions"><button type="button" class="po-btn def" id="pref-database-right">The files are right, start again</button><button type="button" class="po-btn" id="pref-database-wait">Cancel</button></div></div>
-      <!-- #494: where each thing is read from; its line is rdPaint's. Step 10 adds its row. -->
+      <!-- #494: where each thing is read from; its line is rdPaint's. -->
       <h6 class="rd-h">Where the hub reads from</h6>
       <div class="rd"><label for="pref-read-lists">Task and project lists</label><select class="pref-select" id="pref-read-lists" aria-describedby="pref-read-lists-t pref-read-hint" disabled><option value="files">Files</option><option value="side">Side by side</option><option value="database">Database</option></select></div>
       <div class="db-st" id="pref-read-lists-st" hidden><p role="status" id="pref-read-lists-t"></p><a class="po-btn def" id="pref-read-lists-log" href="/api/database/differences" target="_blank" rel="noopener" hidden>See them</a></div>
+      <div class="rd"><label for="pref-read-inbox">Inbox</label><select class="pref-select" id="pref-read-inbox" aria-describedby="pref-read-inbox-t pref-read-hint" disabled><option value="files">Files</option><option value="side">Side by side</option><option value="database">Database</option></select></div>
+      <div class="db-st" id="pref-read-inbox-st" hidden><p role="status" id="pref-read-inbox-t"></p><a class="po-btn def" id="pref-read-inbox-log" href="/api/database/differences?of=inbox" target="_blank" rel="noopener" hidden>See them</a></div>
       <div class="rd"><label for="pref-read-chats">Chats</label><select class="pref-select" id="pref-read-chats" aria-describedby="pref-read-chats-t pref-read-hint" disabled><option value="files">Files</option><option value="side">Side by side</option><option value="database">Database</option></select></div>
       <div class="db-st" id="pref-read-chats-st" hidden><p role="status" id="pref-read-chats-t"></p><a class="po-btn def" id="pref-read-chats-log" href="/api/database/differences?of=chats" target="_blank" rel="noopener" hidden>See them</a></div>
       <p class="cfg-hint" id="pref-read-hint">Side by side shows the files’ answer and compares the database’s with it. Database is faster, and allowed only when the last check found no differences. The files are written whatever is chosen, so going back to Files is always possible.</p>
@@ -20777,11 +20779,12 @@ function dbLine(d) {
   return say('Every save goes to the database too. It is compared with the files every night.', 'check');
 }
 // #494: the line under a row of "Where the hub reads from", for /api/health's
-// `database.lists` or `database.chats` (#496): { html, warn, log } or null.
+// `database.lists`, `.inbox` (#495) or `.chats` (#496): { html, warn, log } or null.
 const RD_NAME = { files: 'Files', side: 'Side by side', database: 'Database' };
 const RD_ROWS = [
-  { key: 'lists', pref: 'readListsFrom', first: 'the next list the hub makes' },
-  { key: 'chats', pref: 'readChatsFrom', first: 'the next chat you open' },
+  { key: 'lists', pref: 'readListsFrom', what: 'lists', first: 'the next list the hub makes' },
+  { key: 'inbox', pref: 'readInboxFrom', what: 'chats', first: 'the next Inbox the hub makes' },
+  { key: 'chats', pref: 'readChatsFrom', what: 'chats', first: 'the next chat you open' },
 ];
 function rdLine(d, row) {
   const say = (html, warn = false, log = false) => ({ html, warn, log });
@@ -20796,7 +20799,7 @@ function rdLine(d, row) {
     const s = d.side || {}, n = s.differences || 0, m = s.compared || 0;
     if (!m) return say(`Nothing was compared yet. That begins with ${row.first}.`);
     const day = new Date(s.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    const what = `${m.toLocaleString('en-US')} ${row.key} compared since ${esc(day)}`;
+    const what = `${m.toLocaleString('en-US')} ${row.what} compared since ${esc(day)}`;
     return n ? say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} in ${what}.</b> The hub shows the files' answer, so nothing on screen is wrong.${s.told ? ' The PO has the list.' : ''}`, true, true)
       : say(`The same as the files: ${what}, no differences.`);
   }

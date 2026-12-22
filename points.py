@@ -2485,10 +2485,11 @@ def _deliver(room_id: str, owner: str, items: list[dict], now: float) -> list[di
     return told if _d._type_input(sess, wake) else []
 
 
-def tick(now: float | None = None) -> list[str]:
+def tick(now: float | None = None, only: set | None = None) -> list[str]:
     """Remind each idle agent, once, of its points open past the setting, and
     of its planned points whose task has been Done past the other one without
-    being said live. Returns the ids reminded."""
+    being said live. Returns the ids reminded. ``only``: the rooms the
+    scheduler helper named (scheduler.py)."""
     now = time.time() if now is None else now
     after, done_after = remind_after_s(), deliver_after_s()
     if after <= 0 and done_after <= 0:
@@ -2500,7 +2501,7 @@ def tick(now: float | None = None) -> list[str]:
         return []
     for f in files:
         rid = f.stem
-        if rid in _GONE:
+        if rid in _GONE or (only is not None and rid not in only):
             continue
         try:
             out += _tick_room(rid, now, after, done_after)

@@ -469,11 +469,17 @@ class Store:
 
     def without_facts(self) -> list[str]:
         """The chats whose messages were read by a version with other facts, or
-        none; one whose log is there and empty too."""
-        return [c for c, in self.conn.execute(
+        none; one with no message too, when ``take`` gives it facts."""
+        if not FACTS:
+            return []
+        out = [c for c, in self.conn.execute(
             "SELECT chat FROM (SELECT DISTINCT chat FROM messages UNION"
             " SELECT room FROM files WHERE area='chat' AND path LIKE '%.jsonl')"
-            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))] if FACTS else []
+            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))]
+        rest = self.conn.execute("SELECT id, head FROM chats WHERE id NOT IN"
+                                 " (SELECT chat FROM facts WHERE version=?)", (FACTS[0],)).fetchall()
+        seen = set(out)
+        return out + [c for c, head in rest if c not in seen and _inline(_parsed(head)) is not None]
 
     def take_project_files(self, paths) -> int:
         """The rows of the project.json files are those at ``paths``; how many changed."""
@@ -1013,6 +1019,17 @@ def update_status(state_dir: Path, **fields) -> dict:
         return d
 
 
+def change_status(state_dir: Path, key: str, change) -> dict:
+    """Change one field of the status as it stands now: ``change(its dict)``
+    gives the new one, with nobody writing the status in between."""
+    with _STATUS_LOCK:
+        d = read_status(state_dir)
+        held = d.get(key)
+        d[key] = change(held if isinstance(held, dict) else {})
+        durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+        return d[key]
+
+
 def _mark_told(state_dir: Path, key: str, at: float) -> None:
     """The PO was told of this stop or this check: the setting's status line says so."""
     if key == "stopped" and _STOP and _STOP[1]["at"] == at:
@@ -1053,6 +1070,18 @@ def _stop_of(state_dir: Path) -> dict:
     if held and held[0] == Path(state_dir):
         return dict(held[1])
     return read_status(state_dir).get("stopped") or {}
+
+
+LET_GO: list = []               # called when the writing ends: those who hold the database open to read it close it
+
+
+def _let_go() -> None:
+    """Every reader closes the database: Windows renames no open file."""
+    for close in LET_GO:
+        try:
+            close()
+        except Exception as e:      # noqa: BLE001 — a reader's trouble is not the writing's
+            print(f"[database] a reader did not close it: {e!r}", flush=True)
 
 
 def note(area: str, room_id: str = "", whole: bool = False) -> None:
@@ -1168,6 +1197,7 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
                f" The past history is not all in yet{_copy_place(w.dir)}; started again, it goes on where it was."))
 
     def tell() -> None:
+        _let_go()                   # here: a save that finds the failure waits for no reader
         if _say(w, text):
             try:
                 _mark_told(w.dir, "stopped", at)
@@ -1189,6 +1219,7 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
             w, _WRITER, _COPYING = _WRITER, None, None
             if w:
                 w.close()
+            _let_go()
             _STOP = None
             if read_status(state_dir):
                 update_status(state_dir, copy=None, stopped=None, cleanSince=None, startedAgain=None)
@@ -1265,6 +1296,7 @@ def start_again(state_dir: Path, tell=None) -> str:
             except sqlite3.DatabaseError as e:
                 damage = str(e)
             if damage:
+                _let_go()
                 _put_aside(db)
         try:
             switch(True, state_dir, tell, by_person=True, files_right=files_right)
@@ -1288,6 +1320,7 @@ def stop() -> None:
         w, _WRITER, _COPYING, _STOP = _WRITER, None, None, None
     if w:
         w.close()
+    _let_go()
 
 
 def check_now() -> bool:
@@ -1361,8 +1394,9 @@ def health(state_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 # Not state: logs, caches, what is made again at a start, the copies
-# themselves, and the code of an Ensemble installed in the state folder.
-COPY_SKIP = {"logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
+# themselves, and the code of an Ensemble installed in the state folder. Nor the
+# video captures (#510): one that is deleted must be nowhere, and each is large.
+COPY_SKIP = {"captures", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
              "agents", "backends", "docs", "hooks", "packaging", "relay", "skills", "static", "tests", "tools"}
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 

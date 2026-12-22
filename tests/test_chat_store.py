@@ -412,9 +412,9 @@ class EachChangePassesTheStore(unittest.TestCase):
         self.told = []
         real = chat_store.saved
 
-        def saved(area, room_id, record, kinds=None):
+        def saved(area, room_id, record, kinds=None, then=None):
             self.told.append((area, room_id, json.loads(json.dumps(record))))
-            real(area, room_id, record, kinds)
+            real(area, room_id, record, kinds, then)
         p = mock.patch.object(chat_store, "saved", saved)
         p.start()
         self.addCleanup(p.stop)
@@ -702,13 +702,14 @@ class TheWrite(unittest.TestCase):
         self.p = Path(d.DASHBOARD_DIR) / "store-test" / "r.json"
         self.addCleanup(lambda: [f.unlink() for f in self.p.parent.glob("*")])
 
-    def test_whole_with_its_prev_the_caches_first_then_the_word(self):
+    def test_whole_with_its_prev_the_database_then_the_caches_then_the_counter(self):
         order = []
-        with mock.patch.object(chat_store, "saved", lambda *a, **k: order.append("told")):
+        with mock.patch.object(chat_store.state_db, "note", lambda *a: order.append("database")), \
+                mock.patch.object(changes, "note", lambda kind, _room: order.append(kind)):
             chat_store.save("points", "r", self.p, {"a": 1}, keep_prev=True)
             chat_store.save("points", "r", self.p, {"a": "\ud800"}, keep_prev=True,
                             then=lambda text: order.append(json.loads(text)["a"]))
-        self.assertEqual(order, ["told", "\ud800", "told"])
+        self.assertEqual(order, ["database", "points", "inbox", "database", "\ud800", "points", "inbox"])
         self.assertEqual(json.loads(self.p.read_text(encoding="utf-8")), {"a": "\ud800"})
         self.assertEqual(json.loads(d.durable.prev_of(self.p).read_text(encoding="utf-8")), {"a": 1})
         self.assertEqual([f.name for f in self.p.parent.glob("*.tmp")], [])

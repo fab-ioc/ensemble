@@ -23,8 +23,10 @@ The repository keeps these root modules in place because tests, packaging and im
 | `chat_store.py` | The one door for saves of a chat, its points, threads, sends and cards ([changes.md](changes.md#the-chat-store)) |
 | `state_db.py` | The database beside the hub's files: writing, checks and the way back ([database.md](database.md)) |
 | `db_lists.py`, `list_facts.py` | The task and project lists read from that database, side by side with the files first; what the lists say from a chat's messages ([database.md](database.md#where-the-lists-are-read-from)) |
+| `db_inbox.py`, `inbox_facts.py` | The Inbox and "needs you" read from that database; which of a chat's messages they look at ([database.md](database.md#the-inbox-and-needs-you)) |
 | `db_chats.py` | A chat's messages and the records of its threads read from that database, a page at a time ([database.md](database.md#chats)) |
 | `indexer.py`, `index_reader.py`, `transcript_facts.py` | The indexer helper, a program of its own that reads transcripts and chats for the session list and the search; the hub's side of it; what is read from a transcript line ([indexer.md](indexer.md)) |
+| `scheduler.py`, `scheduler_hub.py` | The scheduler helper, a program of its own that looks over the chats for the hub's timed jobs; the hub's side of it, which runs them ([scheduler.md](scheduler.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
 | `ensemble_tools.py` | The `ensemble_*` MCP tools and their role checks |
 | `digest.py` | The PO's progress check |
@@ -34,6 +36,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `attention.py` | Needs you: blocked, stalled, dead or waiting tasks |
 | `agent_hooks.py`, `agent_hook.py` | What each Claude agent says it is doing, through its Claude Code hooks; `attention.py` reads it before the agent's screen. Also since when it works or is idle, its last step and its to-do item (`doing`), which the pages show where the agent wrote no note |
 | `usage.py`, `usage_statusline.py` | Plan allowance readings for Claude and Codex |
+| `captures.py` | Video captures (experimental): recordings of a browser tab, received in pieces and stored outside every project ([captures.md](captures.md)) |
 | `backup.py` | Backup of `~/EnsembleProjects` to a git remote |
 | `legacy_install.py` | Moving from claude-dashboard: copies its state into `~/.ensemble` at startup |
 | `history.py` | A documents project's file history |

@@ -18,6 +18,7 @@ to a room or a project always read the files. ``docs/database.md`` says more.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import app_version
 import chatroom
@@ -51,11 +53,23 @@ class NotNow(Exception):
     """The database cannot answer this time; the text says why."""
 
 
+class NotRead(NotNow):
+    """It should have answered, and reading it failed: a damaged row, an error of sqlite."""
+
+
 # ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------
 
 _LOCK = threading.RLock()       # one reader at a time: one connection, one set of cards
+
+
+class Facts(NamedTuple):
+    """What the database holds of a room's messages (state_db.FACTS)."""
+
+    state: dict
+    logged: bool        # its messages are rows of the database
+    inline: list        # and these are in the room file, after them
 
 
 class _Held:
@@ -67,7 +81,7 @@ class _Held:
         self.version = None                                     # PRAGMA data_version of the cards
         self.repairs = state_db.repairs()                       # when they were read
         self.stats: dict[str, tuple] = {}                       # room id -> (stat of its file, of its log)
-        self.cards: dict[str, tuple[str, dict]] = {}            # room id -> (revision, card)
+        self.cards: dict[str, tuple[str, dict, Facts]] = {}     # room id -> (revision, card, its facts)
 
 
 _HELD: _Held | None = None
@@ -80,6 +94,9 @@ def close() -> None:
         h, _HELD = _HELD, None
         if h:
             h.store.close()
+
+
+state_db.LET_GO.append(close)
 
 
 def asked(trusted: bool = True) -> tuple:
@@ -109,6 +126,8 @@ def _settled(trusted: bool) -> tuple:
 def _held(got: tuple) -> _Held:
     """The reader of that database. Under _LOCK."""
     global _HELD
+    if state_db._WRITER is not got[0]:      # ended since: its database is not opened again
+        raise NotNow("the database is not being written")
     if _HELD is None or _HELD.writer is not got[0]:
         close()
         _HELD = _Held(*got)
@@ -116,13 +135,18 @@ def _held(got: tuple) -> _Held:
 
 
 def _failed(e: Exception) -> NotNow:
-    close()
-    return NotNow(f"the database was not read ({type(e).__name__}: {e})")
+    """Whatever stopped a reading, the files answer. Rows that are not what
+    the hub wrote leave the database open: what was read of the others stays."""
+    if isinstance(e, NotNow):
+        return e
+    if isinstance(e, (sqlite3.Error, OSError, RuntimeError)):
+        close()
+    return NotRead(f"the database was not read ({type(e).__name__}: {e})")
 
 
-def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict] | None:
+def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict, Facts] | None:
     """A room as chatroom._read and _make_card give it, with its revision as
-    chatroom._entry writes it; None where chatroom has no room to give."""
+    chatroom._entry writes it and the facts of its messages; None where chatroom has no room to give."""
     row = store.conn.execute("SELECT head FROM chats WHERE id=?", (room_id,)).fetchone()
     try:
         room = json.loads(row[0].removeprefix("\ufeff")) if row else None
@@ -144,19 +168,32 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
             inline = [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
         else:
             inline = []
-        state = list_facts.fold(state, inline)
+        state = state_db.FACTS[1](state, inline)
     else:
-        state = list_facts.fold(None, inline if isinstance(inline, list) else [])
+        inline = inline if isinstance(inline, list) else []
+        logged, state = False, state_db.FACTS[1](None, inline)
     room.pop("messageLog", None)
     signature = f"{stat[1]}:{stat[0]}"
     revision = f'{room["_revision"]}:{signature}' if room.get("_revision") else signature
     room[chatroom.CARD_KEY] = list_facts.facts(state, room)
-    return revision, room
+    return revision, room, Facts(state, logged, inline)
+
+
+@contextlib.contextmanager
+def moment(conn):
+    """One moment of the database for all that is read inside."""
+    conn.execute("BEGIN")
+    try:
+        conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()      # it is this one from here
+        yield
+    finally:
+        if conn.in_transaction:
+            conn.execute("COMMIT")
 
 
 def _refresh(h: _Held) -> None:
     """Read the rooms whose file or log changed since the last time; all of
-    them after a check put the database right."""
+    them after a check put the database right. Inside a :func:`moment`."""
     conn = h.store.conn
     repairs = state_db.repairs()            # before the rows: a later one is seen next time
     if repairs != h.repairs:
@@ -166,26 +203,22 @@ def _refresh(h: _Held) -> None:
     version = conn.execute("PRAGMA data_version").fetchone()[0]
     if version == h.version:
         return
-    conn.execute("BEGIN")                   # one moment of the database for all of it
-    try:
-        stats: dict[str, list] = {}
-        for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
-            stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
-        for room, (head, log) in stats.items():
-            if h.stats.get(room) == (head, log):
-                continue
-            card = _card(h.store, room, head, log is not None) if head else None
-            if card:
-                h.cards[room] = card
-            else:
-                h.cards.pop(room, None)
-            h.stats[room] = (head, log)
-        for gone in h.stats.keys() - stats.keys():
-            h.stats.pop(gone)
-            h.cards.pop(gone, None)
-        h.version = version
-    finally:
-        conn.execute("COMMIT")
+    stats: dict[str, list] = {}
+    for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
+        stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
+    for room, (head, log) in stats.items():
+        if h.stats.get(room) == (head, log):
+            continue
+        card = _card(h.store, room, head, log is not None) if head else None
+        if card:
+            h.cards[room] = card
+        else:
+            h.cards.pop(room, None)
+        h.stats[room] = (head, log)
+    for gone in h.stats.keys() - stats.keys():
+        h.stats.pop(gone)
+        h.cards.pop(gone, None)
+    h.version = version
 
 
 def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
@@ -195,13 +228,14 @@ def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
     with _LOCK:
         try:
             h = _held(got)
-            _refresh(h)
-        except (sqlite3.Error, OSError, RuntimeError) as e:
+            with moment(h.store.conn):
+                _refresh(h)
+        except Exception as e:      # noqa: BLE001 — any trouble: the files answer
             raise _failed(e) from e
         entries = list(h.cards.values())
     if revisions is not None:
-        revisions.update((r["id"], rev) for rev, r in entries)
-    out = [chatroom._public(r) for _rev, r in entries]
+        revisions.update((r["id"], rev) for rev, r, _facts in entries)
+    out = [chatroom._public(r) for _rev, r, _facts in entries]
     out.sort(key=lambda r: r.get("updatedAt", 0), reverse=True)
     return out
 
@@ -229,7 +263,7 @@ def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool 
                         return out
                 finally:
                     conn.execute("COMMIT")
-            except (sqlite3.Error, OSError, RuntimeError) as e:
+            except Exception as e:      # noqa: BLE001 — any trouble: the files answer
                 raise _failed(e) from e
         if not attempt:                     # written a moment ago, or by another program
             for r in records:
@@ -298,7 +332,7 @@ class Compare:
 
         def run():
             try:
-                self._once()
+                self._in_background()
             except NotNow:
                 pass                            # nothing to compare with now
             except Exception as e:              # noqa: BLE001 — the lists never fail for it
@@ -307,6 +341,22 @@ class Compare:
                 self.next = time.monotonic() + COMPARE_EVERY_S
                 self.lock.release()
         threading.Thread(target=run, name=f"{self.key}-compare", daemon=True).start()
+
+    def _in_background(self) -> None:
+        """One comparison. A database that cannot be read, twice, compares
+        nothing at all: that counts as a difference, or the count would look clean."""
+        for last in (False, True):
+            try:
+                self._once()
+                return
+            except NotRead as e:
+                if not last:
+                    time.sleep(0.3)
+                    continue
+                d = {"what": "database", "revision": str(e), "field": "(not read)", "files": "read", "database": str(e)}
+                if (d["what"], None, d["revision"], d["field"]) not in self.logged:
+                    print(f"[{self.key}] not compared: {e}", flush=True)
+                    self._record([d])
 
     def now(self) -> list[dict]:
         """Compare in this thread; the differences found (tests, a switch)."""
@@ -389,13 +439,17 @@ class Compare:
         if not new and self.saved and time.monotonic() - self.saved < STATUS_EVERY_S:
             return
         self.saved = time.monotonic()
-        had = _lists_status(folder, self.key)
-        side = had.get("side") or {"since": now, "compared": 0, "differences": 0}
-        side = {**side, "at": now, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
-        if new and not side.get("told"):
-            side["told"] = bool(self.tell(self._first(new[0], folder)))
-        state_db.update_status(folder, **{self.key: {**had, "side": side}})
-        self.counts = dict.fromkeys(self.counts, 0)
+        told = bool((_lists_status(folder, self.key).get("side") or {}).get("told"))
+        if new and not told:
+            told = bool(self.tell(self._unread(new[0], folder) if new[0]["what"] == "database"
+                                  else self._first(new[0], folder)))
+        counts, self.counts = self.counts, dict.fromkeys(self.counts, 0)
+
+        def add(d: dict) -> dict:           # to what stands now: a choice made meanwhile stays
+            side = d.get("side") or {"since": now, "compared": 0, "differences": 0}
+            return {**d, "side": {**side, "at": now, **({"told": True} if told else {}),
+                                  **{k: side.get(k, 0) + n for k, n in counts.items()}}}
+        state_db.change_status(folder, self.key, add)
 
     def _first(self, d: dict, folder: Path) -> str:
         """What the PO is told of the first difference."""
@@ -403,6 +457,10 @@ class Compare:
         return (f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
                 f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
                 f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings.")
+
+    def _unread(self, d: dict, folder: Path) -> str:
+        return (f"Reading side by side ({self.key}) could not compare: {d['database']}. The files are what is shown. "
+                f"Until it can be read nothing is compared; it is in {folder / self.log_name}.")
 
     def status(self, folder: Path) -> dict:
         """The counts so far, for the setting's line."""
@@ -433,7 +491,7 @@ def differences_text(folder: Path, name: str = LOG_NAME, of: str = "task and pro
         try:
             d = json.loads(raw)
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["at"]))
-            what = f"{d['what']} {d['room']}" if d.get("room") else "project list"
+            what = f"{d['what']} {d['room']}" if d.get("room") else "database" if d["what"] == "database" else "project list"
             out.append(f"{when}  {what}, {d['field'] or 'all of it'}\n    files:    {d['files']}\n    database: {d['database']}\n")
         except (ValueError, KeyError, TypeError, OverflowError, OSError):
             continue                        # a line cut short
@@ -470,8 +528,8 @@ def _lists_status(folder: Path, key: str = "lists") -> dict:
 
 
 def _put_status(folder: Path, key: str = "lists", **fields) -> None:
-    d = {**_lists_status(folder, key), **fields}
-    state_db.update_status(folder, **{key: {k: v for k, v in d.items() if v is not None}})
+    state_db.change_status(folder, key,
+                           lambda d: {k: v for k, v in {**d, **fields}.items() if v is not None})
 
 
 def switched(folder: Path, key: str = "lists") -> bool:
@@ -489,7 +547,7 @@ def refusal(folder: Path) -> str:
     last = h.get("lastCheck")
     if h["state"] == "checking":
         return "The database is being compared with the files. Try again when that is done."
-    if not last or last.get("facts") != list_facts.VERSION:
+    if not last or last.get("facts") != state_db.FACTS[0]:
         state_db.check_now()
         return "The database was not compared with the files yet. That runs now; try again when it is done."
     if last["differences"]:

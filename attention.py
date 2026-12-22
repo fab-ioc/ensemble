@@ -76,6 +76,7 @@ import json
 import os
 import re
 import changes
+import db_inbox
 import threading
 import time
 
@@ -1000,7 +1001,7 @@ def _room_summaries() -> list[dict]:
     of them every few seconds is the one cost worth avoiding here."""
     out: list[dict] = []
     live_ids: set[str] = set()
-    entries = _d.chatroom.room_index()
+    entries = db_inbox.room_index()
     # Whom each task reports to changes without its room file changing (a
     # project gets a PO): that is part of what a cached summary is for.
     try:

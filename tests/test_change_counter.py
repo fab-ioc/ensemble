@@ -420,10 +420,11 @@ NOT_COUNTED = {
     "usage readings (their own process, or their own poll)": """
         pacing._save usage_statusline._lock usage_statusline._publish""",
     "the database beside the files: it reads what was saved and counted": """
-        state_db._put state_db.full_copy state_db.record_check state_db.update_status
+        state_db._put state_db.change_status state_db.full_copy state_db.record_check state_db.update_status
         state_db._mark_told""",
+    "video captures (#510): no page shows them yet, their page's task adds the kind": "captures._save captures.piece",
     "logs": """
-        agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run dashboard.RotatingLog.__init__
+        agent_launch._refuse app_launch._log app_update.Helper.log db_lists._log index_reader._Helper.run scheduler.main dashboard.RotatingLog.__init__
         dashboard.RotatingLog._rotate dashboard.RotatingLog.write dashboard._update_log
         dashboard._restart_log hub_typing.log move_check.log prune.log restart_guard.Guard.log
         service_hub._append_log service_hub._route_event""",
