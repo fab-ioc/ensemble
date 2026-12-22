@@ -389,7 +389,7 @@ NOT_COUNTED = {
     "counted by the project record it saves next": "dashboard.set_project_icon",
     "caches, and state no page shows": """
         chatroom.save_cards filefacts._append_locked filefacts.flush warm_cache.save link_notes.Notes.save
-        name_notes.Notes.save plan_picture._save reader_nudge._save asks.mark_repeats_since
+        name_notes.Notes.save plan_picture._save reader_nudge._save
         dashboard._menu_save icon_gen._run global_search.main slack_reader._write_once""",
     "usage readings (their own process, or their own poll)": """
         pacing._save usage_statusline._lock usage_statusline._publish""",

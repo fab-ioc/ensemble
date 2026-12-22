@@ -16,6 +16,7 @@ from unittest import mock
 import changes
 import chat_store
 import dashboard as d
+import prune
 
 ROOT = Path(__file__).resolve().parent.parent
 chatroom = d.chatroom
@@ -102,6 +103,54 @@ def _uses(tree, module: str, names: set) -> list:
 def rooms_by_hand(module: str, tree) -> list:
     """Outside chatroom: its writers, its loader, its lock, a whole room written back."""
     return [f"{module}:{line} chatroom.{name}" for line, name in _uses(tree, "chatroom", CHATROOM_ONLY)]
+
+
+def own_writes(module: str, tree) -> list:
+    """In a module that keeps a record: a write, a rename or a delete of its own."""
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        f, name = n.func, _name(n.func)
+        on = _name(f.value) if isinstance(f, ast.Attribute) else ""
+        mode = [a.value for a in [*n.args, *(k.value for k in n.keywords)]
+                if isinstance(a, ast.Constant) and isinstance(a.value, str) and len(a.value) < 4]
+        if name in ("write_text", "write_bytes", "write_tmp", "unlink", "rename") \
+                or name in ("open", "fdopen") and any(re.search(r"[wax+]", m) for m in mode) \
+                or on == "os" and name in ("replace", "remove", "truncate") \
+                or on == "shutil" and name in ("move", "copy", "copy2", "copyfile", "rmtree") \
+                or name == "replace" and isinstance(f, ast.Attribute) and on != "os" \
+                and len(n.args) == 1 and not n.keywords:        # Path.replace; str.replace takes two
+            out.append(f"{module}:{n.lineno} {on + '.' if on else ''}{name}")
+    return out
+
+
+def saves_of_another(module: str, tree) -> list:
+    """A call of another module's save (``points._save``)."""
+    out = []
+    for where, fn in _functions(tree):
+        for owner in STORE_MODULES - {module}:
+            out += [f"{module}.{where} {owner}.{name}" for _line, name in _uses(fn, owner, {"_save", "_save_side"})]
+    return out
+
+
+def folders_named(module: str, tree) -> list:
+    """A path made to a record's file: ``... / "points"``."""
+    return [f"{module}:{n.lineno} {n.right.value}" for n in ast.walk(tree)
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)
+            and isinstance(n.right, ast.Constant) and n.right.value in FOLDERS]
+
+
+def door_calls(module: str, tree) -> list:
+    """chat_store.save called by a module that does not own the area."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and _name(n.func) == "save" and isinstance(n.func, ast.Attribute) \
+                and _name(n.func.value) == "chat_store":
+            area = n.args[0].value if n.args and isinstance(n.args[0], ast.Constant) else "?"
+            if module not in OWNERS.get(area, ()):
+                out.append(f"{module}:{n.lineno} {area}")
+    return out
 
 
 def chatroom_writers(tree) -> list:
@@ -257,6 +306,16 @@ class NothingGoesRoundTheStore(unittest.TestCase):
         self.assertEqual(self.each(rooms_by_hand, but={"chatroom"}), [], "use chatroom.change_room or a patch_ function")
         self.assertEqual(chatroom_writers(self.trees["chatroom"]), [], "save the room with _write")
 
+    def test_the_records_beside_it_are_written_by_the_store(self):
+        got = [x for m in sorted(STORE_MODULES) for x in own_writes(m, self.trees[m])]
+        self.assertEqual(got, [], "use chat_store.save")
+        self.assertEqual(self.each(door_calls, but={"chat_store"}), [], "each area is saved by its own module")
+        self.assertEqual({x.split()[0].partition(":")[0] for x in self.each(folders_named)} - FOLDER_USERS
+                         - set(OWNERS), set(), "the records' files are their module's own")
+
+    def test_a_save_of_another_module_is_known(self):
+        self.assertEqual(sorted(set(self.each(saves_of_another))), sorted(SAVES_OF_ANOTHER))
+
     def test_a_room_is_changed_where_it_is_saved(self):
         got = set(self.each(changed_in_memory, but={"chatroom"}))
         listed = {x for names in IN_MEMORY.values() for x in names.split()}
@@ -288,6 +347,16 @@ class TheGuardSeesBadCode(unittest.TestCase):
         self.passes(rooms_by_hand, "chatroom.patch_room(1, title='x')", "other._write(room)")
         tree = ast.parse("def post():\n    _replace(a, b)\ndef _write(r):\n    _replace(a, b)")
         self.assertEqual(chatroom_writers(tree), ["chatroom.post:2 _replace"])
+
+    def test_a_record_written_by_hand(self):
+        self.finds(own_writes, "p.write_text('x')", "durable.write_tmp(p, 'x')", "open(p, 'w')",
+                   "open(p, mode='a')", "p.open('w')", "os.replace(a, b)", "tmp.replace(p)", "p.unlink()",
+                   "os.remove(p)", "shutil.move(a, b)", "open(p, 'r+')")
+        self.passes(own_writes, "open(p)", "open(p, 'rb')", "s.replace('a', 'b')", "chat_store.save('points', 1, p, {})")
+        self.finds(door_calls, "chat_store.save('points', rid, p, {})", "chat_store.save(area, rid, p, {})")
+        self.passes(door_calls, "chat_store.save('points', rid, p, {})", module="points")
+        self.finds(saves_of_another, "def f():\n    _d.points._save(1, {})", "def f():\n    threads._save_side(1, {})")
+        self.finds(folders_named, "p = base / 'points' / 'x.json'", "p = d / 'po_messages.json'")
 
     def test_a_room_changed_in_memory(self):
         self.finds(changed_in_memory,
@@ -402,6 +471,110 @@ class EachChangePassesTheStore(unittest.TestCase):
         self.assertIsNone(chatroom.change_room(self.rid, lambda r: False))
         self.assertIsNone(chatroom.change_room("room-00000000", lambda r: r.update(title="x")))
         self.assertEqual(self.told, [])
+
+    def test_each_change_of_the_points(self):
+        rid, pt = self.rid, d.points
+        one = lambda act: self.through(act, "points")          # noqa: E731
+        room = chatroom.get_room(rid, public=False)
+        ids = one(lambda: pt.take(room, "Please do the first thing.", key="k1"))[1]
+        pid = ids[0]
+        one(lambda: pt.answer_by_tool(rid, pid, "it is planned", "claude", plan=True, task="#1"))
+        one(lambda: pt.answer_by_tool(rid, pid, "it is live", "claude"))
+        one(lambda: pt.act(rid, pid, "ack"))
+        one(lambda: pt.act(rid, pid, "reopen"))
+        two = one(lambda: pt.take(room, "And the second: a, and b.", key="k2"))[1][0]
+        self.assertTrue(one(lambda: pt.split(rid, two, ["a", "b"])))
+        three = one(lambda: pt.take(room, "A third.", key="k3"))[1]
+        one(lambda: pt.discard(rid, three, key="k3"))
+        one(lambda: pt.answer_ask(rid, "m1", 0, {"option": "Yes", "key": "k4"}))
+        one(lambda: pt.close_ask(rid, "m2", 0, "Which?"))
+        self.assertTrue(one(lambda: pt.unclose_ask(rid, "m2", 0, force=True)))
+        one(lambda: pt.close_asks(rid, [("m3", 0, "What?")], "b1"))
+        self.assertTrue(one(lambda: pt.reopen_asks(rid, [("m3", 0)], "b1", 60)))
+        before = one(lambda: pt.clear_decisions(rid))
+        one(lambda: pt.unclear_decisions(rid, before))
+
+    def test_each_change_of_the_threads(self):
+        rid, th = self.rid, d.threads
+        one = lambda act: self.through(act, "threads")         # noqa: E731
+        one(lambda: th.mark_seen(rid, "t1"))
+        one(lambda: th.archive(rid, ["t1"]))
+        one(lambda: th.restore(rid, ["t1"]))
+        one(lambda: th.move_message(rid, "m1", "t1"))
+        one(lambda: th.open_outside(rid, "issue:1", "An issue", "someone"))
+        one(lambda: th.note_send(rid, "t1", "k1", [], True, "words"))
+        one(lambda: th.confirmed(rid, {"k1": "m9"}))
+        one(lambda: th.note_send(rid, "t1", "k2", [], False, "other words"))
+        one(lambda: th.drop_send(rid, "k2"))
+
+    def test_each_change_of_the_sends(self):
+        rid, sn = self.rid, d.sends
+        one = lambda act: self.through(act, "sends")           # noqa: E731
+        one(lambda: sn.accept(rid, "k1", "hello"))
+        one(lambda: sn.mark(rid, ["k1"], "delivered"))
+        one(lambda: sn.entered(rid, ["k1"]))
+        one(lambda: sn.redelivered(rid, ["k1"], "typed"))
+        one(lambda: sn.mark(rid, ["k1"], "confirmed"))
+        one(lambda: sn.accept(rid, "k2", "again"))
+        one(lambda: sn.drop(rid, ["k2"]))
+
+    def test_the_po_queue_and_the_cards_mark(self):
+        f = d.po_messages._state_file()
+        self.addCleanup(f.unlink, missing_ok=True)
+        state = {"pending": [{"id": "x", "text": "é"}], "wakes": {}}
+        self.assertTrue(d.po_messages._save(state))
+        self.assertEqual(self.told, [("po_messages", "", state)])
+        self.assertEqual(json.loads(f.read_text(encoding="utf-8")), state)
+        self.told.clear()
+        mark = Path(d.DASHBOARD_DIR) / d.asks.REPEATS_SINCE_NAME
+        old = mark.read_bytes() if mark.exists() else None
+        self.addCleanup(lambda: mark.write_bytes(old) if old is not None else mark.unlink(missing_ok=True))
+        mark.unlink(missing_ok=True)
+        since = d.asks.mark_repeats_since()
+        self.assertEqual([t[0] for t in self.told], ["asks"])
+        self.assertAlmostEqual(float(mark.read_text()), since, 3)
+
+    def test_what_a_cleanup_deletes(self):
+        p = self.dir / "sends" / f"{self.rid}.json"
+        d.sends.accept(self.rid, "k1", "hello")
+        self.told.clear()
+        prune._tell_gone("sends", self.rid, str(p))
+        self.assertEqual(self.told, [], "still there")
+        p.unlink()
+        prune._tell_gone("sends", self.rid, str(p))
+        self.assertEqual(self.told, [("sends", self.rid, None)])
+
+
+class TheWrite(unittest.TestCase):
+    """chat_store.save by itself."""
+
+    def setUp(self):
+        self.p = Path(d.DASHBOARD_DIR) / "store-test" / "r.json"
+        self.addCleanup(lambda: [f.unlink() for f in self.p.parent.glob("*")])
+
+    def test_whole_with_its_prev_the_caches_first_then_the_word(self):
+        order = []
+        with mock.patch.object(chat_store, "saved", lambda *a, **k: order.append("told")):
+            chat_store.save("points", "r", self.p, {"a": 1}, keep_prev=True)
+            chat_store.save("points", "r", self.p, {"a": "\ud800"}, keep_prev=True,
+                            then=lambda text: order.append(json.loads(text)["a"]))
+        self.assertEqual(order, ["told", "\ud800", "told"])
+        self.assertEqual(json.loads(self.p.read_text(encoding="utf-8")), {"a": "\ud800"})
+        self.assertEqual(json.loads(d.durable.prev_of(self.p).read_text(encoding="utf-8")), {"a": 1})
+        self.assertEqual([f.name for f in self.p.parent.glob("*.tmp")], [])
+
+    def test_a_write_that_fails_is_raised_and_not_told(self):
+        n = changes.revision()
+        with mock.patch.object(d.durable, "write_tmp", side_effect=OSError("full")), self.assertRaises(OSError):
+            chat_store.save("points", "r", self.p, {}, then=lambda _t: self.fail("kept"))
+        self.assertEqual(changes.revision(), n)
+
+    def test_a_damaged_record_is_kept_under_another_name(self):
+        chat_store.save("sends", "r", self.p, {"a": 1})
+        chat_store.set_aside(self.p)
+        self.assertFalse(self.p.exists())
+        self.assertEqual(len(list(self.p.parent.glob("r.json.damaged-*"))), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

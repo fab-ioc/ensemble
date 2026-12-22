@@ -87,7 +87,7 @@ from pathlib import Path
 
 import message_refs
 import changes
-import durable
+import chat_store
 
 _d = None  # the dashboard module, set by bind()
 
@@ -536,10 +536,7 @@ def load(room_id: str, *, shared: bool = False) -> dict:
             prev = _read_file(p.with_suffix(".json.prev"))
             _log(f"{room_id}: the ledger could not be read"
                  + ("; the version before it is used" if prev else "; it starts again"))
-            try:
-                p.replace(p.with_name(f"{p.name}.damaged-{int(time.time())}"))
-            except OSError:
-                pass
+            chat_store.set_aside(p)
             d = prev or {**_empty(room_id), "damaged": time.time()}
             led = _clean(d, room_id)
             _save(room_id, led)
@@ -557,44 +554,21 @@ def _save(room_id: str, led: dict) -> None:
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         return
     p = _path(room_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    # ASCII: a lone surrogate from a request body cannot fail the write.
-    body = json.dumps(led, indent=1, ensure_ascii=True)
-    try:
-        durable.write_tmp(tmp, body)
-        for attempt in range(5):
-            try:
-                if p.exists():
-                    try:
-                        os.replace(p, p.with_suffix(".json.prev"))
-                    except OSError:
-                        pass
-                os.replace(tmp, p)
-                break
-            except OSError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
+
+    def kept(body: str) -> None:
+        global SAVED
+        SAVES[room_id] = SAVES.get(room_id, 0) + 1
+        SAVED += 1
         try:
-            tmp.unlink()
+            _CACHE[room_id] = (p.stat().st_mtime_ns, json.loads(body))
         except OSError:
+            _CACHE.pop(room_id, None)
+        _PARTS.pop(room_id, None)      # worked out of the ledger before: let it go
+        try:
+            _d.invalidate_session_listing()
+        except Exception:
             pass
-    SAVES[room_id] = SAVES.get(room_id, 0) + 1
-    global SAVED
-    SAVED += 1
-    try:
-        _CACHE[room_id] = (p.stat().st_mtime_ns, json.loads(body))
-    except OSError:
-        _CACHE.pop(room_id, None)
-    _PARTS.pop(room_id, None)      # worked out of the ledger before: let it go
-    try:
-        _d.invalidate_session_listing()
-    except Exception:
-        pass
-    changes.note("points", room_id)
-    changes.note("inbox", room_id)      # the open asks live in this ledger
+    chat_store.save("points", room_id, p, led, keep_prev=True, then=kept)
 
 
 def with_ledgers() -> set[str]:

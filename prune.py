@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import chat_store
 import fslinks
 import protected_paths
 
@@ -1083,6 +1084,7 @@ def _prune_task(hub: Hub, r: dict, by_pid: dict, projects: list, it: dict, live_
         freed += _remove_logged(hub, f"{label}: uploads", up["path"], how, errs)
     if "sends" in parts:
         freed += _remove_logged(hub, f"{label}: sends", parts["sends"]["path"], how, errs)
+        _tell_gone("sends", rid, parts["sends"]["path"])
     # The chat last: the room becomes its slim record (its messages' log goes).
     before = sum(size_of(p["path"]) for p in it.get("parts", []) if p["kind"] in ("chat", "room"))
     meta = {"at": hub.now(), "freed": freed + before, "how": how,
@@ -1110,6 +1112,12 @@ def _remove_logged(hub: Hub, what: str, path: str, how: str, errs: list) -> int:
         return 0
     log(hub, what, path, size, how=how)
     return size
+
+
+def _tell_gone(area: str, room_id: str, path: str, kinds: tuple | None = None) -> None:
+    """Tell the chat store that a chat's record was deleted, when it was."""
+    if not os.path.lexists(_long(path)):
+        chat_store.saved(area, room_id, None, kinds)
 
 
 def _allowed_path(hub: Hub, path: str, projects: list) -> bool:
@@ -1172,6 +1180,10 @@ def _prune_parts(hub: Hub, it: dict, current: set, projects: list, how: str,
             errs.append(f"{path}: not Ensemble's to delete")
             continue
         freed += _remove_logged(hub, f"{label}: {kind}", path, how, errs)
+        if kind == "sends" and p.get("room"):
+            _tell_gone("sends", p["room"], path)
+        elif kind == "chat" and p.get("room") and within(path, str(hub.state_dir / "rooms" / "messages")):
+            _tell_gone("chat", p["room"], path, ("chat",))      # the log of a room that is gone
         if kind == "folder":
             for pj in projects:
                 if pj.get("isGit") and within(path, hub.project_home(pj) or "\0"):

@@ -67,8 +67,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-import changes
-import durable
+import chat_store
 
 _d = None  # the dashboard module, set by bind()
 
@@ -136,11 +135,7 @@ def _save(state: dict) -> bool:
     queue, so callers must not act as if the change were kept."""
     f = _state_file()
     try:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_suffix(".json.tmp")
-        durable.write_tmp(tmp, json.dumps(state, indent=2, ensure_ascii=False))
-        tmp.replace(f)
-        changes.note("inbox")
+        chat_store.save("po_messages", "", f, state, text=json.dumps(state, indent=2, ensure_ascii=False))
         return True
     except OSError as e:
         _log(f"cannot save the queue: {e}")
