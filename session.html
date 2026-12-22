@@ -6296,8 +6296,20 @@ function showAskLine(items) {
   if (sig === ASK_SIG) return;
   ASK_SIG = sig;
   el.hidden = !ask;
-  if (window.parent !== window) window.parent.postMessage({type:'chat-open-ask', roomId:ROOM, open:!!ask}, location.origin);
+  if (window.parent !== window) window.parent.postMessage({type:'chat-open-ask', roomId:ROOM, open:!!ask,
+    ...(ask ? {line:String(ask.line || ask.text || ''), to:ask.to || '', ts:Number(ask.ts) || 0, mid} : {})}, location.origin);
   el.innerHTML = ask ? askLineHtml(ask, mid, m => refHref(ROOM, m)) : '';
+  if (typeof placeAsk === 'function') placeAsk();
+}
+// The dashboard's header of the task says the same ask in its own line
+// (ED-507): said once, so this one shows only while that one is not on screen.
+function placeAsk() {
+  const el = $('#ask-line'), ask = ROOM_OBJ && ROOM_OBJ.openAsk;
+  if (!el) return;
+  const host = ask && document.body.classList.contains('embed') ? embedHost() : null;
+  const hide = !ask || !!(host && hostShows(host, '[data-ask-room]',
+    e => e.dataset.askRoom === ROOM && Math.abs(Number(e.dataset.askAt) - Number(ask.ts)) < 1));
+  if (el.hidden !== hide) el.hidden = hide;
 }
 // Which answer about the points is newest: a room poll takes its ticket when
 // it asks, a click's answer when it arrives, and an answer older than the one
@@ -10459,9 +10471,12 @@ function showState() {
 }
 // Does the dashboard show this room's state in a header of its own, on screen?
 function hostShowsState(host) {
+  return hostShows(host, '[data-state-room]', el => el.dataset.stateRoom === ROOM);
+}
+function hostShows(host, sel, mine) {
   try {
-    for (const el of host.document.querySelectorAll('[data-state-room]')) {
-      if (el.dataset.stateRoom !== ROOM) continue;
+    for (const el of host.document.querySelectorAll(sel)) {
+      if (!mine(el)) continue;
       const r = el.getBoundingClientRect();
       if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < host.innerHeight && r.left < host.innerWidth)) continue;
       // Not under a panel laid over it (a phone's thread covers the PO's header).
@@ -10487,6 +10502,7 @@ function placeState() {
   const host = embedHost();
   const own = !(host && hostShowsState(host));
   if (line.hidden === own) line.hidden = !own;
+  placeAsk();
 }
 window.addEventListener('resize', placeState);
 document.addEventListener('visibilitychange', placeState);

@@ -34,7 +34,7 @@ log.chips = [
 ].map(r => costChipHtml(r));
 // A board card, the rest of it stubbed.
 const ATTENTION_BY_ROOM = new Map(), ATTN_LABEL = {}, SELECTED_PROJECT = '';
-const prioIcon = () => '<i class="prio-ico"></i>', prioOf = () => 3, taskStateChip = () => '<span class="run">Idle</span>';
+const prioIcon = () => '<i class="prio-ico"></i>', prioOf = () => 3, taskStateChip = () => '<span class="run">Idle</span>', cardNowHtml = () => '';
 const cardAgents = () => '', fmtAgo = () => '1m', taskNoHtml = () => '';
 const boardOpenSet = () => new Set(), cardKey = r => r.roomId;   // #316: every card closed
 const cexpHtml = () => '', cardBriefHtml = () => '', paceHoldHtml = () => '';

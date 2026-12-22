@@ -3038,10 +3038,6 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     background: var(--surface-sunken); border-radius: var(--r-200);
   }
   .dp-summary.draft { display: flex; align-items: center; gap: var(--s-300); flex-wrap: wrap; }
-  .dp-summary-h {
-    font-size: var(--fs-100); font-weight: 600; text-transform: uppercase;
-    letter-spacing: .05em; color: var(--fg-muted); margin-bottom: 4px;
-  }
   .dp-summary-t { font-size: var(--fs-200); line-height: var(--lh-300); color: var(--fg-subtle); flex: 1; min-width: 0; }
   .dp-summary.draft .dp-summary-t { color: var(--fg); }
   /* Fixed tab set, moving default. Tabs that reorder themselves break
@@ -5052,7 +5048,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
       top: calc(var(--top-h) + var(--vv-top, 0px)); height: calc(var(--vv-h, 100dvh) - var(--top-h) - var(--vv-safe, env(safe-area-inset-bottom, 0px)));
     }
   }
-.dp-state-short, .dp-state-narrow { display:none; }
+.dp-state-short { display:none; }
 /* Phone focus (#167): breadcrumb owns the title; metadata owns one row. */
 @media (max-width: 767px) and (pointer: coarse), (max-width: 640px) {
   body.row2 { --header-h:calc(2 * var(--touch-min) + 1px); }
@@ -5071,8 +5067,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .now-link a::after { content:''; position:absolute; inset:-13px -8px; }
   body.dp-docked .dp-meta .wf-btn, body.dp-docked .dp-meta .pr-btn { min-height:var(--touch-min); padding:0 var(--s-100); font-size:var(--fs-100); }
   body.dp-docked .dp-meta .wf-btn::after, body.dp-docked .dp-meta .pr-btn::after { content:none; }
-  body.dp-docked #detail-panel .dp-summary { margin:0; padding:0 var(--s-200); border-radius:0; }
-  body.dp-docked #detail-panel .dp-summary-h { display:none; }
+  body.dp-docked #detail-panel .dp-summary { margin:0; padding:0 var(--s-200); border-radius:0; background:transparent; }
   .dp-summary-phone { display:none; }
   body.dp-docked #detail-panel .dp-summary > .dp-summary-t { display:none; }
   body.dp-docked #detail-panel .dp-summary-phone { display:block; }
@@ -5096,7 +5091,8 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
 .now-src, .now-age { color:var(--fg-muted); }
 .now-age { flex:none; white-space:nowrap; }
 .now-age.old { color:var(--c-warning-fg); font-weight:600; }
-#detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg); }
+/* The notice's colour runs from edge to edge of the header. */
+#detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg); box-shadow:calc(-1 * var(--s-200)) 0 var(--c-warning-bg), var(--s-200) 0 var(--c-warning-bg); }
 .now-warn summary .now-w > b { color:var(--c-warning-fg); }
 .now-h { display:block; color:var(--fg); }
 .now-plan { margin:var(--s-050) 0 var(--s-200); padding-left:18px; }
@@ -5127,7 +5123,6 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #detail-panel .dp-meta .dp-when { margin-left:0; white-space:nowrap; }
   #detail-panel .dp-actions { grid-column:3; grid-row:1; margin:0; padding:0; }
   #detail-panel .dp-summary { grid-column:1 / -1; margin:0; padding:0; min-width:0; background:transparent; }
-  #detail-panel .dp-summary-h, #detail-panel .dp-summary:not(.draft) > .dp-summary-t { display:none; }
   #detail-panel .dp-summary-phone { display:block; }
   .dp-summary-phone summary { height:28px; line-height:28px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; font-size:var(--fs-200); }
   .dp-summary-phone .dp-summary-t { max-height:160px; overflow:auto; padding-bottom:var(--s-200); }
@@ -7395,12 +7390,12 @@ function priorityPicker(r, isRoom) {
 // they are reference rather than headline.
 // A task in a project with a PO asks its PO, not you (task → PO → CEO): the
 // row says so quietly, in the neutral tone — it is not on your list.
-function poWaitLoz(r, compact = false) {
+function poWaitLoz(r) {
   const w = r.waitingOnPo;
   if (!w) return '';
   const at = w.since ? new Date(w.since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   const tip = `${w.kind === 'blocked' ? 'Blocked' : 'Asked its PO'}${at ? ' at ' + at : ''}${w.line ? ': ' + w.line : ''}`;
-  return `<span class="loz neutral" title="${esc(tip)}">${compact ? '<span class="dp-state-full">waiting for the PO</span><span class="dp-state-short">PO reply</span>' : 'waiting for the PO'}</span>`;
+  return `<span class="loz neutral" title="${esc(tip)}">waiting for the PO</span>`;
 }
 
 // The run state says since when, and what needs you (ED-507); only a stall
@@ -20465,7 +20460,7 @@ function ldpJoinsHtml(joins) {
 // now or did last (ED-507). Always two lines, so no row jumps.
 function ldpTaskHtml(r, no, title) {
   const s = r.draft ? { dot: 'off', word: 'not started' } : nowState(r);
-  return `<span class="run ldp-st"><span class="dot ${s.dot}" role="img" aria-label="${esc(s.word)}" title="${esc(s.word)}"></span></span>`
+  return `<span class="run ldp-st"><span class="dot ${s.dot}" role="img" aria-label="${esc(s.word)}"></span></span>`
     + `<span class="ldp-two"><span class="ldp-name">${no ? `${esc(no)} ` : ''}${esc(title)}</span>`
     + `<span class="ldp-now">${r.draft ? 'Not started' : nowShort(r, true) || 'Nothing written yet'}</span></span>`;
 }

@@ -60,8 +60,8 @@ async function main() {
         await until(`${CF}.contentWindow.eval('ROOM')===document.querySelector('${sel}').contentWindow.eval('ROOM') && !!${CF}.contentDocument.getElementById('input')`);
         await sleep(600);
         await ev(`(() => {
-          const f=document.querySelector('${sel}'), w=f.contentWindow;
-          w.eval(\`tick=()=>{}; ROOM_OBJ = {...ROOM_OBJ, openAsk:{id:'focus-ask',ts:Date.now()/1000,line:'Initial read-only review finished; account compromise and final hardening remain pending user inputs. Three genuine service emails arrived overnight. Was the July password change yours and do you recognize these devices?'}};
+          const f=document.querySelector('${sel}'), w=f.contentWindow, askAt=Date.now()/1000;
+          w.eval(\`tick=()=>{}; ROOM_OBJ = {...ROOM_OBJ, openAsk:{id:'focus-ask',ts:\${askAt},line:'Initial read-only review finished; account compromise and final hardening remain pending user inputs. Three genuine service emails arrived overnight. Was the July password change yours and do you recognize these devices?'}};
             SOLO_MODE=${kind!=='po'}; TEAM_ALL=false; CU_OPENED=true; STICK=false;
             const fixtureItems=[{id:'focus-ask',from:'codex',to:'user',ts:Date.now()/1000,text:'Initial read-only review finished.\\\\n\\\\nTo continue: **was the July password change yours; did you use either overnight link; do you recognize these devices?**\\\\n\\\\nPlease confirm the next step.'}, ...Array.from({length:6},(_,i)=>({id:'focus-'+i,from:i%2?'user':'codex',to:'user',ts:Date.now()/1000+i+10,text:'Conversation context '+i+' — reviewing the evidence and the next action.'}))];
             renderBubbles(fixtureItems); showAskLine(fixtureItems); composePlaceholder(false,true);
@@ -72,8 +72,9 @@ async function main() {
           w.document.documentElement.dataset.theme=${JSON.stringify(theme)};
           if(${kind!=='po'}) {
             const r=rowBySid(SELECTED_SID); r.workflow='inprogress'; r.isLive=true; r.status='idle'; r.lastAgent='**Report — blocked** Initial read-only review finished; account compromise and final hardening remain pending user inputs. Three genuine service emails arrived overnight.';
-            r.attention={state:'blocked',reason:'Waiting for your answer'};
+            r.attention={state:'blocked',reason:'Waiting for your answer',since:askAt};
             const top=document.querySelector('#detail-panel .dp-top'); top.innerHTML=detailHead(r,true)+detailMeta(r,true,true,Date.now()/1000)+detailActions(r,true)+detailSummary(r,true);
+            w.placeAsk();   // the header says the ask: the chat does not again (ED-507)
             fitLiveChat();
           }
         })()`);

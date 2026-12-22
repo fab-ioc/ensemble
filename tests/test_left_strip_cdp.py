@@ -140,7 +140,7 @@ const GEOM = `(() => {
     leftHeadMenu: !!leftHead && !!leftHead.querySelector('[data-dk-act="menu"]'),
     inboxMode: d ? d.viewMode('inbox') : '', fly: d ? d.flyOpen() : null, inboxOn: d ? ldOnScreen('inbox') : false,
     ghost: document.querySelectorAll('#list-dock [data-dk-tab="list"], #list-dock [data-dk-auto="list"], #list-dock [data-dk-panel="list"]').length,
-    ldp: [...document.querySelectorAll('#ld-projs .ldp-row')].map(b => ({ t: b.textContent.trim(), name: ((b.querySelector('.ldp-name') || {}).textContent || '').trim(), ico: ico(b), cur: b.getAttribute('aria-current') === 'true', all: b.dataset.ldp === 'all', proj: b.dataset.ldpProj || '', room: b.dataset.ldpRoom || '', sid: b.dataset.ldpSid || '' })),
+    ldp: [...document.querySelectorAll('#ld-projs .ldp-row')].map(b => ({ t: b.textContent.trim(), name: ((b.querySelector('.ldp-name') || {}).textContent || '').trim(), ico: ico(b), dot: ((b.querySelector('.ldp-st .dot') || {}).getAttribute?.('aria-label')) || '', cur: b.getAttribute('aria-current') === 'true', all: b.dataset.ldp === 'all', proj: b.dataset.ldpProj || '', room: b.dataset.ldpRoom || '', sid: b.dataset.ldpSid || '' })),
     ldpBox: R(document.getElementById('ld-projs')), ibxTitle: ((document.querySelector('#ld-ibx-body .ibx-title') || {}).textContent || '').trim(),
     scopeSw: !!document.querySelector('#ld-inbox .ibx-scope'), detail: document.body.classList.contains('detail-open'), sel: SELECTED_PROJECT || '',
     frames: [...document.querySelectorAll('iframe')].filter(f => f.getBoundingClientRect().width > 0).map(f => f.dataset.room || f.src.slice(-60)),
@@ -969,22 +969,22 @@ class LeftStripInChrome(unittest.TestCase):
     def test_the_icons(self):
         rows = self.g("fresh")["ldp"]
         for r in rows[1:]:
+            if r["room"]:
+                continue   # a task's row says its state with a dot, not an icon (ED-507)
             with self.subTest(r=r["name"]):
-                # #370: a project's tile is 22px; a task's or session's icon stays 12px in its column.
+                # #370: a project's tile is 22px; a session's icon stays 12px in its column.
                 size = 22 if r["proj"] else 12
                 self.assertEqual((r["ico"]["w"], r["ico"]["h"]), (size, size))
         self.assertEqual({r["ico"]["k"] for r in rows if r["proj"]}, {"swatch"})
         fills = [r["ico"]["fill"] for r in rows if r["proj"]]
         self.assertEqual(len(set(fills)), len(fills), "three projects, three colours: %s" % fills)
-        self.assertEqual(next(r for r in rows if r["room"] == self.loose)["ico"]["k"], "task")
 
-    def test_the_task_icon_is_a_clipboard(self):
-        # #335 (CEO's pick, set B): a task a clipboard with a check (its body, its clip, the check),
-        # never the projects' rounded square
-        ico = next(r for r in self.g("fresh")["ldp"] if r["room"] == self.loose)["ico"]
-        self.assertEqual(ico["parts"], "rect,rect,path")
-        self.assertNotEqual(ico["rx"], "3", "not the swatch's square")
-        self.assertEqual((ico["w"], ico["h"]), (12, 12))
+    def test_a_task_in_no_project_says_its_state_with_a_dot(self):
+        # ED-507: its state's dot, named for a screen reader, in place of the clipboard
+        # (#335), which the phone's list still shows (below).
+        row = next(r for r in self.g("fresh")["ldp"] if r["room"] == self.loose)
+        self.assertIsNone(row["ico"])
+        self.assertTrue(row["dot"], row)
 
     def test_the_session_icon_is_a_terminal(self):
         # #335: a session the terminal window it runs in (its frame, the prompt >_)
