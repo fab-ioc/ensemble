@@ -394,7 +394,8 @@ NOT_COUNTED = {
     "usage readings (their own process, or their own poll)": """
         pacing._save usage_statusline._lock usage_statusline._publish""",
     "the database beside the files: it reads what was saved and counted": """
-        state_db._put state_db.full_copy state_db.record_check state_db.update_status""",
+        state_db._put state_db.full_copy state_db.record_check state_db.update_status
+        state_db._mark_told""",
     "logs": """
         agent_launch._refuse app_launch._log app_update.Helper.log dashboard.RotatingLog.__init__
         dashboard.RotatingLog._rotate dashboard.RotatingLog.write dashboard._update_log
