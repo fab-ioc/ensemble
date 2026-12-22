@@ -14,6 +14,7 @@ from pathlib import Path
 
 import chatroom
 import dashboard
+import ensemble_tools
 from tests import live_browser, test_tool_strip
 from tests.test_middle import CHROME, NODE
 
@@ -254,6 +255,24 @@ class TheNowLine(unittest.TestCase):
                     self.b.ev(t, f"CHAT.eval({json.dumps(f'ROOM_OBJ = {{...ROOM_OBJ, openAsk: {ask}}}; showAskLine(LAST_ITEMS)')}), 0")
                     self.b.ev(t, go(self.task))
                     self.b.until(t, f"{HEAD}?.textContent.includes('Which one?')", 5)
+
+    def test_a_real_progress_report_reaches_the_line(self):
+        """Through the hub, nothing given to the page: the fields part 1 (#506) keeps are those the line reads."""
+        t = self.b.tab(f"http://127.0.0.1:{self.server.server_address[1]}/?task={self.loose}", size=(1440, 900))
+        self.addCleanup(self.b.close, t)
+        self.b.until(t, f"{READY} && (rowBySid(SELECTED_SID) || {{}}).roomId === '{self.loose}'")
+        room = chatroom.get_room(self.loose, public=False)
+        me = room["participants"][0]
+        ctx = {"room": room, "identity": me["identity"], "part": me, "projectId": ""}
+        ensemble_tools._report(ctx, {"kind": "progress", "text": "Two apps compared.", "now": PLAN[1], "next": PLAN[2], "plan": PLAN}, None)
+        # Its agent does not run here: what it did last, from the hub's own change feed.
+        self.b.until(t, f"({HEAD}?.textContent || '').includes('Two apps compared')", 30)
+        self.assertTrue(self.line(t).startswith("Last Two apps compared. A reply resumes it|"), self.line(t))
+        # The same record on a working task: its step, and its place in the plan.
+        got = self.b.ev(t, f"""(() => {{ const r = {{...ALL_ROWS.find(x => x.roomId === '{self.loose}'), isLive: true, status: 'busy', runSince: 0}};
+          const n = nowLine(r), d = document.createElement('div'); d.innerHTML = nowPlanHtml(r);
+          return [n.label, n.text, n.next, n.old, d.querySelector('.n')?.textContent]; }})()""")
+        self.assertEqual(got, ["Now", PLAN[1], PLAN[2], False, PLAN[1] + " now"])
 
     def test_an_old_to_do_item_is_doubted_or_passed_over(self):
         t = self.open(self.task)
