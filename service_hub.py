@@ -1167,7 +1167,8 @@ def tick(now: float | None = None, background: bool = True) -> list[str]:
 def _loop() -> None:
     while True:
         try:
-            tick()
+            if not _d.scheduler_hub.takes():    # else asked for by the scheduler helper
+                tick()
         except Exception as e:  # noqa: BLE001 — the scheduler never stops
             _log(f"tick error: {str(e)[:200]}")
         time.sleep(TICK_S)

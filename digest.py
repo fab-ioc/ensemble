@@ -758,13 +758,16 @@ def check(project: dict, force: bool = False) -> dict:
         return _check(project, force)
 
 
-def _check(project: dict, force: bool) -> dict:
+def _check(project: dict, force: bool, tasks: list[dict] | None = None) -> dict:
+    """``tasks``: what :func:`gather` found a moment ago in the scheduler
+    helper (scheduler.py); None gathers here."""
     pid, name = project["id"], project.get("name", project["id"])
     now = time.time()
     st = _STATE.setdefault(pid, {})
     st["lastCheck"] = now
     base = _load_baselines().get(pid)
-    tasks = gather(project)
+    if tasks is None:
+        tasks = gather(project)
     # Before anything else, and whether or not a digest goes out: the board
     # follows a merge even while the PO is not running.
     _settle_merges(tasks)
@@ -828,6 +831,33 @@ def status() -> dict:
                     "nextCheck": st.get("nextCheck", 0),
                     "lastResult": st.get("lastResult", "")})
     return {"model": _model(), "projects": out}
+
+
+def run_due(pid: str, tasks: list[dict] | None) -> None:
+    """One project's check, asked for by the scheduler helper, which keeps its
+    clock from the baseline on disk. Asked again under the lock: a helper that
+    died and came back must not send a digest twice."""
+    project = next((p for p in _d.load_projects() if p["id"] == pid), None)
+    mins = interval_min(project) if project else 0
+    if mins <= 0 or not (project.get("poRoomId") or "").strip():
+        return
+    with _LOCK:
+        last = max(_STATE.get(pid, {}).get("lastCheck") or 0,
+                   (_load_baselines().get(pid) or {}).get("lastCheck") or 0)
+        if time.time() >= last + mins * 60:
+            _check(project, False, tasks)
+
+
+def note_next() -> None:
+    """When each project's next check is due, for :func:`status`, while the
+    scheduler helper keeps the clock."""
+    base = _load_baselines()
+    for p in _d.load_projects():
+        if not (p.get("poRoomId") or "").strip():
+            continue
+        mins, st = interval_min(p), _STATE.setdefault(p["id"], {})
+        last = st.get("lastCheck") or (base.get(p["id"]) or {}).get("lastCheck") or 0
+        st["nextCheck"] = 0 if mins <= 0 else max(last + mins * 60, _STARTED + 60)
 
 
 def _tick() -> None:
@@ -930,7 +960,9 @@ def start_scheduler() -> None:
             # A restart draining (restart_drain.py) starts nothing new: no
             # digest, board, due, issue, stall, PO-message or point wakes.
             # Each keeps its state on disk and fires after the restart.
-            if _d.restart_drain.holding():
+            # The scheduler helper has the clock (scheduler_hub.py): it asks for
+            # each of these when it is due.
+            if _d.restart_drain.holding() or _d.scheduler_hub.takes():
                 time.sleep(TICK_S)
                 continue
             try:

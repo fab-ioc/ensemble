@@ -922,7 +922,8 @@ def start() -> None:
     def loop():
         while True:
             try:
-                tick()
+                if not _d.scheduler_hub.takes():    # else asked for by the scheduler helper
+                    tick()
             except Exception as e:      # noqa: BLE001 — keep the loop alive
                 _log(f"check failed: {e.__class__.__name__}: {str(e)[:200]}")
             time.sleep(TICK_S)
