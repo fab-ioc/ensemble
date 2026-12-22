@@ -24,6 +24,7 @@ goes on where it was. Standard library only.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -187,6 +188,38 @@ def note_asked(state_dir, **what) -> bool:
         return True
 
 
+def _why_broken(state_dir) -> str:
+    """"" when every library of the environment can be loaded, or when that cannot be told just now."""
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        r = subprocess.run([str(python(state_dir)), "-I", "-c", "import av, faster_whisper, numpy, PIL.Image"],
+                           env=outside_env("PYTHON", "HF_", "CT2_"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, creationflags=flags, timeout=300)
+    except subprocess.TimeoutExpired:
+        return ""
+    except OSError as e:
+        gone = isinstance(e, (FileNotFoundError, PermissionError, NotADirectoryError)) or e.errno == errno.ENOEXEC
+        return repr(e) if gone else ""
+    if r.returncode in (0, -1, -2, -9, -15):            # ended from outside, out of memory perhaps: not told
+        return ""
+    return r.stderr.decode("utf-8", "replace").strip()[-2000:] or f"ended with {r.returncode}"
+
+
+def broken(state_dir) -> bool:
+    """A reading ended without a word: are the tools damaged? Then they are not
+    ready any more, and a person's setup makes the environment anew."""
+    why = _why_broken(state_dir)
+    if not why:
+        return False
+    print(f"[captures] the speech tools are damaged: {why}", flush=True)
+    with _held(state_dir):
+        (folder(state_dir) / "env.json").unlink(missing_ok=True)
+        if not asked(state_dir):
+            note(state_dir, state="failed", code="broken",
+                 reason="The speech tools are damaged. Set them up again; the recordings wait for it.")
+    return True
+
+
 def forget(state_dir) -> None:
     """Not asked for any more. What is downloaded already stays, to go on from."""
     if folder(state_dir).is_dir():
@@ -325,12 +358,19 @@ def make(state_dir) -> None:
         uv = _uv(d)
         tell(step="libraries", at=0)
         (d / "env.json").unlink(missing_ok=True)
-        if (d / "env").exists():
-            fslinks.remove_tree(d / "env")
+        if (d / "env").exists():        # not whole, or damaged: then its Python may be too
+            for old in (d / "env", d / "python"):
+                if old.exists():
+                    fslinks.remove_tree(old)
         _run(uv, d, "venv", "--managed-python", "--python", PYTHON, str(d / "env"))
         tell(step="libraries", at=.2)
         _run(uv, d, "pip", "install", "--python", str(python(state_dir)), "--require-hashes", "--only-binary", ":all:",
              "-r", str(Path(__file__).resolve().parent / "requirements-captures.txt"))
+        why = _why_broken(state_dir)
+        if why:
+            print(why, file=sys.stderr, flush=True)
+            raise Failed("not_installed", "The speech tools were installed but do not start on this machine. "
+                                          "Details are in logs/captures.log.")
         with contextlib.suppress(OSError):
             fslinks.remove_tree(d / "uv-cache")
         durable.write_text(d / "env.json", json.dumps({"version": ENV_VERSION}))

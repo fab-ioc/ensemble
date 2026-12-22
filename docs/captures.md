@@ -90,7 +90,9 @@ tools, delete the folder.
 
 - `GET /api/captures/tools`: `state` is `ready`, `missing`, `no_model` (only the
   model is missing), `installing` (`step`: `program`, `libraries`, `model`; `at`),
-  `failed` (`code`, `reason`) or `unsupported` (`reason`). `download` is the size
+  `failed` (`code`, `reason`) or `unsupported` (`reason`). `failed` with the code
+  `broken`: a library of the tools no longer loads; the recordings wait, and
+  `"setup"` makes the libraries anew. `download` is the size
   in bytes of all there is to download, whether part of it is here or not.
 - `POST /api/captures/tools` `{do}`: `"setup"` starts it, or goes on where one
   stopped; `"cancel"` ends it and keeps what is downloaded.

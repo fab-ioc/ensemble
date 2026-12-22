@@ -416,6 +416,10 @@ def main(argv) -> int:
     folder, video, model_dir, threads = Path(argv[0]), argv[1], Path(argv[2]), int(argv[3])
     if hasattr(os, "nice"):
         os.nice(19)
+        try:                            # Ctrl+C in the hub's terminal is for the hub alone
+            os.setpgrp()
+        except OSError:
+            pass
     try:                                # Linux: out of memory, this goes and not the hub
         Path("/proc/self/oom_score_adj").write_text("1000")
     except OSError:

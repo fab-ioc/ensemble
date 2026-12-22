@@ -15,6 +15,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -140,7 +141,9 @@ class _Jobs:
         if self.stop.is_set() or cid in self.away:
             return True
         with contextlib.suppress(captures.Refused):
-            if captures.has_transcript(self.dir, cid):
+            # Broken tools are not the recording's failure: it waits for them.
+            if captures.has_transcript(self.dir, cid) or (
+                    last.get("failed") in (None, "not_started") and capture_tools.broken(self.dir)):
                 captures.note_reading(self.dir, cid)
             else:
                 captures.note_reading(self.dir, cid, state="failed", code=last.get("failed") or "ended",
@@ -156,11 +159,14 @@ class _Jobs:
         with contextlib.suppress(OSError):
             if log.stat().st_size > 1 << 20:
                 log.unlink()
-        flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
+        if os.name == "nt":
+            apart = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+        else:                           # Ctrl+C in the hub's terminal is for the hub, which then ends this one
+            apart = {"process_group": 0} if sys.version_info >= (3, 11) else {}     # else they do it themselves
         try:
             with open(log, "ab") as err:
                 proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env,
-                                        creationflags=flags)
+                                        **apart)
         except OSError as e:
             last.update(failed="not_started", reason=f"The program could not be started ({e.strerror or e}).")
             return None
@@ -218,7 +224,7 @@ def _end(proc: subprocess.Popen) -> None:
         if proc.poll() is not None:
             return
         with contextlib.suppress(OSError):
-            if os.name != "nt":         # the setup leads a group, with the installer in it
+            if os.name != "nt":         # each leads a group; the setup's has the installer in it
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL if last else signal.SIGTERM)
                     continue

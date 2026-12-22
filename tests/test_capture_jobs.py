@@ -68,10 +68,11 @@ class Jobs(test_captures.Store):
         super().setUp()
         fake = self.dir / "fake.py"
         fake.write_text(FAKE, encoding="utf-8")
-        self.ready = True
+        self.ready, self.why = True, ""
         for where, what, to in ((capture_jobs, "WORKER", fake), (capture_jobs, "NOTE_S", .1),
                                 (capture_jobs, "HUB", True),
                                 (capture_tools, "python", lambda s: Path(sys.executable)),
+                                (capture_tools, "_why_broken", lambda s: self.why),
                                 (capture_tools, "ready", lambda s: self.ready)):
             p = mock.patch.object(where, what, to)
             p.start()
@@ -157,6 +158,37 @@ class Jobs(test_captures.Store):
         self.until(lambda: self.reading(cid)["state"] == "failed")
         self.assertEqual(self.reading(cid)["code"], "ended")
         self.assertIn("unexpectedly", self.reading(cid)["reason"])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no process groups")
+    def test_ctrl_c_in_the_hub_s_terminal_does_not_reach_it(self):
+        self.on()
+        self.done("wait")
+        self.until(self.ran)
+        pid = int(self.ran()[0][1])
+        self.assertEqual(os.getpgid(pid), pid)
+        self.assertNotEqual(os.getpgid(pid), os.getpgrp())
+
+    def test_broken_tools_are_not_the_recording_s_failure(self):
+        (self.dir / capture_tools.FOLDER).mkdir()
+        self.why = "ImportError: av"
+        real = capture_tools.broken
+
+        def broken(d):
+            self.ready = False
+            return real(d)
+        with mock.patch.object(capture_tools, "broken", broken), \
+                mock.patch.object(capture_tools, "unsupported", return_value=""), contextlib.redirect_stdout(None):
+            self.on()
+            a, b = self.done("crash"), self.done()
+            self.until(lambda: self.reading(a)["state"] == "needs_tools")
+            self.assertEqual([self.reading(c) for c in (a, b)], [{"state": "needs_tools", "tools": "failed"}] * 2)
+            self.assertEqual(capture_tools.state(self.dir)["code"], "broken")
+            time.sleep(.3)
+            self.assertEqual([c for c, _ in self.ran()], [a])       # the next one is not tried
+            (self.root / a / "video.webm").write_text("ok")
+            self.ready, self.why = True, ""                         # as after a setup
+            capture_jobs.look()
+            self.until(lambda: self.reading(a) == self.reading(b) == {"state": "done"})
 
     def test_a_hub_that_ends_leaves_no_program_and_the_next_one_goes_on(self):
         self.on()
@@ -394,6 +426,46 @@ class Tools(unittest.TestCase):
             self.assertTrue(jobs.one())
         s = capture_tools._json(self.dir / capture_tools.FOLDER / "setup.json")
         self.assertEqual((s["state"], s["code"], s["reason"]), ("failed", "no_network", "No connection."))
+
+    @unittest.skipIf(os.name == "nt", "a shell script stands in for the Python")
+    def test_a_library_that_does_not_load_is_a_state_the_setup_repairs(self):
+        d = self.dir / capture_tools.FOLDER
+
+        def env(says):
+            py = capture_tools.python(self.dir)
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text(f"#!/bin/sh\n{says}\n")
+            py.chmod(0o755)
+        env("exit 0")
+        (d / "python").mkdir()
+        (d / "python" / "old").touch()
+        (d / "env.json").write_text(json.dumps({"version": capture_tools.ENV_VERSION}))
+        (d / "model.json").write_text(json.dumps({"revision": capture_tools.MODEL_REVISION}))
+        with mock.patch.object(capture_tools, "unsupported", return_value=""), contextlib.redirect_stdout(None), \
+                contextlib.redirect_stderr(None):
+            self.assertFalse(capture_tools.broken(self.dir))
+            env("kill -9 $$")                       # ended from outside says nothing about the tools
+            self.assertFalse(capture_tools.broken(self.dir))
+            self.assertEqual(capture_tools.state(self.dir), {"state": "ready"})
+            env("echo 'ImportError: av' >&2; exit 1")
+            self.assertTrue(capture_tools.broken(self.dir))
+            s = capture_tools.state(self.dir)
+            self.assertEqual((s["state"], s["code"]), ("failed", "broken"))
+            self.assertFalse(capture_tools.ready(self.dir))
+
+            self.assertEqual(capture_jobs.tools_do(self.dir, "setup")["state"], "installing")
+            for says, whole in (("exit 1", False), ("exit 0", True)):
+                def run(uv, folder, *args):
+                    if args[0] == "venv":
+                        self.assertFalse((d / "env").exists() or (d / "python").exists())
+                        env(says)
+                with mock.patch.object(capture_tools, "_uv"), mock.patch.object(capture_tools, "_run", run):
+                    if whole:
+                        capture_tools.make(self.dir)
+                    else:                           # it does not say ready of what does not start
+                        with self.assertRaises(capture_tools.Failed):
+                            capture_tools.make(self.dir)
+                self.assertEqual(capture_tools.ready(self.dir), whole)
 
     def test_the_pins_are_whole(self):
         for name, sha in capture_tools.UV.values():
