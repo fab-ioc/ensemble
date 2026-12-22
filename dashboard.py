@@ -18680,12 +18680,23 @@ def _save_launch(room_full: dict, before: dict[str, dict], *, skip=(),
     ``skip`` seats, and the room's ``fields``; ``defaults`` only where the room
     has none. The copy gets the room's fields too. All else in the stored room
     stays: a message, a card moved, another seat given to another agent while
-    the agents started. Raises StartRoomError when the task was deleted
-    meanwhile: the caller ends the terminals it started."""
+    the agents started. Raises StartRoomError, with nothing saved, when the
+    task was deleted meanwhile, or a seat it started was given to another agent
+    or model: the caller ends the terminals it started."""
     seats = {p["identity"]: p for p in chatroom.agent_participants(room_full)
              if p["identity"] not in skip}
 
+    def runs(seat: dict) -> tuple:
+        return seat.get("agent") or "", seat.get("model") or ""
+
     def settle(room: dict) -> None:
+        now = {p["identity"]: p for p in chatroom.agent_participants(room)}
+        for ident, held in seats.items():
+            was = before.get(ident, {})
+            # The launch may have moved the seat itself, and saved that (_move_off_seat).
+            if held.get("ptyId") != was.get("ptyId") and (
+                    ident not in now or runs(now[ident]) not in (runs(was), runs(held))):
+                raise StartRoomError("Its agents were changed while it started; start it again.")
         for part in chatroom.agent_participants(room):
             held, was = seats.get(part["identity"]), before.get(part["identity"], {})
             for k in LAUNCH_SEAT_FIELDS if held is not None else ():

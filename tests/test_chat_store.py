@@ -591,13 +591,13 @@ class ALaunchSavesOnlyWhatItChanged(unittest.TestCase):
 
     def spawning(self, rid, meanwhile):
         """The fake start of an agent, with ``meanwhile()`` done during the first."""
-        real, todo = self.h._resume_room_agent_pty, [meanwhile]
+        todo = [meanwhile]
 
-        def spawn(*a, **k):
-            info = real(*a, **k)
-            self.live.append((info["ptyId"], rid))
+        def spawn(room, part, *_a, **_k):
             if todo:
-                todo.pop()()
+                todo.pop()()        # before the first terminal is there
+            info = _FakeHandler._resume_room_agent_pty(self.h, room, part)
+            self.live.append((info["ptyId"], rid))
             return info
         return spawn
 
@@ -625,6 +625,33 @@ class ALaunchSavesOnlyWhatItChanged(unittest.TestCase):
                 self.assertEqual((room["messages"][-1]["text"], room["workflow"], room["status"]),
                                  ("meanwhile", "inreview", "active"))
 
+    def test_a_started_seat_given_to_another_agent_fails_the_start(self):
+        """Reassigned after the start read the seats, before its first terminal (review 2)."""
+        for launched in (True, False):
+            for other in ({"agent": "codex"}, {"identity": "idle", "agent": "claude", "model": "sonnet"}):
+                with self.subTest(launched=launched, other=other):
+                    self.killed.clear(), self.live.clear()
+                    rid = self.room()
+                    chatroom.patch_room(rid, launched=launched)
+
+                    def reassign():
+                        line = [{"identity": "claude", "agent": "claude", "role": "engineer"},
+                                {"role": "engineer", **other},
+                                {"identity": "rev", "agent": "claude", "model": "opus", "role": "reviewer"}]
+                        ok, _room, err = d.reassign_task(rid, line)
+                        self.assertTrue(ok, err)
+                    spawn = self.spawning(rid, reassign)
+                    self.h._resume_room_agent_pty = self.h._launch_room_agent_pty = spawn
+                    with mock.patch.object(d, "apply_first_launch_allocation"), self.assertRaises(d.StartRoomError):
+                        self.h._start_or_resume_room(chatroom.get_room(rid, public=False))
+                    self.assertEqual(self.killed, [i for i, _r in self.live])
+                    self.assertEqual(len(self.killed), 2)
+                    room = chatroom.get_room(rid, public=False)
+                    self.assertEqual(bool(room["launched"]), launched)
+                    self.assertFalse([p for p in chatroom.agent_participants(room) if p.get("ptyId")])
+                    self.assertEqual([(p["agent"], p.get("model") or "") for p in chatroom.agent_participants(room)][1],
+                                     (other["agent"], other.get("model", "")))
+
     def test_a_conversation_marked_gone_meanwhile_stays_so(self):
         rid = self.room(ptyId="runs")
         self.start(rid, lambda: self.assertTrue(chatroom.mark_conversation_gone(rid, "idle", "s-idle")))
@@ -647,12 +674,12 @@ class ALaunchSavesOnlyWhatItChanged(unittest.TestCase):
         def spawn():
             part = chatroom.participant(room, "claude")
             part.update(sessionId="s1", cwd="/x")
-            part["ptyId"] = self.spawning(rid, meanwhile)(room, part)["ptyId"]
+            part["ptyId"] = self.spawning(rid, lambda: meanwhile(rid))(room, part)["ptyId"]
         d._adopt(room, spawn)
         return rid
 
     def test_an_adopted_session_is_saved(self):
-        rid = self.adopted(lambda: None)
+        rid = self.adopted(lambda _rid: None)
         seat = self.seat(rid, "claude")
         self.assertEqual((seat["sessionId"], seat["cwd"], seat["ptyId"]), ("s1", "/x", self.live[0][0]))
         self.assertTrue(chatroom.get_room(rid)["adopted"])
@@ -660,7 +687,7 @@ class ALaunchSavesOnlyWhatItChanged(unittest.TestCase):
 
     def test_an_adopt_whose_task_is_deleted_ends_its_terminal(self):
         with self.assertRaises(d.StartRoomError):
-            self.adopted(lambda: [chatroom.delete_room(r) for _i, r in self.live])
+            self.adopted(chatroom.delete_room)
         self.assertEqual(self.killed, [i for i, _r in self.live])
         self.assertEqual(len(self.killed), 1)
 
