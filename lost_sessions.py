@@ -256,14 +256,15 @@ def why_gone(agent: str) -> str:
 def chat_lines(room: dict, part: dict, old_sid: str, n: int = CHAT_LINES) -> str:
     """The last ``n`` lines of the seat's chat as the hub keeps it: a team's
     room messages, else a solo seat's text turns the hub stored before the
-    conversation file went (turnstore). "" when the hub has none."""
+    conversation file went (turnstore). Progress lines (P552) only when there
+    is nothing else: they must not hide what was said. "" when the hub has none."""
     rows: list[tuple[str, str]] = []
     msgs = [m for m in room.get("messages") or []
             if isinstance(m, dict) and (m.get("text") or "").strip()
             and m.get("kind") != "notice"]
-    if msgs:
-        for m in msgs[-n:]:
-            rows.append((str(m.get("from") or "?"), str(m.get("text") or "")))
+    said = [m for m in msgs if not _d.chatroom.is_progress(m)]
+    if said:
+        rows = [(str(m.get("from") or "?"), str(m.get("text") or "")) for m in said[-n:]]
     elif old_sid:
         try:
             turns = _d.read_session_turns(old_sid)
@@ -273,6 +274,8 @@ def chat_lines(room: dict, part: dict, old_sid: str, n: int = CHAT_LINES) -> str
         for t in [t for t in turns or [] if not t.get("hidden") and not t.get("interim")][-n:]:
             rows.append((human if t.get("role") == "user" else part.get("identity", "agent"),
                          str(t.get("text") or "")))
+    if not rows:
+        rows = [(str(m.get("from") or "?"), str(m.get("text") or "")) for m in msgs[-n:]]
     if not rows:
         return ""
     out = []
