@@ -22,6 +22,7 @@ closes: a hub that is gone leaves none behind. No word of a transcript goes to
 stdout or stderr, which the hub keeps in a log.
 """
 import difflib
+import itertools
 import json
 import os
 import shutil
@@ -312,9 +313,10 @@ def lines_of(words: list) -> list:
 def once(others: list, me: list) -> list:
     """My lines without what the microphone only heard from the loudspeakers.
 
-    Those words are in the others' at the same time. A few in a row go; so does a
-    line that is mostly made of them, with what was misheard in between. A single
-    word that both said at once stays: it may well be mine."""
+    Those words are in the others' at the same time. A few in a row go; in a line
+    that is mostly made of them, so do the odd words left in between, which were
+    misheard. A longer stretch stays, also right after an echo, and so does a single
+    word that both said at once: they may well be mine."""
     out = []
     for line in lines_of(me):
         a, b = line[0][1] - 1, line[-1][2] + 1
@@ -322,12 +324,14 @@ def once(others: list, me: list) -> list:
         mine, theirs = [plain(w[3]) for w in line], [plain(w[3]) for w in near]
         gone = set()
         for m in difflib.SequenceMatcher(None, mine, theirs, autojunk=False).get_matching_blocks():
-            if m.size and abs(line[m.a][1] - near[m.b][1]) < 1 and (m.size >= 3 or m.size * 2 > len(line)):
+            # The middle one of the differences: one word's time can be far off.
+            if m.size and sorted(abs(line[m.a + k][1] - near[m.b + k][1]) for k in range(m.size))[m.size // 2] < 1 and (m.size >= 3 or m.size * 2 > len(line)):
                 gone.update(range(m.a, m.a + m.size))
-        if len(gone) * 3 >= len(line) * 2:
-            continue
-        left = [w for k, w in enumerate(line) if k not in gone]
-        out += lines_of(left)
+        few = 4 if len(gone) * 2 >= len(line) else 1
+        for echo, g in itertools.groupby(range(len(line)), gone.__contains__):
+            left = [line[k] for k in g]
+            if not echo and len(left) >= few:
+                out += lines_of(left)
     return out
 
 

@@ -362,6 +362,18 @@ class Words(unittest.TestCase):
                          self.say("me", 5.1, "The roof has to wait. I can order the paint on Monday then."))
         self.assertEqual(got, [("others", "The roof has to wait."), ("me", "I can order the paint on Monday then.")])
 
+    def test_a_short_sentence_of_mine_beside_a_long_echo_stays(self):
+        mine = "Could we ask for a second opinion"
+        far = "If it rains the work on the bird table moves by one day and the plan has to wait as well"
+        got = self.lines(self.say("others", 7.5, far), self.say("me", 5, mine) + self.say("me", 7.6, far))
+        self.assertEqual(got, [("me", mine), ("others", far)])
+
+    def test_an_echo_whose_first_word_has_a_wrong_time_goes(self):
+        far = "If it rains on Friday the paint has to wait"
+        others = self.say("others", 10, far)
+        others[0][1:3] = [4, 9.9]
+        self.assertEqual(self.lines(others, self.say("me", 10.1, far)), [("others", far)])
+
     def test_the_same_words_later_are_mine(self):
         got = self.lines(self.say("others", 5, "On Monday then."), self.say("me", 9, "On Monday then."))
         self.assertEqual(got, [("others", "On Monday then."), ("me", "On Monday then.")])
