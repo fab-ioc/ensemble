@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import bounded
 import changes
+import chat_store
 import functools
 import re
 import os
@@ -1249,8 +1250,8 @@ def mark_repeats_since() -> float:
     p = Path(_d.DASHBOARD_DIR) / REPEATS_SINCE_NAME
     if not p.exists() and not os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+            now = f"{time.time():.3f}\n"
+            chat_store.save("asks", "", p, now, text=now)
         except OSError as e:
             print(f"[asks] {REPEATS_SINCE_NAME} not written: {e!r}", flush=True)
     return repeats_since()

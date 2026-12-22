@@ -39,14 +39,12 @@ from __future__ import annotations
 
 import bounded
 import json
-import os
 import re
 import threading
 import time
 import uuid
 from pathlib import Path
-import changes
-import durable
+import chat_store
 
 _d = None  # the dashboard module, set by bind()
 
@@ -106,27 +104,7 @@ def _load(room_id: str) -> list[dict]:
 
 
 def _save(room_id: str, items: list[dict]) -> None:
-    p = _path(room_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    body = json.dumps({"version": 1, "roomId": room_id, "sends": items}, indent=1, ensure_ascii=True)
-    try:
-        durable.write_tmp(tmp, body)
-        for attempt in range(5):
-            try:
-                os.replace(tmp, p)
-                break
-            except OSError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-    changes.note("chat", room_id)
-    changes.note("inbox", room_id)      # a send not taken is on the attention list
+    chat_store.save("sends", room_id, _path(room_id), {"version": 1, "roomId": room_id, "sends": items})
 
 
 def _prune(items: list[dict], now: float) -> list[dict]:

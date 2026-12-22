@@ -1,0 +1,92 @@
+"""The one door for saves of a chat's record (#489, P547 step 5).
+
+A chat's record is its room (``chatroom.py``) and what the hub keeps beside
+it: its points, its threads, its sends, the queue of messages between POs and
+the mark of the cards' repeat rule. Every save of them ends in :func:`saved`,
+once the file is on disk and the module's own caches hold it: it moves the
+change counter (``changes.py``), and it is the one place where a later step
+writes the same record elsewhere (P547 step 6: a database).
+
+* The room is written by ``chatroom._write``. Code outside ``chatroom.py``
+  changes one with ``chatroom.change_room``, ``patch_room``,
+  ``patch_participant``, ``post_message`` and the like, never by writing a
+  copy of it back.
+* The records beside it are written by :func:`save`, called by the module
+  that owns the record.
+
+``tests/test_chat_store.py`` fails for code that goes round it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import changes
+import durable
+
+# What each record beside the room moves in the change counter.
+KINDS = {
+    "points": ("points", "inbox"),      # the open asks live in this ledger
+    "threads": ("threads",),
+    "sends": ("chat", "inbox"),         # a send not taken is on the attention list
+    "po_messages": ("inbox",),
+    "asks": (),                         # when the repeat rule began: no page shows it
+}
+
+
+def saved(area: str, room_id: str, record, kinds: tuple | None = None) -> None:
+    """A record was saved: ``record`` is it as saved, None when it was
+    deleted. ``kinds``: what it moves in the counter (KINDS when not given).
+    Called under the lock of the area's module, after the write; it never
+    fails the save."""
+    for kind in KINDS[area] if kinds is None else kinds:
+        changes.note(kind, room_id)
+
+
+def save(area: str, room_id: str, path: Path, record, *, text: str | None = None,
+         keep_prev: bool = False, then=None) -> None:
+    """Write one record beside the room, whole: on the disk, then renamed into
+    place. ``text``: what the file holds, when it is not ``record`` as JSON.
+    ``keep_prev`` keeps the file it replaces as ``<name>.prev``.
+    ``then(text)`` brings the caller's caches up to date before the save is
+    told. Raises OSError when the file cannot be written; nothing is told."""
+    if text is None:
+        # ASCII: a lone surrogate from a request body cannot fail the write.
+        text = json.dumps(record, indent=1, ensure_ascii=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        durable.write_tmp(tmp, text)
+        for attempt in range(5):
+            try:
+                if keep_prev and path.exists():
+                    try:
+                        os.replace(path, durable.prev_of(path))
+                    except OSError:
+                        pass
+                os.replace(tmp, path)
+                break
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    if then is not None:
+        then(text)
+    saved(area, room_id, record)
+
+
+def set_aside(path: Path) -> None:
+    """Keep a record that does not read under another name; the caller saves
+    the one that takes its place."""
+    try:
+        path.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}"))
+    except OSError:
+        pass

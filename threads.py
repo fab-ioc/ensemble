@@ -96,7 +96,6 @@ import functools
 import hashlib
 import json
 import math
-import os
 import re
 import threading
 import progress
@@ -104,8 +103,7 @@ import time
 from pathlib import Path
 
 import points
-import changes
-import durable
+import chat_store
 import turn_steps
 
 _d = None   # the dashboard module, set by bind()
@@ -351,8 +349,6 @@ def _made_rec(v: dict) -> dict:
 
 def _save_side(room_id: str, side: dict) -> None:
     p = _path(room_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     side["also"] = side.get("also", [])[-SIDE_KEEP:]
     notices = side.get("notices") or {}
     if len(notices) > NOTICES_KEEP:
@@ -365,20 +361,14 @@ def _save_side(room_id: str, side: dict) -> None:
                for a in sent[:-SIDE_KEEP] if a.get("mid")]
         sent = old + sent[-SIDE_KEEP:]
     side["sent"] = sent
-    try:
-        durable.write_tmp(tmp, json.dumps(side, indent=1, ensure_ascii=True))
-        os.replace(tmp, p)
-    finally:
+
+    def kept(body: str) -> None:
+        SAVES[room_id] = SAVES.get(room_id, 0) + 1
         try:
-            tmp.unlink()
+            _SIDE[room_id] = (p.stat().st_mtime_ns, json.loads(body))
         except OSError:
-            pass
-    SAVES[room_id] = SAVES.get(room_id, 0) + 1
-    try:
-        _SIDE[room_id] = (p.stat().st_mtime_ns, json.loads(json.dumps(side)))
-    except OSError:
-        _SIDE.pop(room_id, None)
-    changes.note("threads", room_id)
+            _SIDE.pop(room_id, None)
+    chat_store.save("threads", room_id, p, side, then=kept)
 
 
 def _side_sig(room_id: str) -> tuple:

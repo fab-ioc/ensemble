@@ -669,26 +669,24 @@ def _backfill_codex_session_ids(room: dict) -> None:
     if not found and not stayed:
         return
     # Persist on the full room (the caller holds the token-stripped view).
-    full = chatroom.get_room(rid, public=False)
-    if full is None:
-        return
-    for pp in full.get("participants", []):
-        if pp.get("identity") in stayed:
-            pp.pop("pendingNew", None)
-        if pp.get("identity") not in found:
-            continue
-        sid, new = found[pp["identity"]]
-        if not new:
-            # A fresh session's id (a rotation): a /new before it is over.
-            pp.pop("pendingNew", None)
-        elif pp.get("pendingNew"):
-            pp.pop("pendingNew", None)
-            if (pp.get("sessionId") or "") and pp.get("sessionId") != sid:
-                pp.setdefault("cleared", []).append({"fromSessionId": pp["sessionId"],
-                                                     "toSessionId": sid, "at": new.get("at")})
-            print(f"[command] {rid}/{pp.get('identity')}: the seat moved to session {sid}", flush=True)
-        pp["sessionId"] = sid
-    chatroom.update_room(full)
+    def follow(full: dict) -> None:
+        for pp in full.get("participants", []):
+            if pp.get("identity") in stayed:
+                pp.pop("pendingNew", None)
+            if pp.get("identity") not in found:
+                continue
+            sid, new = found[pp["identity"]]
+            if not new:
+                # A fresh session's id (a rotation): a /new before it is over.
+                pp.pop("pendingNew", None)
+            elif pp.get("pendingNew"):
+                pp.pop("pendingNew", None)
+                if (pp.get("sessionId") or "") and pp.get("sessionId") != sid:
+                    pp.setdefault("cleared", []).append({"fromSessionId": pp["sessionId"],
+                                                         "toSessionId": sid, "at": new.get("at")})
+                print(f"[command] {rid}/{pp.get('identity')}: the seat moved to session {sid}", flush=True)
+            pp["sessionId"] = sid
+    chatroom.change_room(rid, follow)
 
 
 PENDING_NEW_MAX_S = 86400
@@ -5046,38 +5044,42 @@ def _follow_new_conversation(room_id: str, identity: str, agent: str, sess=None,
     adopt to a conversation started since."""
     if agent != "codex":
         return
-    full = chatroom.get_room(room_id, public=False)
-    part = chatroom.participant(full, identity) if full else None
-    if not part:
-        return
     now = time.time()
-    part["pendingNew"] = {"fromSessionId": str(part.get("sessionId") or ""), "at": now,
-                          "command": command, "sentAt": sent_at or now}
     path, size = _codex_rollout_start(sess) if sess is not None else (None, -1)
-    if path and size >= 0:
-        part["pendingNew"].update(rollout=str(path), size=size)
-    chatroom.update_room(full)
-    _CODEX_SID_TRIED.pop(room_id, None)
+
+    def note(full: dict) -> bool:
+        part = chatroom.participant(full, identity)
+        if not part:
+            return False
+        part["pendingNew"] = {"fromSessionId": str(part.get("sessionId") or ""), "at": now,
+                              "command": command, "sentAt": sent_at or now}
+        if path and size >= 0:
+            part["pendingNew"].update(rollout=str(path), size=size)
+        return True
+    if chatroom.change_room(room_id, note) is not None:
+        _CODEX_SID_TRIED.pop(room_id, None)
 
 
 def _follow_cleared(room_id: str, identity: str, pty_id: str, session_id: str) -> bool:
     """Claude's ``/clear`` or ``/resume`` put another conversation in the same
     terminal (its SessionStart hook, source "clear" or "resume"): the seat
     follows it, the old one is kept in ``cleared``. True when the seat moved."""
-    full = chatroom.get_room(room_id, public=False) if room_id else None
-    part = chatroom.participant(full, identity) if full else None
-    if not part or not session_id or part.get("ptyId") != pty_id:
+    def follow(full: dict) -> bool:
+        part = chatroom.participant(full, identity)
+        if not part or part.get("ptyId") != pty_id:
+            return False
+        old = str(part.get("sessionId") or "")
+        if old == session_id:
+            return False
+        part.setdefault("cleared", []).append({"fromSessionId": old, "toSessionId": session_id,
+                                               "at": time.time()})
+        part["sessionId"] = session_id
+        return True
+    if not room_id or not session_id or chatroom.change_room(room_id, follow) is None:
         return False
-    old = str(part.get("sessionId") or "")
-    if old == session_id:
-        return False
-    part.setdefault("cleared", []).append({"fromSessionId": old, "toSessionId": session_id,
-                                           "at": time.time()})
-    part["sessionId"] = session_id
     sess = ptyrun.get(pty_id)
     if sess is not None and isinstance(getattr(sess, "meta", None), dict):
         sess.meta["sessionId"] = session_id
-    chatroom.update_room(full)
     print(f"[command] {room_id}/{identity}: the seat moved to session {session_id}", flush=True)
     return True
 
@@ -7976,13 +7978,12 @@ def make_joined_project(name: str) -> str:
     work = po_work_folder(project)
     room = chatroom.create_room(f"{name} PO"[:120], [{"identity": "claude", "agent": "claude"}])
     rid = room["id"]
-    full = chatroom.get_room(rid, public=False)
-    full.update(cwd=work, mode="solo", launched=False, projectId=pid, sharedCwd=True,
-                spec=made_po_charter(project), workspace={"mode": "inplace"})
-    part = chatroom.agent_participants(full)[0]
-    part["cwd"] = work
-    part["madePoAt"] = time.time()
-    chatroom.update_room(full)
+
+    def as_po(full: dict) -> None:
+        full.update(cwd=work, mode="solo", launched=False, projectId=pid, sharedCwd=True,
+                    spec=made_po_charter(project), workspace={"mode": "inplace"})
+        chatroom.agent_participants(full)[0].update(cwd=work, madePoAt=time.time())
+    chatroom.change_room(rid, as_po)
     assign_session_project(rid, pid)
     ok, msg = set_project_po(pid, rid)
     if not ok:
@@ -10014,6 +10015,23 @@ def assign_task_number(rid: str, project_id: str, room_full: dict | None = None,
                 if k in room:
                     room_full[k] = room[k]
         return n
+
+
+def _adopt(room_full: dict, spawn) -> None:
+    """Bring a past session in as a task: ``spawn()`` starts its agents on
+    ``room_full``, then the room is saved. When either fails, or the task was
+    deleted meanwhile, the terminals started are ended: nothing would name them."""
+    try:
+        before = _launch_seats(room_full)
+        spawn()
+        _save_launch(room_full, before, **{k: room_full[k] for k in ("cwd", "mode", "adopted")})
+    except BaseException:
+        for x in room_ptys(room_full["id"]):
+            try:
+                ptyrun.kill(x["id"])
+            except Exception:       # noqa: BLE001 — the others are ended too
+                pass
+        raise
 
 
 def number_adopted_room(room_full: dict) -> int | None:
@@ -18661,6 +18679,62 @@ class MissingFolderError(StartRoomError):
     is refused, never moved to another folder (seat_folders.py, ED-344)."""
 
 
+# What a launch settles on a seat: on its own copy of the room while the agents
+# start (tens of seconds), then in the stored room (_save_launch).
+LAUNCH_SEAT_FIELDS = ("agent", "model", "sessionKinds", "sessionId", "cwd", "ptyId", "specSeen", "hubStarted",
+                      "fresh", "lastExit", "resumedAt", "stoppedState", "conversationGone",
+                      "offNoticed", agent_switch.PENDING)
+
+
+def _launch_seats(room_full: dict) -> dict[str, dict]:
+    """Each seat's ``LAUNCH_SEAT_FIELDS`` before a launch changes them on its
+    copy: what :func:`_save_launch` compares with."""
+    return {p["identity"]: {k: copy.deepcopy(p[k]) for k in LAUNCH_SEAT_FIELDS if k in p}
+            for p in chatroom.agent_participants(room_full)}
+
+
+def _save_launch(room_full: dict, before: dict[str, dict], *, skip=(),
+                 defaults: dict | None = None, **fields) -> None:
+    """Save what a launch settled: the ``LAUNCH_SEAT_FIELDS`` it changed on its
+    copy ``room_full`` since ``before`` (:func:`_launch_seats`), but for the
+    ``skip`` seats, and the room's ``fields``; ``defaults`` only where the room
+    has none. The copy gets the room's fields too. All else in the stored room
+    stays: a message, a card moved, another seat given to another agent while
+    the agents started. Raises StartRoomError, with nothing saved, when the
+    task was deleted meanwhile, or a seat it started was given to another agent
+    or model: the caller ends the terminals it started."""
+    seats = {p["identity"]: p for p in chatroom.agent_participants(room_full)
+             if p["identity"] not in skip}
+
+    def runs(seat: dict) -> tuple:
+        return seat.get("agent") or "", seat.get("model") or ""
+
+    def settle(room: dict) -> None:
+        now = {p["identity"]: p for p in chatroom.agent_participants(room)}
+        for ident, held in seats.items():
+            was = before.get(ident, {})
+            # The launch may have moved the seat itself, and saved that (_move_off_seat).
+            if held.get("ptyId") != was.get("ptyId") and (
+                    ident not in now or runs(now[ident]) not in (runs(was), runs(held))):
+                raise StartRoomError("Its agents were changed while it started; start it again.")
+        for part in chatroom.agent_participants(room):
+            held, was = seats.get(part["identity"]), before.get(part["identity"], {})
+            for k in LAUNCH_SEAT_FIELDS if held is not None else ():
+                if (k in held) == (k in was) and held.get(k) == was.get(k):
+                    continue
+                if k in held:
+                    part[k] = copy.deepcopy(held[k])
+                else:
+                    part.pop(k, None)
+        if not room_full.get("folderMissing"):
+            room.pop("folderMissing", None)     # the start cleared the refusal
+        room.update({**{k: v for k, v in (defaults or {}).items() if k not in room}, **fields})
+    saved = chatroom.change_room(room_full["id"], settle)
+    if saved is None:
+        raise StartRoomError("the task went away before its agents were recorded")
+    room_full.update({**fields, **{k: saved.get(k, v) for k, v in (defaults or {}).items()}})
+
+
 def _move_off_seat(room_full: dict, part: dict) -> None:
     """The last guard of a fresh start (#445): a seat that still names a kind
     switched off in Settings starts on the other kind with that kind's default
@@ -19575,6 +19649,10 @@ def choose_first_launch_allocation(preferred: list[dict], snapshot: dict,
     return result(reason, False)
 
 
+def _save_allocation(rid: str, allocation: dict) -> None:
+    chatroom.change_room(rid, lambda room: room.update(allocation=allocation))
+
+
 def apply_first_launch_allocation(room_full: dict) -> dict | None:
     """Choose and persist a new task's agents exactly once, before spawning."""
     preferred = room_full.get("agentPreference")
@@ -19603,7 +19681,7 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
             for p in chatroom.agent_participants(room_full)
         ]
         room_full["allocation"] = allocation
-        chatroom.update_room(room_full)
+        _save_allocation(room_full["id"], allocation)
         _patch_task_json(room_full.get("taskDir", ""),
                          agents=allocation["chosen"], allocation=allocation)
         return allocation
@@ -19649,7 +19727,7 @@ def apply_first_launch_allocation(room_full: dict) -> dict | None:
         for p in chatroom.agent_participants(room_full)
     ]
     room_full["allocation"] = allocation
-    chatroom.update_room(room_full)
+    _save_allocation(room_full["id"], allocation)
     _patch_task_json(room_full.get("taskDir", ""),
                      agents=allocation["chosen"], allocation=allocation)
     # A seat that names a kind switched off in Settings (#445): said once.
@@ -20028,29 +20106,30 @@ def _create_task_locked(title, spec, project_id, project, workspace, prio, prefe
     members = [{"identity": pref["agent"], "agent": pref["agent"],
                 "model": pref.get("model", ""), "role": pref.get("role", "")}
                for pref in preferences]
-    room = chatroom.create_room(title, members)
-    room_full = chatroom.get_room(room["id"], public=False)
-    room_full["cwd"] = base
-    room_full["projectId"] = project_id
-    room_full["workspace"] = ws_meta
-    room_full["spec"] = spec            # the task's specification, shown in the UI
-    room_full["priority"] = prio        # 1 = highest … 5 = lowest (medium by default)
-    room_full["taskDir"] = ws_meta.get("taskDir", "")
-    # Project-backed workspaces (inplace/copy/worktree) are shared: agents
-    # collaborate on the same files, not isolated per-identity subdirs.
-    room_full["sharedCwd"] = ws_meta.get("mode", "empty") != "empty"
-    # 1 agent → a solo session the human drives directly (no chat tools,
-    # terminal-primary window). 2+ → an autonomous collaboration.
-    room_full["mode"] = "solo" if len(preferences) < 2 else "collab"
-    room_full["launched"] = False
-    room_full["agentPreference"] = preferences
-    # The solo exception is intentionally opt-in. Rooms created before this
-    # field existed behave exactly as they did before (allowance-aware).
-    room_full["lineupPickedByHuman"] = bool(human)
+    # In the room's first write, BEFORE any launch, so an interrupted spawn
+    # leaves a resumable draft, not a corrupt room with no cwd.
+    room_full = room = chatroom.create_room(title, members, fields={
+        "cwd": base,
+        "projectId": project_id,
+        "workspace": ws_meta,
+        "spec": spec,                   # the task's specification, shown in the UI
+        "priority": prio,               # 1 = highest … 5 = lowest (medium by default)
+        "taskDir": ws_meta.get("taskDir", ""),
+        # Project-backed workspaces (inplace/copy/worktree) are shared: agents
+        # collaborate on the same files, not isolated per-identity subdirs.
+        "sharedCwd": ws_meta.get("mode", "empty") != "empty",
+        # 1 agent → a solo session the human drives directly (no chat tools,
+        # terminal-primary window). 2+ → an autonomous collaboration.
+        "mode": "solo" if len(preferences) < 2 else "collab",
+        "launched": False,
+        "agentPreference": preferences,
+        # The solo exception is intentionally opt-in. Rooms created before this
+        # field existed behave exactly as they did before (allowance-aware).
+        "lineupPickedByHuman": bool(human),
+        **({"no": task_no, "noProjectId": project_id} if task_no else {}),
+    })
     if project_id:
         assign_session_project(room["id"], project_id)
-    if task_no:
-        room_full["no"], room_full["noProjectId"] = task_no, project_id
     if ws_meta.get("taskDir"):
         _write_task_json(ws_meta["taskDir"], {
             "roomId": room["id"], "projectId": project_id, "title": title,
@@ -20067,9 +20146,6 @@ def _create_task_locked(title, spec, project_id, project, workspace, prio, prefe
             "lineupPickedByHuman": bool(human),
             "mode": room_full["mode"], "workspace": ws_meta,
             "createdAt": int(time.time())})
-    # Persist BEFORE any launch so an interrupted spawn leaves a resumable
-    # draft, not a corrupt room with no cwd.
-    chatroom.update_room(room_full)
     if project_id and assign_task_number(room["id"], project_id, room_full, no=task_no) is None:
         print(f"task numbers: {room['id']} \u201c{title}\u201d was created in {project_id} without a number",
               flush=True)
@@ -20104,12 +20180,12 @@ def update_task(rid: str, title=None, spec=None, priority=None, workflow=None,
     room = chatroom.get_room(rid, public=False)
     if room is None:
         return False, None, "no_such_room"
-    patch = {}
+    patch, new = {}, {}     # task.json's fields, the room's
     if title is not None:
         t = str(title).strip()[:120]
         if not t:
             return False, None, "empty_title"
-        room["title"] = t
+        new["title"] = t
         patch["title"] = t
         labels = load_labels()
         if rid in labels:              # a UI rename would otherwise mask the change
@@ -20122,18 +20198,18 @@ def update_task(rid: str, title=None, spec=None, priority=None, workflow=None,
         if s != (room.get("spec") or "").strip():
             # When it was last amended: an amendment after a task's open ask
             # answers it (attention._open_to_human).
-            room["specAt"] = time.time()
+            new["specAt"] = time.time()
         else:
             # Only the whitespace around it: the spec, and its revision, stay
             # as they are (no owner is told, so none may read it as new).
             s = room.get("spec") or s
-        room["spec"] = s
+        new["spec"] = s
         patch["spec"] = s
     if priority is not None:
         n = normalize_priority(priority)
         if n is None:
             return False, None, "bad_priority"
-        room["priority"] = n
+        new["priority"] = n
         patch["priority"] = n
     if workflow is not None:
         w = normalize_workflow(workflow)
@@ -20142,15 +20218,17 @@ def update_task(rid: str, title=None, spec=None, priority=None, workflow=None,
         if room.get("pruned") and w != "done":
             # Its folder and conversations are gone: it can never run again.
             return False, None, "pruned"
-        room["workflow"] = w
+        new["workflow"] = w
         # When the card was last moved, by anyone: a merge only moves a card
         # nobody has moved since (digest._settle_merges).
-        room["workflowAt"] = time.time()
-        room["workflowPerson"] = w if by_person else None
+        new["workflowAt"] = time.time()
+        new["workflowPerson"] = w if by_person else None
         patch["workflow"] = w
     if not patch:
         return False, None, "nothing_to_change"
-    chatroom.update_room(room)
+    room = chatroom.change_room(rid, lambda now: now.update(new))
+    if room is None:
+        return False, None, "no_such_room"
     _patch_task_json(room.get("taskDir", ""), **patch)
     return True, room, ""
 
@@ -20339,11 +20417,14 @@ def reassign_task(rid: str, agent_list, human: bool = False) -> tuple[bool, dict
     assigned = [{"identity": pp["identity"], "agent": pp.get("agent", ""),
                  "model": pp.get("model", ""), "role": pp.get("role", "")}
                 for pp in chatroom.agent_participants(room)]
-    room["lineupPickedByHuman"] = bool(human)
-    room["agentPreference"] = preferences
-    if not room.get("launched", True):
-        room.pop("allocation", None)
-    chatroom.update_room(room)
+
+    def picked(now: dict) -> None:
+        now.update(lineupPickedByHuman=bool(human), agentPreference=preferences)
+        if not now.get("launched", True):
+            now.pop("allocation", None)
+    room = chatroom.change_room(rid, picked)
+    if room is None:
+        return False, None, "no_such_room"
     _patch_task_json(room.get("taskDir", ""), agents=assigned, mode=room["mode"],
                      lineupPickedByHuman=bool(human),
                      agentPreference=preferences,
@@ -20516,8 +20597,7 @@ def move_task(rid: str, project_id: str) -> bool:
     if room is None:
         return False
     assign_session_project(rid, project_id)
-    room["projectId"] = project_id
-    chatroom.update_room(room)
+    chatroom.change_room(rid, lambda now: now.update(projectId=project_id))
     _patch_task_json(room.get("taskDir", ""), projectId=project_id)
     # The next number there; the old one stays in previousNos.
     assign_task_number(rid, project_id)
@@ -23886,6 +23966,7 @@ class Handler(BaseHTTPRequestHandler):
         spec / collaboration briefing). Marks the room launched. Returns
         [{identity, ptyId}]."""
         apply_first_launch_allocation(room_full)
+        before = _launch_seats(room_full)
         task = room_full.get("spec", "") or ""
         collab = room_full.get("mode") != "solo"
         launched = []
@@ -23902,15 +23983,10 @@ class Handler(BaseHTTPRequestHandler):
             launched.append({"identity": part["identity"], "agent": part.get("agent", ""),
                              "model": part.get("model", ""), "role": part.get("role", ""),
                              "ptyId": info["ptyId"]})
-        room_full["launched"] = True
-        room_full["launchedAt"] = time.time()
-        room_full["status"] = "active"
-        room_full["hopCount"] = 0
-        room_full["waitingFor"] = ""
         # Pin the column on launch rather than on the owner's first drag:
         # correctness must not depend on a gesture nobody has a reason to make.
-        room_full.setdefault("workflow", "inprogress")
-        chatroom.update_room(room_full)
+        _save_launch(room_full, before, launched=True, launchedAt=time.time(), status="active",
+                     hopCount=0, waitingFor="", defaults={"workflow": "inprogress"})
         if launched:
             reopen_done(room_full.get("id", ""), "started")
         return launched
@@ -24012,6 +24088,7 @@ class Handler(BaseHTTPRequestHandler):
         # delivery) is never launched a second time: it stays as it is, and
         # what is held for it is typed once its screen is settled.
         running = [p["identity"] for p in agents_in if _pty_alive(p.get("ptyId"))]
+        before = _launch_seats(room_full)
         for part in agents_in:
             if part["identity"] in running:
                 resumed.append({"identity": part["identity"], "ptyId": part["ptyId"]})
@@ -24103,29 +24180,11 @@ class Handler(BaseHTTPRequestHandler):
             resumed.append({"identity": part["identity"], "ptyId": info["ptyId"]})
         # A room back only because the hub restarted is where it was: one
         # waiting for the person, or paused at its hop limit, stays so.
-        if not keep_state:
-            room_full["status"] = "active"
-            room_full["hopCount"] = 0
-            room_full["waitingFor"] = ""
-        if running:
-            # A running agent may post meanwhile: write only what changed,
-            # under the room lock, so a message of its is never overwritten.
-            rid = room_full["id"]
-            for part in agents_in:
-                if part["identity"] in running:
-                    continue
-                keep = {k: part[k] for k in ("ptyId", "cwd", "sessionId", "specSeen", "hubStarted")
-                        if k in part}
-                gone = tuple(k for k in ("lastExit", "fresh", "resumedAt", "stoppedState")
-                             if k not in part)
-                chatroom.patch_participant(rid, part["identity"], keep, drop=gone)
-            if not keep_state:
-                chatroom.patch_room(rid, status="active", hopCount=0, waitingFor="")
-        else:
-            if resumed:
-                room_full["launchedAt"] = time.time()
-            chatroom.update_room(room_full)
-        for line in lost_notices:       # only after the room is written (post_notice rewrites it)
+        # A seat that ran on is left as its agent keeps it.
+        _save_launch(room_full, before, skip=running,
+                     **({} if keep_state else {"status": "active", "hopCount": 0, "waitingFor": ""}),
+                     **({"launchedAt": time.time()} if resumed and not running else {}))
+        for line in lost_notices:       # only once the seats are written
             chatroom.post_notice(room_full["id"], rotation.SENDER, line, {"noticeKind": "rotation"})
         self._told = sorted(r["identity"] for r in resumed if notify.get(r["identity"]))
         self._deliver_after_resume(
@@ -25101,43 +25160,36 @@ class Handler(BaseHTTPRequestHandler):
                 room = chatroom.create_room(f"{project.get('name') or pid} PO"[:120],
                                             [{"identity": agent_key, "agent": agent_key}])
                 rid, made_room = room["id"], True
-                room_full = chatroom.get_room(rid, public=False)
-                room_full["cwd"] = work
-                room_full["mode"] = "solo"
-                room_full["launched"] = False
-                part = chatroom.agent_participants(room_full)[0]
-                part["cwd"] = work
+                own, seat = {"cwd": work, "mode": "solo", "launched": False}, {"cwd": work}
             elif not rid:
                 title = (label or project.get("name") or f"{agent_key} {sid[:8]}")[:120]
                 room = chatroom.create_room(title, [{"identity": agent_key, "agent": agent_key}])
                 rid, made_room = room["id"], True
-                room_full = chatroom.get_room(rid, public=False)
-                room_full["cwd"] = cwd
-                room_full["mode"] = "solo"
-                room_full["adopted"] = True
-                part = chatroom.agent_participants(room_full)[0]
-                part["sessionId"] = sid
-                part["cwd"] = cwd          # resumed in place: where the conversation was started
+                own = {"cwd": cwd, "mode": "solo", "adopted": True}
+                seat = {"sessionId": sid, "cwd": cwd}   # resumed in place: where the conversation was started
             else:
-                part = agents_in[0]
+                part, own, seat = agents_in[0], {}, {}
                 before = {"room": {k: room_full.get(k) for k in ("projectId", "spec", "sharedCwd", "workspace")},
                           "part": {k: part.get(k) for k in ("madePoAt", "nextCwd")},
                           "link": load_session_projects().get(rid, "")}
-            room_full["projectId"] = pid
-            room_full["sharedCwd"] = True
-            room_full["spec"] = made_po_charter(project)
+            own.update(projectId=pid, sharedCwd=True, spec=made_po_charter(project))
             if project.get("kind") == "documents":
-                room_full["workspace"] = {"mode": "inplace"}
+                own["workspace"] = {"mode": "inplace"}
             # The PO's cool-down counts from here (rotation._session_started):
             # it writes its handover before the hub asks it to make way.
-            part["madePoAt"] = time.time()
-            # A conversation continues only where it was started; the fresh
-            # session of its first rotation starts where a PO works.
+            seat["madePoAt"] = time.time()
             work = po_work_folder(project)
-            part.pop("nextCwd", None)
-            if work and os.path.isdir(work) and not _same_folder(work, part.get("cwd") or room_full.get("cwd", "")):
-                part["nextCwd"] = os.path.normpath(work)
-            chatroom.update_room(room_full)
+
+            def as_po(room: dict) -> None:
+                room.update(own)
+                part = chatroom.agent_participants(room)[0]
+                part.update(seat)
+                # A conversation continues only where it was started; the fresh
+                # session of its first rotation starts where a PO works.
+                part.pop("nextCwd", None)
+                if work and os.path.isdir(work) and not _same_folder(work, part.get("cwd") or room.get("cwd", "")):
+                    part["nextCwd"] = os.path.normpath(work)
+            room_full = chatroom.change_room(rid, as_po) or room_full
             assign_session_project(rid, pid)
             # No task number: a project's PO is not one of its tasks.
             ok, msg = set_project_po(pid, rid)
@@ -25163,14 +25215,13 @@ class Handler(BaseHTTPRequestHandler):
                 chatroom.delete_room(rid)
             elif before:
                 assign_session_project(rid, before["link"])
-                back = chatroom.get_room(rid, public=False)
-                if back is not None:
-                    for k, v in before["room"].items():
-                        back.pop(k, None) if v is None else back.__setitem__(k, v)
-                    bpart = chatroom.agent_participants(back)[0]
-                    for k, v in before["part"].items():
-                        bpart.pop(k, None) if v is None else bpart.__setitem__(k, v)
-                    chatroom.update_room(back)
+
+                def as_before(back: dict) -> None:
+                    for rec, was in ((back, before["room"]),
+                                     (chatroom.agent_participants(back)[0], before["part"])):
+                        for k, v in was.items():
+                            rec.pop(k, None) if v is None else rec.__setitem__(k, v)
+                chatroom.change_room(rid, as_before)
             if brought and brought.get("undo"):
                 brought["undo"]()       # only what this request copied, before the folder itself
             if undo_project:
@@ -27457,14 +27508,13 @@ class Handler(BaseHTTPRequestHandler):
             if not rid or not isinstance(roles, dict):
                 self._send_json(400, {"error": "missing_fields"})
                 return
-            room_full = chatroom.get_room(rid, public=False)
-            if room_full is None:
+            def assign(room: dict) -> None:
+                for part in chatroom.agent_participants(room):
+                    if part["identity"] in roles:
+                        part["role"] = (str(roles[part["identity"]]) or "").strip()[:400]
+            if chatroom.change_room(rid, assign) is None:
                 self._send_json(404, {"error": "no_such_room"})
                 return
-            for part in room_full.get("participants", []):
-                if part.get("kind") == "agent" and part["identity"] in roles:
-                    part["role"] = (str(roles[part["identity"]]) or "").strip()[:400]
-            chatroom.update_room(room_full)
             self._send_json(200, {"ok": True, "room": chatroom.get_room(rid)})
             return
         if p == "/api/room/agents":
@@ -27566,13 +27616,17 @@ class Handler(BaseHTTPRequestHandler):
                 room_full["adopted"] = True
                 parts = [pp for pp in room_full["participants"]
                          if pp.get("kind") == "agent"]
-                for part, m in zip(parts, members_in):
-                    part["sessionId"] = (m.get("sessionId") or "").strip()
-                    part["cwd"] = (m.get("cwd") or "").strip()
-                    info = self._resume_room_agent_pty(room_full, part,
-                                                       collab=not solo)
-                    part["ptyId"] = info["ptyId"]
-                chatroom.update_room(room_full)
+
+                def spawn_all():
+                    for part, m in zip(parts, members_in):
+                        part["sessionId"] = (m.get("sessionId") or "").strip()
+                        part["cwd"] = (m.get("cwd") or "").strip()
+                        part["ptyId"] = self._resume_room_agent_pty(room_full, part, collab=not solo)["ptyId"]
+                try:
+                    _adopt(room_full, spawn_all)
+                except StartRoomError as e:
+                    self._send_json(409, {"error": "start_failed", "message": str(e)})
+                    return
                 number_adopted_room(room_full)
                 self._send_json(200, {"ok": True,
                                       "room": chatroom.get_room(room["id"])})
@@ -27597,12 +27651,17 @@ class Handler(BaseHTTPRequestHandler):
             room_full["adopted"] = True
             part = next(p for p in room_full["participants"]
                         if p.get("kind") == "agent")
-            part["sessionId"] = sid
-            part["cwd"] = cwd          # resume in place (no per-agent subfolder)
-            # A past session opened to drive by hand: its prompts stay.
-            info = self._resume_room_agent_pty(room_full, part, collab=False, human=True)
-            part["ptyId"] = info["ptyId"]
-            chatroom.update_room(room_full)
+
+            def spawn():
+                part["sessionId"] = sid
+                part["cwd"] = cwd          # resume in place (no per-agent subfolder)
+                # A past session opened to drive by hand: its prompts stay.
+                part["ptyId"] = self._resume_room_agent_pty(room_full, part, collab=False, human=True)["ptyId"]
+            try:
+                _adopt(room_full, spawn)
+            except StartRoomError as e:
+                self._send_json(409, {"error": "start_failed", "message": str(e)})
+                return
             number_adopted_room(room_full)
             self._send_json(200, {"ok": True,
                                   "room": chatroom.get_room(room["id"])})

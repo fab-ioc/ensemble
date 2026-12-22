@@ -47,6 +47,7 @@ from pathlib import Path
 
 from backends.base import DASHBOARD_DIR
 import changes
+import chat_store
 import durable
 import filetable
 
@@ -770,31 +771,33 @@ def _less_marks(m: dict) -> dict:
 
 
 def _note_write(old: dict | None, room: dict, said: bool) -> None:
-    """Count a write (changes.py): always the chat, and the task and the inbox
+    """Tell a write (chat_store.saved): always the chat, and the task and the inbox
     when a field of theirs is another than before. ``said``: a message came,
     went or changed (more than its read marks), which may open or settle an ask."""
+    kinds, was = ["chat"], old or {}
     with changes.guarded():
-        rid, was = room["id"], old or {}
-        changes.note("chat", rid)
         if old is None or any(was.get(k) != room.get(k)
                               for k in (was.keys() | room.keys()) - _CHAT_FIELDS):
-            changes.note("tasks", rid)
+            kinds.append("tasks")
         if old is None or said or any(was.get(k) != room.get(k)
                                       for k in (was.keys() | room.keys()) - _NOT_INBOX_FIELDS):
-            changes.note("inbox", rid)
+            kinds.append("inbox")
+    chat_store.saved("chat", room["id"], room, tuple(kinds))
 
 
 # ---------------------------------------------------------------------------
 # Room lifecycle
 # ---------------------------------------------------------------------------
 
-def create_room(title: str, members: list[dict], max_hops: int = DEFAULT_MAX_HOPS) -> dict:
+def create_room(title: str, members: list[dict], max_hops: int = DEFAULT_MAX_HOPS,
+                fields: dict | None = None) -> dict:
     """Create a room from a list of agent members.
 
     Each ``member`` is a dict describing a live agent session:
         {identity, agent, pid, sessionId, cwd, label}
     The human participant (`user`) is always added implicitly. Every agent is
-    issued a bearer token used to authenticate its MCP calls.
+    issued a bearer token used to authenticate its MCP calls. ``fields``: more
+    fields of the room, in its first write.
     """
     with _LOCK:
         room_id = "room-" + uuid.uuid4().hex[:8]
@@ -835,6 +838,7 @@ def create_room(title: str, members: list[dict], max_hops: int = DEFAULT_MAX_HOP
             "hopCount": 0,
             "maxHops": int(max_hops),
             "waitingFor": "",            # identity the room is blocked on (human)
+            **(fields or {}),
         }
         _write(room)
         return room
@@ -1012,8 +1016,9 @@ NUMBER_FIELDS = ("no", "noProjectId", "previousNos")
 
 
 def update_room(room: dict) -> None:
-    """Persist a full (non-public) room dict — used by the launcher to record
-    the working dir and each participant's session id/pid after spawning.
+    """Persist a full (non-public) room dict. For the tests' own rooms and the
+    tools: the hub's code uses :func:`change_room`, since a copy written back
+    whole undoes what was saved since it was read (test_chat_store.py).
 
     A task's number is written only by :func:`set_task_number`, so a copy
     read before it was given, or before a move renumbered it, never undoes it:
@@ -1104,6 +1109,23 @@ def mark_conversation_gone(room_id: str, identity: str, sid: str) -> bool:
         if hit:
             _write(room)
         return hit
+
+
+def change_room(room_id: str, change, *, touch: bool = True) -> dict | None:
+    """``change(room)`` made on the room as stored, and saved, under the room
+    lock: what others saved meanwhile stays. ``change`` returns False when
+    there is nothing to save; it must be quick (no start of an agent, no
+    network), for every chat waits for the lock. ``touch``: the task was
+    active now (``updatedAt``). Returns the full room, or None when it no
+    longer exists or nothing was saved."""
+    with _LOCK:
+        room = _load(room_id)
+        if room is None or change(room) is False:
+            return None
+        if touch:
+            room["updatedAt"] = _now()
+        _write(room)
+        return room
 
 
 def patch_room(room_id: str, **fields) -> dict | None:
@@ -1345,8 +1367,7 @@ def delete_room(room_id: str) -> bool:
                 path.unlink()
             except (FileNotFoundError, OSError):
                 pass
-        for kind in ("chat", "tasks", "inbox"):
-            changes.note(kind, room_id)
+        chat_store.saved("chat", room_id, None, ("chat", "tasks", "inbox"))
         return True
 
 

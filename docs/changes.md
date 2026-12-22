@@ -123,7 +123,33 @@ looks for writes (`open` to write, `write_text`, `durable.write_tmp`,
 
 For those nothing but this page reminds you.
 
+## The chat store
+
+A chat's room, its points, threads and sends, the queue of messages between
+POs and the mark of the cards' repeat rule are saved through one module,
+`chat_store.py` (#489, P547 step 5). It moves the counter for them, so their
+modules never call `changes.note`.
+
+- **A room** is written by `chatroom.py` alone. Other code hands its change
+  over: `chatroom.change_room(room_id, change)` runs `change(room)` on the room
+  as stored, under the room lock, and saves it; `patch_room` and
+  `patch_participant` set fields. A copy read earlier is never written back
+  whole: that would undo what was saved since. `update_room` does so and is for
+  tests and tools only.
+- **A record beside the room** is written with
+  `chat_store.save(area, room_id, path, record)`, by the module that owns it.
+- **A record deleted** is told with `chat_store.saved(area, room_id, None)`.
+
+`chat_store.saved` hears of every one of these saves, after the file is on
+disk. A new kind of record gets its line in `chat_store.KINDS`.
+`tests/test_chat_store.py` fails for code that writes one of these files itself,
+and for a room changed in memory outside `change_room`; a change of a working
+copy is listed there with its reason.
+
 ## Adding a save
+
+For a chat's records see above. For anything else:
+
 
 Call `changes.note(kind, id)` after the write succeeded. It is cheap and takes
 no other lock. For something written or read on a timer, use
