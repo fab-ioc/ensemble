@@ -6,9 +6,11 @@ import http.client
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import changes  # noqa: E402
 import dashboard  # noqa: E402
+import experimental  # noqa: E402
 import front_door  # noqa: E402
 import startup  # noqa: E402
 
@@ -526,6 +529,80 @@ class FrontDoorTests(unittest.TestCase):
                 s._loop.call_soon_threadsafe(s._server.stop.set)
                 self.assertTrue(wait(lambda: s._plain))
                 self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
+
+
+
+
+@unittest.skipIf(front_door_app is None, "the front door's packages are not installed")
+@unittest.skipIf(os.name == "nt", "ends the hub and its helper with POSIX signals")
+class RealHubTests(unittest.TestCase):
+    """dashboard.py itself, started as a person starts it, its home a scratch folder."""
+
+    @unittest.skipUnless(experimental.allowed(), "the database needs Experimental, not offered to this user")
+    def test_the_indexer_helper_runs_behind_the_door(self):
+        # #493's helper is a program the hub starts; both servers show its state
+        # and the search it serves finds a room's words.
+        with tempfile.TemporaryDirectory(prefix="ens-door-hub-", ignore_cleanup_errors=True) as home:
+            state = Path(home) / ".ensemble"
+            (state / "rooms").mkdir(parents=True)
+            (state / "settings.json").write_text(json.dumps(
+                {"experimental": True, "database": True, "setupWizardDone": True}), encoding="utf-8")
+            (state / "rooms" / "room-1.json").write_text(json.dumps(
+                {"id": "room-1", "no": 1, "title": "Bicycle", "spec": "", "updatedAt": 5, "messages": [
+                    {"id": "m1", "ts": 100, "from": "user", "to": "claude", "text": "the brakes squeal"}]}),
+                encoding="utf-8")
+            with socket.socket() as s:
+                s.bind((LOOPBACK_HOST, 0))
+                port = s.getsockname()[1]
+            log = Path(home) / "hub.log"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ENSEMBLE_")}
+            env.update(HOME=home, USERPROFILE=home, ENSEMBLE_TEST_HOME=home, CODEX_HOME=str(Path(home) / ".codex"),
+                       ENSEMBLE_BIND=LOOPBACK_HOST, ENSEMBLE_FRONT_DOOR="1", PYTHONIOENCODING="utf-8")
+            hub = subprocess.Popen([sys.executable, str(ROOT / "dashboard.py"), "--port", str(port), "--log", str(log)],
+                                   cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            def get(path):
+                c = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=30)
+                try:
+                    c.request("GET", path)
+                    return json.loads(c.getresponse().read())
+                finally:
+                    c.close()
+
+            def until(what, seconds=90):
+                end, got = time.monotonic() + seconds, None
+                while time.monotonic() < end and hub.poll() is None:
+                    with contextlib.suppress(OSError, ValueError, http.client.HTTPException):
+                        got = get("/api/health")
+                        if what(got):
+                            return got
+                    time.sleep(0.1)
+                self.fail(f"{got}\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
+
+            pids = []
+            try:
+                helper = until(lambda h: h.get("indexer", {}).get("state") == "on" and h["phase"] != "starting")["indexer"]
+                pids.append(helper["pid"])
+                self.assertEqual((helper["left"], helper["starts"]), (0, 1))
+                self.assertIn("[front door] on: ", log.read_text(encoding="utf-8"), "the front door has the port")
+                self.assertIn("the brakes squeal", json.dumps(get("/api/find?q=brakes&seq=1")))
+                os.kill(helper["pid"], signal.SIGTERM)
+                again = until(lambda h: h["indexer"].get("state") == "on" and h["indexer"]["pid"] != helper["pid"])
+                pids.append(again["indexer"]["pid"])
+                self.assertEqual(again["indexer"]["starts"], 2)
+                hub.send_signal(signal.SIGINT)
+                hub.wait(30)
+                end = time.monotonic() + 10
+                while time.monotonic() < end and dashboard.pid_alive(pids[-1]):
+                    time.sleep(0.1)
+                self.assertFalse(dashboard.pid_alive(pids[-1]), "the helper ends with the hub")
+            finally:
+                if hub.poll() is None:
+                    hub.kill()
+                    hub.wait(10)
+                with contextlib.suppress(OSError, ValueError, KeyError):
+                    os.kill(json.loads((state / "pty-host.json").read_text(encoding="utf-8"))["pid"], signal.SIGTERM)
 
 
 if __name__ == "__main__":
