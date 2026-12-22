@@ -1,0 +1,540 @@
+"""The task and project lists read from the database (#494, P547 step 9).
+
+``state_db.py`` writes what the hub's files hold to a database beside them.
+This module gives the lists their rooms and their project files from there,
+the way ``Settings > Experimental > Where the hub reads from`` says:
+
+* **files**: as ever; nothing here runs.
+* **side by side**: the files answer. A thread compares them with what the
+  database would have answered (:class:`Compare`), and every difference is
+  logged once and told to the PO the first time.
+* **database**: the database answers, while it is written and its last check
+  found it the same as the files (``state_db.may_read``); any other moment
+  (:class:`NotNow`) that one answer comes from the files.
+
+A task is given as a card (``chatroom.CARD_KEY``): its record without its
+messages, with the facts the lists show of them (``list_facts.py``). Changes
+to a room or a project always read the files. ``docs/database.md`` says more.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import app_version
+import chatroom
+import list_facts
+import state_db
+
+MODES = ("files", "side", "database")
+SETTLE_S = 1.0              # a list waits this long at most for the saves before it
+COMPARE_EVERY_S = 5.0
+COMPARE_TRIES = 3           # what differs is looked at again: it may be moving
+LOG_NAME = "lists-differences.jsonl"
+LOG_LINES = 2000            # the log keeps this many at most, the newest
+STATUS_EVERY_S = 600.0      # the compared count goes to the status file this often
+SAY_EVERY_S = 60.0
+ROUNDTRIP_S = 900.0
+_SECRET = re.compile(r"token|secret|password|api_?key", re.I)
+
+
+class NotNow(Exception):
+    """The database cannot answer this time; the text says why."""
+
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+_LOCK = threading.RLock()       # one reader at a time: one connection, one set of cards
+
+
+class _Held:
+    """The open connection and the rooms read so far."""
+
+    def __init__(self, writer, state_dir: Path):
+        self.writer, self.dir = writer, Path(state_dir)
+        self.store = state_db.Store(self.dir / state_db.DB_NAME, read_only=True)
+        self.version = None                                     # PRAGMA data_version of the cards
+        self.stats: dict[str, tuple] = {}                       # room id -> (stat of its file, of its log)
+        self.cards: dict[str, tuple[str, dict]] = {}            # room id -> (revision, card)
+
+
+_HELD: _Held | None = None
+
+
+def close() -> None:
+    """Let go of the database (a test's end, the hub's)."""
+    global _HELD
+    with _LOCK:
+        h, _HELD = _HELD, None
+        if h:
+            h.store.close()
+
+
+def _held(trusted: bool) -> _Held:
+    """The reader of the database being written now, everything saved so far
+    in it. ``trusted``: only while its last check found no difference."""
+    global _HELD
+    got = state_db.reader(SETTLE_S)
+    if got is None:
+        raise NotNow("the database is not being written, or was not up to date in time")
+    if trusted and not state_db.may_read():
+        raise NotNow("the last check of the database found differences, or none was made yet")
+    if _HELD is None or _HELD.writer is not got[0]:
+        close()
+        _HELD = _Held(*got)
+    return _HELD
+
+
+def _failed(e: Exception) -> NotNow:
+    close()
+    return NotNow(f"the database was not read ({type(e).__name__}: {e})")
+
+
+def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str, dict] | None:
+    """A room as chatroom._read and _make_card give it, with its revision as
+    chatroom._entry writes it; None where chatroom has no room to give."""
+    row = store.conn.execute("SELECT head FROM chats WHERE id=?", (room_id,)).fetchone()
+    try:
+        room = json.loads(row[0].removeprefix("\ufeff")) if row else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(room, dict) or not room.get("id"):
+        return None
+    inline = room.pop("messages", None)
+    if isinstance(room.get("messageLog"), dict):
+        state = None
+        if logged:
+            state = store.facts_of(room_id)
+            if state is None:
+                raise NotNow(f"what the lists say from the messages of {room_id} is not in the database")
+        elif chatroom._logged_count(room) > 0:
+            return None                     # its log is missing: the room is not read
+        if isinstance(inline, list):        # an older hub wrote them beside the log
+            ids = {i for i, in store.conn.execute("SELECT id FROM messages WHERE chat=?", (room_id,))} if logged else set()
+            inline = [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
+        else:
+            inline = []
+        state = list_facts.fold(state, inline)
+    else:
+        state = list_facts.fold(None, inline if isinstance(inline, list) else [])
+    room.pop("messageLog", None)
+    signature = f"{stat[1]}:{stat[0]}"
+    revision = f'{room["_revision"]}:{signature}' if room.get("_revision") else signature
+    room[chatroom.CARD_KEY] = list_facts.facts(state, room)
+    return revision, room
+
+
+def _refresh(h: _Held) -> None:
+    """Read the rooms whose file or log changed since the last time."""
+    conn = h.store.conn
+    version = conn.execute("PRAGMA data_version").fetchone()[0]
+    if version == h.version:
+        return
+    conn.execute("BEGIN")                   # one moment of the database for all of it
+    try:
+        stats: dict[str, list] = {}
+        for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
+            stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
+        for room, (head, log) in stats.items():
+            if h.stats.get(room) == (head, log):
+                continue
+            card = _card(h.store, room, head, log is not None) if head else None
+            if card:
+                h.cards[room] = card
+            else:
+                h.cards.pop(room, None)
+            h.stats[room] = (head, log)
+        for gone in h.stats.keys() - stats.keys():
+            h.stats.pop(gone)
+            h.cards.pop(gone, None)
+        h.version = version
+    finally:
+        conn.execute("COMMIT")
+
+
+def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
+    """Every room as a card, newest first, as chatroom.list_rooms(copy_rooms=
+    False) gives them (read them, never change them). Raises NotNow."""
+    with _LOCK:
+        try:
+            h = _held(trusted)
+            _refresh(h)
+        except (sqlite3.Error, OSError, RuntimeError) as e:
+            raise _failed(e) from e
+        entries = list(h.cards.values())
+    if revisions is not None:
+        revisions.update((r["id"], rev) for rev, r in entries)
+    out = [chatroom._public(r) for _rev, r in entries]
+    out.sort(key=lambda r: r.get("updatedAt", 0), reverse=True)
+    return out
+
+
+def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool = True) -> dict[str, bytes]:
+    """The bytes of the project.json files at ``paths`` and of the state
+    folder's ``records`` (projects.json ...), by path; one that is not there
+    is left out. Raises NotNow when they are not the files' of this moment."""
+    with _LOCK:
+        try:
+            for attempt in range(2):
+                h = _held(trusted)
+                conn = h.store.conn
+                conn.execute("BEGIN")
+                try:
+                    held = {p: (m, s) for p, m, s in conn.execute("SELECT path, mtime, size FROM project_files")}
+                    held.update((r, h.store.held_one(r)) for r in records)
+                    want = {str(p): state_db._stat(p) for p in paths}
+                    want.update((r, state_db._stat(h.dir / r)) for r in records)
+                    if all(held.get(p) == st for p, st in want.items()):
+                        out = dict(conn.execute("SELECT path, body FROM project_files"))
+                        out = {p: out[p] for p in map(str, paths) if p in out}
+                        out.update((r, h.store.content(r)) for r in records if want[r])
+                        return out
+                finally:
+                    conn.execute("COMMIT")
+                if not attempt:             # written a moment ago, or by another program
+                    for r in records:
+                        if held[r] != want[r]:
+                            state_db.note(state_db.area_of(r)[0])
+                    state_db.note_projects()
+            raise NotNow("the project files changed while they were read")
+        except (sqlite3.Error, OSError, RuntimeError) as e:
+            raise _failed(e) from e
+
+
+# ---------------------------------------------------------------------------
+# Side by side
+# ---------------------------------------------------------------------------
+
+def first_difference(files, database, at: str = "") -> tuple[str, str, str] | None:
+    """Where two JSON values part: (path, the files' value, the database's),
+    short, and never a secret's."""
+    if isinstance(files, dict) and isinstance(database, dict):
+        for k in sorted(files.keys() | database.keys(), key=str):
+            where = f"{at}.{k}" if at else str(k)
+            if k not in files or k not in database:
+                return (where, _short(where, files[k]) if k in files else "(none)",
+                        _short(where, database[k]) if k in database else "(none)")
+            if d := first_difference(files[k], database[k], where):
+                return d
+        return None
+    if isinstance(files, list) and isinstance(database, list) and len(files) == len(database):
+        for n, (a, b) in enumerate(zip(files, database)):
+            if d := first_difference(a, b, f"{at}[{n}]"):
+                return d
+        return None
+    return None if files == database else (at, _short(at, files), _short(at, database))
+
+
+def _short(at: str, value) -> str:
+    if _SECRET.search(at):
+        return "(hidden)"
+    if isinstance(value, (dict, list)):
+        return f"{type(value).__name__} of {len(value)}"
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 80 else text[:79] + "…"
+
+
+class Compare:
+    """The files' lists against the database's. ``from_files(revisions)``
+    gives the rooms as the hub lists them today, ``facts_of(room id)`` the
+    facts of a room read whole, ``projects(database)`` the project list from
+    either side, ``tell(text)`` tells the PO (True when told)."""
+
+    def __init__(self, from_files, facts_of, projects, tell):
+        self.from_files, self.facts_of, self.projects, self.tell = from_files, facts_of, projects, tell
+        self.lock = threading.Lock()
+        self.equal: dict[str, str] = {}         # room id -> the revision last found the same
+        self.logged: set[tuple] = set()
+        self.next = 0.0
+        self.saved = 0.0
+        self.counts = {"compared": 0, "differences": 0}     # since the status file was written
+
+    def soon(self) -> None:
+        """Compare in the background, unless one runs or ran just now."""
+        if time.monotonic() < self.next or not self.lock.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                self._once()
+            except NotNow:
+                pass                            # nothing to compare with now
+            except Exception as e:              # noqa: BLE001 — the lists never fail for it
+                print(f"[lists] not compared: {e!r}", flush=True)
+            finally:
+                self.next = time.monotonic() + COMPARE_EVERY_S
+                self.lock.release()
+        threading.Thread(target=run, name="lists-compare", daemon=True).start()
+
+    def now(self) -> list[dict]:
+        """Compare in this thread; the differences found (tests, a switch)."""
+        with self.lock:
+            return self._once()
+
+    def _once(self) -> list[dict]:
+        found: list[dict] = []
+        for attempt in range(COMPARE_TRIES):
+            if attempt:
+                time.sleep(0.3)
+            found, compared = self._look()
+            self.counts["compared"] += compared
+            if not found:
+                break
+        new = [d for d in found if (d["what"], d.get("room"), d.get("revision"), d["field"]) not in self.logged]
+        self.logged.update((d["what"], d.get("room"), d.get("revision"), d["field"]) for d in new)
+        self._record(new)
+        return found
+
+    def _look(self) -> tuple[list[dict], int]:
+        """What differs now, and how many tasks and project lists were compared.
+        A task saved between the two reads has two revisions and is left for
+        the next time."""
+        revs: dict[str, str] = {}
+        theirs: dict[str, str] = {}
+        ours = {r["id"]: r for r in self.from_files(revs)}
+        held = {r["id"]: r for r in rooms(theirs, trusted=False)}
+        for gone in self.equal.keys() - ours.keys():
+            self.equal.pop(gone)
+        found, compared = [], 0
+        for rid in ours.keys() | held.keys():
+            rev = revs.get(rid)
+            if rid not in ours or rid not in held:
+                found.append({"what": "task", "room": rid, "revision": rev or theirs.get(rid), "field": "(the task)",
+                              "files": "listed" if rid in ours else "not listed",
+                              "database": "listed" if rid in held else "not listed"})
+                continue
+            if theirs[rid] != rev or self.equal.get(rid) == rev:
+                if theirs[rid] != rev:
+                    # Never the same twice: the file moved on, or the database did not.
+                    found.append({"what": "task", "room": rid, "revision": rev, "field": "(revision)",
+                                  "files": rev, "database": theirs[rid]})
+                continue
+            compared += 1
+            if d := self._room_differs(ours[rid], held[rid]):
+                found.append({"what": "task", "room": rid, "revision": rev,
+                              "field": d[0], "files": d[1], "database": d[2]})
+            else:
+                self.equal[rid] = rev
+        a, b = ({p["id"]: p for p in self.projects(side)} for side in (False, True))
+        compared += 1
+        if d := first_difference(a, b) or (("(order)", str(list(a)), str(list(b))) if list(a) != list(b) else None):
+            found.append({"what": "projects", "field": d[0], "files": d[1], "database": d[2]})
+        return found, compared
+
+    def _room_differs(self, ours: dict, held: dict):
+        key = chatroom.CARD_KEY
+        d = first_difference({k: v for k, v in ours.items() if k not in ("messages", key)},
+                             {k: v for k, v in held.items() if k not in ("messages", key)})
+        if d:
+            return d
+        facts = ours.get(key) or list_facts.facts(list_facts.fold(None, ours.get("messages") or []), ours)
+        if facts == held[key]:
+            return None
+        if key in ours:                 # a kept card may be from an older version
+            facts = self.facts_of(ours["id"]) or facts
+        return first_difference(facts, held[key], "from the messages")
+
+    # -- what it found
+
+    def _record(self, new: list[dict]) -> None:
+        got = state_db.reader()
+        if got is None:
+            return
+        folder, now = got[1], time.time()
+        if new:
+            _log(folder, [{"at": now, **d} for d in new])
+            self.counts["differences"] += len(new)
+        if not new and self.saved and time.monotonic() - self.saved < STATUS_EVERY_S:
+            return
+        self.saved = time.monotonic()
+        had = state_db.read_status(folder).get("lists") or {}
+        side = had.get("side") or {"since": now, "compared": 0, "differences": 0}
+        side = {**side, "at": now, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
+        self.counts = dict.fromkeys(self.counts, 0)
+        if new and not side.get("told"):
+            d = new[0]
+            what = f"task `{d['room']}`" if d["what"] == "task" else "the project list"
+            side["told"] = bool(self.tell(
+                f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
+                f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
+                f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings."))
+        state_db.update_status(folder, lists={**had, "side": side})
+
+    def status(self, folder: Path) -> dict:
+        """The counts so far, for the setting's line."""
+        side = (state_db.read_status(folder).get("lists") or {}).get("side") or {}
+        return {**side, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
+
+
+def _log(folder: Path, lines: list[dict]) -> None:
+    path = folder / LOG_NAME
+    try:
+        kept = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        kept = []
+    kept = (kept + [json.dumps(d, ensure_ascii=False) for d in lines])[-LOG_LINES:]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+
+
+# ---------------------------------------------------------------------------
+# The switch to the database, and how it stands
+# ---------------------------------------------------------------------------
+
+_SWITCH_LOCK = threading.Lock()
+_SWITCHING: dict | None = None      # {"step": ...} while the checks before the switch run
+_FELL = {"at": 0.0, "why": "", "said": 0.0, "count": 0}
+
+
+def fell_back(why: str) -> None:
+    """One answer came from the files although the setting says the database."""
+    now = time.time()
+    _FELL.update(at=now, why=why, count=_FELL["count"] + 1)
+    if now - _FELL["said"] >= SAY_EVERY_S:
+        _FELL["said"] = now
+        print(f"[lists] read from the files: {why}", flush=True)
+
+
+def _lists_status(folder: Path) -> dict:
+    return state_db.read_status(folder).get("lists") or {}
+
+
+def _put_status(folder: Path, **fields) -> None:
+    d = {**_lists_status(folder), **fields}
+    state_db.update_status(folder, lists={k: v for k, v in d.items() if v is not None})
+
+
+def switched(folder: Path) -> bool:
+    """Whether the checks before the switch were passed on this hub."""
+    return bool(_lists_status(folder).get("switched"))
+
+
+def refusal(folder: Path) -> str:
+    """Why the lists may not be read from the database now, "" when they may."""
+    h = state_db.health(folder)
+    if h["state"] not in ("on", "checking"):
+        return ("Saving to the database stopped." if h["state"] == "stopped" else
+                "Not everything is in the database yet." if h["state"] != "off" else
+                "Saving to a database as well is off.")
+    last = h.get("lastCheck")
+    if h["state"] == "checking":
+        return "The database is being compared with the files. Try again when that is done."
+    if not last or last.get("facts") != list_facts.VERSION:
+        state_db.check_now()
+        return "The database was not compared with the files yet. That runs now; try again when it is done."
+    if last["differences"]:
+        n = last["differences"]
+        return f"The last comparison of the database with the files found {n} difference{'s' * (n != 1)}."
+    return "" if state_db.may_read() else "The database was not found the same as the files."
+
+
+def switch(folder: Path, compare: Compare, done) -> str:
+    """Read the lists from the database, once a full copy of the hub's data is
+    made, the round trip gives every byte back and side by side finds no
+    difference; ``done()`` then changes the setting. Runs in the background;
+    returns why it did not begin."""
+    global _SWITCHING
+    with _SWITCH_LOCK:
+        if _SWITCHING:
+            return ""                       # asked twice: one does it
+        why = refusal(folder)
+        if why:
+            _put_status(folder, refused={"at": time.time(), "why": why})
+            return why
+        mark = _SWITCHING = {"step": "copy"}
+    _put_status(folder, refused=None)
+    threading.Thread(target=_switch, args=(folder, compare, done, mark), name="lists-switch", daemon=True).start()
+    return ""
+
+
+def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
+    global _SWITCHING
+    try:
+        copy = state_db.full_copy(folder)
+        mark["step"] = "check"
+        why = _roundtrip(folder)
+        if not why and (found := compare.now()):
+            d = found[0]
+            why = f"Side by side found {len(found)} difference{'s' * (len(found) != 1)} (first: {d['field']})."
+        why = why or refusal(folder)
+    except NotNow as e:
+        why = f"{e}."
+    except Exception as e:                  # noqa: BLE001 — no switch, and the reason on the page
+        why = f"The check before the switch failed ({e})."
+    with _SWITCH_LOCK:
+        if _SWITCHING is not mark:
+            return                          # the person chose otherwise meanwhile
+        try:
+            if why:
+                _put_status(folder, refused={"at": time.time(), "why": why})
+            else:
+                _put_status(folder, switched={"at": time.time(), "copy": str(copy)})
+                done()
+        except Exception as e:              # noqa: BLE001
+            print(f"[lists] not switched to the database: {e!r}", flush=True)
+        finally:
+            _SWITCHING = None
+    print(f"[lists] not switched to the database: {why}" if why else "[lists] read from the database now", flush=True)
+
+
+def _roundtrip(folder: Path) -> str:
+    """The round trip in a program of its own, so that the hub goes on
+    answering; why it failed, or ""."""
+    argv = app_version.script_argv("state_db", Path(state_db.__file__).resolve())
+    if not app_version.packaged():
+        argv = [argv[0], "-X", "utf8", *argv[1:]]
+    flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
+    p = subprocess.run([*argv, "--state", str(folder), "roundtrip"], stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=ROUNDTRIP_S, creationflags=flags)
+    try:
+        wrong = json.loads(p.stdout.decode("utf-8", "replace"))["wrong"]
+    except (ValueError, KeyError, TypeError):
+        text = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        return f"The round trip of the files through the database did not run ({text[-1] if text else p.returncode})."
+    if wrong:
+        return f"The round trip of the files through the database gave {len(wrong)} back changed (first: {wrong[0]})."
+    return ""
+
+
+def leave(folder: Path) -> None:
+    """The person chose the files or side by side: a switch under way is
+    dropped, and the next one makes its own copy and checks."""
+    global _SWITCHING
+    with _SWITCH_LOCK:
+        _SWITCHING = None
+        if _lists_status(folder):
+            _put_status(folder, switched=None, refused=None)
+
+
+def health(folder: Path, mode: str, compare: Compare) -> dict:
+    """How the lists are read, for /api/health and the setting's line."""
+    d = _lists_status(folder)
+    out = {"from": mode}
+    s = _SWITCHING
+    if s:
+        out["switching"] = s["step"]
+    if mode == "side":
+        out["side"] = compare.status(folder)
+        out["log"] = str(folder / LOG_NAME)
+    if d.get("refused") and not s and mode != "database":
+        out["refused"] = d["refused"]
+    if mode == "database":
+        out["switched"] = d.get("switched")
+        if not state_db.may_read():
+            stop = state_db.health(folder)
+            out["filesNow"] = ("saving to the database stopped" if stop["state"] == "stopped" else
+                               "the last comparison found differences" if (stop.get("lastCheck") or {}).get("differences")
+                               else "the database is not up to date yet")
+        out["fellBack"] = _FELL["count"]
+        if _FELL["why"]:
+            out["lastFall"] = {"at": _FELL["at"], "why": _FELL["why"]}
+    return out
