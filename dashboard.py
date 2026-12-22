@@ -158,6 +158,7 @@ import hub_links
 import folder_picker
 # A PO chat's threads (#210): derived from its transcripts and points ledger.
 import threads
+import transcript_facts
 import made_threads
 import inbox
 import progress
@@ -194,6 +195,7 @@ import listdelta
 # Go to file and search in files for a Workspace; a search runs as a child.
 import workspace_search
 import global_search
+import index_reader
 # Headless PTY runtime — dashboard-owned agent processes streamed to the browser.
 from backends import ptyrun, ptyhost
 # Only a hub (main) starts real agents; an in-process test hub cannot (#257).
@@ -1273,36 +1275,7 @@ def cwd_of(path: Path) -> str:
     return cwd
 
 
-# ---------- cost estimation ----------
-#
-# Anthropic doesn't publish a machine-readable pricing endpoint, so this table
-# is a snapshot. If Anthropic changes their prices, edit the numbers below —
-# the calculation is a straight (tokens / 1e6) * $-per-M multiply.
-#
-# Tuple is (input, output, cache_write, cache_read) in USD per million tokens.
-# Match is by MODEL-ID PREFIX so version suffixes (…-20251001, …-4-7 vs -4-8)
-# fall into the right bucket without an entry per revision.
-#
-# Ephemeral cache writes have a duration surcharge (5m vs 1h). We treat both
-# as the 1h price since that's the conservative estimate; if a session hits
-# only 5m cache the number will be slightly high.
-_MODEL_PRICING: dict[str, tuple[float, float, float, float]] = {
-    "claude-opus-4":   (15.0, 75.0, 18.75, 1.50),
-    "claude-sonnet-5": ( 3.0, 15.0,  3.75, 0.30),
-    "claude-sonnet-4": ( 3.0, 15.0,  3.75, 0.30),
-    "claude-haiku-4":  ( 1.0,  5.0,  1.25, 0.10),
-    "claude-fable-5":  ( 3.0, 15.0,  3.75, 0.30),  # assumed sonnet-tier
-}
-
-
-def _pricing_for_model(model_id: str) -> tuple[float, float, float, float] | None:
-    if not model_id:
-        return None
-    for prefix, prices in _MODEL_PRICING.items():
-        if model_id.startswith(prefix):
-            return prices
-    return None
-
+# ---------- cost estimation (the prices: transcript_facts.MODEL_PRICING) ----------
 
 _COST_CACHE: dict[Path, tuple[float, dict]] = bounded.BoundedDict(  # jsonl_path -> (mtime, result)
     _PER_FILE_MAX, name="dashboard.cost")
@@ -1337,73 +1310,17 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         _COST_CACHE[jsonl_path] = (mtime, kept["r"])
         _SAID_AT[jsonl_path] = float(kept.get("s") or 0.0)
         return kept["r"]
-    by_model: dict[str, dict[str, int]] = {}
-    # A single API response can appear as several `type: "assistant"` lines
-    # (one per content block: text, tool_use, follow-up text). Every one of
-    # those lines carries the SAME cumulative usage for the underlying
-    # response — summing them all triples the total. Dedupe by requestId.
-    seen_requests: set[str] = set()
-    said = ""
+    cost = transcript_facts.Cost()
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
-                    d = json.loads(line)
+                    cost.take(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-                if d.get("type") != "assistant":
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                if isinstance(content, list) and any(
-                        isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()
-                        for b in content):
-                    said = d.get("timestamp") or said
-                usage = msg.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                rid = d.get("requestId") or ""
-                if rid:
-                    if rid in seen_requests:
-                        continue
-                    seen_requests.add(rid)
-                model_id = msg.get("model", "") or "unknown"
-                bucket = by_model.setdefault(model_id, {
-                    "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0,
-                })
-                bucket["input"] += int(usage.get("input_tokens") or 0)
-                bucket["output"] += int(usage.get("output_tokens") or 0)
-                bucket["cacheWrite"] += int(usage.get("cache_creation_input_tokens") or 0)
-                bucket["cacheRead"] += int(usage.get("cache_read_input_tokens") or 0)
     except OSError:
         return empty
-    total_dollars = 0.0
-    total_tokens = {"input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0}
-    breakdown = {}
-    for model_id, tokens in by_model.items():
-        for k, v in tokens.items():
-            total_tokens[k] += v
-        prices = _pricing_for_model(model_id)
-        if prices:
-            i, o, cw, cr = prices
-            cost = (
-                tokens["input"] * i
-                + tokens["output"] * o
-                + tokens["cacheWrite"] * cw
-                + tokens["cacheRead"] * cr
-            ) / 1_000_000.0
-            total_dollars += cost
-            breakdown[model_id] = {"dollars": round(cost, 4), "tokens": tokens}
-        else:
-            breakdown[model_id] = {"dollars": 0.0, "tokens": tokens, "unknownPricing": True}
-    result = {
-        "dollars": round(total_dollars, 4),
-        "tokens": total_tokens,
-        "byModel": breakdown,
-    }
-    said_at = _turn_epoch(said) if said else 0.0
+    result, said_at = cost.result(), cost.said_at()
     _COST_CACHE[jsonl_path] = (mtime, result)
     _SAID_AT[jsonl_path] = said_at
     filefacts.put("cost", jsonl_path, sig, {"r": result, "s": said_at})
@@ -2177,36 +2094,11 @@ def branch_changes(root: str, background: bool = True) -> dict | None:
 # ---- A worktree task's change count against main: end ----------------------
 
 
-def _extract_text(c):
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        for x in c:
-            if isinstance(x, dict) and x.get("type") == "text":
-                return x.get("text", "")
-    return None
-
-
-def _user_turn(line: str):
-    """(timestamp, normalised text) when a transcript line is a real user
-    message, else None. The one definition of "a user turn", shared by the full
-    reader and the incremental one so they can never disagree."""
-    try:
-        d = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(d, dict) or d.get("type") != "user" or d.get("isMeta"):
-        return None
-    msg = d.get("message")
-    if not isinstance(msg, dict):
-        return None
-    text = _unwrap_pasted(_extract_text(msg.get("content")) or "")
-    if not text:
-        return None
-    text = text.strip()
-    if not text or text.startswith("<") or text.startswith("Caveat:"):
-        return None
-    return d.get("timestamp", ""), " ".join(text.split())
+# One definition of a transcript's lines, shared with the indexer helper (#493).
+_extract_text = transcript_facts.extract_text
+_unwrap_pasted = transcript_facts.unwrap_pasted
+_user_turn = transcript_facts.user_turn
+_turn_epoch = transcript_facts.turn_epoch
 
 
 def iter_user_turns(path: Path):
@@ -2231,12 +2123,7 @@ def _flu_take(st: list, raw: bytes, max_len: int) -> None:
     t = _user_turn(raw.decode("utf-8", errors="replace"))
     if not t:
         return
-    text = t[1]
-    snippet = text[:max_len] + ("…" if len(text) > max_len else "")
-    st[3] += 1
-    if not st[1]:
-        st[1] = snippet
-    st[2] = snippet
+    transcript_facts.words_take(st, t, max_len)
 
 
 def first_last_user(path: Path, max_len: int = 200):
@@ -5665,17 +5552,6 @@ def _strip_pty_terminal_replies(text: str, *, user_paste: bool = False,
 _REF_ROOM_ID = re.compile(r"^room-[\w-]{1,64}$")
 
 
-def _turn_epoch(stamp) -> float:
-    """A transcript turn's ISO timestamp as epoch seconds, 0 when unreadable."""
-    from datetime import datetime
-    if isinstance(stamp, (int, float)):
-        return float(stamp)
-    try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
 def _ref_questions(m: dict) -> dict:
     """``{"questions": [...]}``, the words of a message's question cards in
     their order (a link to card n shows question n, P358), or {} when it asks
@@ -5831,18 +5707,6 @@ def _claude_image_path(turn: dict, path: str, k: int) -> bool:
         del lines[i]
         turn["text"] = message_refs.with_images("\n".join(lines).strip(), [*paths, path])
     return True
-
-
-# Claude Code (2.1.278, seen 2026-09-21) logs text pasted into it (what the hub
-# types as a bracketed paste: every message of more than one line) wrapped as
-# <pasted_content id="…">…</pasted_content id="…">, so the turn began with "<"
-# and was dropped as Claude Code's own: the person's multi-line messages never
-# showed in the chat.
-_PASTED = re.compile(r'<pasted_content id="([^"]*)">\n?(.*?)\n?</pasted_content id="\1">', re.S)
-
-
-def _unwrap_pasted(text: str) -> str:
-    return _PASTED.sub(lambda m: m.group(2), text) if "<pasted_content" in text else text
 
 
 def _queued_prompt_text(prompt) -> str | None:
@@ -14627,6 +14491,19 @@ _JIRA_USER_TURN_MAX_CHARS = 600
 _JIRA_USER_TURN_MAX_TICKETS = 3
 
 
+def _jira_scan(jsonl_path, reader) -> list[str]:
+    try:
+        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    reader.take(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        pass
+    return sorted(reader.found)
+
+
 def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     """Find Jira URLs that the USER pasted in their turns. URL paste is an
     intentional act (you don't type 'https://...atlassian.net/browse/PTECH-X'
@@ -14644,38 +14521,7 @@ def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     cached = _JIRA_USER_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    url_re = re.compile(re.escape(base) + r"/([A-Za-z][A-Za-z0-9]+-\d+)")
-    found = set()
-    try:
-        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") != "user" or d.get("isMeta"):
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                text = None
-                if isinstance(content, str):
-                    text = content
-                elif isinstance(content, list):
-                    for c in content:
-                        if isinstance(c, dict) and c.get("type") == "text":
-                            text = c.get("text", "")
-                            break
-                if not text:
-                    continue
-                for m in url_re.finditer(text):
-                    tk = m.group(1).upper()
-                    if tk.split("-")[0] in JIRA_PREFIXES:
-                        found.add(tk)
-    except OSError:
-        pass
-    result = sorted(found)
+    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES))
     _JIRA_USER_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -14720,60 +14566,7 @@ def scan_jira_created_in_transcript(jsonl_path) -> list[str]:
     cached = _JIRA_CREATED_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    base = (JIRA_BASE or "").rstrip("/")
-    url_re = re.compile(re.escape(base) + r"/([A-Za-z][A-Za-z0-9]+-\d+)") if base else None
-    key_re = re.compile(r'"key"\s*:\s*"([A-Z][A-Z0-9]+-\d+)"')
-    create_ids: set = set()       # tool_use ids of create-issue calls
-    found: set = set()
-    try:
-        with jsonl_path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") not in ("user", "assistant") or d.get("isMeta"):
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get("content")
-                if not isinstance(content, list):
-                    continue
-                for c in content:
-                    if not isinstance(c, dict):
-                        continue
-                    if c.get("type") == "tool_use":
-                        name = (c.get("name") or "").lower()
-                        # Matches createJiraIssue, mcp__*__createJiraIssue, etc.
-                        if "createjira" in name or "createissue" in name:
-                            tid = c.get("id")
-                            if tid:
-                                create_ids.add(tid)
-                    elif c.get("type") == "tool_result":
-                        if c.get("tool_use_id") not in create_ids:
-                            continue
-                        tc = c.get("content", "")
-                        text_blocks = []
-                        if isinstance(tc, str):
-                            text_blocks.append(tc)
-                        elif isinstance(tc, list):
-                            for tcb in tc:
-                                if isinstance(tcb, dict) and tcb.get("type") == "text":
-                                    text_blocks.append(tcb.get("text", "") or "")
-                        for block in text_blocks:
-                            if url_re:
-                                for m in url_re.finditer(block):
-                                    tk = m.group(1).upper()
-                                    if tk.split("-")[0] in JIRA_PREFIXES:
-                                        found.add(tk)
-                            for m in key_re.finditer(block):
-                                tk = m.group(1).upper()
-                                if tk.split("-")[0] in JIRA_PREFIXES:
-                                    found.add(tk)
-    except OSError:
-        pass
-    result = sorted(found)
+    result = _jira_scan(jsonl_path, transcript_facts.JiraCreated((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES))
     _JIRA_CREATED_CACHE[jsonl_path] = (mtime, result)
     return result
 
