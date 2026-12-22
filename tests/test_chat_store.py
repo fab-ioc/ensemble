@@ -17,6 +17,7 @@ import changes
 import chat_store
 import dashboard as d
 import prune
+from test_allocation import _FakeHandler
 
 ROOT = Path(__file__).resolve().parent.parent
 chatroom = d.chatroom
@@ -176,7 +177,9 @@ def chatroom_writers(tree) -> list:
 READS = {"get_room", "list_rooms", "participant", "agent_participants", "read_messages"}
 SAVERS = {"change_room"}
 MUTATORS = {"pop", "update", "setdefault", "clear", "append", "remove", "insert", "extend", "popitem"}
-PARAMS = {"room", "room_full", "part", "seat"}      # what the hub calls them when it passes them on
+# What the hub calls them when it passes them on. The check's limit: it follows
+# names inside one function, so a room passed on under another name is not seen.
+PARAMS = {"room", "room_full", "full", "part", "seat", "held", "held_part"}
 
 
 def _root(n):
@@ -204,6 +207,8 @@ def _from_room(n, held: set) -> bool:
             return _from_room(n.args[0].generators[0].iter, held)
     if isinstance(n, ast.ListComp):             # [p for p in agents if ...]: the same seats
         return isinstance(n.elt, ast.Name) and _from_room(n.generators[0].iter, held)
+    if isinstance(n, ast.DictComp):             # {r["id"]: r for r in list_rooms()}
+        return isinstance(n.value, ast.Name) and _from_room(n.generators[0].iter, held)
     if isinstance(n, ast.IfExp):
         return _from_room(n.body, held) or _from_room(n.orelse, held)
     return False
@@ -217,6 +222,13 @@ def _loops_over_room(n, held: set) -> bool:
 
 def _names(t) -> list:
     return [t.id] if isinstance(t, ast.Name) else []
+
+
+def _pairs(t, v) -> list:
+    """What an assignment gives to what: ``a, b = 1, 2`` is two."""
+    if isinstance(t, ast.Tuple) and isinstance(v, ast.Tuple) and len(t.elts) == len(v.elts):
+        return list(zip(t.elts, v.elts))
+    return [(t, v)]
 
 
 def _loop_names(n: ast.For) -> list:
@@ -246,8 +258,9 @@ def changed_in_memory(module: str, tree) -> set:
         while True:         # until no name is added: a loop may use what a later line reads
             n0 = len(held)
             for n in nodes:
-                if isinstance(n, ast.Assign) and _from_room(n.value, held):
-                    held = held | {x for t in n.targets for x in _names(t)}
+                if isinstance(n, ast.Assign):
+                    held = held | {x for t in n.targets for a, v in _pairs(t, n.value)
+                                   if _from_room(v, held) for x in _names(a)}
                 elif isinstance(n, ast.NamedExpr) and _from_room(n.value, held):
                     held = held | set(_names(n.target))
                 elif isinstance(n, ast.For) and _loops_over_room(n.iter, held):
@@ -290,7 +303,9 @@ IN_MEMORY = {
     "a start works on its own copy for as long as it takes; _save_launch saves its fields": """
         dashboard._save_launch dashboard.Handler._launch_guarded dashboard.Handler._resume_moved_off
         dashboard.Handler._start_room_now dashboard.Handler._start_or_resume_room_now
-        dashboard.Handler._do_POST""",
+        dashboard.Handler._do_POST dashboard.Handler._do_POST.spawn dashboard.Handler._do_POST.spawn_all""",
+    "the caller's copy of a launch: the line and the mark it posts are saved by themselves": "agent_switch.note_moved",
+    "no room: `held` is something else there": "agent_hooks._apply restart_drain._after_end",
 }
 
 
@@ -368,6 +383,9 @@ class TheGuardSeesBadCode(unittest.TestCase):
                    "def f(rid):\n    m = (_d.chatroom.get_room(rid) or {}).get('messages')[-1]\n    m['text'] = 'x'",
                    "def f(room):\n    room['messages'].append({})",
                    "def f(room):\n    del room['x']",
+                   "def f(rid):\n    room, x = chatroom.get_room(rid), 1\n    room['a'] = 1",
+                   "def f(rid):\n    rooms = {r['id']: r for r in chatroom.list_rooms()}\n    rooms[rid]['a'] = 1",
+                   "def f(held):\n    held['messages'].append(1)",
                    "def f(room):\n    def g():\n        room['x'] = 1\n    g()",
                    "def f():\n    p = chatroom.participant(r, 'claude')\n    p['n'] += 1")
         self.passes(changed_in_memory,
@@ -543,6 +561,108 @@ class EachChangePassesTheStore(unittest.TestCase):
         p.unlink()
         prune._tell_gone("sends", self.rid, str(p))
         self.assertEqual(self.told, [("sends", self.rid, None)])
+
+
+class ALaunchSavesOnlyWhatItChanged(unittest.TestCase):
+    """Others save the room while its agents start (review 1 of #489)."""
+
+    def setUp(self):
+        self.h = _FakeHandler()
+        self.killed, self.live = [], []
+        for name, fake in (("list_sessions", lambda: [{"id": i, "alive": True, "meta": {"room": r}} for i, r in self.live]),
+                           ("kill", self.killed.append)):
+            p = mock.patch.object(d.ptyrun, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(d, "_pty_alive", lambda pid: pid == "runs")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def room(self, **seat) -> str:
+        made = chatroom.create_room("Launch", [{"identity": "claude", "agent": "claude", "role": "engineer"},
+                                               {"identity": "idle", "agent": "claude", "model": "opus", "role": "engineer"},
+                                               {"identity": "rev", "agent": "claude", "model": "opus", "role": "reviewer"}],
+                                    fields={"launched": True, "mode": "collab", "cwd": "/x", "status": "stopped"})
+        self.addCleanup(chatroom.delete_room, made["id"])
+        for ident in ("claude", "idle"):
+            chatroom.patch_participant(made["id"], ident, {"sessionId": f"s-{ident}", "cwd": "/x"})
+        chatroom.patch_participant(made["id"], "claude", seat)
+        return made["id"]
+
+    def spawning(self, rid, meanwhile):
+        """The fake start of an agent, with ``meanwhile()`` done during the first."""
+        real, todo = self.h._resume_room_agent_pty, [meanwhile]
+
+        def spawn(*a, **k):
+            info = real(*a, **k)
+            self.live.append((info["ptyId"], rid))
+            if todo:
+                todo.pop()()
+            return info
+        return spawn
+
+    def start(self, rid, meanwhile):
+        self.h._resume_room_agent_pty = self.spawning(rid, meanwhile)
+        return self.h._start_or_resume_room(chatroom.get_room(rid, public=False))
+
+    def seat(self, rid, ident) -> dict:
+        return chatroom.participant(chatroom.get_room(rid, public=False), ident)
+
+    def test_a_seat_changed_meanwhile_stays(self):
+        for runs in ({"ptyId": "runs"}, {}):        # beside a running agent, or none
+            with self.subTest(runs=runs):
+                rid = self.room(**runs)
+
+                def meanwhile():
+                    chatroom.patch_participant(rid, "rev", {"agent": "codex", "model": "sonnet"})
+                    chatroom.post_message(rid, "user", "meanwhile")
+                    chatroom.patch_room(rid, workflow="inreview")
+                self.start(rid, meanwhile)
+                rev, idle = self.seat(rid, "rev"), self.seat(rid, "idle")
+                self.assertEqual((rev["agent"], rev["model"]), ("codex", "sonnet"))
+                self.assertGreater(idle["ptyId"], 100)
+                room = chatroom.get_room(rid)
+                self.assertEqual((room["messages"][-1]["text"], room["workflow"], room["status"]),
+                                 ("meanwhile", "inreview", "active"))
+
+    def test_a_conversation_marked_gone_meanwhile_stays_so(self):
+        rid = self.room(ptyId="runs")
+        self.start(rid, lambda: self.assertTrue(chatroom.mark_conversation_gone(rid, "idle", "s-idle")))
+        self.assertTrue(self.seat(rid, "idle").get("conversationGone"))
+
+    def test_a_task_deleted_meanwhile_fails_the_start_and_ends_its_terminals(self):
+        rid = self.room()
+        with self.assertRaises(d.StartRoomError):
+            self.start(rid, lambda: chatroom.delete_room(rid))
+        self.assertEqual(self.killed, [i for i, _r in self.live])
+        self.assertEqual(len(self.killed), 2)
+        self.assertIsNone(chatroom.get_room(rid))
+
+    def adopted(self, meanwhile):
+        rid = chatroom.create_room("Old", [{"identity": "claude", "agent": "claude"}])["id"]
+        self.addCleanup(chatroom.delete_room, rid)
+        room = chatroom.get_room(rid, public=False)
+        room.update(cwd="/x", mode="solo", adopted=True)
+
+        def spawn():
+            part = chatroom.participant(room, "claude")
+            part.update(sessionId="s1", cwd="/x")
+            part["ptyId"] = self.spawning(rid, meanwhile)(room, part)["ptyId"]
+        d._adopt(room, spawn)
+        return rid
+
+    def test_an_adopted_session_is_saved(self):
+        rid = self.adopted(lambda: None)
+        seat = self.seat(rid, "claude")
+        self.assertEqual((seat["sessionId"], seat["cwd"], seat["ptyId"]), ("s1", "/x", self.live[0][0]))
+        self.assertTrue(chatroom.get_room(rid)["adopted"])
+        self.assertEqual(self.killed, [])
+
+    def test_an_adopt_whose_task_is_deleted_ends_its_terminal(self):
+        with self.assertRaises(d.StartRoomError):
+            self.adopted(lambda: [chatroom.delete_room(r) for _i, r in self.live])
+        self.assertEqual(self.killed, [i for i, _r in self.live])
+        self.assertEqual(len(self.killed), 1)
 
 
 class TheWrite(unittest.TestCase):

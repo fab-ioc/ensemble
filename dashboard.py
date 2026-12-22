@@ -9997,9 +9997,21 @@ def assign_task_number(rid: str, project_id: str, room_full: dict | None = None,
         return n
 
 
-def _save_adopted(room_full: dict) -> None:
-    """Save a past session brought in as a task, once its agents run."""
-    _save_launch(room_full, **{k: room_full[k] for k in ("cwd", "mode", "adopted")})
+def _adopt(room_full: dict, spawn) -> None:
+    """Bring a past session in as a task: ``spawn()`` starts its agents on
+    ``room_full``, then the room is saved. When either fails, or the task was
+    deleted meanwhile, the terminals started are ended: nothing would name them."""
+    try:
+        before = _launch_seats(room_full)
+        spawn()
+        _save_launch(room_full, before, **{k: room_full[k] for k in ("cwd", "mode", "adopted")})
+    except BaseException:
+        for x in room_ptys(room_full["id"]):
+            try:
+                ptyrun.kill(x["id"])
+            except Exception:       # noqa: BLE001 — the others are ended too
+                pass
+        raise
 
 
 def number_adopted_room(room_full: dict) -> int | None:
@@ -18654,19 +18666,31 @@ LAUNCH_SEAT_FIELDS = ("agent", "model", "sessionKinds", "sessionId", "cwd", "pty
                       "offNoticed", agent_switch.PENDING)
 
 
-def _save_launch(room_full: dict, *, skip=(), defaults: dict | None = None, **fields) -> None:
-    """Save what a launch settled: ``LAUNCH_SEAT_FIELDS`` of each seat of the
-    launch's copy ``room_full`` (but the ``skip`` ones) as they are there, the
-    absent ones dropped, and the room's ``fields``; ``defaults`` only where
-    the room has none. The copy gets the room's fields too. All else in the
-    stored room stays: a message, a card moved while the agents started."""
+def _launch_seats(room_full: dict) -> dict[str, dict]:
+    """Each seat's ``LAUNCH_SEAT_FIELDS`` before a launch changes them on its
+    copy: what :func:`_save_launch` compares with."""
+    return {p["identity"]: {k: copy.deepcopy(p[k]) for k in LAUNCH_SEAT_FIELDS if k in p}
+            for p in chatroom.agent_participants(room_full)}
+
+
+def _save_launch(room_full: dict, before: dict[str, dict], *, skip=(),
+                 defaults: dict | None = None, **fields) -> None:
+    """Save what a launch settled: the ``LAUNCH_SEAT_FIELDS`` it changed on its
+    copy ``room_full`` since ``before`` (:func:`_launch_seats`), but for the
+    ``skip`` seats, and the room's ``fields``; ``defaults`` only where the room
+    has none. The copy gets the room's fields too. All else in the stored room
+    stays: a message, a card moved, another seat given to another agent while
+    the agents started. Raises StartRoomError when the task was deleted
+    meanwhile: the caller ends the terminals it started."""
     seats = {p["identity"]: p for p in chatroom.agent_participants(room_full)
              if p["identity"] not in skip}
 
     def settle(room: dict) -> None:
         for part in chatroom.agent_participants(room):
-            held = seats.get(part["identity"])
+            held, was = seats.get(part["identity"]), before.get(part["identity"], {})
             for k in LAUNCH_SEAT_FIELDS if held is not None else ():
+                if (k in held) == (k in was) and held.get(k) == was.get(k):
+                    continue
                 if k in held:
                     part[k] = copy.deepcopy(held[k])
                 else:
@@ -18675,7 +18699,9 @@ def _save_launch(room_full: dict, *, skip=(), defaults: dict | None = None, **fi
             room.pop("folderMissing", None)     # the start cleared the refusal
         room.update({**{k: v for k, v in (defaults or {}).items() if k not in room}, **fields})
     saved = chatroom.change_room(room_full["id"], settle)
-    room_full.update({**fields, **{k: (saved or {}).get(k, v) for k, v in (defaults or {}).items()}})
+    if saved is None:
+        raise StartRoomError("the task went away before its agents were recorded")
+    room_full.update({**fields, **{k: saved.get(k, v) for k, v in (defaults or {}).items()}})
 
 
 def _move_off_seat(room_full: dict, part: dict) -> None:
@@ -23908,6 +23934,7 @@ class Handler(BaseHTTPRequestHandler):
         spec / collaboration briefing). Marks the room launched. Returns
         [{identity, ptyId}]."""
         apply_first_launch_allocation(room_full)
+        before = _launch_seats(room_full)
         task = room_full.get("spec", "") or ""
         collab = room_full.get("mode") != "solo"
         launched = []
@@ -23926,7 +23953,7 @@ class Handler(BaseHTTPRequestHandler):
                              "ptyId": info["ptyId"]})
         # Pin the column on launch rather than on the owner's first drag:
         # correctness must not depend on a gesture nobody has a reason to make.
-        _save_launch(room_full, launched=True, launchedAt=time.time(), status="active",
+        _save_launch(room_full, before, launched=True, launchedAt=time.time(), status="active",
                      hopCount=0, waitingFor="", defaults={"workflow": "inprogress"})
         if launched:
             reopen_done(room_full.get("id", ""), "started")
@@ -24029,6 +24056,7 @@ class Handler(BaseHTTPRequestHandler):
         # delivery) is never launched a second time: it stays as it is, and
         # what is held for it is typed once its screen is settled.
         running = [p["identity"] for p in agents_in if _pty_alive(p.get("ptyId"))]
+        before = _launch_seats(room_full)
         for part in agents_in:
             if part["identity"] in running:
                 resumed.append({"identity": part["identity"], "ptyId": part["ptyId"]})
@@ -24121,7 +24149,7 @@ class Handler(BaseHTTPRequestHandler):
         # A room back only because the hub restarted is where it was: one
         # waiting for the person, or paused at its hop limit, stays so.
         # A seat that ran on is left as its agent keeps it.
-        _save_launch(room_full, skip=running,
+        _save_launch(room_full, before, skip=running,
                      **({} if keep_state else {"status": "active", "hopCount": 0, "waitingFor": ""}),
                      **({"launchedAt": time.time()} if resumed and not running else {}))
         for line in lost_notices:       # only once the seats are written
@@ -27555,13 +27583,17 @@ class Handler(BaseHTTPRequestHandler):
                 room_full["adopted"] = True
                 parts = [pp for pp in room_full["participants"]
                          if pp.get("kind") == "agent"]
-                for part, m in zip(parts, members_in):
-                    part["sessionId"] = (m.get("sessionId") or "").strip()
-                    part["cwd"] = (m.get("cwd") or "").strip()
-                    info = self._resume_room_agent_pty(room_full, part,
-                                                       collab=not solo)
-                    part["ptyId"] = info["ptyId"]
-                _save_adopted(room_full)
+
+                def spawn_all():
+                    for part, m in zip(parts, members_in):
+                        part["sessionId"] = (m.get("sessionId") or "").strip()
+                        part["cwd"] = (m.get("cwd") or "").strip()
+                        part["ptyId"] = self._resume_room_agent_pty(room_full, part, collab=not solo)["ptyId"]
+                try:
+                    _adopt(room_full, spawn_all)
+                except StartRoomError as e:
+                    self._send_json(409, {"error": "start_failed", "message": str(e)})
+                    return
                 number_adopted_room(room_full)
                 self._send_json(200, {"ok": True,
                                       "room": chatroom.get_room(room["id"])})
@@ -27586,12 +27618,17 @@ class Handler(BaseHTTPRequestHandler):
             room_full["adopted"] = True
             part = next(p for p in room_full["participants"]
                         if p.get("kind") == "agent")
-            part["sessionId"] = sid
-            part["cwd"] = cwd          # resume in place (no per-agent subfolder)
-            # A past session opened to drive by hand: its prompts stay.
-            info = self._resume_room_agent_pty(room_full, part, collab=False, human=True)
-            part["ptyId"] = info["ptyId"]
-            _save_adopted(room_full)
+
+            def spawn():
+                part["sessionId"] = sid
+                part["cwd"] = cwd          # resume in place (no per-agent subfolder)
+                # A past session opened to drive by hand: its prompts stay.
+                part["ptyId"] = self._resume_room_agent_pty(room_full, part, collab=False, human=True)["ptyId"]
+            try:
+                _adopt(room_full, spawn)
+            except StartRoomError as e:
+                self._send_json(409, {"error": "start_failed", "message": str(e)})
+                return
             number_adopted_room(room_full)
             self._send_json(200, {"ok": True,
                                   "room": chatroom.get_room(room["id"])})
