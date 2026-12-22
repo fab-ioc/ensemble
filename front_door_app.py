@@ -103,7 +103,7 @@ class Connection(H11Protocol):
         self.front = config.front
         self.timeout_keep_alive = self.front.idle_s()
         self.link: Link | None = None
-        self.pumping = False        # a request's body is on its way to the link
+        self.pump: asyncio.Task | None = None   # a request's body on its way to the link
         self.lost = False
 
     def connection_made(self, transport) -> None:
@@ -142,8 +142,16 @@ class Connection(H11Protocol):
         self.lost = True
         super().connection_lost(exc)
         self._unset_keepalive_if_required()
-        if not self.pumping:        # else once the rest of the body is passed on
+        if self.pump is None:       # else once the rest of the body is passed on
             self.drop_link()
+
+    def pumped(self, pump: asyncio.Task) -> None:
+        """A body is passed on, or no longer wanted: from here a client that
+        leaves ends its link at once, so today's server sees it go."""
+        if self.pump is pump:       # not the next request's
+            self.pump = None
+            if self.lost:
+                self.drop_link()
 
     def drop_link(self) -> None:
         link, self.link = self.link, None
@@ -237,8 +245,10 @@ async def _pass_through(scope, receive, send) -> None:
         link.close()
         return
     # Beside the answer: today's server may refuse before the body is there.
-    conn.pumping = has_body
-    pump = asyncio.ensure_future(_pump(receive, cycle, link)) if has_body else None
+    pump = None
+    if has_body:
+        pump = conn.pump = asyncio.ensure_future(_pump(receive, cycle, link))
+        pump.add_done_callback(conn.pumped)
     try:
         keep = await _relay(scope["method"], link, send)
         if pump is not None and not pump.done():
@@ -249,9 +259,7 @@ async def _pass_through(scope, receive, send) -> None:
     finally:
         if pump is not None:
             pump.cancel()
-            conn.pumping = False
-            if conn.lost:
-                conn.drop_link()
+            conn.pumped(pump)
     link.used = time.monotonic()
     if not keep:
         conn.drop_link()

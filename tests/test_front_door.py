@@ -52,6 +52,7 @@ class Echo(dashboard.Handler):
             self.close_connection = True
             return None
         if self.path == "/t/stream":
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -317,6 +318,14 @@ class FrontDoorTests(unittest.TestCase):
             r.close()
             c.close()
             self.assertTrue(wait(lambda: s.streams_ended, 3), "the stream went on without its reader")
+
+    def test_a_stream_asked_for_with_a_body_ends_with_its_client(self):
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(b"GET /t/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello")
+            self.assertIn(b" 200 ", c.recv(4096).split(b"\r\n")[0])
+            c.close()
+            self.assertTrue(wait(lambda: s.streams_ended, 3), "the stream went on without its reader")
+            self.assertTrue(wait(lambda: not s.open_handlers), "the link outlived its client")
 
     def test_the_live_line(self):
         with serving(self.door) as s:
