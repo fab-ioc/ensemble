@@ -70,7 +70,8 @@ its own would not have that wait.
 ## Checks
 
 - `ENSEMBLE_FRONT_DOOR=1 python3 -m pytest -q tests -k "not _cdp"` runs the
-  suite against the front door.
+  suite against the front door: also the hubs a test makes itself, on a
+  `ThreadingHTTPServer` with the hub's `Handler`.
 - `python3 tools/front_door_compare.py` asks both servers of one hub, on a copy
   of the state, the same things, and prints what differs and both times.
 - `ENSEMBLE_FRONT_DOOR=1 python3 tools/speed_gate.py main BRANCH` is the speed

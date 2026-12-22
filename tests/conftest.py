@@ -114,6 +114,18 @@ if os.environ.get("ENSEMBLE_FRONT_DOOR") == "1":
     _plain = dashboard.HubServer
     dashboard.HubServer = front_door.choose(_plain)
     assert dashboard.HubServer is not _plain, "the front door's packages are missing"
+    # Most tests put the hub's Handler on a plain ThreadingHTTPServer: that is a
+    # hub too, so it gets the front door. Any other server stays what it is.
+    import http.server  # noqa: E402
+
+    class _Served(http.server.ThreadingHTTPServer):
+        def __new__(cls, address=None, handler=None, *args, **kwargs):
+            if (cls is _Served and isinstance(handler, type)
+                    and issubclass(handler, dashboard.Handler)):
+                return dashboard.HubServer(address, handler, *args, **kwargs)
+            return super().__new__(cls)
+
+    http.server.ThreadingHTTPServer = dashboard.ThreadingHTTPServer = _Served
 
 
 def _wrote_the_persons_hub() -> list:
