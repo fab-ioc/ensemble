@@ -56,6 +56,7 @@ SHOWN_DIFFERENCES = 20      # in the status; the log has them all
 HUB_ANSWER_S = 5            # a hub that takes longer is taken for a running one
 TRACE = "hub.lock"          # a running hub holds this file locked
 KEEP_COPIES = 3             # full copies in backups/
+DB_PER_BYTE = 2             # the database's size against the files it holds, with its write-ahead log
 LOST_FILES = 20             # more held files than this gone at once is a loss, not deleted tasks
 
 # Where each area's files are, under the state folder. {} is the room's id.
@@ -134,6 +135,10 @@ _LEDGER_POINTS = re.compile(r'\A\{(?=(\r?\n)( +)").*?\1\2"points": \[\1', re.S)
 
 class NewerDatabase(RuntimeError):
     pass
+
+
+class NoRoom(RuntimeError):
+    """Too little free disk space for the import."""
 
 
 class LostFiles(RuntimeError):
@@ -580,6 +585,7 @@ class Writer:
         self.busy = True
         self.ready = False                  # every file is in
         self.phase = "starting"
+        self.done = 0                       # files of the import that are in, for the status line
         self.store: Store | None = None
         self.thread = threading.Thread(target=self._run, name="state-database", daemon=True)
 
@@ -601,6 +607,8 @@ class Writer:
                 self.before = None
             self.store = Store(self.dir / DB_NAME)
             self._catch_up()
+            if self._unchecked():
+                self.want_check = True      # the past history is in: compare all of it now, not tonight
             while not self.closing:
                 with self.cond:
                     self.busy = False
@@ -666,23 +674,50 @@ class Writer:
         first time, else what a crash, a stop or an older version left."""
         held, disk = self.store.held(), scan(self.dir)
         todo = sorted(p for p in held.keys() | disk.keys() if held.get(p) != disk.get(p))
-        self.phase = "filling" if not held else "catching up"
+        # The import of the past history: the catch-ups until everything was in
+        # once. What is in is told by the rows themselves, so one that was cut
+        # off goes on after its last batch.
+        imp = read_status(self.dir).get("import") or {}
+        if disk and not held:
+            imp = {}                        # a new database: all of it again
+        first = not imp.get("finished")
+        self.phase = "filling" if first else "catching up"
         self._refuse_lost(todo)
         t0 = time.time()
+        if first:
+            imp = {"began": t0, **imp, "files": len(disk), "runs": imp.get("runs", 0) + 1}
+            self.done = sum(held.get(p) == at for p, at in disk.items())
+            update_status(self.dir, cleanSince=None, **{"import": imp})
+            print(f"[database] copying the past history in: {len(disk)} files, {self.done} of them in already", flush=True)
         for i in range(0, len(todo), 20):
             if self.closing:
+                if first:
+                    self._import_seconds(imp, t0)
                 return
             t = time.monotonic()
             self._take([(p, True) for p in todo[i:i + 20]])
+            self.done += sum(p in disk for p in todo[i:i + 20])
             self._drain()
             self._rest(t)
         if todo:
-            update_status(self.dir, catchUp={"at": time.time(), "files": len(todo), "first": not held,
+            update_status(self.dir, catchUp={"at": time.time(), "files": len(todo), "first": first,
                                              "seconds": round(time.time() - t0, 1)})
-            print(f"[database] {'filled' if not held else 'caught up'}: {len(todo)} files in {time.time() - t0:.1f} s",
+            print(f"[database] {'filled' if first else 'caught up'}: {len(todo)} files in {time.time() - t0:.1f} s",
                   flush=True)
+        if first:
+            self._import_seconds({**imp, "finished": time.time()}, t0)
         self.files_right = False            # that word was about this loss, not the next one
         self.ready, self.phase = True, "on"
+
+    def _import_seconds(self, imp: dict, since: float) -> None:
+        """Save the import's record with this run's time added."""
+        seconds = round(imp.get("seconds", 0) + time.time() - since, 1)
+        update_status(self.dir, **{"import": {**imp, "seconds": seconds}})
+
+    def _unchecked(self) -> dict:
+        """The import's record while it is finished and not yet compared, else {}."""
+        imp = read_status(self.dir).get("import") or {}
+        return imp if imp.get("finished") and not imp.get("checked") else {}
 
     def _refuse_lost(self, paths) -> None:
         why = "" if self.files_right else lost(self.store, self.dir, paths)
@@ -717,16 +752,27 @@ class Writer:
                 differences.append({"path": path, "what": what})
             self._rest(t)
         record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, len(chats))
+        imp = self._unchecked()
+        history = ""
+        if imp and imp["files"]:
+            history = (f"All past history is in the database: {imp['files']:,} files in {imp.get('seconds', 0):.0f} s"
+                       f"{_copy_place(self.dir)}. ")
         if differences:
             self._refuse_lost(d["path"] for d in differences)
             self._take([(d["path"], True) for d in differences])
-            told = _say(self, f"Comparing the database with the files found {len(differences)} "
+            told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}; all of them are in "
                        f"[{DIFFERENCES_NAME}]({self.dir / DIFFERENCES_NAME})). This hub stays on its files, which are unharmed; the database "
                        "was put right from them, and is compared again tonight.")
             if told:
                 _mark_told(self.dir, "lastCheck", began)
+        elif history:
+            _say(self, f"{history}Compared with the files, byte for byte: {same:,} the same, no differences"
+                       + (f"; {moving:,} in use and not compared, the check tonight takes them" if moving else "")
+                       + ". The hub still reads its files only.")
+        if imp:
+            update_status(self.dir, **{"import": {**imp, "checked": began}})
         self.phase = "on"
 
     # -- for the hub
@@ -832,6 +878,12 @@ def _say(w: Writer, text: str) -> bool:
     return False
 
 
+def _copy_place(state_dir: Path) -> str:
+    """Where the full copy is, for a sentence to the PO; "" when none was made."""
+    path = (read_status(state_dir).get("copy") or {}).get("path")
+    return f" (the full copy of the hub's files made before: [{Path(path).name}]({path}))" if path else ""
+
+
 def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
     """The database failed: this hub writes its files alone from here on.
     ``lost``: the files did, and the database is kept as it is."""
@@ -854,7 +906,9 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
             "files to an empty folder. If the files are right as they are, start the writing again."
             if lost else
             f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
-            "the database stays off on this hub until it is started again.")
+            "the database stays off on this hub until it is started again."
+            + ("" if (read_status(w.dir).get("import") or {}).get("finished") else
+               f" The past history is not all in yet{_copy_place(w.dir)}; started again, it goes on where it was."))
 
     def tell() -> None:
         if _say(w, text):
@@ -897,8 +951,15 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
     global _WRITER, _COPYING, _LAST
     w = Writer(state_dir, tell, files_right)
     try:
-        if not read_status(state_dir).get("copy"):
+        status = read_status(state_dir)
+        copy = status.get("copy")
+        if not (status.get("import") or {}).get("finished"):
+            if copy and not Path(copy["path"]).is_file():
+                copy = None             # no import without its full copy
+            _room_for_import(state_dir, copying=not copy)
+        if not copy:
             made = full_copy(state_dir)
+            print(f"[database] full copy of the hub's files: {made}", flush=True)
             with _LOCK:
                 if _COPYING is not mark:
                     return          # switched off meanwhile: the next switch-on makes its own copy
@@ -914,7 +975,7 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
             if _COPYING is not mark:
                 return
             _COPYING, _WRITER = None, w
-        _stopped(w, f"the full copy of the state could not be made ({e})")
+        _stopped(w, str(e) if isinstance(e, NoRoom) else f"the full copy of the state could not be made ({e})")
 
 
 def start_again(state_dir: Path, tell=None) -> str:
@@ -1024,7 +1085,9 @@ def health(state_dir: Path) -> dict:
         began = max((status.get("copy") or {}).get("at") or 0, status.get("startedAgain") or 0)
         if ((status.get("lastCheck") or {}).get("at") or 0) < began:
             status.pop("lastCheck", None)
-        out.update({k: status[k] for k in ("lastCheck", "cleanSince", "catchUp", "copy") if k in status})
+        out.update({k: status[k] for k in ("lastCheck", "cleanSince", "catchUp", "copy", "import") if k in status})
+        if state == "filling" and "import" in out:
+            out["import"]["done"] = w.done
         if state == "stopped":
             out["stopped"] = stop
             out.pop("cleanSince", None)
@@ -1115,6 +1178,24 @@ def _copied(state_dir: Path) -> list[Path]:
     return [p for p in out if stat.S_ISREG(_mode(p))]
 
 
+def _copy_bytes(state_dir: Path, files: list[Path]) -> int:
+    """What a full copy of ``files`` takes at most: the turn index is there twice for a moment."""
+    return sum((_stat(p) or (0, 0))[1] for p in files) + (_stat(state_dir / TURNS) or (0, 0))[1] * 2
+
+
+def _room_for_import(state_dir: Path, copying: bool) -> None:
+    """Raises when the disk has no room for the import: the database, about
+    DB_PER_BYTE times the files it holds, and the full copy when it is still to be made."""
+    size = (_stat(state_dir / DB_NAME) or (0, 0))[1]
+    need = max(0, DB_PER_BYTE * sum(s for _, s in scan(state_dir).values()) - size)
+    if copying:
+        need += _copy_bytes(state_dir, _copied(state_dir))
+    free = shutil.disk_usage(state_dir).free
+    if free < need + 2 ** 30:
+        raise NoRoom("not enough free space to copy the past history in: "
+                     f"{(need + 2 ** 30) / 1e9:.1f} GB needed{', the full copy first included' if copying else ''}, {free / 1e9:.1f} GB free")
+
+
 def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
     """The hub's whole state in one archive (readable by this user only):
     ``backups/before-database-<time>.tar.gz``, where the newest KEEP_COPIES
@@ -1127,7 +1208,7 @@ def full_copy(state_dir: Path, dest: Path | None = None) -> Path:
     must = scan(state_dir)
     files = _copied(state_dir)
     turns = state_dir / TURNS
-    need = sum((_stat(p) or (0, 0))[1] for p in files) + ((_stat(turns) or (0, 0))[1] * 2)
+    need = _copy_bytes(state_dir, files)
     free = shutil.disk_usage(dest.parent).free
     if free < need + 2 ** 30:
         raise RuntimeError(f"not enough free space: {need / 1e9:.1f} GB to copy, {free / 1e9:.1f} GB free")

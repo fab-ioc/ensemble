@@ -20519,7 +20519,10 @@ function dbLine(d) {
       : say(`${head}${esc(dbReason(stop.reason))}.</b> Every save still goes to the files, so nothing is lost.${told}`, 'start', true);
   }
   if (st === 'copying') return say('Making a full copy of the hub’s files first. Then the database is filled.');
-  if (st === 'filling') return say('Filling the database from the files.');
+  if (st === 'filling') {
+    const im = d.import;
+    return say(`Filling the database from the files${im && im.files ? `: ${(im.done || 0).toLocaleString('en-US')} of ${im.files.toLocaleString('en-US')}` : ''}.`);
+  }
   if (st === 'starting' || st === 'catching up') return say('Bringing the database up to date with the files.');
   if (st === 'checking') return say('Comparing the database with the files now.', 'check');
   if (st !== 'on') return say('Nothing is being saved to the database now.');
