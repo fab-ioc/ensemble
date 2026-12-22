@@ -152,12 +152,14 @@ class Rooms(Lists):
     def test_another_version_works_them_out_again_and_checks(self):
         self.room(A, line(1))
         self.room(E, "", updatedAt=4.0)                 # an empty log has facts too
+        self.room(C, updatedAt=3.0, messages=[])        # and so has an old room with neither
         with mock.patch.object(state_db, "FACTS", (0, lambda s, m: {"old": len(list(m))})):
             self.trusted()
             state_db.stop()
-        self.sql("DELETE FROM facts WHERE chat=?", E)
+        self.sql("DELETE FROM facts WHERE chat IN (?,?)", C, E)
         self.on()
         self.assertTrue(until(lambda: (self.status().get("lastCheck") or {}).get("facts") == list_facts.VERSION))
+        self.assertEqual(self.status()["lastCheck"]["differences"], 0)
         self.same()
 
     def test_wrong_facts_are_found_by_the_check(self):

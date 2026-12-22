@@ -469,11 +469,17 @@ class Store:
 
     def without_facts(self) -> list[str]:
         """The chats whose messages were read by a version with other facts, or
-        none; one whose log is there and empty too."""
-        return [c for c, in self.conn.execute(
+        none; one with no message too, when ``take`` gives it facts."""
+        if not FACTS:
+            return []
+        out = [c for c, in self.conn.execute(
             "SELECT chat FROM (SELECT DISTINCT chat FROM messages UNION"
             " SELECT room FROM files WHERE area='chat' AND path LIKE '%.jsonl')"
-            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))] if FACTS else []
+            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))]
+        rest = self.conn.execute("SELECT id, head FROM chats WHERE id NOT IN"
+                                 " (SELECT chat FROM facts WHERE version=?)", (FACTS[0],)).fetchall()
+        seen = set(out)
+        return out + [c for c, head in rest if c not in seen and _inline(_parsed(head)) is not None]
 
     def take_project_files(self, paths) -> int:
         """The rows of the project.json files are those at ``paths``; how many changed."""
