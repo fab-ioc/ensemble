@@ -214,7 +214,7 @@ class TheBellKeepsIt(_Bell):
         self.assertIsNone(self.item())
         self.assertIsNotNone(self.reported())
         src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
-        self.assertIn('if k in ("state", "reason", "agentIdentity", "since", "askKind")}', src)
+        self.assertRegex(src, r'if k in \("state", "reason", "agentIdentity", "since", "askKind",\s+"quote", "askId", "askPart"\)}')
 
     def test_a_one_agent_task_is_answered_by_a_person_in_its_terminal(self):
         asked = self.report("question", "Which price?")

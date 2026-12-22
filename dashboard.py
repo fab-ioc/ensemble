@@ -16474,7 +16474,8 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
                 # board poll carries this row.
                 "reviewAllocations": [a for a in (rm.get("reviewAllocations") or [])
                                       if isinstance(a, dict) and a.get("changed")][-1:],
-                # {state, reason, agentIdentity, since, askKind} when this task
+                # {state, reason, agentIdentity, since, askKind, and an open
+                # ask's quote, askId, askPart} when this task
                 # needs a human; askKind names what it put to them.
                 "attention": ({k: v for k, v in att_by_room[rid].items()
                                if k in ("state", "reason", "agentIdentity", "since", "askKind",
