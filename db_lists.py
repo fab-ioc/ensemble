@@ -82,6 +82,9 @@ def close() -> None:
             h.store.close()
 
 
+state_db.LET_GO.append(close)
+
+
 def asked(trusted: bool = True) -> tuple:
     """Which database would answer now: its writer, and how often a check put
     it right. What was read from another one is not its answer. Raises NotNow
@@ -109,6 +112,8 @@ def _settled(trusted: bool) -> tuple:
 def _held(got: tuple) -> _Held:
     """The reader of that database. Under _LOCK."""
     global _HELD
+    if state_db._WRITER is not got[0]:      # ended since: its database is not opened again
+        raise NotNow("the database is not being written")
     if _HELD is None or _HELD.writer is not got[0]:
         close()
         _HELD = _Held(*got)
@@ -380,18 +385,21 @@ class Compare:
         if not new and self.saved and time.monotonic() - self.saved < STATUS_EVERY_S:
             return
         self.saved = time.monotonic()
-        had = state_db.read_status(folder).get("lists") or {}
-        side = had.get("side") or {"since": now, "compared": 0, "differences": 0}
-        side = {**side, "at": now, **{k: side.get(k, 0) + n for k, n in self.counts.items()}}
-        if new and not side.get("told"):
+        told = bool((_lists_status(folder).get("side") or {}).get("told"))
+        if new and not told:
             d = new[0]
             what = f"task `{d['room']}`" if d["what"] == "task" else "the project list"
-            side["told"] = bool(self.tell(
+            told = bool(self.tell(
                 f"Reading the task and project lists side by side found a first difference: {what}, `{d['field']}`: "
                 f"the files say {d['files']}, the database {d['database']}. The files are what is shown. "
                 f"All differences are in {folder / LOG_NAME}; later ones are only counted in Settings."))
-        state_db.update_status(folder, lists={**had, "side": side})
-        self.counts = dict.fromkeys(self.counts, 0)
+        counts, self.counts = self.counts, dict.fromkeys(self.counts, 0)
+
+        def add(d: dict) -> dict:           # to what stands now: a choice made meanwhile stays
+            side = d.get("side") or {"since": now, "compared": 0, "differences": 0}
+            return {**d, "side": {**side, "at": now, **({"told": True} if told else {}),
+                                  **{k: side.get(k, 0) + n for k, n in counts.items()}}}
+        state_db.change_status(folder, "lists", add)
 
     def status(self, folder: Path) -> dict:
         """The counts so far, for the setting's line."""
@@ -453,8 +461,8 @@ def _lists_status(folder: Path) -> dict:
 
 
 def _put_status(folder: Path, **fields) -> None:
-    d = {**_lists_status(folder), **fields}
-    state_db.update_status(folder, lists={k: v for k, v in d.items() if v is not None})
+    state_db.change_status(folder, "lists",
+                           lambda d: {k: v for k, v in {**d, **fields}.items() if v is not None})
 
 
 def switched(folder: Path) -> bool:

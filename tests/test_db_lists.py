@@ -189,6 +189,32 @@ class Rooms(Lists):
         self.assertIsNone(db_lists._HELD)
 
 
+    def test_the_database_is_let_go_when_the_writing_ends(self):
+        """Windows renames no open file: a damaged database could not be put aside."""
+        self.room(A, line(1))
+        self.trusted()
+        db_lists.rooms()
+        got = state_db.reader(1)
+        self.assertIsNotNone(db_lists._HELD)
+        with contextlib.redirect_stdout(io.StringIO()):
+            state_db._stopped(state_db._WRITER, "a test")
+            self.assertTrue(until(lambda: db_lists._HELD is None))
+        with db_lists._LOCK, self.assertRaises(db_lists.NotNow):     # one who asked before it ended
+            db_lists._held(got)
+        self.assertIsNone(db_lists._HELD)
+        db_lists._HELD = held = mock.Mock()             # one still open when the damaged one is put aside
+        aside = []
+        with mock.patch.object(state_db.Store, "damage", return_value="damaged"), \
+                mock.patch.object(state_db, "_put_aside", lambda db: aside.append(db_lists._HELD)):
+            self.assertEqual(state_db.start_again(self.dir), "")
+        self.assertEqual(aside, [None])
+        held.store.close.assert_called_once()
+        self.assertTrue(until(state_db.may_read) or self.check()["differences"] == 0)
+        db_lists.rooms(trusted=False)
+        self.assertIsNotNone(db_lists._HELD)
+        state_db.switch(False, self.dir)
+        self.assertIsNone(db_lists._HELD)
+
     def test_a_row_the_check_put_right_is_read_again(self):
         self.room(A, line(1), title="Right")
         code = self.project("One")
@@ -443,6 +469,23 @@ class SideBySide(Lists):
             self.assertEqual(len(self.compare.now()), 1)
         self.assertEqual((len(self.log()), len(self.po)), (1, 1))
         self.assertEqual(self.compare.status(self.dir)["differences"], 1)
+
+    def test_a_choice_made_while_the_po_is_told_stays(self):
+        self.room(A, line(1))
+        self.trusted()
+        db_lists._put_status(self.dir, switched={"at": 1.0, "copy": "x"}, refused={"at": 1.0, "why": "y"})
+        self.sql("UPDATE chats SET head=json_set(head, '$.title', 'Other')")
+
+        def tell(text):
+            self.po.append(text)
+            db_lists.leave(self.dir)                    # the person chooses the files just now
+            return True
+        self.compare.tell = tell
+        self.compare.now()
+        self.assertEqual(len(self.po), 1)
+        self.assertFalse(db_lists.switched(self.dir))
+        self.assertEqual(self.status()["lists"].keys(), {"side"})
+        self.assertEqual((self.status()["lists"]["side"]["told"], self.status()["lists"]["side"]["differences"]), (True, 1))
 
     def test_one_that_could_not_be_logged_is_logged_the_next_time(self):
         self.room(A, line(1))
