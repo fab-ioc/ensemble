@@ -14133,7 +14133,7 @@ function chatEvery() {
 // 2 to 3 s apart, and keeps some answers for 10 s, so a reading right after a
 // change can be too early for those: it is read twice more, then it is quiet.
 const CHAT_SETTLE = [3500, 11500], CHAT_SAFETY_MS = 300000;
-let CHAT_HEARD = 0, CHAT_LIST = null;
+let CHAT_HEARD = Date.now(), CHAT_LIST = null;
 function chatCheck() {
   if (chatOffScreen()) return Infinity;       // read when it is shown
   const at = CHAT_LIST.at, next = CHAT_SETTLE.find(ms => at < CHAT_HEARD + ms);
@@ -14145,6 +14145,10 @@ function chatCheck() {
 // the project): it can wait half a minute, 0 not.
 const CHAT_KINDS = ['chat', 'points', 'threads', 'tasks', 'sessions', 'said', 'turn'];
 function chatNews(c) {
+  // An agent the hub's quick look does not see (no terminal here, no status of
+  // its own): its transcript is counted every 5 s, as work.
+  if (c.kind === 'work' && c.id && ROOM_AGENTS.some(a => a.sessionId === c.id && !(AGENTS_READ
+      && (((AGENTS_READ.map[a.ptyId] || {}).alive) || AGENTS_READ.lmap[c.id])))) { CHAT_HEARD = Date.now(); return 2; }
   if (!CHAT_KINDS.includes(c.kind)) return c.kind === 'settings' ? 1 : 0;
   const mine = c.id === ROOM || (c.id && ROOM_AGENTS.some(a => a.sessionId === c.id || a.ptyId === c.id));
   if (!mine && !(c.id === '' && (c.kind === 'said' || c.kind === 'turn')))
@@ -14156,6 +14160,8 @@ function chatListen() {
   const slow = { unnamed: 30000 };
   CHAT_LIST = HubLine.list({ name: 'chat', match: chatNews, slow, every: chatEvery, check: chatCheck, hidden: () => true,
     fetch: async () => { await refresh(); return !CHAT_RETRY; } });
+  // Anything may have changed: the late reads are due as after a change.
+  HubLine.on(m => { if (m.all) CHAT_HEARD = Date.now(); });
   // Who works: read with the chat while the line is down.
   HubLine.list({ name: 'agents', slow, check: () => chatOffScreen() ? Infinity : CHAT_SAFETY_MS, every: () => HubLine.live ? chatEvery() : Infinity,
     match: c => c.kind === 'turn' || c.kind === 'sessions' ? chatNews(c) : 0, fetch: () => updateAgentStatus() });

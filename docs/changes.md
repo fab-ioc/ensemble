@@ -225,6 +225,8 @@ names nothing, or only the project, can wait half a minute.
 - A PO chat's threads are worked out in the background, and a reading meanwhile
   gets the ones before. `threads.ready` counts `said` for the room when they are done
   (and when a build held back may start), so the chat reads them then and not only at the late readings above.
+- An agent with neither a live terminal here nor a status of its own (a Codex
+  outside the hub) is heard by its `work`, so within about 5 s.
 - `chatCheck()` keeps asking while the clock alone can change what it shows: a
   read that failed or a resume under way (2 s), a message still queued (5 s).
 - Once in 5 minutes it is read though nothing was said, like the board's lists.

@@ -128,7 +128,15 @@ def _said_now(ptys: list, statuses: dict) -> dict:
     live = {x["id"] for x in ptys}
     for rid in {(x.get("meta") or {}).get("room") for x in ptys} - {None, ""}:
         room = chatroom.get_room(rid, public=False, copy_room=False, messages=False)
-        for part in chatroom.agent_participants(room or {}):
+        parts = chatroom.agent_participants(room or {})
+        if any(p.get("agent") == "codex" and p.get("ptyId") in live
+               and (not p.get("sessionId") or _d._pending_new(p)) for p in parts):
+            # Codex names its session itself: looked for here (every 5 s at
+            # most), or its first reply would wait for a page to read the room.
+            room = chatroom.get_room(rid, public=False)
+            _d._backfill_codex_session_ids(room or {})
+            parts = chatroom.agent_participants(room or {})
+        for part in parts:
             if part.get("sessionId") and part.get("ptyId") in live:
                 kinds[part["sessionId"]] = part.get("agent") or "claude"
     out = {}

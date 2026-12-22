@@ -87,6 +87,7 @@ class ChatListens(unittest.TestCase):
         d.assign_session_project(cls.po, cls.plain)
         ok, why = d.set_project_po(cls.plain, cls.po)
         assert ok, why
+        cls.printed = time.monotonic()
         cls.hub = d.HubServer(("127.0.0.1", 0), d.Handler)
         threading.Thread(target=cls.hub.serve_forever, daemon=True).start()
         cls.addClassCleanup(cls.hub.server_close)
@@ -181,16 +182,92 @@ class ChatListens(unittest.TestCase):
         print(f"po, its threads 0.8 s late: a reply shows after {took} s", file=sys.stderr)
         self.assertLessEqual(max(took), SHOWS_S + 0.8, took)
 
+    def test_an_unnamed_change_holds_up_no_late_reading(self):
+        """Review 1: any Claude session's change of state on this machine counts
+        `sessions` with no id; the readings after a reply come all the same."""
+        t = self.chat(self.claude_room)
+        time.sleep(SETTLED_S)
+        self.says(CLAUDE, "Then others change.")
+        at = time.monotonic()
+        while time.monotonic() - at < SETTLED_S:
+            time.sleep(1)
+            changes.note("sessions")
+        late = [round(x - at, 1) for x, p, chat in list(self.asked)
+                if chat and x > at + 2 and p.startswith("/api/room?")]
+        print(f"late readings after {late} s", file=sys.stderr)
+        # More than two when the message's read mark, a change too, starts them again.
+        self.assertGreaterEqual(len(late), 2, late)
+
+    def test_a_failed_reading_is_tried_again_every_two_seconds(self):
+        t = self.chat(self.claude_room)
+        self.b.ev(t, "window.TRIED = 0, refresh = async () => { TRIED++; CHAT_RETRY = true; }, 0")
+        changes.note("chat", self.claude_room)
+        time.sleep(10)
+        tried = self.b.ev(t, "TRIED")
+        self.assertTrue(4 <= tried <= 7, tried)
+
+    def test_a_change_that_can_wait_keeps_the_least_pace(self):
+        t = self.chat(self.claude_room)
+        self.b.ev(t, """window.READ = [], HubLine.list({ name: 'x', every: 4000, check: Infinity, slow: { any: 500 },
+          match: c => c.kind === 'usage' ? 1 : 0, fetch: () => { READ.push(Date.now()); } }), 0""")
+        for _ in range(22):
+            changes.note("usage")
+            time.sleep(0.5)
+        read = self.b.ev(t, "READ")
+        self.assertGreaterEqual(len(read), 2)
+        self.assertGreaterEqual(min(b - a for a, b in zip(read, read[1:])), 4000)
+
+    def rollout(self, sid, cwd):
+        cwd.mkdir(exist_ok=True)
+        f = self.files[CODEX].parent / f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{sid}.jsonl"
+        f.write_text(json.dumps({"timestamp": stamp(), "type": "session_meta",
+                                 "payload": {"id": sid, "cwd": str(cwd)}}) + "\n", encoding="utf-8")
+        return f
+
+    def codex_says(self, f, text):
+        with f.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"timestamp": stamp(), "type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}) + "\n")
+
+    def test_a_codex_outside_the_hub_is_heard(self):
+        sid, cwd = "49000000-0000-4000-8000-000000000004", Path(self.tmp.name) / "outside"
+        f = self.rollout(sid, cwd)
+        self.codex_says(f, "Hello from outside.")
+        rid = chatroom.create_room("Codex outside", [{"identity": "codex", "agent": "codex", "cwd": str(cwd),
+                                                      "sessionId": sid}], fields={"mode": "solo"})["id"]
+        t = self.chat(rid)
+        time.sleep(SETTLED_S)
+        self.codex_says(f, "Written by nobody's terminal.")
+        took = self.b.until(t, "document.body.innerText.includes('Written by nobody')", 20)
+        print(f"a Codex outside the hub shows after {took:.1f} s", file=sys.stderr)
+        self.assertLess(took, 7)
+
+    def test_the_first_reply_of_a_new_codex(self):
+        sid, cwd = "49000000-0000-4000-8000-000000000005", Path(self.tmp.name) / "fresh"
+        cwd.mkdir()
+        rid = chatroom.create_room("Codex new", [{"identity": "codex", "agent": "codex", "cwd": str(cwd)}],
+                                   fields={"mode": "solo"})["id"]
+        self.seat(rid, "codex", "")
+        t = self.chat(rid)
+        time.sleep(SETTLED_S)
+        f = self.rollout(sid, cwd)
+        time.sleep(1)
+        self.codex_says(f, "The very first reply.")
+        took = self.b.until(t, "document.body.innerText.includes('The very first reply')", 20)
+        print(f"a new Codex's first reply shows after {took:.1f} s", file=sys.stderr)
+        self.assertLess(took, 7)
+
     def test_an_idle_chat_asks_nothing(self):
         for name, rid, sid in (("claude", self.claude_room, CLAUDE), ("po", self.po, PO_CLAUDE)):
             with self.subTest(name):
                 self.chat(rid)
                 self.says(sid, "One more, then quiet.")
-                time.sleep(SETTLED_S + 6)
-                at = time.monotonic()
+                # A terminal quiet for 60 s is told once: before the count starts.
+                time.sleep(max(SETTLED_S + 6, self.printed + 62 + SETTLED_S - time.monotonic()))
+                at, rev = time.monotonic(), changes.revision()
                 time.sleep(IDLE_S)
-                got = self.chats(at)
-                print(f"{name}, idle for {IDLE_S} s: {dict(got)}", file=sys.stderr)
+                got, said = self.chats(at), changes.since(rev)["changes"]
+                print(f"{name}, idle for {IDLE_S} s: {dict(got)}, told {said}", file=sys.stderr)
                 self.assertLessEqual(sum(got.values()), 2, got)
 
     def test_working_and_idle_show(self):

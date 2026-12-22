@@ -94,6 +94,7 @@
   const ANSWER_MS = 5000;                   // a worker that says nothing this long is gone
   const QUIET_MS = 40000;                   // nothing heard this long: ask the worker
   const TURN_MS = 3000;                     // a heavy list being read holds up the others this long at most
+  const FAILED_MS = 2000;                   // a list not read is tried again after this at the soonest
   const HIDDEN_MS = 60000;                  // a hidden tab's pace, for the lists that ask in one (#485)
   const S = { live: false, rev: 0, via: '' };
   const lists = [], readers = new Set();
@@ -159,15 +160,18 @@
   }
 
   const val = x => typeof x === 'function' ? x() : x;
-  // A list's turn. dirty: 2 changed, 1 changed in a way that can wait (slow).
+  // The least time between two readings.
+  const pace = l => l.failed ? Math.max(FAILED_MS, val(l.every)) : val(l.every);
+  // A list's turn. dirty: 2 changed, 1 changed in a way that can wait (slow):
+  // it brings a reading forward, and never holds up one that check asks for.
   function due(l, now) {
-    const age = now - l.at, every = val(l.every);
+    const age = now - l.at, every = pace(l);
     const busy = !!l.busy && !!l.busy();
     if (document.hidden) return !!l.hidden && !!l.hidden() && age >= Math.max(every, HIDDEN_MS)
       && (!S.live || l.dirty > 0 || busy);
     if (!S.live) return age >= every;
     if (l.dirty === 2) return age >= every;
-    if (l.dirty === 1) return age >= Math.max(...Object.values(l.slow));
+    if (l.dirty === 1 && age >= Math.max(every, ...Object.values(l.slow))) return true;
     return age >= val(l.check) || (busy && age >= every);
   }
   async function run(l) {
@@ -175,7 +179,7 @@
     l.running = true; l.dirty = 0; l.at = Date.now();
     let ok;
     try { ok = await l.fetch(S.live ? S.rev : 0); } catch (e) { ok = false; }
-    l.running = false;
+    l.running = false; l.failed = ok === false;
     if (ok === false) l.dirty = Math.max(l.dirty, had || 2);     // not read: still to be read
     else if (S.live) pump();                // the next one's turn
   }
@@ -191,7 +195,7 @@
     for (const l of [...lists].sort((a, b) => a.at - b.at)) if (!l.running && !(l.heavy && taken()) && due(l, now)) run(l);
     // A changed list whose time comes before the next look at the clock.
     if (soon || !S.live || document.hidden) return;
-    const left = Math.min(...lists.filter(l => l.dirty === 2 && !l.running).map(l => val(l.every) - (now - l.at)));
+    const left = Math.min(...lists.filter(l => l.dirty === 2 && !l.running).map(l => pace(l) - (now - l.at)));
     if (left > 0 && left < 500) soon = setTimeout(() => { soon = 0; pump(); }, left);
   }
 
