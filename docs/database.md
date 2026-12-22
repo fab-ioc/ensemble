@@ -6,8 +6,11 @@ them exactly as before, and **nothing reads the database yet**. It is there so
 that a later step may read it, once it has shown on a hub's own data that it
 holds the same as the files.
 
-It is off by default: the setting `database` (`PUT /api/settings`), which counts
-only while the experimental features are on. A person sets it, or the PO.
+It is off by default: Hub Settings, *Experimental*, *Save to a database as well*
+(the setting `database`, `PUT /api/settings`), which counts only while the
+experimental features are on. A person sets it, or the PO. The line under the
+switch says how the writing stands, with *Check now*, or *Start again* after a
+stop.
 
 ## What it holds
 
@@ -112,8 +115,9 @@ read counts as "not compared", not as a difference: the step that switches the
 first read must decide what `may_read()` says then.
 
 `GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
-`catching up`, `on`, `checking`, `stopped`), `lastCheck`, `cleanSince`, `stopped`
-with its reason, `mayRead`. Between starts it is kept in `state-database.json`.
+`starting`, `catching up`, `on`, `checking`, `stopped`), `lastCheck` with the
+number of `chats` it covered, `cleanSince`, `stopped` with its reason, `mayRead`.
+`told` on `lastCheck` or `stopped` is there only when the PO was told of it. Between starts it is kept in `state-database.json`.
 
 ## The way back
 

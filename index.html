@@ -3821,6 +3821,15 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   dialog #su-actions[hidden] { display: none; }
   #settings-panel .pref-row.pick-row { flex-direction: row; align-items: center; }
   #settings-panel .pick-ask { max-width: 520px; }
+  /* #491 (P550): how saving to the database stands (Settings › Experimental). */
+  .db-st { display: flex; flex-wrap: wrap; gap: var(--s-200) var(--s-300); align-items: flex-start; margin-top: var(--s-300); }
+  .db-st[hidden] { display: none; }
+  .db-st p { flex: 1 1 200px; min-width: 0; margin: 0; font-size: var(--fs-200); line-height: 16px; color: var(--fg-subtle); overflow-wrap: anywhere; }
+  .db-st b { font-weight: 600; }
+  .db-st.warn { padding: var(--s-200) var(--s-300); background: var(--c-warning-bg); border-radius: var(--r-200); }
+  .db-st.warn p { color: var(--c-warning-fg); }
+  .db-st .po-btn { flex: 0 0 auto; }
+  .db-st .po-btn[aria-disabled="true"] { color: var(--fg-disabled); cursor: default; }
   dialog #su-err:empty, dialog .kind-opt[hidden] { display: none; }
   dialog #su-closed-field:not([hidden]) { display: block; margin: var(--s-200) 0 0; }
   /* A PO's past conversations (pastList): one quiet row each, a button that opens it. */
@@ -5987,8 +5996,14 @@ window.DOC_LISTENERS_PAUSED = false;
   <div class="settings-section" id="settings-experimental" style="display: none;">
     <h4>Experimental</h4>
     <label><input type="checkbox" id="pref-experimental"> Experimental features</label>
-    <p class="cfg-hint" data-noun="Features still being tried, shown only to the people on this hub's list: {a project}'s collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel {a project} has set is kept and comes back when this is on.">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack) and Services. While this is off the hub reads no Slack and shows none of it. A channel a project has set is kept and comes back when this is on.</p>
+    <p class="cfg-hint" data-noun="Features still being tried, shown only to the people on this hub's list: {a project}'s collaboration channel (in Slack), Services and saving to a database as well. While this is off the hub reads no Slack and shows none of it, and saves to its files alone. A channel {a project} has set is kept and comes back when this is on.">Features still being tried, shown only to the people on this hub's list: a project's collaboration channel (in Slack), Services and saving to a database as well. While this is off the hub reads no Slack and shows none of it, and saves to its files alone. A channel a project has set is kept and comes back when this is on.</p>
     <div id="pref-experimental-on" hidden>
+      <!-- #491 (P550): saving to a database beside the files; its status line is dbPaint's. -->
+      <h5 class="sp-sub">Database</h5>
+      <label><input type="checkbox" id="pref-database" aria-describedby="pref-database-hint"> Save to a database as well</label>
+      <p class="cfg-hint" id="pref-database-hint">Every save goes to the files as today, and also to one database file beside them. The files stay in charge: the hub reads only them.</p>
+      <div class="db-st" id="pref-database-st" hidden><p role="status"></p><button type="button" class="po-btn def" id="pref-database-do"></button></div>
+      <div class="pick-ask" id="pref-database-ask" role="alertdialog" aria-labelledby="pref-database-ask-q" aria-describedby="pref-database-ask-why" hidden><b id="pref-database-ask-q">Are the files right as they are?</b><span class="cfg-hint" id="pref-database-ask-why">Starting again makes the database follow the files as they are now. What only the database still holds is then gone from it.</span><div class="actions"><button type="button" class="po-btn def" id="pref-database-right">The files are right, start again</button><button type="button" class="po-btn" id="pref-database-wait">Cancel</button></div></div>
       <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
       <h5 class="sp-sub">Services</h5>
       <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
@@ -10072,6 +10087,9 @@ function renderPrefs() {
   if (expBox) expBox.checked = !!PREFS.experimentalOn;
   const expOn = document.getElementById('pref-experimental-on');
   if (expOn) expOn.hidden = !PREFS.experimentalOn;
+  const dbBox = document.getElementById('pref-database');
+  if (dbBox) dbBox.checked = !!PREFS.database;
+  dbPaint();          // #491: Settings › Experimental › Database
   svcPrefsRender();   // #437: Settings › Experimental › Services
   const paceBrake = document.getElementById('pref-pace-brake');
   if (paceBrake && document.activeElement !== paceBrake) {
@@ -10676,9 +10694,11 @@ function initSetupSettings() {
   document.getElementById('pref-experimental')?.addEventListener('change', async ev => {
     await setPref('experimental', ev.target.checked);
     if (!!PREFS.experimentalOn !== ev.target.checked) ev.target.checked = !!PREFS.experimentalOn;
+    dbLoad();              // #491: the database is written only while this is on
     await svcLoad(true);   // #437: the Services show (or go) with it
     await refreshProjects(); renderRows(); ldpPaint();
   });
+  dbWire();
   svcPrefsWire();
   document.getElementById('pref-remote-enabled')?.addEventListener('change', async ev => {
     try { await setPref('remoteAccessEnabled', ev.target.checked); }
@@ -20462,6 +20482,117 @@ async function svcCheckNow(name) {
   svcLoad(true);
   setTimeout(() => svcLoad(true), 4000);
 }
+// Settings › Experimental › Database (#491, P550): the switch is the setting
+// `database`; the line under it is how the writing stands (/api/health, read
+// while the page shows).
+const DB = { st: null, n: 0, timer: 0, busy: false, ask: false };
+const dbOn = () => !!(PREFS && PREFS.experimentalOn && PREFS.database);
+function dbWhen(ts) {
+  const d = new Date(ts * 1000), t = clockOf(ts), y = new Date();
+  if (d.toDateString() === y.toDateString()) return 'today at ' + t;
+  y.setDate(y.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'yesterday at ' + t;
+  return 'on ' + d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' at ' + t;
+}
+// Why it stopped, in words: an exception's name says nothing to a person.
+function dbReason(text) {
+  const t = String(text || '');
+  if (/disk is full|no space left|not enough space/i.test(t)) return 'the disk is full';
+  return t.replace(/^(?:[A-Za-z_]\w*\.)*[A-Z]\w*: /, '').replace(/[.\s]+$/, '') || 'no reason was given';
+}
+// The line for a state of /api/health's `database`: { html, warn, act }.
+function dbLine(d) {
+  const say = (html, act = '', warn = false) => ({ html, act, warn });
+  const st = d.state, stop = d.stopped, last = d.lastCheck;
+  if (st === 'stopped' && stop) {
+    const told = stop.told ? ' The PO has been told.' : '';
+    const head = `<b>Saving to the database stopped ${esc(dbWhen(stop.at))}: `;
+    return stop.lost
+      ? say(`${head}the hub's own files look lost or damaged (${esc(dbReason(stop.reason))}).</b> The database still holds them as they were.${told}`, 'start', true)
+      : say(`${head}${esc(dbReason(stop.reason))}.</b> Every save still goes to the files, so nothing is lost.${told}`, 'start', true);
+  }
+  if (st === 'copying') return say('Making a full copy of the hub’s files first. Then the database is filled.');
+  if (st === 'filling') return say('Filling the database from the files.');
+  if (st === 'starting' || st === 'catching up') return say('Bringing the database up to date with the files.');
+  if (st === 'checking') return say('Comparing the database with the files now.', 'check');
+  if (st !== 'on') return say('Nothing is being saved to the database now.');
+  // A check from before it was last switched on says nothing about now.
+  if (last && !(d.copy && last.at < d.copy.at)) {
+    const n = last.differences;
+    if (n) return say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} between the database and the files.</b> Checked ${esc(dbWhen(last.at))}. The hub keeps using the files, so nothing is lost.${last.told ? ' The PO has the list.' : ''}`, 'check', true);
+    if (d.cleanSince) return say(`The database and the files are the same. Checked ${esc(dbWhen(last.at))}${last.chats == null ? '' : `: ${last.chats.toLocaleString('en-US')} chat${last.chats === 1 ? '' : 's'}`}.`, 'check');
+  }
+  return say('Every save goes to the database too. It is compared with the files every night.', 'check');
+}
+// Patched in place: the button stays the same element, so a click or the focus is never lost.
+function dbPaint() {
+  const box = document.getElementById('pref-database-st'), ask = document.getElementById('pref-database-ask');
+  if (!box || !ask) return;
+  const line = dbOn() && DB.st ? dbLine(DB.st) : null;
+  box.hidden = !line;
+  if (!line || line.act !== 'start') DB.ask = false;
+  ask.hidden = !DB.ask;
+  if (!line) return;
+  box.classList.toggle('warn', line.warn);
+  const p = box.querySelector('p'), b = document.getElementById('pref-database-do');
+  if (p.dataset.sig !== line.html) { p.dataset.sig = line.html; p.innerHTML = line.html; }
+  b.hidden = !line.act;
+  b.dataset.do = line.act;
+  const word = line.act === 'start' ? 'Start again' : 'Check now';
+  if (b.textContent !== word) b.textContent = word;
+  b.setAttribute('aria-disabled', DB.busy || DB.st.state === 'checking' ? 'true' : 'false');
+}
+async function dbLoad() {
+  clearTimeout(DB.timer);
+  const n = ++DB.n;
+  if (!dbOn()) { DB.st = null; dbPaint(); return; }
+  if ($('#settings-panel').hidden || SP.tab !== 'experimental') return;
+  let got = null;
+  try { got = (await api('/api/health')).database; } catch (e) {}
+  if (n !== DB.n) return;             // a later read or an answer to a click is newer
+  if (got) DB.st = got;
+  dbPaint();
+  dbNext();
+}
+// It is doing something that ends by itself: asked often, else now and then.
+const dbRuns = () => !!DB.st && !['on', 'stopped', 'off'].includes(DB.st.state);
+function dbNext() {
+  clearTimeout(DB.timer);
+  DB.timer = setTimeout(dbLoad, dbRuns() ? 1500 : 15000);
+}
+async function dbDo(what) {
+  if (DB.busy) return;
+  DB.busy = true; DB.ask = false; dbPaint();
+  try {
+    const r = await api('/api/database', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: what }) });
+    DB.n++; DB.st = r.database;
+  } catch (e) { toast((what === 'start' ? 'Not started: ' : 'Not checked: ') + histErr(e).replace(/^Not started: /, ''), 6000, 'err'); }
+  DB.busy = false; dbPaint();
+  if (dbRuns()) dbNext(); else dbLoad();
+}
+function dbWire() {
+  const box = document.getElementById('pref-database'), b = document.getElementById('pref-database-do');
+  if (!box || !b) return;
+  box.addEventListener('change', async () => {
+    const want = box.checked;
+    await setPref('database', want);
+    if (!!PREFS.database !== box.checked) box.checked = !!PREFS.database;     // refused
+    DB.st = null;               // how it stood before the switch
+    dbLoad();
+  });
+  b.addEventListener('click', () => {
+    if (b.getAttribute('aria-disabled') === 'true') return;
+    // Lost files: starting again is the person's word that the files are right.
+    if (b.dataset.do === 'start' && DB.st && DB.st.stopped && DB.st.stopped.lost) {
+      DB.ask = true; dbPaint();
+      document.getElementById('pref-database-wait').focus();
+      return;
+    }
+    dbDo(b.dataset.do);
+  });
+  document.getElementById('pref-database-right').addEventListener('click', () => { b.focus(); dbDo('start'); });
+  document.getElementById('pref-database-wait').addEventListener('click', () => { DB.ask = false; dbPaint(); b.focus(); });
+}
 // Settings › Experimental › Services: each Service this hub ships, a switch
 // that is saved as it is clicked. Its rows are drawn again only when the set
 // of Services changes; otherwise each is patched in place (the switch the
@@ -29236,6 +29367,7 @@ function spShow(k, page) {
   const sec = document.getElementById('settings-' + k);
   $('#sp-title').textContent = page && isPhone() && sec && sec.querySelector('h4') ? sec.querySelector('h4').textContent : 'Settings';
   apRender();
+  dbLoad();     // #491: only while its page shows
 }
 // tab: a section's key ('models', 'prune', …) or its id; none opens the one
 // last shown. opener: where the focus goes back to on close.
