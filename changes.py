@@ -1,0 +1,190 @@
+"""One change counter for the hub (P547 step 2, #487).
+
+Every save calls :func:`note` once it is on the disk: the counter goes up by
+one and the change is kept as ``(revision, kind, id)`` in a ring of the last
+RING_MAX. ``GET /api/changes?since=N`` answers what changed after revision N,
+and ``GET /api/events?since=N`` is the same as a stream that says so as it
+happens (docs/changes.md: the kinds, both answers, what is not counted).
+
+The counter starts at the clock (milliseconds) and only goes up, so a number
+from the hub before a restart is below everything this hub knows and is
+answered "too old, fetch everything" (``reset``).
+
+A stream holds no thread. The request's thread sends the first answer, hands
+the socket over (:func:`add_stream`) and ends; one thread for all of them
+sleeps until something changes, waits GATHER_S for the rest of a burst, makes
+the message once and writes the same bytes to every socket.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import threading
+import time
+
+KINDS = ("chat", "tasks", "inbox", "settings", "points", "threads", "sessions")
+RING_MAX = 4096             # changes kept; a reader further behind fetches everything
+GATHER_S = 0.1              # changes this close together go out as one message
+BEAT_S = 15.0               # a stream with no news says so this often (and a dead one is found)
+STREAMS_MAX = 200           # more are refused: the page asks /api/changes instead
+
+_COND = threading.Condition(threading.Lock())
+_REV = int(time.time() * 1000)
+_FLOOR = _REV               # the oldest revision "since" can be answered from
+_RING: collections.deque[tuple[int, str, str]] = collections.deque()
+_STREAMS: list["_Stream"] = []
+_THREAD: threading.Thread | None = None
+
+
+class _Stream:
+    __slots__ = ("sock", "rev", "sent")
+
+    def __init__(self, sock, rev: int):
+        self.sock, self.rev, self.sent = sock, rev, time.monotonic()
+
+
+def note(kind: str, id: str = "") -> int:
+    """Something of ``kind`` was saved: ``id`` names it, "" means any of the
+    kind. Called after the save, so whoever hears of it reads the new state.
+    Cheap, and safe under any of the hub's locks (it takes none of them)."""
+    global _REV, _FLOOR
+    if kind not in KINDS:
+        raise ValueError(f"no such kind of change: {kind!r}")
+    with _COND:
+        _REV += 1
+        _RING.append((_REV, kind, str(id or "")))
+        while len(_RING) > RING_MAX:
+            _FLOOR = _RING.popleft()[0]
+        if _STREAMS:
+            _COND.notify_all()
+        return _REV
+
+
+def revision() -> int:
+    with _COND:
+        return _REV
+
+
+def _since(rev: int) -> dict:
+    """Under _COND."""
+    if rev < _FLOOR or rev > _REV:
+        return {"rev": _REV, "reset": True, "changes": []}
+    seen: dict[tuple[str, str], None] = {}
+    for r, kind, id_ in reversed(_RING):
+        if r <= rev:
+            break
+        seen.setdefault((kind, id_))
+    return {"rev": _REV, "reset": False,
+            "changes": [{"kind": k, "id": i} for k, i in reversed(seen)]}
+
+
+def since(rev: int | None) -> dict:
+    """What changed after ``rev``, each thing once, oldest first, and the
+    revision now. ``reset``: too far back, or not a number of this hub's, so
+    fetch everything. None asks only for the revision now."""
+    with _COND:
+        return _since(_REV if rev is None else rev)
+
+
+def parse_rev(raw) -> int | None:
+    """The revision a request names; None when it names none. A damaged one
+    is 0: older than anything, so the answer is ``reset``."""
+    raw = str(raw or "").strip()
+    if not raw:
+        return None
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) < 20 else 0
+
+
+def message(answer: dict) -> bytes:
+    """An answer as one server-sent event; its id is the revision, which a
+    browser names again (Last-Event-ID) when it reconnects."""
+    return f"id: {answer['rev']}\ndata: {json.dumps(answer, separators=(',', ':'))}\n\n".encode("ascii")
+
+
+# ---------------------------------------------------------------------------
+# The streams
+# ---------------------------------------------------------------------------
+
+def add_stream(sock, rev: int) -> bool:
+    """Take over ``sock``, which was told everything up to ``rev``. False when
+    there are STREAMS_MAX already (the caller keeps the socket)."""
+    global _THREAD
+    sock.setblocking(False)
+    with _COND:
+        if len(_STREAMS) >= STREAMS_MAX:
+            return False
+        _STREAMS.append(_Stream(sock, rev))
+        if _THREAD is None:
+            _THREAD = threading.Thread(target=_serve, name="change-streams", daemon=True)
+            _THREAD.start()
+        _COND.notify_all()
+    return True
+
+
+def full() -> bool:
+    with _COND:
+        return len(_STREAMS) >= STREAMS_MAX
+
+
+def stream_count() -> int:
+    with _COND:
+        return len(_STREAMS)
+
+
+def close_streams() -> None:
+    """The server stops: every stream ends."""
+    with _COND:
+        gone, _STREAMS[:] = list(_STREAMS), []
+        _COND.notify_all()
+    for s in gone:
+        _close(s)
+
+
+def _close(s: _Stream) -> None:
+    try:
+        s.sock.close()
+    except OSError:
+        pass
+
+
+def _serve() -> None:
+    global _THREAD
+    while True:
+        with _COND:
+            while _STREAMS and all(s.rev == _REV for s in _STREAMS):
+                left = min(s.sent for s in _STREAMS) + BEAT_S - time.monotonic()
+                if left <= 0:
+                    break
+                _COND.wait(left)
+            if not _STREAMS:
+                _THREAD = None      # the next stream starts another
+                return
+            news = any(s.rev != _REV for s in _STREAMS)
+        if news:
+            time.sleep(GATHER_S)
+        now = time.monotonic()
+        made: dict[int, bytes] = {}     # one message per revision told, however many streams
+        with _COND:
+            rev = _REV
+            due = [s for s in _STREAMS if s.rev != rev or now - s.sent >= BEAT_S]
+            for s in due:
+                if s.rev not in made:
+                    made[s.rev] = message(_since(s.rev))
+        dead = []
+        for s in due:
+            data = made[s.rev]
+            try:
+                ok = s.sock.send(data) == len(data)
+            except (OSError, ValueError):
+                ok = False
+            # A reader that takes nothing (its buffer is full) is let go like
+            # one that left: it reconnects with the last revision it read.
+            if ok:
+                s.rev, s.sent = rev, now
+            else:
+                dead.append(s)
+        if dead:
+            with _COND:
+                _STREAMS[:] = [s for s in _STREAMS if s not in dead]
+            for s in dead:
+                _close(s)
