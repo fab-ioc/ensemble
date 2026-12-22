@@ -19,7 +19,7 @@ import speed_gate as G  # noqa: E402
 
 def opts(**kw):
     a = dict(ratio=1.25, floor_ms=0, confirm_ratio=1.45, min_n=100, max_ms=5000, max_count=2,
-             minutes=6, settle=15, idle=60)
+             fewer=.65, quick_ratio=1.3, minutes=6, settle=15, idle=60)
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -104,6 +104,97 @@ class Judge(unittest.TestCase):
         self.assertIn("/api/room ", t)
         self.assertNotIn("/api/inbox", t)
         self.assertTrue(t.endswith("PASS"))
+
+
+class AskedLess(unittest.TestCase):
+    """An endpoint the branch asks much less often (#514): judged with the
+    tool's own defaults on made-up reads, as one check and with its rerun."""
+    SLOW = [150 + 5 * i for i in range(40)]              # main: 400 reads, 40 of them slow
+    MAIN = [10 + i / 10 for i in range(360)] + SLOW
+
+    def reads(self, ms, endpoint="GET /api/room"):
+        ms = sorted(ms)
+        return {"endpoints": [{"endpoint": endpoint, "n": len(ms), "p50": ms[len(ms) // 2], "tail": [],
+                               "p95": G.perf_po_chat.pct(ms, .95), "max": ms[-1], "times": ms}]}
+
+    def verdicts(self, branch, main=None, **kw):
+        a = opts(ratio=1.4, floor_ms=20, **kw)
+        pair = (self.reads(main or self.MAIN), self.reads(branch))
+        one, two = G.judge(*pair, a), G.confirm(pair, pair, a)
+        self.assertEqual(one["pass"], two["pass"])
+        return one, two
+
+    # Fewer quick reads and the slow ones all still there; the p95 alone would fail it.
+    QUICK_GONE = MAIN[:360:3] + SLOW
+
+    def test_halved_with_the_same_slow_reads_passes(self):
+        main = self.MAIN[:380] + [x * 3 for x in self.MAIN[380:]]
+        branch = main[:360:3] + main[360:]
+        for v in self.verdicts(branch, main):
+            self.assertTrue(v["pass"])
+            row = v["rows"][0]
+            self.assertGreater(row["p95Branch"], 1.45 * row["p95Main"])
+            self.assertEqual(row["fewer"]["msMain"], row["fewer"]["msBranch"])
+            self.assertIn("asked less often", row["verdict"])
+        for v in self.verdicts(branch, main, fewer=0):   # without the rule: blocked
+            self.assertFalse(v["pass"])
+
+    def test_halved_and_each_read_slower_fails(self):
+        for v in self.verdicts([x * 2 for x in self.MAIN[::2]]):
+            self.assertFalse(v["pass"])
+            self.assertGreater(v["rows"][0]["fewer"]["quick"], 1.3)
+
+    def test_equal_ranks_alone_would_let_a_slower_branch_through(self):
+        # Half of every kind of read, each 1.6 times slower, a steep tail.
+        main = [20] * 300 + [100 * 1.03 ** i for i in range(100)]
+        branch = [x * 1.6 for x in main[1::2]]
+        for v in self.verdicts(branch, main):
+            f = v["rows"][0]["fewer"]
+            self.assertLess(f["msBranch"], 1.4 * f["msMain"])
+            self.assertFalse(v["pass"])
+        for v in self.verdicts(branch, main, quick_ratio=9):
+            self.assertTrue(v["pass"])
+
+    def test_quick_ones_gone_and_the_slow_ones_slower_fails(self):
+        branch = self.MAIN[:360:3] + [x * 2 for x in self.SLOW]
+        for v in self.verdicts(branch):
+            self.assertLess(v["rows"][0]["fewer"]["quick"], 1.3)
+            self.assertFalse(v["pass"])
+
+    def test_asked_as_often_or_more_is_judged_as_before(self):
+        most = self.MAIN[::4] + self.MAIN[1::4] + self.MAIN[2::4]  # 0.75 of main's reads
+        for reads in (self.MAIN, self.MAIN * 2, most):
+            for times, passes in ((1, True), (1.6, False)):
+                branch = [x * times for x in reads]
+                self.assertEqual(self.verdicts(branch), self.verdicts(branch, fewer=0))
+                for v in self.verdicts(branch):
+                    self.assertNotIn("fewer", v["rows"][0])
+                    self.assertEqual(v["pass"], passes)
+
+    def test_very_few_left_is_judged_on_p95_alone(self):
+        main = self.MAIN[:380] + [x * 3 for x in self.MAIN[380:]]
+        for v in self.verdicts(main[:360:8] + main[360:], main):   # 85 reads, the same slow ones
+            self.assertNotIn("fewer", v["rows"][0])
+            self.assertFalse(v["pass"])
+        few = self.reads(self.MAIN[::5])                           # main under min-n: not judged
+        self.assertFalse(G.judge(few, self.reads([500] * 40), opts())["rows"][0]["judged"])
+
+    def test_only_one_check_asked_less_is_judged_on_p95_alone(self):
+        a = opts(ratio=1.4, floor_ms=20)
+        main, less = self.reads(self.MAIN), self.reads(self.MAIN[:360:3] + [x * 1.3 for x in self.SLOW])
+        often = self.reads([x * 1.6 for x in self.MAIN])
+        v = G.confirm((main, less), (main, often), a)
+        self.assertNotIn("fewer", v["rows"][0])
+        self.assertFalse(v["pass"])
+
+    def test_the_table_shows_both_figures_and_the_counts(self):
+        one, two = self.verdicts(self.QUICK_GONE)
+        t = G.table(one, "")
+        self.assertIn("slowest read no. 21: main 245 ms, branch 245 ms (1.00x); quickest reads (p10)", t)
+        self.assertIn("reads over 100/140/200 ms: main 40/40/29, branch 40/40/29", t)
+        self.assertIn("main 80/80/58, branch 80/80/58", G.table(two, ""))
+        same = G.table(self.verdicts(self.MAIN)[0], "")
+        self.assertNotIn("asked less often", same)
 
 
 class Confirm(unittest.TestCase):
