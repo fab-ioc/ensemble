@@ -74,6 +74,7 @@ from backends.shared import (
 # Images pasted into a chat box, kept for the agent.
 import attachments
 import bounded
+import captures
 import change_watch
 import changes
 import hub_metrics
@@ -9520,6 +9521,10 @@ _FILE_NAME_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1,
                        *(f"lpt{i}" for i in range(1, 10))}
 _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
+# Video captures (#510, captures.py; docs/captures.md).
+CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video"})
+CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete"))
+_CAPTURE_BODY_MAX = 64 * 1024
 _UPLOAD_DRAIN_MAX = 4 * file_history.MAX_FILE_BYTES   # a refused body past this is not read at all
 
 
@@ -21645,6 +21650,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
             return
+        if p in CAPTURE_GETS and experimental.enabled():
+            self._captures_get(p, u)            # #510; off: an unknown address
+            return
         if p == "/api/metrics":
             # #485: the hub's own readings (docs/metrics.md); cheap at any time.
             self._send_json(200, hub_metrics.snapshot())
@@ -25523,6 +25531,148 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "room": rid, **res, "url": attachment_url(rid, res["name"])})
 
+    def _captures_post(self, p: str, u) -> None:
+        """The writes of captures.py. For the page only, never an agent: a
+        capture in no project is the person's alone. /piece?id=&n= takes the
+        piece itself as its body, the others JSON: /start {name, project,
+        type}, /finish {id, pieces, length, partial}, /change {id, project,
+        name}, /delete {id, what: "video" | "all"}."""
+        raw = self.headers.get("Content-Length")
+        ln = int(raw) if raw is not None and str(raw).strip().isdigit() else -1
+        got = [0]
+
+        def read(n: int) -> bytes:
+            chunk = self.rfile.read(n)
+            got[0] += len(chunk)
+            return chunk
+        try:
+            op = p.rsplit("/", 1)[1]
+            # A piece comes every few seconds for hours, and looking up the
+            # process that sent it costs most of a second: for a piece the
+            # page's key and origin do, with an id only the page was told.
+            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if op == "piece" \
+                else self._page_refusal()
+            if why:
+                raise captures.Refused(403, "page_only", why)
+            if op == "piece":
+                q = parse_qs(u.query, keep_blank_values=True)
+                res = captures.piece(DASHBOARD_DIR, (q.get("id") or [""])[0], (q.get("n") or [""])[0], ln, read)
+            else:
+                if ln > _CAPTURE_BODY_MAX:
+                    raise captures.Refused(413, "too_large", "The request is too large.")
+                try:
+                    data = json.loads(read(ln)) if ln > 0 else {}
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    raise captures.Refused(400, "bad_json", "The request was not understood.")
+                res = self._captures_do(op, data)
+        except captures.Refused as e:
+            self._send_json(e.status, e.payload())
+            self._files_drain(max(ln, 0) - got[0])
+            return
+        if got[0] < ln:
+            # A piece that is here already: its bytes are dropped before the
+            # answer, so the browser's connection stays good for the next one.
+            while got[0] < ln and read(min(ln - got[0], _UPLOAD_CHUNK)):
+                pass
+        self._send_json(200, res)
+
+    def _page_key_ok(self) -> bool:
+        """The cheap part of _page_refusal: the page's key, from its own origin."""
+        key = self._cookie(self._ui_cookie())
+        return bool(key) and not self._bearer_token() and self._same_origin_request() and _same_secret(key, _UI_KEY)
+
+    def _captures_do(self, op: str, data: dict) -> dict:
+        projects = {x["id"] for x in load_projects()}
+        cid = data.get("id")
+        if op == "start":
+            res = captures.start(DASHBOARD_DIR, projects, data.get("name"), data.get("project"), data.get("type"))
+        elif op == "finish":
+            res = captures.finish(DASHBOARD_DIR, cid, projects, data.get("pieces"), data.get("length"),
+                                  data.get("partial") is True)
+        elif op == "change":
+            to = {k: data[k] for k in ("project", "name") if k in data}
+            if not to:
+                raise captures.Refused(400, "nothing_to_change", "Say the project or the name.")
+            res = captures.change(DASHBOARD_DIR, cid, projects, **to)
+        elif data.get("what") == "video":
+            res = captures.delete_video(DASHBOARD_DIR, cid, projects)
+        elif data.get("what") == "all":
+            return captures.delete(DASHBOARD_DIR, cid)
+        else:
+            raise captures.Refused(400, "bad_what", "what: video or all")
+        return {"ok": True, "capture": res}
+
+    def _captures_get(self, p: str, u) -> None:
+        """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
+        /api/captures/status?id=[&pieces=], /api/captures/video?id=. For the
+        page only, as the writes."""
+        q = parse_qs(u.query, keep_blank_values=True)
+
+        def arg(k: str) -> str:
+            return (q.get(k) or [""])[0]
+        try:
+            if not self._page_read_ok() or self._agent_peer():
+                raise captures.Refused(403, "page_only", "Only the dashboard page can show this.")
+            if p.endswith("/video"):
+                self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
+                return
+            projects = {x["id"] for x in load_projects()}
+            if p.endswith("/status"):
+                res = {"ok": True, "capture": captures.status(DASHBOARD_DIR, arg("id"), projects, arg("pieces"))}
+            else:
+                # A project asked for by an empty id is not a request for all.
+                if "project" in q and not arg("project"):
+                    raise captures.Refused(400, "bad_project", "Say which project, or unassigned=1.")
+                which = arg("project") if "project" in q else "" if arg("unassigned") == "1" else None
+                res = {"ok": True, "captures": captures.rows(DASHBOARD_DIR, projects, which)}
+        except captures.Refused as e:
+            self._send_json(e.status, e.payload())
+            return
+        self._send_json(200, res)
+
+    def _captures_video(self, path: Path, kind: str) -> None:
+        """A video, or the one range of it a player asks for, read in pieces."""
+        try:
+            fh = open(path, "rb")
+        except OSError:
+            raise captures.Refused(404, "no_video", "This recording has no finished video.")
+        with fh:
+            size = os.fstat(fh.fileno()).st_size
+            a, b, code = 0, size - 1, 200
+            m = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", (self.headers.get("Range") or "").strip())
+            if m and (m[1] or m[2]):
+                if m[1]:
+                    a, b = int(m[1]), min(int(m[2]) if m[2] else size - 1, size - 1)
+                else:
+                    a = max(0, size - int(m[2]))
+                if a > b:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                code = 206
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            fh.seek(a)
+            left = b - a + 1
+            while left > 0:
+                chunk = fh.read(min(left, _UPLOAD_CHUNK))
+                if not chunk:
+                    self.close_connection = True
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def _page_read_ok(self) -> bool:
         """A GET only the page may make (#329, #335): its key cookie, from its own
         origin (a same-origin GET or an <img> sends no Origin, so Sec-Fetch-Site
@@ -25889,7 +26039,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._do_POST()
         finally:
-            invalidate_session_listing()
+            # A capture's pieces come every few seconds for hours, and change no session listing.
+            if urlparse(self.path).path != "/api/captures/piece":
+                invalidate_session_listing()
 
     def _push_post(self, p: str, data) -> None:
         """/api/notify/{status,subscribe,unsubscribe,remove,test,seen}: this
@@ -26048,6 +26200,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/room/attachment":
             self._attachment_upload(u)
+            return
+        if p in CAPTURE_POSTS and experimental.enabled():
+            # #510. Off, these fall through to what any unknown address answers.
+            self._captures_post(p, u)
             return
         ln = int(self.headers.get("Content-Length", "0"))
         if p == "/api/projects/icon" and ln > project_icon.MAX_BODY:
