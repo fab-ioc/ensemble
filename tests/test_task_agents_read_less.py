@@ -213,12 +213,12 @@ class ClaudeSettings(unittest.TestCase):
                 (self.tmp / "rtk" / "rtk.exe").write_bytes(b"")
                 args, env, brief = dashboard._rtk_task_wiring(room, "claude")
                 env.pop(dashboard.SUBAGENT_MODEL_ENV)    # every Claude's (P504), not RTK's
-                self.assertEqual((env, brief), ({}, ""))
+                self.assertEqual((env, brief), ({dashboard.PROGRESS_NUDGE_ENV: "1"}, ""))    # P552's reminder
                 self.assert_read_cap(json.loads(Path(args[1]).read_text(encoding="utf-8")), "Read")
             with mock.patch.object(dashboard, "RTK_BIN", self.tmp / "rtk" / "missing.exe"):
                 args, env, brief = dashboard._rtk_task_wiring(room, "claude")
                 env.pop(dashboard.SUBAGENT_MODEL_ENV)    # every Claude's (P504), not RTK's
-                self.assertEqual((env, brief), ({}, ""))
+                self.assertEqual((env, brief), ({dashboard.PROGRESS_NUDGE_ENV: "1"}, ""))    # P552's reminder
                 self.assert_read_cap(json.loads(Path(args[1]).read_text(encoding="utf-8")), "Read")
             with mock.patch.object(dashboard, "RTK_BIN", self.tmp / "rtk" / "rtk.exe"):
                 args, env, brief = dashboard._rtk_task_wiring(room, "claude")
@@ -301,7 +301,8 @@ class CodexBrief(unittest.TestCase):
             handler._launch_room_agent_pty(room, part, "", collab=True, prompt="review this")
         self.assertEqual(len(prompts), 2)
         for prompt in prompts:
-            self.assertTrue(prompt.endswith("\n\n" + dashboard.CODEX_CAP_BRIEF.format(tokens=4000)), prompt[-300:])
+            self.assertTrue(prompt.endswith("\n\n" + dashboard.CODEX_CAP_BRIEF.format(tokens=4000)
+                                            + "\n\n" + dashboard.PROGRESS_NOTE), prompt[-300:])
         self.assertTrue(prompts[1].startswith("review this"))
 
 
