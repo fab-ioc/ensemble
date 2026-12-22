@@ -882,6 +882,22 @@ def unrecorded_room_ptys(room: dict) -> list[str]:
 
 
 _LAST_OPEN_CARDS: dict[str, list[dict]] = bounded.BoundedDict(20_000, name="dashboard.lastOpenCards")
+_LAST_REPEATS: dict[str, dict] = bounded.BoundedDict(20_000, name="dashboard.lastRepeats")
+_KEPT_CARDS_LOCK = threading.Lock()
+
+
+def keep_open_cards(room_id: str, cards: list[dict], repeats: dict) -> None:
+    """The open cards and the repeated ``Ask:`` lines a chat shows, just worked
+    out: by a chat's own fetch or by the read behind one (asks._landed).
+    Whoever is first counts another list than the last (the ``chat``), so that
+    every other page showing the chat hears of it."""
+    with _KEPT_CARDS_LOCK:
+        same = (_LAST_OPEN_CARDS.get(room_id, []) == cards
+                and _LAST_REPEATS.get(room_id, {}) == repeats)
+        _LAST_OPEN_CARDS[room_id] = cards
+        _LAST_REPEATS[room_id] = repeats
+    if not same:
+        changes.note("chat", room_id)
 
 
 def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool = False) -> dict:
@@ -932,7 +948,7 @@ def _annotate_room_liveness(room: dict, with_points: bool = False, first: bool =
             rid = room.get("id", "")
             if asks.cards_ready(room):
                 room["openCards"] = asks.open_cards(room)
-                _LAST_OPEN_CARDS[rid] = room["openCards"]
+                keep_open_cards(rid, room["openCards"], asks.repeats_of(room))
             else:
                 asks.warm_cards(room)
                 room["openCards"] = _LAST_OPEN_CARDS.get(rid, [])

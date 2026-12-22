@@ -1543,10 +1543,7 @@ def _landed(rid: str) -> None:
     if room is None:
         return
     _d.points.keep_decisions(rid, decisions(room))
-    cards = open_cards(room)
-    if _d._LAST_OPEN_CARDS.get(rid, []) != cards:
-        _d._LAST_OPEN_CARDS[rid] = cards
-        changes.note("chat", rid)
+    _d.keep_open_cards(rid, open_cards(room), repeats_of(room))
 
 
 def balloon_asks(room_id: str, mid: str, room: dict | None = None) -> list[dict]:
