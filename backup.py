@@ -68,9 +68,18 @@ def configure(state_file: Path, tell=None) -> None:
     _FILE, _TELL = Path(state_file), tell
     kept = durable.read_json(_FILE)
     kept = kept if isinstance(kept, dict) else {}
-    _STATE.update({k: kept[k] for k in _KEPT if k in kept})
+    past = kept.get("history") if isinstance(kept.get("history"), dict) else {}
+
+    def number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # A value of another kind (a file edited by hand) is as good as none.
+    good = {"lastRun": number, "lastGood": number, "lastMsg": lambda v: isinstance(v, str),
+            "lastOk": lambda v: v is None or isinstance(v, bool)}
+    _STATE.update({k: kept[k] for k in _KEPT if k in kept and good[k](kept[k])})
     _HISTORY.clear()
-    _HISTORY.update(kept.get("history") if isinstance(kept.get("history"), dict) else {})
+    _HISTORY.update({k: past[k] for k in ("fails", "failingSince", "toldAt") if number(past.get(k))})
+    if isinstance(past.get("notice"), dict):
+        _HISTORY["notice"] = past["notice"]
 
 
 def _when(ts: float) -> str:

@@ -144,6 +144,47 @@ class Locks(Base):
             cwd.return_value = str(self.root / "Proj")
             self.assertIn("working there", git_lock.in_use(self.root, time.time()))
 
+    @unittest.skipUnless(POSIX, "a process's folder can be read")
+    def test_a_lock_held_from_a_linked_worktree_is_left(self):
+        # Its refs, and their locks, are in the main repository's .git.
+        wt = self.tmp / "wt"
+        self.assertEqual(_git(self.root, "worktree", "add", "-q", "-b", "side", str(wt)).returncode, 0)
+        head = _git(self.root, "rev-parse", "HEAD").stdout.strip()
+        ref = _git(self.root, "symbolic-ref", "HEAD").stdout.strip()
+        p = subprocess.Popen(["git", "-C", str(wt), "update-ref", "--stdin"], text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            p.stdin.write(f"start\nupdate {ref} {head}\nprepare\n")
+            p.stdin.flush()
+            self.assertEqual([p.stdout.readline().strip() for _ in range(2)], ["start: ok", "prepare: ok"])
+            lock = self.root / ".git" / f"{ref}.lock"
+            self.age(lock, backup.LOCK_AGE_S + 60)
+            cleared, left = git_lock.clear(self.root, backup.LOCK_AGE_S)
+            self.assertEqual(cleared, [])
+            self.assertIn(f"working there (pid {p.pid})", " ".join(left))
+            self.assertTrue(lock.exists())
+        finally:
+            p.kill()
+            p.communicate()
+        self.assertEqual(len(git_lock.clear(self.root, backup.LOCK_AGE_S)[0]), 1)       # dead: cleared
+
+    def test_a_worktree_that_cannot_be_followed_is_unknown(self):
+        wt = self.tmp / "wt"
+        wt.mkdir()
+        self.assertEqual(git_lock._git_folder(str(self.root / "Proj")), os.path.realpath(self.root / ".git"))
+        for text in ("gitdir: /nowhere/at/all", "nonsense"):
+            (wt / ".git").write_text(text, encoding="utf-8")
+            self.assertIsNone(git_lock._git_folder(str(wt)))
+
+    def test_a_git_dir_that_cannot_be_read_counts(self):
+        me = os.getpid()
+        with mock.patch.object(git_lock.sys, "platform", "darwin"), \
+                mock.patch.object(git_lock, "_ps", return_value="git gc"):
+            self.assertTrue(git_lock._names_a_git_dir(me))
+        with mock.patch.object(git_lock.sys, "platform", "linux"), \
+                mock.patch.object(git_lock, "_ps", return_value=""):        # ps failed
+            self.assertTrue(git_lock._names_a_git_dir(me))
+
     def test_ps_elapsed_time(self):
         for text, n in (("00:05", 5), (" 01:02:03\n", 3723), ("2-00:00:01", 172801), ("", None)):
             self.assertEqual(git_lock._seconds(text), n)
@@ -244,6 +285,14 @@ class Notices(Base):
         self.assertEqual((s["lastGood"], s["lastOk"]), (1_800_000_000, False))
         self.assertEqual(s["lastGoodText"], "last good backup: "
                          + time.strftime("%Y-%m-%d %H:%M", time.localtime(1_800_000_000)))
+
+    def test_values_of_another_kind_are_no_history(self):
+        self.file.write_text('{"lastGood": "x", "lastRun": [], "history": {"fails": "x", "toldAt": {}}}',
+                             encoding="utf-8")
+        self.start()
+        self.assertEqual(backup.status()["lastGoodText"], "no good backup yet")
+        self.run_at(0, False)
+        self.assertEqual(backup._HISTORY["fails"], 1)
 
     def test_a_damaged_file_is_no_history(self):
         self.file.write_text("[1", encoding="utf-8")

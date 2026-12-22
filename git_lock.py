@@ -7,8 +7,9 @@ all of this holds:
 
 - it is a plain file and older than any run of the caller could be;
 - no git process works in the repository, whoever started it;
-- no git process we cannot place (another user's, or on Windows, where a
-  process's folder cannot be read) was already running when the lock was last
+- no git process we cannot place (another user's; on Windows any, as a
+  process's folder cannot be read; on a Mac any in another folder, as its
+  GIT_DIR cannot) was already running when the lock was last
   written: one started later cannot hold it.
 
 Anything that cannot be found out counts as "in use": the lock stays and the
@@ -88,23 +89,40 @@ def _cwd(pid: int) -> str:
 
 
 def _names_a_git_dir(pid: int) -> bool:
-    """Whether ``pid`` was told its repository apart from its folder
-    (--git-dir, GIT_DIR, GIT_INDEX_FILE), so its folder says nothing."""
-    if "--git-dir" in _ps(pid, "args="):
+    """Whether ``pid`` was, or may have been, told its repository apart from
+    its folder (--git-dir, GIT_DIR and the like), so its folder says nothing.
+    True where that cannot be read: off Linux, the environment never can."""
+    args = _ps(pid, "args=")
+    if not args.strip() or "--git-dir" in args or not sys.platform.startswith("linux"):
         return True
-    if sys.platform.startswith("linux"):
-        try:
-            env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        except OSError:
-            return True
-        return any(v.startswith((b"GIT_DIR=", b"GIT_INDEX_FILE=")) for v in env)
-    return False
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return True
+    return any(v.startswith((b"GIT_DIR=", b"GIT_COMMON_DIR=", b"GIT_INDEX_FILE=")) for v in env)
 
 
-def _repo_top(folder: str) -> str:
-    """The nearest folder at or above ``folder`` that holds a .git; ""."""
+def _git_folder(folder: str) -> str | None:
+    """The git folder a git working in ``folder`` keeps its refs in: the
+    nearest .git at or above it, or for a linked worktree (whose .git is a
+    file) the one it shares. "" outside any repository, None when unknown."""
     p = Path(folder)
-    return next((os.path.realpath(d) for d in (p, *p.parents) if os.path.lexists(d / ".git")), "")
+    dot = next((d / ".git" for d in (p, *p.parents) if os.path.lexists(d / ".git")), None)
+    if dot is None:
+        return ""
+    if dot.is_dir():
+        return os.path.realpath(dot)
+    try:
+        line = dot.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        own = dot.parent / line[len("gitdir:"):].strip()
+        if not own.is_dir():
+            return None
+        common = own / "commondir"
+        return os.path.realpath(own / common.read_text(encoding="utf-8").strip() if common.exists() else own)
+    except (OSError, ValueError):
+        return None
 
 
 def in_use(root: Path, since: float) -> str:
@@ -115,14 +133,17 @@ def in_use(root: Path, since: float) -> str:
                 if name.lower() == "git" or name.lower().startswith("git-")]
     except Exception as e:      # noqa: BLE001 — no list of processes: in doubt, leave the lock
         return f"the running processes could not be listed ({str(e)[:80]})"
-    top = os.path.realpath(root)
+    ours = os.path.realpath(Path(root) / ".git")
     for pid in gits:
         cwd = _cwd(pid)
         if cwd:
-            if _repo_top(cwd) == top:
+            theirs = _git_folder(cwd)
+            if theirs == ours:
                 return f"a git process is working there (pid {pid})"
-            if not _names_a_git_dir(pid):
+            if theirs is not None and not _names_a_git_dir(pid):
                 continue
+        # Its start decides. A clock put forward by more than CLOCK_SLACK_S after
+        # the lock was written could make it look younger than it is.
         started = _started(pid)
         if started is None and not _running(pid):
             continue                                # it ended while we looked
