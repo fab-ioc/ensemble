@@ -184,7 +184,11 @@ import dashboard as d, scheduler as s
 state = Path(d.DASHBOARD_DIR); (state / "cache").mkdir(parents=True, exist_ok=True)
 Path(d.PROJECTS_ROOT).mkdir(parents=True, exist_ok=True)
 (state / "there.txt").write_text("x")
+kept = state / "cache" / "kept.sqlite3"
+d.turnstore.put(kept, "a", (1, 1), "v", [{{"n": 1}}]); assert d.turnstore.get(kept, "a", (1, 1), "v")
+d.turnstore._CONN.clear()
 s.block(d); s.guard(d, state)
+assert s.rehearse(lambda: d.turnstore.get(kept, "a", (1, 1), "v")) == ([{{"n": 1}}], "")
 def tried(fn):
     try: fn()
     except PermissionError: return "refused"
@@ -212,6 +216,15 @@ def swallowed():
     except Exception: return "missed"
 assert s.rehearse(swallowed) == (None, "write new.txt")
 assert there.exists() and not new.exists() and not project.exists()
+# SQLite opens its files itself: refused by its own event, reading apart.
+import sqlite3
+def db(name, **k): return lambda: sqlite3.connect(name, **k).close()
+turns = state / "cache" / "turns.sqlite3"
+assert s.rehearse(lambda: d.turnstore.get(turns, "a", (1, 1), "v")) == (None, "") and not turns.exists()
+assert s.rehearse(lambda: tried(db(turns))) == ("refused", "") and not turns.exists()
+assert s.rehearse(db(state / "b.db"))[1] == "database b.db" and tried(db(str(state / "b.db"))) == "refused"
+assert s.rehearse(db((state / "b.db").as_uri(), uri=True))[1] == "database b.db"
+assert s.rehearse(db(":memory:")) == (None, "") and not (state / "b.db").exists()
 print("all")
 """
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
@@ -389,6 +402,53 @@ class TheJobs(unittest.TestCase):
             digest.note_next()
             self.assertEqual(digest._STATE["p"]["nextCheck"], 0)
 
+    def test_the_hub_taking_over_waits_out_the_interval(self):
+        with mock.patch.object(digest, "_STARTED", self.now - 3600), \
+                mock.patch.object(digest, "check") as check:
+            digest._save_baseline("p", {"lastCheck": self.now - 60})
+            digest.note_next()          # the helper had the clock, and went
+            digest._tick()
+            check.assert_not_called()
+
+    def test_every_live_room_is_named_once_in_half_an_hour(self):
+        rooms = [f"room-{n}" for n in range(300)]
+        for period in (58.7, 60, 61.3, 120):
+            self.sched.named_at.clear()
+            named, now = {r: [] for r in rooms}, self.now
+            while now < self.now + 7200:
+                for r in rooms:
+                    if self.sched.netted("idle", r, now):
+                        self.sched.name("idle", {r: "net"}, now)
+                        named[r].append(now)
+                now += period
+            for r in rooms:
+                times = [self.now, *named[r]]
+                self.assertLessEqual(max(b - a for a, b in zip(times, times[1:])), 1800 + period, (r, period))
+                self.assertGreaterEqual(len(named[r]), 3)
+
+    def test_a_request_that_cannot_be_written_leaves_the_job_free(self):
+        import io
+        line = scheduler.Line(io.BytesIO())
+        with self.assertRaises(TypeError):
+            line.send("idle", [], {"tasks": {1}})
+        self.assertFalse(line.busy("idle"))
+        line.send("idle", [])
+        self.assertTrue(line.busy("idle"))
+
+    def test_a_key_not_sent_is_no_answer(self):
+        import first_run
+        sess = types.SimpleNamespace(id="pty-1", tail=lambda **k: "", write=lambda data: scheduler._act("write"))
+        room = {"id": "room-1", "launched": True}
+        hit = {"screen": {"cli": "claude", "pick": 1, "name": "trust"}, "at": 0, "answerable": True, "name": "trust"}
+        with mock.patch.object(chatroom, "get_room", return_value=room), \
+                mock.patch.object(chatroom, "agent_participants", return_value=[{"ptyId": "pty-1", "cwd": "/x"}]), \
+                mock.patch.object(rotation, "_pty", return_value=sess), \
+                mock.patch.multiple(first_run, find=lambda t: hit, _find_in=lambda t: hit, squash=lambda t: t,
+                                    hub_folder=lambda c: True, _is_latest=lambda *a, **k: True,
+                                    _cursor_at=lambda *a: 1), blocked():
+            self.assertEqual([scheduler.rehearse(first_run.look, "room-1", self.now)[1] for _ in range(4)],
+                             ["write"] * 4)
+
     def test_a_board_look_is_kept_only_if_nothing_was_noted_since(self):
         with mock.patch.object(board, "check") as check:
             board.settle("p", 0, {"lastCheck": 5})
@@ -457,6 +517,42 @@ class Rotations(unittest.TestCase):
         self.assertEqual(self.named(["po:p1"]), ["p1"])         # over by now: an ordinary check
         self.blocked = {"room-1": {"state": "blocked"}}
         self.assertEqual(self.named(["po:p1"]), [("switch", "p1")])
+
+    def test_the_limits_are_left_to_the_hub_when_the_look_cannot_read_them(self):
+        def raises():
+            raise OSError("no attention")
+
+        def acts():
+            chatroom.patch_room("room-1", dealtSince=0)
+        for read in (raises, acts):
+            line = Line()
+            s = scheduler.Scheduler(dashboard, line, 0)
+            s.netted = lambda job, rid, now: False
+            with mock.patch.object(rotation, "usage_blocked", read), \
+                    mock.patch.object(rotation, "_check", return_value={}), \
+                    mock.patch.object(rotation, "_po_subject"), mock.patch.object(rotation, "_owner_subject"), \
+                    mock.patch.object(scheduler, "log", lambda msg: None), blocked():
+                s.rotation(1000.0)
+            [(job, ids, data)] = line.sent
+            self.assertEqual((job, ids, data["limits"]), ("rotation", [], True))
+            self.checked.clear()
+            self.blocked = {"room-2": {"state": "blocked"}}
+            rotation._TASK_STATE["room-7/claude"] = {"phase": "asked"}
+            rotation.tick_named(ids, data)
+            self.assertEqual(self.checked, [("switch", "p2"), "room-7/claude"])
+
+    def test_owners_that_cannot_be_read_are_not_forgotten(self):
+        line = Line()
+        s = scheduler.Scheduler(dashboard, line, 0)
+        with mock.patch.object(rotation, "_check", return_value={}), mock.patch.object(rotation, "_po_subject"), \
+                mock.patch.object(rotation, "running_owners", side_effect=OSError("no")), \
+                mock.patch.object(scheduler, "log", lambda msg: None), blocked():
+            s.rotation(1000.0)
+        [(_job, ids, data)] = line.sent
+        rotation._TASK_STATE["room-7/claude"] = {"phase": "asked", "lastCheck": 1}
+        rotation.tick_named(ids, data)
+        self.assertEqual(data["owners"], None)
+        self.assertIn("room-7/claude", self.checked)
 
     def test_what_a_look_read_is_noted_unless_known_better(self):
         got = {"tokens": 60, "sessionId": "s2", "lastResult": "under"}

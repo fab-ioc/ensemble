@@ -10,8 +10,10 @@ from __future__ import annotations
 import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import inspect
+import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import dashboard
@@ -31,17 +33,27 @@ import test_provider_retry
 import test_wait_mark_not_silent
 
 
+GUARD = None
+sys.addaudithook(lambda event, args: GUARD(event, args) if GUARD else None)
+
+
 @contextlib.contextmanager
 def blocked():
-    """scheduler.block for a while. The audit hook cannot be taken off again,
-    so it is not here (tests/test_scheduler.py runs it in the real program)."""
+    """scheduler.block and scheduler.guard for a while. An audit hook cannot be
+    taken off again: this run's one asks the guard of the look under way."""
+    global GUARD
     owners = [dashboard, dashboard.chatroom, dashboard.durable, dashboard.ptyrun, dashboard.turnstore,
-              dashboard.rotation, scheduler_store(), dashboard.ptyhost.Proxy]
+              dashboard.rotation, scheduler_store(), dashboard.ptyhost.Proxy, dashboard.first_run]
     kept = [dict(vars(o)) for o in owners]
+    conns, dashboard.turnstore._CONN = dashboard.turnstore._CONN, {}
     scheduler.block(dashboard)
+    GUARD = scheduler.watcher(dashboard, Path(dashboard.chatroom.ROOMS_DIR).parent)
     try:
         yield
     finally:
+        GUARD = None
+        for conn in dashboard.turnstore._CONN.values():
+            conn.close()
         for o, was in zip(owners, kept):
             for name, value in was.items():
                 if vars(o).get(name) is not value:
@@ -68,12 +80,20 @@ class Line:
 
 
 def look(job: str, now: float) -> set:
-    line = Line()
+    """What the look names. A second one, with nothing done since, must name
+    them too: a rehearsal that left a mark in memory would lose one."""
+    line, again = Line(), Line()
     s = scheduler.Scheduler(dashboard, line, now - 3600)
-    s.netted = lambda rid, now: False
+    s.netted = lambda job, rid, now: False
     with blocked(), mock.patch.object(scheduler, "log", lambda msg: None):
         s.run_job(job, lambda _now: getattr(s, job)(now), False)
-    return set().union(*(ids for _job, ids, _data in line.sent)) if line.sent else set()
+        if not isinstance(dashboard.chatroom.ROOMS_DIR, Path):
+            return {i for _job, ids, _data in line.sent for i in ids}   # a test that counts its looks
+        s.line = again
+        s.run_job(job, lambda _now: getattr(s, job)(now), False)
+    first, second = ({i for _job, ids, _data in end.sent for i in ids} for end in (line, again))
+    assert first <= second, f"{job}: named once only: {first - second}"
+    return first
 
 
 class TheHelpersWay:

@@ -2741,8 +2741,10 @@ def tick_named(ids: list[str], data: dict) -> None:
     (``po:<project>``) and owners (``<room>/<identity>``) with something to do.
     They are checked here, and so is every rotation under way, whose progress
     only this process knows. The rest was looked at there: ``readings`` is what
-    a look notes, for :func:`status` and the next look."""
-    at, owners = float(data["at"]), set(data["owners"])
+    a look notes, for :func:`status` and the next look. ``limits``: the look
+    could not read who is at a usage limit, so every PO's is read here.
+    ``owners`` None: it could not read those either, and none is forgotten."""
+    at = float(data["at"])
     for key, got in data["readings"].items():
         states, k = (_STATE, key[3:]) if key.startswith("po:") else (_TASK_STATE, key)
         st = states.setdefault(k, {"phase": "watching"})
@@ -2755,19 +2757,19 @@ def tick_named(ids: list[str], data: dict) -> None:
     named = set(ids) | {f"po:{k}" for k, st in list(_STATE.items()) if st.get("phase", "watching") != "watching"}
     named |= {k for k, st in list(_TASK_STATE.items()) if st.get("phase", "watching") != "watching"}
     pos = {p["id"]: p for p in _d.load_projects() if (p.get("poRoomId") or "").strip()}
-    todo = [pos[k[3:]] for k in sorted(named) if k.startswith("po:") and k[3:] in pos]
     blocked = {}
-    if todo:
+    if data.get("limits") or any(k.startswith("po:") for k in named):
         # The limit is read here again before a PO is switched for it.
         try:
             blocked = usage_blocked()
         except Exception as e:
             _log(f"attention check failed: {str(e)[:200]}")
-    for p in todo:
+    named |= {f"po:{pid}" for pid, p in pos.items() if p["poRoomId"].strip() in blocked}
+    for p in [pos[k[3:]] for k in sorted(named) if k.startswith("po:") and k[3:] in pos]:
         _check_po(p, blocked)
     if task_threshold() > 0:
         for gone in [k for k, st in list(_TASK_STATE.items())
-                     if k not in owners and float(st.get("lastCheck") or 0) < at]:
+                     if data["owners"] is not None and k not in data["owners"] and float(st.get("lastCheck") or 0) < at]:
             _TASK_STATE.pop(gone, None)
         running = {f"{rid}/{ident}" for rid, ident in running_owners()}
         for key in sorted(k for k in named if not k.startswith("po:") and k in running):

@@ -15,11 +15,14 @@ import contextlib
 import copy
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
 import zlib
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 LOCK_NAME = "scheduler.lock"
 LOCKED = 3                  # another hub's helper has this state folder
@@ -97,9 +100,23 @@ def block(d) -> None:
     prox.last_input = property(prox.last_input.fget, lambda self, value: _act("last_input"))
     d.rotation._log = lambda *a: None               # a line a minute for every PO, of no use twice
     d.turnstore.put = lambda *a, **k: None          # only a cache: the hub fills it
+    d.turnstore._open = lambda db: sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True,
+                                                   timeout=2, check_same_thread=False)
+    # A key that was not sent is not one that was tried: the next look asks again.
+    d.first_run._ANSWERED, d.first_run._TRIED = _Forgets(), _Forgets()
+
+
+class _Forgets(dict):
+    def __setitem__(self, key, value) -> None:
+        pass
 
 
 def guard(d, state: Path) -> None:
+    sys.addaudithook(watcher(d, state))
+
+
+def watcher(d, state: Path):
+    """What the audit hook of :func:`guard` does with each event."""
     roots = [os.path.realpath(state) + os.sep, os.path.realpath(d.PROJECTS_ROOT) + os.sep]
     cache = os.path.realpath(state / "cache") + os.sep
     writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -129,6 +146,13 @@ def guard(d, state: Path) -> None:
         elif event == "os.mkdir":
             if not os.path.isdir(args[0]):          # "make it if it is missing" on one that is there
                 check(args[0], "mkdir")
+        elif event == "sqlite3.connect":            # its files are opened below what "open" reports
+            name = os.fsdecode(args[0]) if isinstance(args[0], (str, bytes, os.PathLike)) else ""
+            if name in ("", ":memory:") or name.startswith("file:") and "mode=ro" in name.partition("?")[2]:
+                return
+            if name.startswith("file:"):
+                name = url2pathname(urlsplit(name).path)
+            check(name, "database")
         elif event == "subprocess.Popen" and getattr(_TL, "on", False):
             argv = args[1]
             exe = argv if isinstance(argv, str) else (argv[0] if argv else args[0])
@@ -138,7 +162,7 @@ def guard(d, state: Path) -> None:
             host = args[1][0] if isinstance(args[1], tuple) and args[1] else ""
             if host not in ("127.0.0.1", "::1", "localhost", ""):
                 _act("network")
-    sys.addaudithook(hook)
+    return hook
 
 
 # ---- The line to the hub --------------------------------------------------------------
@@ -163,7 +187,12 @@ class Line:
             self.next += 1
             n = self.next
             slot = self.waiting[n] = {"job": job, "event": threading.Event(), "answer": None}
-        self.say({"id": n, "job": job, "ids": ids, "data": data})
+        try:
+            self.say({"id": n, "job": job, "ids": ids, "data": data})
+        except BaseException:
+            with self.lock:                 # never asked: the job is not busy with it
+                self.waiting.pop(n, None)
+            raise
         return slot
 
     def busy(self, job: str) -> bool:
@@ -201,6 +230,7 @@ class Scheduler:
         self.changed_at = self.notified_at = 0.0
         self.late_look = False
         self.said: dict[str, tuple] = {}        # what -> (the line, when)
+        self.named_at: dict[tuple, float] = {}  # (job, what) -> when it was last named
 
     def note(self, what: str, line: str) -> None:
         """To the log, the same about the same thing once an hour."""
@@ -242,13 +272,15 @@ class Scheduler:
     def rooms(self) -> list[str]:
         return [p.stem for p in self.d.chatroom.ROOMS_DIR.glob("room-*.json")]
 
-    def netted(self, rid: str, now: float) -> bool:
-        """This minute's share of the rooms: named without a reason, for what
-        a look from outside the hub cannot see."""
-        return zlib.crc32(rid.encode()) % NET == int(now // 60) % NET
+    def netted(self, job: str, rid: str, now: float) -> bool:
+        """Not named for ``NET`` minutes: named now without a reason, for what
+        a look from outside the hub cannot see. The first round is spread."""
+        first = now - zlib.crc32(rid.encode()) % NET * 60
+        return now - self.named_at.setdefault((job, rid), first) >= NET * 60 - 1
 
-    def name(self, job: str, named: dict[str, str], data=None) -> None:
+    def name(self, job: str, named: dict[str, str], now: float, data=None) -> None:
         for rid, why in named.items():
+            self.named_at[job, rid] = now
             if why != "net":
                 self.note(f"{job}: {rid}", why)
         self.line.send(job, sorted(named), data)
@@ -280,11 +312,14 @@ class Scheduler:
                 why = "state"
             if not why and (rid in state["resolved"] or idle._due(state["tasks"].get(rid) or {}, now)):
                 why = "due"
-            if not why and rid in rooms and self.netted(rid, now) and self.d._room_is_live(rooms[rid]):
-                why = "net"
+            if not why and rid in rooms and self.netted("idle", rid, now):
+                if self.d._room_is_live(rooms[rid]):
+                    why = "net"
+                else:
+                    self.named_at["idle", rid] = now
             if why:
                 named[rid] = why
-        self.name("idle", named)
+        self.name("idle", named, now)
 
     def stall(self, now: float) -> None:
         stall, d = self.d.stall, self.d
@@ -308,11 +343,11 @@ class Scheduler:
                 why = "; ".join(dids)
             if not why and state.get(rid) != before:
                 why = "state"
-            if not why and dids is not None and self.netted(rid, now):
+            if not why and dids is not None and self.netted("stall", rid, now):
                 why = "net"             # None: not running
             if why:
                 named[rid] = why
-        self.name("stall", named)
+        self.name("stall", named, now)
 
     def points(self, now: float) -> None:
         points = self.d.points
@@ -330,9 +365,9 @@ class Scheduler:
                 out, why = None, f"look failed: {e!r}"[:200]
             if why or out:
                 named[rid] = why or "reminded"
-            elif self.netted(rid, now):
+            elif self.netted("points", rid, now):
                 named[rid] = "net"
-        self.name("points", named)
+        self.name("points", named, now)
 
     def board(self, now: float) -> None:
         board, d = self.d.board, self.d
@@ -377,9 +412,13 @@ class Scheduler:
 
     def rotation(self, now: float) -> None:
         rot, d = self.d.rotation, self.d
-        blocked, why = rehearse(rot.usage_blocked)
+        try:
+            blocked, why = rehearse(rot.usage_blocked)
+        except Exception as e:          # noqa: BLE001 — never the end of this look
+            blocked, why = None, repr(e)[:200]
         if why:
-            blocked = {}
+            self.note("rotation: limits", f"left to the hub: {why}")
+            blocked = None
         named, readings, owners = {}, {}, []
 
         def check(key: str, states: dict, sid_key: str, subject) -> None:
@@ -393,19 +432,27 @@ class Scheduler:
                 named[key] = why
                 return
             st = states.get(sid_key) or {}
+            if self.netted("rotation", key, now):
+                named[key] = "net"
             readings[key] = {k: st[k] for k in ("tokens", "firstTokens", "sessionId", "lastResult") if k in st}
         for p in d.load_projects():
             rid = (p.get("poRoomId") or "").strip()
-            if rid and rid in blocked:
+            if rid and rid in (blocked or {}):
                 named[f"po:{p['id']}"] = "usage limit"
             elif rid and rot.threshold() > 0:
                 check(f"po:{p['id']}", rot._STATE, p["id"], lambda p=p: rot._po_subject(p))
         if rot.task_threshold() > 0:
-            for rid, ident in rot.running_owners():
+            try:
+                running = rot.running_owners()
+            except Exception as e:      # noqa: BLE001 — the hub goes on with those under way
+                self.note("rotation: owners", f"look failed: {e!r}"[:200])
+                running, owners = [], None
+            for rid, ident in running:
                 owners.append(f"{rid}/{ident}")
                 check(owners[-1], rot._TASK_STATE, owners[-1],
                       lambda rid=rid, ident=ident: rot._owner_subject(rid, ident))
-        self.name("rotation", named, {"at": now, "owners": owners, "readings": readings})
+        self.name("rotation", named, now, {"at": now, "owners": owners, "readings": readings,
+                                            "limits": blocked is None})
 
     def plan(self, now: float) -> None:
         plan = self.d.plan_picture
@@ -424,7 +471,7 @@ class Scheduler:
             if why or got[1] != rec.get("sig") or json.dumps(rec.get("groups") or []) != before:
                 named[pid] = why or "changed"
         if named:
-            self.name("plan", named)
+            self.name("plan", named, now)
 
     def notify(self, now: float) -> None:
         """The hub looks when the Inbox or a PO chat changed, once more when a

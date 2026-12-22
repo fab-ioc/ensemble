@@ -857,6 +857,8 @@ def note_next() -> None:
             continue
         mins, st = interval_min(p), _STATE.setdefault(p["id"], {})
         last = st.get("lastCheck") or (base.get(p["id"]) or {}).get("lastCheck") or 0
+        if last:
+            st["lastCheck"] = last      # the hub's own clock goes on from it when the helper is gone
         st["nextCheck"] = 0 if mins <= 0 else max(last + mins * 60, _STARTED + 60)
 
 
