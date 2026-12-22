@@ -18,6 +18,7 @@ to a room or a project always read the files. ``docs/database.md`` says more.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -130,7 +131,12 @@ def _held(got: tuple) -> _Held:
 
 
 def _failed(e: Exception) -> NotNow:
-    close()
+    """Whatever stopped a reading, the files answer. Rows that are not what
+    the hub wrote leave the database open: what was read of the others stays."""
+    if isinstance(e, NotNow):
+        return e
+    if isinstance(e, (sqlite3.Error, OSError, RuntimeError)):
+        close()
     return NotNow(f"the database was not read ({type(e).__name__}: {e})")
 
 
@@ -169,9 +175,21 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
     return revision, room, Facts(state, logged, inline)
 
 
+@contextlib.contextmanager
+def moment(conn):
+    """One moment of the database for all that is read inside."""
+    conn.execute("BEGIN")
+    try:
+        conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()      # it is this one from here
+        yield
+    finally:
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+
+
 def _refresh(h: _Held) -> None:
     """Read the rooms whose file or log changed since the last time; all of
-    them after a check put the database right."""
+    them after a check put the database right. Inside a :func:`moment`."""
     conn = h.store.conn
     repairs = state_db.repairs()            # before the rows: a later one is seen next time
     if repairs != h.repairs:
@@ -181,26 +199,22 @@ def _refresh(h: _Held) -> None:
     version = conn.execute("PRAGMA data_version").fetchone()[0]
     if version == h.version:
         return
-    conn.execute("BEGIN")                   # one moment of the database for all of it
-    try:
-        stats: dict[str, list] = {}
-        for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
-            stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
-        for room, (head, log) in stats.items():
-            if h.stats.get(room) == (head, log):
-                continue
-            card = _card(h.store, room, head, log is not None) if head else None
-            if card:
-                h.cards[room] = card
-            else:
-                h.cards.pop(room, None)
-            h.stats[room] = (head, log)
-        for gone in h.stats.keys() - stats.keys():
-            h.stats.pop(gone)
-            h.cards.pop(gone, None)
-        h.version = version
-    finally:
-        conn.execute("COMMIT")
+    stats: dict[str, list] = {}
+    for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
+        stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
+    for room, (head, log) in stats.items():
+        if h.stats.get(room) == (head, log):
+            continue
+        card = _card(h.store, room, head, log is not None) if head else None
+        if card:
+            h.cards[room] = card
+        else:
+            h.cards.pop(room, None)
+        h.stats[room] = (head, log)
+    for gone in h.stats.keys() - stats.keys():
+        h.stats.pop(gone)
+        h.cards.pop(gone, None)
+    h.version = version
 
 
 def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
@@ -210,8 +224,9 @@ def rooms(revisions: dict | None = None, *, trusted: bool = True) -> list[dict]:
     with _LOCK:
         try:
             h = _held(got)
-            _refresh(h)
-        except (sqlite3.Error, OSError, RuntimeError) as e:
+            with moment(h.store.conn):
+                _refresh(h)
+        except Exception as e:      # noqa: BLE001 — any trouble: the files answer
             raise _failed(e) from e
         entries = list(h.cards.values())
     if revisions is not None:
@@ -244,7 +259,7 @@ def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool 
                         return out
                 finally:
                     conn.execute("COMMIT")
-            except (sqlite3.Error, OSError, RuntimeError) as e:
+            except Exception as e:      # noqa: BLE001 — any trouble: the files answer
                 raise _failed(e) from e
         if not attempt:                     # written a moment ago, or by another program
             for r in records:

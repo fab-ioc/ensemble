@@ -22929,9 +22929,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
             # #494: acted on only now that nothing else of the request is refused.
-            for setting, (now, compare, done) in READ_SETTINGS.items():
+            # A switch can be refused: one per request, and before anything of it is done.
+            to_db = [s for s, (now, _c, _d) in READ_SETTINGS.items() if data.get(s) == "database" and now() != "database"]
+            if len(to_db) > 1:
+                self._send_json(400, {"error": "one_at_a_time",
+                                      "message": "Switch one thing at a time to the database."})
+                return
+            for setting, (_now, compare, done) in sorted(READ_SETTINGS.items(), key=lambda kv: kv[0] not in to_db):
                 if data.get(setting) == "database":
-                    why = "" if now() == "database" else db_lists.switch(DASHBOARD_DIR, compare, done)
+                    why = db_lists.switch(DASHBOARD_DIR, compare, done) if setting in to_db else ""
                     if why:
                         self._send_json(409, {"error": "not_done", "message": why})
                         return

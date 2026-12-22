@@ -17,7 +17,6 @@ trouble are the lists' (``db_lists.py``). ``docs/database.md`` says more.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 
@@ -50,11 +49,12 @@ class Short(list):
         if mid in self.inline:
             return True
         try:
+            got = db_lists._settled(False)
             with db_lists._LOCK:
-                h = db_lists._held(db_lists._settled(False))
+                h = db_lists._held(got)
                 return bool(h.store.conn.execute("SELECT 1 FROM messages WHERE chat=? AND id=?",
                                                  (self.room_id, mid)).fetchone())
-        except (NotNow, sqlite3.Error, OSError, RuntimeError):
+        except Exception:       # noqa: BLE001 — any trouble: the files answer
             whole = chatroom.get_room(self.room_id, copy_room=False) or {}
             return any(m.get("id") == mid for m in whole.get("messages") or [])
 
@@ -146,21 +146,23 @@ def _read(what, *, trusted: bool = True):
     with db_lists._LOCK:
         try:
             return what(_kept(got))
-        except (sqlite3.Error, OSError, RuntimeError) as e:
+        except Exception as e:      # noqa: BLE001 — any trouble: the files answer
             raise db_lists._failed(e) from e
 
 
 def _index(k: _Kept) -> list[dict]:
-    db_lists._refresh(k.held)
-    for gone in k.rooms.keys() - k.held.cards.keys():
-        del k.rooms[gone]
-        k.lines.pop(gone, None)
-    return [e for e in [_entry(k, rid) for rid in list(k.held.cards)] if e]
+    with db_lists.moment(k.held.store.conn):        # the facts of a room and its messages belong together
+        db_lists._refresh(k.held)
+        for gone in k.rooms.keys() - k.held.cards.keys():
+            del k.rooms[gone]
+            k.lines.pop(gone, None)
+        return [e for e in [_entry(k, rid) for rid in list(k.held.cards)] if e]
 
 
 def _one(k: _Kept, room_id: str) -> dict | None:
-    db_lists._refresh(k.held)
-    e = _entry(k, room_id)
+    with db_lists.moment(k.held.store.conn):
+        db_lists._refresh(k.held)
+        e = _entry(k, room_id)
     return e and chatroom._public(e["room"])
 
 
@@ -302,8 +304,10 @@ class Compare(db_lists.Compare):
         if self.equal.get(rid + " points") == stat:
             return None
         theirs = _read(lambda k: _ledger(k, rid), trusted=False)
-        # None: the files answer for it, whatever is chosen.
-        d = None if theirs is None else db_lists.first_difference(_file_ledger(rid), theirs)
+        if theirs is not None:
+            d = db_lists.first_difference(_file_ledger(rid), theirs)
+        else:       # the files answer for it, whatever is chosen; a sound file the database lacks is a difference
+            d = ("(ledger)", "there", "(none)") if points._read_file(points._path(rid)) is not None else None
         if d is None:
             self.equal[rid + " points"] = stat
             return None

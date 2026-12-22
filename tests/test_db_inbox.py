@@ -7,6 +7,7 @@ import io
 import json
 import random
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
@@ -251,6 +252,22 @@ class Same(Inbox):
         self.assertEqual(read, [A])
         self.assertIn("written past the hub", [e["title"] for e in got])
 
+    def test_a_message_taken_back_while_the_chat_is_read(self):
+        self.chat(A, msg(1, "user", "Go"), msg(2, text=ASK, to="user"), msg(3, "x", "later"))
+        self.trusted()
+        self.way = "database"
+        real, once = db_inbox._messages, []
+
+        def messages(*a):
+            if not once:                        # between the facts and the messages
+                once.append(self.chat(A, msg(1, "user", "Go"), msg(3, "x", "later")))
+                state_db.note("chat", A, True)
+                self.assertIsNotNone(state_db.reader(10))
+            return real(*a)
+        with mock.patch.object(db_inbox, "_messages", messages):
+            self.assertEqual([m["id"] for m in db_inbox.room(A)["messages"]], ["m1", "m2", "m3"])
+            self.assertEqual([m["id"] for m in db_inbox.room(A)["messages"]], ["m1", "m3"])
+
     def test_whether_a_message_is_there_is_asked_of_all_of_them(self):
         self.chat(A, msg(1), msg(2, "user"), msg(3, "user"), messages=[msg(8)])
         self.trusted()
@@ -273,6 +290,32 @@ class Ledgers(Inbox):
         self.assertEqual(files, db_inbox.ledger(rid))
         self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], 0)
         return files
+
+    def test_an_answer_read_while_it_is_saved_is_not_the_one_before(self):
+        # Whoever is woken by any part of the save reads this save, not the one before it, and keeps that.
+        self.chat(A, msg(1, "user", "Go"), msg(2, "claude", ASK, "user"))
+        self.ledger(A)
+        self.trusted()
+        self.way = "database"
+        forget()
+        summary = {"id": A}
+        self.assertEqual(len(asks.open_cards(summary)), 1)
+        led = points.load(A)
+        led["asks"] = {"m2": {"0": {"answer": "Red", "at": NOW}}}
+        seen = []
+
+        def look(*_a, **_k):
+            t = threading.Thread(target=lambda: seen.append(len(asks.open_cards(summary))))
+            t.start()
+            t.join(20)
+        for on, name in ((dashboard, "invalidate_session_listing"), (dashboard.changes, "note")):
+            p = mock.patch.object(on, name, look)
+            p.start()
+            self.addCleanup(p.stop)
+        points._save(A, led)
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(set(seen), {0})
+        self.assertEqual(asks.open_cards(summary), [])
 
     def test_none_changed_and_removed(self):
         self.chat(A, msg(1))
@@ -334,6 +377,35 @@ class Falls(Inbox):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(len(db_inbox.room_index()), len(chatroom.room_index()))
         self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], 1)
+
+    def test_facts_that_are_not_what_the_hub_wrote(self):
+        self.world()
+        want = self.built("files")
+        self.trusted()
+        for state in ("{", "[]", "{}", '{"turns": 1, "inbox": {}}', '{"turns": 1, "inbox": {"n": "x"}}'):
+            with self.subTest(state=state), contextlib.redirect_stdout(io.StringIO()):
+                self.sql("UPDATE facts SET state=? WHERE chat=?", state, A)
+                db_lists.close()
+                db_inbox._PAUSED["until"] = 0.0
+                n = db_lists._fell(db_inbox.KEY)["count"]
+                self.assertEqual(self.built("database"), want)
+                self.assertGreater(db_lists._fell(db_inbox.KEY)["count"], n)
+
+    def test_whether_a_message_is_there_waits_without_the_lock(self):
+        self.world()
+        self.trusted()
+        self.way = "database"
+        got = db_inbox.room(A)["messages"]
+        real, free = db_lists._settled, []
+
+        def settled(trusted):
+            t = threading.Thread(target=lambda: free.append(db_lists._LOCK.acquire(timeout=2) and not db_lists._LOCK.release()))
+            t.start()
+            t.join()
+            return real(trusted)
+        with mock.patch.object(db_lists, "_settled", settled):
+            self.assertTrue(got.holds("m3"))
+        self.assertEqual(free, [True])
 
     def test_what_was_kept_goes_with_the_database(self):
         self.world()
@@ -412,6 +484,18 @@ class SideBySide(Inbox):
             self.assertEqual([(d["what"], d["room"], d["field"]) for d in self.sides.now()],
                              [("points of", PO, "asksSettledAt")])
 
+    def test_a_ledger_the_database_lacks(self):
+        self.world()
+        self.trusted()
+        with mock.patch.object(db_inbox, "_ledger", lambda k, rid: None):
+            self.assertEqual([(d["what"], d["room"], d["field"], d["database"]) for d in self.sides.now()],
+                             [("points of", PO, "(ledger)", "(none)")])
+            self.sides.equal.clear()
+            self.put(f"points/{PO}.json", "{not json")          # damaged: the files' own way answers
+            self.saved(PO, "points")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.sides.now(), [])
+
     def test_a_chat_on_one_side_only(self):
         self.world()
         self.trusted()
@@ -454,6 +538,18 @@ class TheSetting(test_db_lists.TheSetting):
         dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "side"})
         self.assertEqual(self.put("side")[0], 200)
         self.assertEqual(self.put("files")[0], 200)
+        self.assertEqual((dashboard.lists_from(), dashboard.inbox_from()), ("side", "files"))
+
+    def test_two_switches_in_one_request(self):
+        dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "side"})
+        with mock.patch.object(db_lists, "switch", side_effect=AssertionError("switched")):
+            status, body = self.req("PUT", "/api/settings", {"readListsFrom": "database", "readInboxFrom": "database"})
+        self.assertEqual((status, body["error"]), (400, "one_at_a_time"))
+        self.assertEqual((dashboard.lists_from(), dashboard.inbox_from()), ("side", "files"))
+        # A refused switch leaves what else the request asks for undone too.
+        with mock.patch.object(db_lists, "switch", return_value="Not now."), mock.patch.object(db_lists, "leave") as leave:
+            self.assertEqual(self.req("PUT", "/api/settings", {"readListsFrom": "files", "readInboxFrom": "database"})[0], 409)
+        leave.assert_not_called()
         self.assertEqual((dashboard.lists_from(), dashboard.inbox_from()), ("side", "files"))
 
     def test_its_log(self):

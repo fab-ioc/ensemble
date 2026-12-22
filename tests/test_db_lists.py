@@ -233,6 +233,7 @@ class Rooms(Lists):
         for f in (code, self.root):
             os.utime(f, (old, old))
         state_db.note_projects()
+        self.assertIsNotNone(state_db.reader(10))       # it looked: the row below stays as it is written
         self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-Bad"])
         self.assertEqual(self.check()["differences"], 2)
@@ -240,6 +241,16 @@ class Rooms(Lists):
         self.assertTrue(until(state_db.may_read))
         self.assertEqual(db_lists.rooms()[0]["title"], "Right")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-One"])
+
+    def test_a_row_that_is_not_what_the_hub_wrote(self):
+        self.room(A, line(1))
+        self.trusted()
+        for state in ("{", "[]", "{}"):
+            with self.subTest(state=state):
+                self.sql("UPDATE facts SET state=?", state)
+                db_lists.close()
+                with self.assertRaises(db_lists.NotNow):
+                    db_lists.rooms()
 
     def test_a_busy_writer_is_waited_for_once_and_by_all_together(self):
         self.room(A, line(1))

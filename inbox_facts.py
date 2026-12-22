@@ -22,7 +22,7 @@ import asks
 import chatroom
 import list_facts
 
-VERSION = 1
+VERSION = 2
 
 
 def fold(state: dict | None, msgs) -> dict:
@@ -49,8 +49,8 @@ def fold(state: dict | None, msgs) -> dict:
             s["done"][sender] = at
         if sender == "user":                # nothing before it is open
             s["tail"] = [[at, sender, None, REPORT]]
-        elif not _elsewhere(sender) and not progress:
-            _follow(s["tail"], [at, sender, m.get("ts"), _what(m)])
+        elif not _elsewhere(sender):
+            _follow(s["tail"], [at, sender, m.get("ts"), ASIDE if progress else _what(m)])
     return s
 
 
@@ -58,8 +58,8 @@ REPORT, ASIDE = "report", "aside"
 
 
 def _what(m: dict) -> str:
-    """A report (or what is no plain message), an aside to another agent, or
-    whom of the people a plain message is for."""
+    """A report, an aside to an agent of another chat, or whom a plain message
+    is for. A progress line is an aside as well (:func:`fold`)."""
     if m.get("kind") == "report":
         return REPORT
     to = m.get("to") or ""
@@ -72,17 +72,40 @@ def _elsewhere(sender) -> bool:
 
 
 def _follow(tail: list, new: list) -> None:
-    """Add ``new`` and forget what can no longer change an answer: a plain
-    message between an older and a newer one of the same agent, when the newer
-    one is for the same person or it was for no person. Whether an answer in
-    the terminal came after it, its older neighbour says as well."""
-    while len(tail) > 1:
-        (_a, before, t0, _w), (_b, who, t1, what) = tail[-2:]
-        if not (before == who == new[1] and what != REPORT and what in (ASIDE, new[3])
-                and all(isinstance(t, (int, float)) for t in (t0, t1, new[2])) and t0 <= t1 <= new[2]):
-            break
-        tail.pop()
+    """Add ``new`` and forget what can no longer change an answer. A plain
+    message says that its agent put something to someone: the agent's newer one
+    for the same says that as well, and the older is then no more than an
+    aside. An aside says only whether an answer in the terminal came after it;
+    an older message of the same agent says so too, with only asides between
+    them (:func:`_covered`). So agents who talk to each other for days leave a
+    few entries each."""
     tail.append(new)
+    at = len(tail) - 1
+    if new[3] not in (REPORT, ASIDE):
+        for i in range(at - 1, -1, -1):
+            if tail[i][1] == new[1] and tail[i][3] == new[3]:
+                tail[i] = [*tail[i][:3], ASIDE]     # another list: the state before keeps its own
+                at = i
+                break
+    while at < len(tail) and tail[at][3] == ASIDE:
+        if _covered(tail, at):
+            del tail[at]
+        else:
+            at += 1
+
+
+def _covered(tail: list, at: int) -> bool:
+    """Whether an older message of the same agent ends the look back wherever
+    this aside would, with nothing between them that says anything."""
+    _at, who, ts, _w = tail[at]
+    if not isinstance(ts, (int, float)):
+        return False
+    for _a, before, t0, what in reversed(tail[:at]):
+        if before == who and isinstance(t0, (int, float)) and t0 <= ts:
+            return True
+        if what != ASIDE:
+            return False
+    return False
 
 
 def _may_ask(m: dict) -> bool:

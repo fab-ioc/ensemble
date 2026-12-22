@@ -149,7 +149,10 @@ modules never call `changes.note`.
 - **A record deleted** is told with `chat_store.saved(area, room_id, None)`.
 
 `chat_store.saved` hears of every one of these saves, after the file is on
-disk, and tells [the database beside the files](database.md), where that is on.
+disk. It tells [the database beside the files](database.md) first, where that is
+on, then the module's own caches take the record, then the counter moves. Keep
+that order: who reads the database because a cache or the counter moved then
+waits for this save, and does not keep the answer from before it.
 A new kind of record gets its line in `chat_store.KINDS`.
 `tests/test_chat_store.py` fails for code that writes one of these files itself,
 and for a room changed in memory outside `change_room`; a change of a working

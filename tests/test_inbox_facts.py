@@ -19,7 +19,7 @@ chatroom = dashboard.chatroom
 # A change of what inbox_facts.py keeps, or of how asks.py finds a question,
 # needs another VERSION (the database works its states out again); then put
 # the new source's sum here.
-KNOWN = {1: "210b539f655bbc4b"}
+KNOWN = {2: "13b606fb8b0ec40d"}
 
 TEXTS = ["", "words", "Ask: Ship it?\n- Yes\n- No", "Ask (yes/no): Go on?", "Done.\n\nAsk: Which one?\n1. A (recommended)\n2. B",
          "> Ask: quoted?\n> - Yes", "```\nAsk: in a fence?\n```", "Ask:", "Re P1: see it.\n\nAsk (open): What name?", None]
@@ -106,6 +106,19 @@ class Facts(unittest.TestCase):
                  "text": "words"} for i in range(3000)]
         self.assertLess(len(short(long)), 6)
 
+    def test_agents_who_take_turns_keep_few(self):
+        for who, to in ((("claude", "x"), ("x", "claude")), (("claude", "x"), ("all", "all")),
+                        (("claude", "x", "claude", "y"), ("x", "claude", "user", "claude", "")),
+                        (("claude", "x", "y"), ("x@room-2", "all"))):
+            sizes = []
+            for n in (400, 4000):
+                long = [{"id": f"m{i}", "ts": 1.0 * i, "from": who[i % len(who)], "to": to[i % len(to)], "text": "words"}
+                        for i in range(n)]
+                state = inbox_facts.fold(None, long)
+                sizes.append(len(state["tail"]))
+            self.assertEqual(sizes[0], sizes[1], (who, to))
+            self.assertLess(sizes[1], 20, (who, to))
+
     def test_the_short_list_gives_the_same_answers(self):
         shorter = asked = opened = checked = 0
         for seed in range(4000):
@@ -124,6 +137,32 @@ class Facts(unittest.TestCase):
                 asked += bool(want)
         # The chats did ask something: the test sees what it is about.
         self.assertGreater(min(shorter, asked, opened, checked), 100, (shorter, asked, opened, checked))
+
+    def test_chats_of_agents_alone_give_the_same_answers(self):
+        shorter = 0
+        for seed in range(4000):
+            r = random.Random(seed)
+            n = r.choice([4, 8, 15, 40])
+            whole = msgs(n, seed)
+            for m in whole:
+                m["from"] = r.choice(["claude", "x"] if seed % 2 else ["claude", "x", "y"])
+                m["to"] = r.choice(["x", "claude", "x@room-2", "user", "all"])
+                if m["kind"] != "report" and r.random() < .8:
+                    m["kind"], m["text"] = "chat", "words"
+                if r.random() < .05:
+                    m["ts"] = r.choice([None, 1000.0])
+            some = short(whole)
+            shorter += len(some) < n
+            a, b = room(whole, seed, n), room(some, seed, n)
+            for one in (a, b):
+                when = random.Random(seed)
+                one["participants"].append({"identity": "y", "kind": "agent"})
+                one["specAt"] = when.choice([0, 0, 1000.0 + when.random() * n / 2])
+                for p in one["participants"]:
+                    p["answeredAt"] = when.choice([0, 1000.0 + when.random() * n / 2])
+            for po, is_po in (("", False), ("room-po", False), ("", True)):
+                self.assertEqual(attention._summarize(a, po, is_po), attention._summarize(b, po, is_po), (seed, po, is_po))
+        self.assertGreater(shorter, 1000)
 
     def test_another_code_has_another_version(self):
         self.assertEqual(KNOWN.get(inbox_facts.VERSION), code_sum(),

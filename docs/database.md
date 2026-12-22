@@ -179,14 +179,20 @@ The code that decides what waits for the person (`attention.py`, `asks.py`,
 `inbox.py`) is the same for both. It asks `db_inbox.py` for the rooms and their
 ledgers. From the database a room holds only the messages that code looks at:
 the last one, each agent's newest completed report, every message that may hold
-a question, and what counts since the person last wrote. A test holds the
+a question, and what counts since the person last wrote: the reports, each
+agent's newest message to each addressee, and a few that only say when an agent
+last spoke. Agents who talk to each other for days add none. A test holds the
 answers from those against the answers from the whole chat.
 
 - **Side by side** compares, for each chat that changed, the answers worked out
   from both, and then its ledger of points. Differences go to
   `inbox-differences.jsonl` (`GET /api/database/differences?of=inbox`).
 - **Falling back** is as above, but one Inbox asks for hundreds of rooms: after
-  a miss the files answer for the next 2 seconds.
+  a miss the files answer for the next 2 seconds. A row that is not what the hub
+  wrote is a miss like any other.
+- **One moment.** The facts of a chat and its messages are read in one read
+  transaction (`db_lists.moment`): the places in the facts name lines of the log
+  as it was then.
 - **The facts** have their own version, `inbox_facts.VERSION`. Raise it when
   `fold` keeps something else or `asks.py` finds questions another way;
   `tests/test_inbox_facts.py` fails when the code changed and the version did
