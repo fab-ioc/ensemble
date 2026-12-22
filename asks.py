@@ -1500,6 +1500,7 @@ def cards_ready(summary: dict) -> bool:
 
 
 _WARMING: set = set()
+_WARM_AGAIN: set = set()        # asked for once more while being read: what changed meanwhile is read too
 _WARM_LOCK = threading.Lock()
 
 
@@ -1509,20 +1510,43 @@ def warm_cards(summary: dict) -> None:
     poll never waits on it."""
     rid = (summary or {}).get("id", "")
     with _WARM_LOCK:
-        if not rid or rid in _WARMING:
+        if not rid:
+            return
+        if rid in _WARMING:
+            _WARM_AGAIN.add(rid)
             return
         _WARMING.add(rid)
 
     def run():
-        try:
-            cards, _sids = _room_cards(summary)
-            changes.note_new("inbox", f"cards#{rid}", cards, rid)     # they land after the answer that asked
-        except Exception as e:      # noqa: BLE001 — the next poll tries again
-            print(f"[asks] {rid}: cards not read: {e!r}", flush=True)
-        finally:
+        room = summary
+        while True:
+            try:
+                _room_cards(room)
+                _landed(rid)
+            except Exception as e:      # noqa: BLE001 — the next poll tries again
+                print(f"[asks] {rid}: cards not read: {e!r}", flush=True)
             with _WARM_LOCK:
-                _WARMING.discard(rid)
+                if rid not in _WARM_AGAIN:
+                    _WARMING.discard(rid)
+                    return
+                _WARM_AGAIN.discard(rid)
+            room = {"id": rid}          # as it is by now
     threading.Thread(target=run, name=f"cards-{rid}", daemon=True).start()
+
+
+def _landed(rid: str) -> None:
+    """The cards are read: work out what is open, as the room and its ledger
+    are now, and count it when it is another list than the one shown
+    meanwhile. Only then: an agent at work grows its transcript all the time,
+    and each fetch would start the next read."""
+    room = _d.chatroom.get_room(rid)
+    if room is None:
+        return
+    _d.points.keep_decisions(rid, decisions(room))
+    cards = open_cards(room)
+    if _d._LAST_OPEN_CARDS.get(rid, []) != cards:
+        _d._LAST_OPEN_CARDS[rid] = cards
+        changes.note("chat", rid)
 
 
 def balloon_asks(room_id: str, mid: str, room: dict | None = None) -> list[dict]:

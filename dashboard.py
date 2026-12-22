@@ -4526,6 +4526,7 @@ def _drop_made_po_input(room_id: str, key: str, made_room: bool) -> None:
             return
         if not made_room:
             res.queue[:] = [it for it in res.queue if it.get("key") != key]
+            changes.note("chat", room_id)
         if made_room or not res.queue:
             _RESUMES.pop(room_id, None)
 

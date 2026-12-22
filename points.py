@@ -2301,7 +2301,7 @@ def _needs_view(room_id: str, room: dict | None, led: dict) -> dict:
             pending = True
         else:
             decisions = _d.asks.decisions(room, led) if room else []
-            _LAST_DECISIONS[room_id] = decisions
+            keep_decisions(room_id, decisions)
     except Exception as e:      # noqa: BLE001 — the answers still show
         _log(f"{room_id}: open cards not read: {e!r}")
         decisions = []
@@ -2313,6 +2313,18 @@ def _needs_view(room_id: str, room: dict | None, led: dict) -> dict:
 
 
 _LAST_DECISIONS: dict[str, list] = bounded.BoundedDict(20_000, name="points.lastDecisions")   # room id → the last Decisions worked out
+
+
+def keep_decisions(room_id: str, decisions: list) -> None:
+    """The Decisions just worked out: shown while the cards are read again,
+    and counted on the task list. Another list than the last is a change that
+    no save told of: the answer that closed a card was counted before this."""
+    with _LOCK:
+        same = _LAST_DECISIONS.get(room_id) == decisions
+        _LAST_DECISIONS[room_id] = decisions
+    if not same:
+        for kind in ("points", "tasks", "inbox"):
+            changes.note(kind, room_id)
 
 
 def open_points(room_id: str, identity: str = "", skip=()) -> list[dict]:

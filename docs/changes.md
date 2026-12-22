@@ -35,11 +35,22 @@ before the change and hear nothing more.
 
 Several pages that name the same N share one new answer.
 
-What such an answer reads in the background is not waited for: a PO chat's
-cards on their first read, and the threads of a PO chat nobody opened since the
-hub started (looked at again after 30 s at the earliest). When such a read
-brings something new it is counted as `inbox`. A task's branch changes come
-from git and are not counted.
+What such an answer reads in the background is not waited for:
+
+- A chat's cards, read again after each change of its room or transcript. The
+  last list of open cards is shown meanwhile (`pending`). When the read ends
+  with another list, that is counted as `inbox`, `points` and `tasks`, and as
+  `chat` for the cards the chat itself lists.
+- The threads of a PO chat nobody opened since the hub started, looked at again
+  after 30 s at the earliest; another look is counted as `inbox`.
+- The threads of a PO chat that was opened: the Inbox uses the last index the
+  chat built, and a new one is **not counted**. At worst a row names another
+  thread until the next change.
+- A task's branch changes, which come from git, are not counted.
+
+Any message counts as `inbox`, and each new N works the three answers out
+again (the task list takes about 0.5 s on a large hub). A page gathers the
+changes of a busy moment before it fetches.
 
 ## `GET /api/changes?since=N`
 

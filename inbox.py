@@ -224,14 +224,16 @@ def _cap(t: str) -> str:
 def _decisions(s: dict) -> tuple[list, bool]:
     """A PO chat's Decisions as its Needs you shows them: ``(waiting,
     pending)``. The first read of a chat's cards can take seconds: read in the
-    background and use the last list worked out (as points._needs_view)."""
+    background and use the last list worked out (as points._needs_view); it is counted when it brings another list."""
     asks, points = _d.asks, _d.points
     rid = s["id"]
     if not asks.cards_ready(s):
         asks.warm_cards(s)
         return list(points._LAST_DECISIONS.get(rid) or []), True
     led = points.load(rid, shared=True) if points.exists(rid) else {}
-    return asks.decisions(s, led), False
+    now = asks.decisions(s, led)
+    points.keep_decisions(rid, now)
+    return list(now), False
 
 
 def _why_not_open(s: dict, led: dict, now: float) -> list[dict]:
