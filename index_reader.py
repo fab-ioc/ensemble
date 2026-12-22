@@ -19,6 +19,7 @@ from pathlib import Path
 
 import app_version
 import bounded
+import changes
 import global_search
 import indexer
 
@@ -218,6 +219,57 @@ def health() -> dict:
     if h.last_error:
         out["lastError"] = h.last_error
     return out
+
+
+# ---- A list read from the database (#494) ---------------------------------------------
+
+_LIST = threading.local()           # .on: this thread builds a list that reads no whole transcript
+_LATER: dict[tuple, object] = {}    # what to read in the background: key -> work
+_LATER_LOCK = threading.Lock()
+_READING = False                    # a thread reads what is in _LATER
+
+
+@contextlib.contextmanager
+def list_reading():
+    """In this thread, a transcript the helper cannot answer for is read in
+    the background when an earlier answer for it is known (:func:`later`)."""
+    was, _LIST.on = getattr(_LIST, "on", False), True
+    try:
+        yield
+    finally:
+        _LIST.on = was
+
+
+def later(key: tuple, work, had=None, session: str = "") -> bool:
+    """Whether ``work`` (a whole read of a transcript, which keeps its answer)
+    is done behind the list being built; the caller then answers ``had``, what
+    it knew. Another answer is counted: that list is out of date. Asked while
+    ``work`` is being done, it is done once more: the file may have grown."""
+    global _READING
+    if not getattr(_LIST, "on", False):
+        return False
+    with _LATER_LOCK:
+        begin, _READING = not _READING, True
+        _LATER.setdefault(key, (work, had, session))
+    if begin:
+        threading.Thread(target=_read_later, name="transcripts-later", daemon=True).start()
+    return True
+
+
+def _read_later() -> None:
+    global _READING
+    while True:
+        with _LATER_LOCK:
+            if not _LATER:          # under the lock: the next one begins a new thread
+                _READING = False
+                return
+            key = next(iter(_LATER))
+            work, had, session = _LATER.pop(key)
+        try:
+            if work() != had:
+                changes.note("sessions", session)
+        except Exception as e:      # noqa: BLE001 — the earlier answer stays
+            print(f"[indexer] {key}: not read: {e!r}", flush=True)
 
 
 # ---- A transcript's facts ------------------------------------------------------------

@@ -161,6 +161,46 @@ class ChooseTests(unittest.TestCase):
             self.assertIs(front_door.choose(PLAIN), PLAIN)
         self.assertIn("requirements-front-door.txt", said.getvalue())
         self.assertIn("pip install", said.getvalue())
+        self.assertEqual(said.getvalue().count("[front door]"), 1)
+
+    def _choose_without(self, *names, packaged=False) -> str:
+        said = io.StringIO()
+        gone = dict.fromkeys((*names, "front_door_app"))
+        with mock.patch.dict(sys.modules, gone), mock.patch.dict(os.environ, {front_door.ENV: ""}), \
+                mock.patch.dict(front_door._STATE), mock.patch.object(front_door.app_version, "packaged", lambda: packaged), \
+                mock.patch.object(front_door, "PACKAGES", ("json", *names)), contextlib.redirect_stdout(said):
+            self.assertIs(front_door.choose(PLAIN, True), PLAIN)
+            self.state = dashboard.health_payload()["frontDoor"]
+        return said.getvalue()
+
+    def test_health_and_log_name_what_is_missing(self):
+        said = self._choose_without("starlette", "uvicorn")
+        self.assertIn("missing starlette, uvicorn", said)
+        self.assertEqual(self.state, {"wanted": True, "on": False, "missing": ["starlette", "uvicorn"],
+                                      "error": "missing starlette, uvicorn"})
+
+    def test_the_command_quotes_a_path_with_a_space(self):
+        with mock.patch.object(front_door, "REQUIREMENTS", Path("/a b/r.txt")):
+            self.assertIn('-r "/a b/r.txt"\n', self._choose_without("starlette"))
+
+    def test_a_built_app_is_not_told_to_use_pip(self):
+        said = self._choose_without("starlette", packaged=True)
+        self.assertNotIn("pip", said)
+        self.assertIn("latest release", said)
+
+    def test_a_broken_package_does_not_stop_the_hub(self):
+        class Broken:
+            def over(self, base):
+                raise AttributeError("no such protocol")
+        with mock.patch.dict(sys.modules, {"front_door_app": Broken()}), mock.patch.dict(front_door._STATE), \
+                mock.patch.dict(os.environ, {front_door.ENV: "1"}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertIs(front_door.choose(PLAIN), PLAIN)
+            self.assertEqual(front_door.health()["error"], "AttributeError: no such protocol")
+            self.assertFalse(front_door.health()["on"])
+
+    def test_the_names_are_the_pinned_packages(self):
+        pinned = {x.split("==")[0] for x in front_door.REQUIREMENTS.read_text().splitlines() if "==" in x}
+        self.assertEqual(set(front_door.PACKAGES) | {"colorama"}, pinned)
 
     def test_every_pinned_package_has_hashes(self):
         lines = front_door.REQUIREMENTS.read_text().replace("\\\n", " ").splitlines()
@@ -528,6 +568,7 @@ class FrontDoorTests(unittest.TestCase):
                 self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
                 s._loop.call_soon_threadsafe(s._server.stop.set)
                 self.assertTrue(wait(lambda: s._plain))
+                self.assertEqual(front_door.health()["error"], "stopped: RuntimeError: broken")
                 self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
 
 
