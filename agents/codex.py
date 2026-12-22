@@ -203,6 +203,26 @@ def _text_of(content) -> str:
     return ""
 
 
+_META_CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="codex.meta")     # path -> (sig, meta)
+
+
+def _known_meta(path: Path, sig: tuple[int, int]) -> dict:
+    """`_read_meta` remembered while the file has ``sig`` (size, mtime_ns), cut
+    to what a lookup asks for (#494): the full room list looks up a folder for
+    each Codex seat without a session id, 356 of them reading the first line of
+    all 740 rollouts every time. A rollout without that line yet is read again."""
+    hit = _META_CACHE.get(str(path))
+    if hit and hit[0] == sig:
+        return hit[1]
+    meta = _read_meta(path)
+    if not meta:
+        return {}
+    kept = {k: meta.get(k) for k in ("id", "session_id", "timestamp", "cwd")}
+    kept["folder"] = os.path.normcase(os.path.normpath(meta.get("cwd") or ""))
+    _META_CACHE[str(path)] = (sig, kept)
+    return kept
+
+
 def _read_meta(path: Path) -> dict:
     """The `session_meta` payload (line 1) only — id, cwd, start timestamp.
 
@@ -305,6 +325,11 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
             if res is not None:
                 _ROLLOUT_CACHE[str(path)] = (sig, res)
                 return copy.copy(res)
+        if hit and hit[1] is not None:
+            import index_reader     # as in _indexed
+            if index_reader.later(("rollout", str(path)), lambda: _parse_rollout(path), copy.copy(hit[1]),
+                                  hit[1].session_id):
+                return copy.copy(hit[1])
     res = _parse_rollout_uncached(path)
     if sig is not None:
         _ROLLOUT_CACHE[str(path)] = (sig, res)
@@ -574,13 +599,16 @@ class CodexAgent(AgentType):
             return ""
         target = os.path.normcase(os.path.normpath(cwd))
         try:
-            for f in self.rollout_files():        # newest first
-                if since and _mtime(f) < since:
+            root = self.sessions_dir()
+            if not root.exists():
+                return ""
+            table = _rollout_table(root)
+            for p, (mtime, *sig) in sorted(table.items(), key=lambda i: i[1][0], reverse=True):
+                if since and mtime < since:
                     break
-                meta = _read_meta(f)
-                if not meta:
-                    continue
-                if os.path.normcase(os.path.normpath(meta.get("cwd") or "")) != target:
+                f = filetable.as_path(p)
+                meta = _known_meta(f, tuple(sig))
+                if not meta or meta["folder"] != target:
                     continue
                 sid = meta.get("session_id") or meta.get("id") or ""
                 if not sid or sid in skip:

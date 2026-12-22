@@ -26,6 +26,7 @@ from unittest import mock
 
 import chatroom
 import dashboard
+import db_lists
 import experimental
 import state_db
 from tests import chrome_profile
@@ -134,10 +135,60 @@ async function main() {
   }
   await size(1280, 1000, false);
 
+  // #494: where the lists are read from, on a wide page and on two phones.
+  const rd = () => evalIn(`(() => { const s = document.getElementById('pref-read-lists'), st = document.getElementById('pref-read-lists-st'),
+      a = document.getElementById('pref-read-lists-log'), all = [s, st, a, document.getElementById('pref-read-hint')].filter(e => e.getClientRects().length), cs = getComputedStyle(s);
+    return { value: s.value, disabled: s.disabled, shown: !st.hidden, warn: st.classList.contains('warn'), text: st.querySelector('p').textContent,
+      log: a.getClientRects().length > 0, height: s.getBoundingClientRect().height, font: parseFloat(cs.fontSize), focus: document.activeElement === s,
+      right: Math.max(...all.map(e => e.getBoundingClientRect().right)), over: all.some(e => e.scrollWidth > e.clientWidth + 1),
+      logHeight: a.getBoundingClientRect().height, gap: st.getBoundingClientRect().top - s.getBoundingClientRect().bottom,
+      hint: document.getElementById('pref-read-hint').textContent,
+      wide: innerWidth, page: document.documentElement.scrollWidth }; })()`);
+  const lists = async (k) => { await see({ ...A.states[k === 'stopped' ? k : 'same'], lists: A.lists[k] }); return rd(); };
+  out.rd = {};
+  for (const k of Object.keys(A.lists)) { out.rd[k] = await lists(k); await shot('read-' + k); }
+  await lists('differs');
+  for (const theme of ['dark', 'dim', 'paper', 'contrast', 'fjord', 'intellij-dark', 'light']) {
+    await evalIn(`(document.documentElement.dataset.theme = '${theme}', 1)`);
+    if (A.shots) await sleep(300);
+    await shot('read-theme-' + theme);
+  }
+  out.rdPhone = {};
+  for (const w of [360, 390]) {
+    await size(w, 844, true);
+    await sleep(300);
+    for (const k of ['equal', 'differs', 'refused']) { out.rdPhone[w + ' ' + k] = await lists(k); await shot('read-phone-' + w + '-' + k); }
+  }
+  await size(1280, 1000, false);
+  out.log = await evalIn(`fetch(document.getElementById('pref-read-lists-log').href).then(async r => [r.status, r.headers.get('content-type'), await r.text()])`);
+  // Chosen: posted as it is picked. Database refused by the hub: the reason is said, the row goes back.
+  const pick = v => evalIn(`(() => { const s = document.getElementById('pref-read-lists'); s.focus(); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await lists('files');
+  await plant({ ...A.states.same, lists: A.lists.equal });
+  await pick('side');
+  await until(`!DB.choosing && document.getElementById('pref-read-lists-st').textContent.includes('The same as the files')`);
+  out.picked = { ...await rd(), calls: await calls(), saved: await (await fetch(A.base + '/test/reads')).json() };
+  await plant({ ...A.states.same, lists: A.lists.equal, refuseLists: true });
+  await pick('database');
+  await until(`!DB.choosing && document.getElementById('pref-read-lists').value === 'side' && document.body.innerText.includes('found 2 differences')`);
+  out.refusedPick = await rd();
+  await plant({ ...A.states.same, lists: A.lists.switching });
+  await pick('database');
+  await until(`!DB.choosing && document.getElementById('pref-read-lists-st').textContent.includes('Making a full copy')`);
+  out.switchingPick = await rd();
+  // It is asked often while it runs, so the end shows by itself.
+  await plant({ ...A.states.same, lists: A.lists.database });
+  await until(`document.getElementById('pref-read-lists-st').textContent.includes('Read from the database since')`, 5000);
+  // Check now keeps the row's line.
+  await click('-do');
+  await until(`${$('-do')}.getAttribute('aria-disabled') === 'true' && !DB.busy`);
+  out.afterCheck = await rd();
+
   // Off again, then a switch the hub refuses.
   await see(A.states.same);
   await click('');
   await until(`${$('-st')}.hidden`);
+  out.rdOff = await rd();
   out.offAgain = { ...await look(), saved: await (await fetch(A.base + '/test/saved')).json() };
   await plant({ ...A.states.same, notAllowed: true });
   await click('');
@@ -182,6 +233,31 @@ def states() -> dict:
     }
 
 
+def lists() -> dict:
+    """What /api/health says of the lists (db_lists.health), by the drawing's states."""
+    day = list(time.localtime())[:3]
+    at = lambda h, m: time.mktime((*day, h, m, 0, 0, 0, -1))        # noqa: E731
+    since = time.mktime((2026, 12, 20, 12, 0, 0, 0, 0, -1))
+    side = {"since": since, "compared": 4812, "differences": 0, "at": at(9, 0)}
+    differs = {**side, "differences": 2, "told": True}
+    refused = {"at": at(9, 5), "why": "The nightly check found 2 differences between the database and the files."}
+    done = {"at": at(9, 12), "copy": "x"}
+    return {
+        "files": {"from": "files"},
+        "new": {"from": "side", "side": {}},
+        "equal": {"from": "side", "side": side},
+        "differs": {"from": "side", "side": differs},
+        "refused": {"from": "side", "side": side, "refused": refused},
+        "refused, differs": {"from": "side", "side": differs, "refused": refused},
+        "switching": {"from": "side", "side": side, "switching": "copy"},
+        "checking": {"from": "side", "side": side, "switching": "check"},
+        "database": {"from": "database", "switched": done, "fellBack": 0},
+        "files now": {"from": "database", "switched": done, "fellBack": 3,
+                      "filesNow": "the last comparison found differences"},
+        "stopped": {"from": "database", "switched": done, "fellBack": 3, "filesNow": "saving to the database stopped"},
+    }
+
+
 PLAIN = ["filling", "history", "catching", "fresh", "in use", "one in use", "ended", "one, not told", "stopped, not told"]
 
 
@@ -200,7 +276,7 @@ class DatabaseSettingTests(unittest.TestCase):
         now: dict = {"state": "off"}
 
         def health(_dir):
-            return {k: v for k, v in now.items() if k not in ("refuse", "notAllowed")}
+            return {k: v for k, v in now.items() if k not in ("refuse", "notAllowed", "lists", "refuseLists")}
 
         def check():
             if now.get("refuse"):
@@ -208,6 +284,12 @@ class DatabaseSettingTests(unittest.TestCase):
             calls.append("check")
             now["state"] = "checking"
             return True
+
+        def switch(_dir, _compare, _done):
+            if now.get("refuseLists"):
+                return "The nightly check found 2 differences between the database and the files."
+            calls.append("lists")
+            return ""
 
         def start(_dir, _tell):
             calls.append("start")
@@ -229,6 +311,8 @@ class DatabaseSettingTests(unittest.TestCase):
                     return self._send_json(200, calls)
                 if self.path == "/test/saved":
                     return self._send_json(200, dashboard.load_settings()["database"])
+                if self.path == "/test/reads":
+                    return self._send_json(200, dashboard.load_settings()["readListsFrom"])
                 return super().do_GET()
 
             def do_POST(self):
@@ -251,6 +335,8 @@ class DatabaseSettingTests(unittest.TestCase):
             mock.patch.object(chatroom, "ROOMS_DIR", base / "rooms"),
             mock.patch.object(experimental, "allowed", lambda: not now.get("notAllowed")),
             mock.patch.object(state_db, "health", health),
+            mock.patch.object(db_lists, "health", lambda _dir, mode, _c: now.get("lists") or {"from": mode}),
+            mock.patch.object(db_lists, "switch", switch),
             mock.patch.object(state_db, "check_now", check),
             mock.patch.object(state_db, "start_again", start),
             mock.patch.object(state_db, "switch", lambda on, *a, **k: calls.append(f"switch {on}")),
@@ -269,7 +355,7 @@ class DatabaseSettingTests(unittest.TestCase):
         shots = os.environ.get("ENSEMBLE_SHOTS", "")
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
-        args = {**chrome_profile.node_args(), "tmp": cls.tmp.name, "shots": shots, "states": states(), "plain": PLAIN,
+        args = {**chrome_profile.node_args(), "tmp": cls.tmp.name, "shots": shots, "states": states(), "plain": PLAIN, "lists": lists(),
                 "base": f"http://127.0.0.1:{server.server_address[1]}"}
         script = base / "database_setting_cdp.js"
         script.write_text(CDP_JS, encoding="utf-8")
@@ -346,6 +432,58 @@ class DatabaseSettingTests(unittest.TestCase):
                 self.assertGreaterEqual(box["left"], 0)
                 self.assertLessEqual(box["right"], box["wide"])
                 self.assertFalse(box["over"])
+
+    def test_where_the_lists_are_read_from(self):
+        got = self.got["rd"]
+        same = "4,812 lists compared since 20 Dec"
+        two = "the nightly check found 2 differences between the database and the files"
+        for k, value, warn, log, text in (
+                ("files", "files", False, False, None),
+                ("new", "side", False, False, "Nothing was compared yet. That begins with the next list the hub makes."),
+                ("equal", "side", False, False, f"The same as the files: {same}, no differences."),
+                ("differs", "side", True, True, f"2 differences in {same}. The hub shows the files' answer, so nothing on "
+                 "screen is wrong. The PO has the list."),
+                ("refused", "side", True, False, f"Not switched to Database: {two}. The hub stays on Side by side."),
+                ("refused, differs", "side", True, True, f"Not switched to Database: {two}. The hub stays on Side by side."),
+                ("switching", "database", False, False, "Making a full copy of the hub’s data first. The files are read "
+                 "until that is done."),
+                ("checking", "database", False, False, "Checking that the database gives everything back as it is in the "
+                 "files. The files are read until that is done."),
+                ("database", "database", False, False, "Read from the database since today at 09:12. A full copy of the "
+                 "hub's data was made first."),
+                ("files now", "database", True, False, "Reading from the files for now: the last comparison found "
+                 "differences. It goes back to the database by itself when that is right again."),
+                ("stopped", "database", True, False, "Reading from the files for now: saving to the database stopped today "
+                 "at 14:02. It goes back to the database by itself when that is right again.")):
+            with self.subTest(k):
+                r = got[k]
+                self.assertEqual((r["value"], r["disabled"], r["shown"]), (value, False, text is not None))
+                if text:
+                    self.assertEqual((r["warn"], r["log"], r["text"], r["gap"]), (warn, log, text, 8))
+                self.assertIn("Database is faster, and allowed only when the last check found no differences.", r["hint"])
+        self.assertEqual((self.got["rdOff"]["value"], self.got["rdOff"]["disabled"], self.got["rdOff"]["shown"]),
+                         ("files", True, False))
+
+    def test_choosing_where(self):
+        p = self.got["picked"]
+        self.assertEqual((p["value"], p["saved"], p["focus"], p["calls"].count("lists")), ("side", "side", True, 0))
+        self.assertEqual((self.got["refusedPick"]["value"], self.got["refusedPick"]["focus"]), ("side", True))
+        self.assertEqual(self.got["switchingPick"]["value"], "database")
+        self.assertIn("Read from the database since", self.got["afterCheck"]["text"])
+        st, kind, text = self.got["log"]
+        self.assertEqual((st, kind, text.endswith("None.\n")), (200, "text/plain; charset=utf-8", True))
+
+    def test_the_row_fits_a_phone(self):
+        for k, r in self.got["rdPhone"].items():
+            with self.subTest(k):
+                self.assertLessEqual(r["right"], r["wide"])
+                self.assertLessEqual(r["page"], r["wide"])
+                self.assertFalse(r["over"])
+                self.assertGreaterEqual(r["height"], 44)
+                self.assertGreaterEqual(r["font"], 16)
+                self.assertEqual(r["log"], k.endswith("differs"))
+                if r["log"]:
+                    self.assertGreaterEqual(r["logHeight"], 44)
 
     def test_the_page_threw_nothing(self):
         self.assertEqual(self.got["errors"], [])
