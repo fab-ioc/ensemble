@@ -13,17 +13,35 @@ this module has no import-time dependency on the server.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
 import time
 from pathlib import Path
 
+import durable
 import fslinks
+import git_lock
 
 # Windows: never a console window for the git the hub runs (a console-less
 # host, pythonw.exe, would otherwise open one per call and steal the focus).
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# How long one git step that walks every file (add, status, commit) may take.
+# Measured: 18,000 new files, 1.8 GB, are added in 45 s from a local disk, about
+# 40 MB/s, so an hour takes in over 100 GB there, or 14 GB on a disk ten times
+# slower. The old limit, 120 s, was reached at about 5 GB.
+LONG_S = 3600
+STOP_GRACE_S = 30       # a git asked to stop gets this long to clean up after itself
+# Older than any step above could be: a lock of this age is no running backup's.
+LOCK_AGE_S = LONG_S + 1800
+
+FAIL_RUNS = 3           # told once a backup has failed this many runs in a row ...
+FAIL_S = 3 * 3600       # ... and for this long
+AGAIN_S = 24 * 3600     # told again this often while it lasts
+
+_OWN_EMAIL = "backup@ensemble.local"
 
 _LOCK = threading.Lock()
 _STATE = {
@@ -32,7 +50,68 @@ _STATE = {
     "lastOk": None,        # True/False/None (never ran)
     "lastMsg": "",
     "nextRun": 0.0,        # epoch of the next scheduled attempt (0 = disabled)
+    "lastGood": 0.0,       # epoch of the last run that went well (0 = none known)
 }
+# What survives a hub restart, in the file configure() names: the last run and
+# the last good one, the failures in a row and when the person or PO was told.
+_KEPT = ("lastRun", "lastOk", "lastMsg", "lastGood")
+_HISTORY: dict = {}        # fails, failingSince, toldAt, notice (the teller's own record)
+_FILE: Path | None = None
+_TELL = None
+
+
+def configure(state_file: Path, tell=None) -> None:
+    """Keep the backup's history in ``state_file`` and read what it holds.
+    ``tell(kind, text, record) -> bool`` tells someone that the backup keeps
+    failing (``down``, ``again``) or works again (``up``); True when told."""
+    global _FILE, _TELL
+    _FILE, _TELL = Path(state_file), tell
+    kept = durable.read_json(_FILE)
+    kept = kept if isinstance(kept, dict) else {}
+    _STATE.update({k: kept[k] for k in _KEPT if k in kept})
+    _HISTORY.clear()
+    _HISTORY.update(kept.get("history") if isinstance(kept.get("history"), dict) else {})
+
+
+def _when(ts: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def last_good_text() -> str:
+    good = _STATE["lastGood"]
+    return f"last good backup: {_when(good)}" if good else "no good backup yet"
+
+
+def _record(result: dict, now: float) -> None:
+    """Note how a run ended, tell what is due and save it. Never raises."""
+    h = _HISTORY
+    _STATE["lastOk"], _STATE["lastMsg"] = result["ok"], result["msg"]
+    kind = ""
+    if result["ok"]:
+        _STATE["lastGood"] = now
+        h.update(fails=0, failingSince=0)
+        if h.get("toldAt"):
+            kind, text = "up", f"The hourly backup of the projects folder works again ({_when(now)})."
+    else:
+        h["fails"] = int(h.get("fails") or 0) + 1
+        h["failingSince"] = h.get("failingSince") or _STATE["lastRun"]
+        told = h.get("toldAt") or 0
+        if h["fails"] >= FAIL_RUNS and now - h["failingSince"] >= FAIL_S and now - told >= AGAIN_S:
+            kind = "again" if told else "down"
+            text = (f"The backup of the projects folder has failed since {_when(h['failingSince'])}, "
+                    f"{h['fails']} runs in a row; {last_good_text()}. The last run said: {result['msg'][:400]}")
+    if kind and _TELL is not None:
+        try:
+            # Not told (no one to tell, a chat that could not be written): due again next run.
+            if _TELL(kind, text, h.setdefault("notice", {})):
+                h["toldAt"] = 0 if kind == "up" else now
+        except Exception as e:                      # telling must never sink the backup
+            print(f"[backup] the {kind} notice was not posted: {e!r}", flush=True)
+    if _FILE is not None:
+        try:
+            durable.write_text(_FILE, json.dumps({**{k: _STATE[k] for k in _KEPT}, "history": h}, indent=2))
+        except (OSError, TypeError, ValueError) as e:
+            print(f"[backup] its history was not saved: {e!r}", flush=True)
 
 GITIGNORE = """# Projects backup — managed by the app.
 # Code the agents cloned lives under <task>/repo/ and is recoverable from its
@@ -129,12 +208,49 @@ def _add_excludes(root: Path, lines: list[str]) -> str | None:
     return None
 
 
-def _git(root: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+def _git(root: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+    """Run git in ``root``. One that passes ``timeout`` is asked to stop, so
+    that it removes its lock files, and killed only when it does not (Windows
+    can only kill; git_lock clears what that leaves)."""
     # utf-8 + errors=replace: on Windows the default cp1252 decode fails silently
     # inside subprocess's reader thread and yields stdout=None.
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          creationflags=_NO_WINDOW)
+    cmd = ["git", "-C", str(root), *args]
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        p.terminate()
+        try:
+            p.communicate(timeout=STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:       # a child of git still holds the pipes
+                pass
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _is_own(root: Path) -> bool:
+    """Whether ``root``'s repository is the backup's: it made it (the mark
+    ensure_repo leaves) or has committed to it before."""
+    if (_git(root, "config", "--local", "--get", "ensemble.backup").stdout or "").strip() == "true":
+        return True
+    r = _git(root, "log", "-1", "--format=%H", "--fixed-strings", f"--author={_OWN_EMAIL}")
+    return r.returncode == 0 and bool((r.stdout or "").strip())
+
+
+def _clear_locks(root: Path) -> tuple[str, str]:
+    """(what was cleared, what was left and why) of the leftover locks."""
+    if not git_lock.locks(root):
+        return "", ""
+    if not _is_own(root):
+        return "", "a git lock is in the way, and this repository was not made by the backup"
+    cleared, left = git_lock.clear(root, LOCK_AGE_S)
+    return ("cleared a leftover git lock (" + ", ".join(cleared) + ")" if cleared else "",
+            "a git lock is in the way (" + "; ".join(left) + ")" if left else "")
 
 
 def ensure_repo(root: Path, remote: str = "") -> dict:
@@ -151,6 +267,7 @@ def ensure_repo(root: Path, remote: str = "") -> dict:
             r = _git(root, "init")
         if r.returncode != 0:
             return {"ok": False, "notes": ["git init failed: " + (r.stderr or "").strip()[:200]]}
+        _git(root, "config", "ensemble.backup", "true")     # ours: its leftover locks may be cleared
         notes.append("initialised repo")
     err = _add_excludes(root, list(LOCAL_EXCLUDES))
     if err:
@@ -190,15 +307,17 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
     result = {"ok": False, "msg": "", "committed": False, "pushed": False, "exported": 0,
               "skipped": 0}
     try:
+        cleared, in_the_way = _clear_locks(root)
+        result["msg"] = "".join(note + "; " for note in (cleared, in_the_way) if note)
         er = ensure_repo(root, remote)
         if not er["ok"]:
-            result["msg"] = "; ".join(er["notes"])
+            result["msg"] += "; ".join(er["notes"])
             return result
         if export_hook is not None:
             try:
                 result["exported"] = int(export_hook() or 0)
             except Exception as e:                    # the hook must never sink the backup
-                result["msg"] = f"chat export error: {str(e)[:120]}; "
+                result["msg"] += f"chat export error: {str(e)[:120]}; "
         nested, oversize, links = scan(root)
         if nested or oversize or links:
             # A link's line has no trailing slash: git keeps a symlink as a
@@ -212,21 +331,21 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
         for i in range(0, len(links), 100):
             # Literal: a name with * or ? must not match other paths.
             rm = _git(root, "--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--",
-                      *links[i:i + 100])
+                      *links[i:i + 100], timeout=LONG_S)
             if rm.returncode != 0:
                 # add -A would stage what is behind the link: no backup this time.
                 result["msg"] += "links not taken out of the index: " + (rm.stderr or "").strip()[:200]
                 return result
         result["skipped"] = len(nested) + len(oversize)
-        add = _git(root, "add", "-A")
+        add = _git(root, "add", "-A", timeout=LONG_S)
         if add.returncode != 0:
             result["msg"] += "git add failed: " + (add.stderr or "").strip()[:200]
             return result
-        st = _git(root, "status", "--porcelain")
+        st = _git(root, "status", "--porcelain", timeout=LONG_S)
         if (st.stdout or "").strip():
             ts = time.strftime("%Y-%m-%d %H:%M")
-            c = _git(root, "-c", "user.name=Ensemble Backup", "-c", "user.email=backup@ensemble.local",
-                     "commit", "-q", "-m", f"Backup {ts}")
+            c = _git(root, "-c", "user.name=Ensemble Backup", "-c", f"user.email={_OWN_EMAIL}",
+                     "commit", "-q", "-m", f"Backup {ts}", timeout=LONG_S)
             if c.returncode != 0:
                 result["msg"] += "commit failed: " + (c.stderr or "").strip()[:200]
                 return result
@@ -250,14 +369,15 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
         result["msg"] += f"error: {str(e)[:200]}"
         return result
     finally:
-        _STATE["running"] = False
-        _STATE["lastOk"] = result["ok"]
-        _STATE["lastMsg"] = result["msg"]
-        _LOCK.release()
+        try:
+            _record(result, time.time())
+        finally:
+            _STATE["running"] = False
+            _LOCK.release()
 
 
 def status() -> dict:
-    return dict(_STATE)
+    return {**_STATE, "lastGoodText": last_good_text()}
 
 
 def start_scheduler(get_config, export_hook=None, first_delay_s: int = 120) -> None:

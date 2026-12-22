@@ -15,6 +15,23 @@ The hub can restart its own process safely, update an installed build and back u
    - **Every N minutes**: how often it runs (60 by default, at least 5).
    - Tick **enabled**: backup is off until you do. Use **Back up now** for an immediate run and read its status line.
 
-   The backup covers the projects folder (each project's `Documents/`, roadmap, handovers and review logs, see [where the agents' work is kept](files.md#where-the-agents-work-is-kept)) and exports each task's chat. It leaves out code checkouts (`repo/` folders and any other folder that is its own Git repository, with or without a remote: back those up separately, for example by pushing them), symbolic links and junctions, files over 20 MB, and tool folders such as `node_modules/`, `.venv/` and agents' `.claude/` / `.codex/` state. Keep anything you need from those somewhere else.
+   **What the backup holds:**
+   - the files in the projects folder: each project's `Documents/`, and its task folders with their handovers, review logs and attachments (see [where the agents' work is kept](files.md#where-the-agents-work-is-kept));
+   - the chat of each task that belongs to a project, written as `chat.json` into the task's folder, or into `_linked/` in the project's folder when the task works elsewhere.
+
+   **What it does not hold:**
+   - the hub's own state in `~/.ensemble`: settings, the list of projects, the original chat records, your points, the database, and the attachments of tasks without a task folder;
+   - the agents' full transcripts, which Claude Code and Codex keep in their own folders (`~/.claude`, `~/.codex`): `chat.json` has the messages of the chat, not the terminal;
+   - anything outside the projects folder, such as a project folder or code you keep elsewhere;
+   - inside it, code checkouts (`repo/` folders and any other folder that is its own Git repository, with or without a remote), symbolic links and junctions, files over 20 MB, and tool folders such as `node_modules/`, `.venv/` and agents' `.claude/` / `.codex/` state.
+
+   Back those up separately, for example code by pushing it.
+
+## When a backup fails
+
+- The status line in **Settings** → **Backup of your projects** shows the last run and what it said. `GET /api/backup/status` also gives the last run that went well, in words (`lastGoodText`: "last good backup: 2026-11-30 14:05") and as a time (`lastGood`). Both survive a restart of the hub.
+- When it has failed at least 3 runs in a row and for at least 3 hours, the hub says so once in the chat of the project that works on Ensemble itself, if this hub has one with a PO; otherwise as a card in your Inbox, in the first project chat that has a PO. It says it again once a day while it lasts, and once when the backup works again. A hub without any PO has only the status line.
+- **A leftover Git lock** ("Unable to create '.../.git/index.lock': File exists") is what a Git that was killed leaves behind, for example by a power cut. The backup removes it by itself when the lock is over 90 minutes old, the repository is the backup's own and no Git process is using it; the status line then says which lock it cleared. If it cannot be sure, it leaves the lock and says why. On Windows any Git process that was already running when the lock was made counts as using it.
+- One Git step may take up to an hour, so the first backup of a large folder is not cut off (the push: 30 minutes).
 
 Keep the project repository's own Git remote and your backup destination under your control. A backup is a separate copy of project files, not a substitute for reviewing agent changes.
