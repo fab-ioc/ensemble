@@ -294,7 +294,7 @@ def changed_in_memory(module: str, tree) -> set:
 # change_room or a patch_ function, or is added here.
 IN_MEMORY = {
     "shown, never saved": """
-        dashboard._annotate_room_liveness ensemble_tools._seat_shown""",
+        dashboard._annotate_room_liveness dashboard.chat_snapshot ensemble_tools._seat_shown""",
     "the caller's copy follows what a chatroom call in the same function saves": """
         board._claim dashboard._backfill_codex_session_ids dashboard.assign_task_number
         dashboard.apply_first_launch_allocation dashboard.apply_review_allocation

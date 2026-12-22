@@ -30,7 +30,7 @@ import db_lists
 import points
 import state_db
 import threads
-from db_lists import NotNow
+from db_lists import NotNow, NotRead
 
 KEY = "chats"
 LOG_NAME = "chats-differences.jsonl"
@@ -94,7 +94,7 @@ def _reading(writer, folder: Path):
         good = store is not None and not store.conn.in_transaction
         raise
     except (sqlite3.Error, OSError, RuntimeError, ValueError) as e:
-        raise NotNow(f"the database was not read ({type(e).__name__}: {e})") from e
+        raise db_lists.unread(e) from e
     finally:
         if store is not None:
             with _LOCK:
@@ -123,16 +123,22 @@ class Messages(collections.abc.Sequence):
         self.room_id, self.total = room_id, total
         self._got, self._last, self._files = got, last, files
         self._all: list[dict] | None = None
-        self._store: state_db.Store | None = None       # inside a moment(): what it reads from
+        self._why: Exception | None = None              # why the files gave them
+        self._mine = threading.local()      # .store inside a moment(): what this thread reads from (a build may share the list)
+
+    @property
+    def _store(self) -> state_db.Store | None:
+        return getattr(self._mine, "store", None)
 
     def _check(self, store) -> None:
         at = store.conn.execute("SELECT id FROM messages WHERE chat=? AND seq=?",
                                 (self.room_id, self.total - 1)).fetchone()
         if self.total and (at is None or at[0] != self._last):
-            raise NotNow("messages of the chat were taken back while it was read")
+            raise Moved("messages of the chat were taken back while it was read")
 
     def _from_files(self, why: Exception) -> None:
         db_lists.fell_back(str(why), KEY)
+        self._why = why
         self._all = list(self._files())[:self.total]
         self.total = len(self._all)
 
@@ -154,12 +160,12 @@ class Messages(collections.abc.Sequence):
         try:
             try:
                 self._check(store)
-                self._store = store
+                self._mine.store = store
             except (NotNow, sqlite3.Error) as e:
                 self._from_files(e)
             yield
         finally:
-            self._store = None
+            self._mine.store = None
             with contextlib.suppress(NotNow):       # what was read stays good
                 reading.__exit__(None, None, None)
 
@@ -374,6 +380,8 @@ class Compare(db_lists.Compare):
                 except Moved as e:
                     d = {"what": "chat", "room": rid, "revision": chatroom.room_revision(rid), "field": "(saved)",
                          "files": "as shown", "database": str(e)}
+                except NotRead:
+                    raise                   # the database's own trouble: said, or the count would look clean
                 except NotNow:
                     self.passed.add(rid)    # the files would answer for it
                     continue
@@ -387,9 +395,14 @@ class Compare(db_lists.Compare):
     def _chat(self, rid: str) -> dict | None:
         """What differs in a chat's messages; {} when nothing, None when it
         was compared as it is."""
-        room, rev = chatroom.get_room_snapshot(rid)
-        if room is None or self.equal.get(rid) == rev:
+        rev = chatroom.room_revision(rid)
+        if rev and self.equal.get(rid) == rev:
             return None
+        room = chatroom.get_room(rid, copy_room=False)      # its messages are read with the index lock free
+        if room is None:
+            return None
+        if chatroom.room_revision(rid) != rev:
+            raise Moved("the chat was just saved")
         ours = room.get("messages") or []
         held = messages(rid, rev, len(ours), lambda: [], trusted=False)
         n, last = self.upto.get(rid, (0, ""))
@@ -398,7 +411,7 @@ class Compare(db_lists.Compare):
         for start in range(n, len(ours), CHUNK):
             theirs = held[start:start + CHUNK]
             if held._all is not None:
-                raise Moved("messages were taken back meanwhile")
+                raise held._why
             if d := db_lists.first_difference(ours[start:start + CHUNK], theirs):
                 at = d[0].split("]")[0].strip("[")
                 mid = ours[start + int(at)].get("id") if at.isdigit() else ""

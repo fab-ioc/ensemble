@@ -5,6 +5,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import io
 import json
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -260,9 +261,39 @@ class Reading(Chats):
         kept = db_chats._FREE[0][1]
         with contextlib.redirect_stdout(io.StringIO()):
             state_db._stopped(state_db._WRITER, "a test")
-            self.assertTrue(until(lambda: not db_chats._FREE))
+            for t in threading.enumerate():         # it empties the list first, then closes them
+                if t.name == "state-database-stopped":
+                    t.join(20)
+        self.assertEqual(db_chats._FREE, [])
         with self.assertRaisesRegex(Exception, "closed"):
             kept.conn.execute("SELECT 1")
+
+    def test_a_moment_is_its_threads_own(self):
+        """A build in the background reads the same list: not on the
+        connection of the request, which goes back when that is done."""
+        page, files, checked, got = self.page(), self.files(), [], []
+        check, inside, left = db_chats.Messages._check, threading.Event(), threading.Event()
+
+        def build():
+            with page.moment():
+                got.append((page._store, page[3:5]))
+                inside.set()
+                left.wait(20)
+                got.append((page._store, page[5:7]))
+        with mock.patch.object(db_chats.Messages, "_check", lambda m, st: checked.append(st) or check(m, st)):
+            with page.moment():
+                mine = page._store
+                t = threading.Thread(target=build)
+                t.start()
+                self.assertTrue(inside.wait(20))
+                self.assertIs(page._store, mine)
+            self.assertIsNone(page._store)
+            left.set()
+            t.join(20)
+        self.assertEqual([g[1] for g in got], [files[3:5], files[5:7]])
+        self.assertIs(got[0][0], got[1][0])
+        self.assertIsNot(got[0][0], mine)
+        self.assertEqual((checked, self.fell()), ([mine, got[0][0]], 0))
 
     def test_many_at_once(self):
         files, wrong = self.files(), []
@@ -335,6 +366,43 @@ class NotNow(Chats):
         self.assertEqual({**room, "messages": list(page)}, {**whole, "messages": files})
 
 
+class TheIndexLock(Chats):
+    def test_it_is_free_while_a_finished_chat_is_read(self):
+        """Every list waits for it: a page of links to finished chats stalled them."""
+        self.room(A, log_of(300), workflow="done")
+        self.trusted()
+        chatroom.list_rooms()
+        self.sql("UPDATE messages SET id=NULL WHERE chat=? AND id='m1'", A)     # the database's answer falls back
+        read, free = chatroom._read, []
+
+        def reading(rid):
+            def look():
+                if chatroom._INDEX_LOCK.acquire(timeout=1):
+                    chatroom._INDEX_LOCK.release()
+                    free.append(True)
+                else:
+                    free.append(False)
+            t = threading.Thread(target=look)
+            t.start()
+            t.join()
+            return read(rid)
+        asked = {"link": lambda: self.assertEqual(dashboard.resolve_message_ref(A, "m7")["id"], "m7"),
+                 "channel": lambda: self.assertEqual(http_get(f"/api/room/channel?id={A}")[0], 409),
+                 "thread": lambda: self.assertEqual(http_get(f"/api/room/thread?id={A}")[0], 409),
+                 "side by side": lambda: self.chats._chat(A)}
+        for mode in ("files", "side", "database"):
+            for name, ask in asked.items():
+                self.mode = mode
+                chatroom._FULL.clear()
+                free.clear()
+                with self.subTest(mode=mode, asked=name), mock.patch.object(chatroom, "_read", reading), \
+                        mock.patch.object(self.chats, "soon"), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(db_lists.NotNow):
+                    ask()
+                with self.subTest(mode=mode, asked=name):
+                    self.assertEqual(free, [True])
+
+
 class SideBySide(Chats):
     def setUp(self):
         super().setUp()
@@ -387,6 +455,29 @@ class SideBySide(Chats):
         self.assertEqual(self.chats.want, {A})
         self.chats._once()
         self.assertEqual((self.chats.want, A in self.chats.equal), (set(), True))
+
+    def in_background(self):
+        self.chats.next = 0.0
+        self.chats.soon(A)
+        self.assertTrue(until(lambda: self.chats.next and not self.chats.lock.locked(), 20))
+
+    def test_a_database_that_cannot_be_read_does_not_look_clean(self):
+        for text, times in (("database is locked", 0), ("disk I/O error", 1)):
+            db_chats.close()
+            with self.subTest(text), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(state_db, "Store", side_effect=sqlite3.OperationalError(text)):
+                self.in_background()
+                self.in_background()
+                self.assertEqual([(d["what"], d["field"]) for d in self.log()], [("database", "(not read)")] * times)
+                self.assertEqual(len(self.po), times)
+        self.assertIn(A, self.chats.want)                       # compared when it can be read again
+        self.in_background()
+        self.assertIn(A, self.chats.equal)
+
+    def test_a_row_that_cannot_be_read_says_so(self):
+        self.sql("UPDATE messages SET body='{cut' WHERE chat=? AND id='m250'", A)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(db_lists.NotRead, "was not read"):
+            self.chats.now()
 
     def test_a_chat_that_cannot_be_compared_is_counted(self):
         self.sql("UPDATE messages SET id=NULL WHERE chat=? AND id='m1'", B)

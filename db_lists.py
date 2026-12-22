@@ -141,6 +141,11 @@ def _failed(e: Exception) -> NotNow:
         return e
     if isinstance(e, (sqlite3.Error, OSError, RuntimeError)):
         close()
+    return unread(e)
+
+
+def unread(e: Exception) -> NotNow:
+    """What an error met while reading is to those who compare."""
     if isinstance(e, sqlite3.OperationalError) and "is locked" in str(e):
         return NotNow(f"the database is busy ({e})")        # it passes: no difference to log or to tell
     return NotRead(f"the database was not read ({type(e).__name__}: {e})")

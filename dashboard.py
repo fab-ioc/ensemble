@@ -7876,7 +7876,8 @@ def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -
     what is asked of them is read (db_chats.Messages), else they are the
     room's own. A finished task's room then has the same ones, so its chat is
     not read whole. Read them, never change them. ``shown``: a chat a page
-    draws, which side by side compares."""
+    draws, which side by side compares. Without ``copy_room`` the revision may
+    be older than the room."""
     mode = chats_from()
     if mode == "database":
         for attempt in range(2):
@@ -7895,7 +7896,11 @@ def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -
             if room.pop(chatroom.CARD_KEY, None) is not None:
                 room["messages"] = page
             return room, revision, page
-    room, revision = chatroom.get_room_snapshot(room_id, copy_room=copy_room)
+    if copy_room:
+        room, revision = chatroom.get_room_snapshot(room_id)
+    else:       # the index lock is free while a finished chat is read: every list waits for it
+        revision = chatroom.room_revision(room_id)      # before the room: never newer than it
+        room = chatroom.get_room(room_id, copy_room=False)
     if mode == "side" and shown and room is not None:
         CHATS_COMPARE.soon(room_id)
     return room, revision, (room or {}).get("messages") or []
