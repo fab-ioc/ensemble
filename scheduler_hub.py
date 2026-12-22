@@ -204,6 +204,8 @@ class _Helper:
             argv = [argv[0], "-X", "utf8", *argv[1:]]
         logs = Path(self.cfg["state"]) / "logs"
         logs.mkdir(parents=True, exist_ok=True)
+        # A new hub has no chats folder: reading them makes it, which the helper may not.
+        (Path(self.cfg["state"]) / "rooms").mkdir(parents=True, exist_ok=True)
         log = logs / "scheduler.log"
         with contextlib.suppress(OSError):
             if log.stat().st_size > 1 << 22:
