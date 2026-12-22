@@ -133,10 +133,10 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
     """Post :func:`seat_notice` in the task's chat when a seat that names an
     off kind starts on the other one, once per seat and per switch-off (the
     participant keeps ``offNoticed``, set only once the line is posted).
-    ``held``: the caller's copy of the room, which it writes back whole later:
-    the line and the mark are put in it too, so that write keeps them (a room
-    write refuses to lose a message); ``held_part`` likewise for a seat copy
-    outside it. Returns whether it was posted."""
+    ``held``: the caller's copy of the room, whose launch saves its seats' marks
+    later (``_save_launch``): the line and the mark are put in it too, so it
+    shows what is stored; ``held_part`` likewise for a seat copy outside it.
+    Returns whether it was posted."""
     if is_on(from_kind) or from_kind == to_kind or not from_kind or not to_kind:
         return False
     try:
@@ -176,7 +176,7 @@ def note_moved(room_id: str, identity: str, from_kind: str, to_kind: str,
             seat[PENDING] = dict(pending)
         return False
     # Posted: the held copies get the line and the mark first, so the caller's
-    # whole-room write keeps both even when the mark's own write fails (review 3).
+    # save of the launch keeps the mark even when its own write here fails (review 3).
     if held is not None:
         held.setdefault("messages", []).append(msg)
     for seat in _held_seats(held, held_part, identity):

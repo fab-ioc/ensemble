@@ -375,7 +375,7 @@ class KeptAnswers(unittest.TestCase):
 # writer calls changes.note after its write, or is added here.
 NOT_COUNTED = {
     "helpers: whoever calls them counts": """
-        durable.write_tmp durable.write_text chatroom._append_lines chatroom._keep_original
+        durable.write_tmp durable.write_text chat_store.save chatroom._append_lines chatroom._keep_original
         chatroom._write_messages chatroom._write input_provenance._replace_records notify._write
         move_check._write_json""",
     "a copy of a room's record, or a place in its folder": """
@@ -389,7 +389,7 @@ NOT_COUNTED = {
     "counted by the project record it saves next": "dashboard.set_project_icon",
     "caches, and state no page shows": """
         chatroom.save_cards filefacts._append_locked filefacts.flush warm_cache.save link_notes.Notes.save
-        name_notes.Notes.save plan_picture._save reader_nudge._save asks.mark_repeats_since
+        name_notes.Notes.save plan_picture._save reader_nudge._save
         dashboard._menu_save icon_gen._run global_search.main slack_reader._write_once""",
     "usage readings (their own process, or their own poll)": """
         pacing._save usage_statusline._lock usage_statusline._publish""",
