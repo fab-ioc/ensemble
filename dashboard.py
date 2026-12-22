@@ -200,6 +200,7 @@ import listdelta
 import workspace_search
 import global_search
 import index_reader
+import scheduler_hub
 import indexer
 # Headless PTY runtime — dashboard-owned agent processes streamed to the browser.
 from backends import ptyrun, ptyhost
@@ -257,6 +258,7 @@ service_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
+scheduler_hub.bind(sys.modules[__name__])
 model_limit.bind(sys.modules[__name__])
 provider_retry.bind(sys.modules[__name__])
 permission_mode.bind(sys.modules[__name__])
@@ -2349,6 +2351,10 @@ _SETTINGS_DEFAULTS = {
     # The indexer helper (#493, index_reader.py) goes with "database"; false
     # here keeps it off alone.
     "indexer": True,
+    # The scheduler helper (#499, scheduler_hub.py): the timed jobs' clock and
+    # their looking over every chat run in a program of its own. Counts only
+    # while experimental.enabled().
+    "scheduler": False,
     # Settings › Coding agents › Use in this hub (#445, agent_switch.py): the
     # kinds switched off. The hub never starts one and reads none of its usage;
     # the last kind on cannot be switched off.
@@ -2603,6 +2609,7 @@ def settings_for_page() -> dict:
         out.pop("database", None)
         out.pop("readListsFrom", None)
         out.pop("indexer", None)
+        out.pop("scheduler", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
     if PROJECTS_ROOT_IGNORED.get("why") == "temp" and out.get("projectsRoot") == PROJECTS_ROOT_IGNORED["value"]:
@@ -3226,17 +3233,26 @@ def _checkpoint_sweep() -> None:
             pass
 
 
+_CHECKPOINT_SWEPT = 0.0
+
+
+def checkpoint_tick() -> None:
+    global _CHECKPOINT_SWEPT
+    _checkpoint_codex_tick()
+    if time.time() - _CHECKPOINT_SWEPT > CHECKPOINT_SWEEP_S:
+        _CHECKPOINT_SWEPT = time.time()
+        _checkpoint_sweep()
+
+
 def checkpoint_scheduler() -> None:
     def loop():
-        last_sweep = 0.0
         while True:
-            try:
-                _checkpoint_codex_tick()
-                if time.time() - last_sweep > CHECKPOINT_SWEEP_S:
-                    last_sweep = time.time()
-                    _checkpoint_sweep()
-            except Exception as e:                           # noqa: BLE001
-                print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+            if scheduler_hub.begin("checkpoints"):  # else asked for by the scheduler helper
+                try:
+                    checkpoint_tick()
+                except Exception as e:                       # noqa: BLE001
+                    print(f"[checkpoints] tick: {str(e)[:200]}", flush=True)
+                scheduler_hub.done("checkpoints")
             time.sleep(CHECKPOINT_TICK_S)
     threading.Thread(target=loop, name="checkpoints", daemon=True).start()
 
@@ -3402,7 +3418,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
-                 "experimental", "database", "indexer"):
+                 "experimental", "database", "indexer", "scheduler"):
             v = bool(v)
         if k == "readListsFrom" and v not in db_lists.MODES:
             continue
@@ -7168,6 +7184,18 @@ def switch_indexer() -> None:
                              "jiraBase": JIRA_BASE or "", "jiraPrefixes": sorted(JIRA_PREFIXES)})
     except Exception as e:      # noqa: BLE001 — the hub reads the transcripts itself
         print(f"[indexer] not switched: {e!r}", flush=True)
+
+
+def switch_scheduler() -> None:
+    """The scheduler helper (#499, scheduler_hub.py) follows its setting. Only
+    of a hub (main), never of a test's. Never raises."""
+    if not scheduler_hub.HUB:
+        return
+    try:
+        scheduler_hub.switch(load_settings().get("scheduler") is True and experimental.enabled(),
+                             {"state": str(DASHBOARD_DIR), "port": HUB_PORT, "started": digest._STARTED})
+    except Exception as e:      # noqa: BLE001 — the hub runs its jobs itself
+        print(f"[scheduler] not switched: {e!r}", flush=True)
 
 
 def append_review_log(room: dict, entry: str) -> Path:
@@ -20876,7 +20904,7 @@ def health_payload() -> dict:
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
             "database": database_health(), "indexer": index_reader.health(),
-            "frontDoor": front_door.health()}
+            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22867,6 +22895,12 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "scheduler" in data:
+                # #499: as "indexer"; it counts only while Experimental is on.
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
             if "startAtSignIn" in data:
                 # The PO may manage hub restart policy through its bearer token;
                 # page callers must also pass the peer-process check.
@@ -22940,6 +22974,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings(data)
             if "database" in data or "experimental" in data or "indexer" in data:
                 switch_database(by_person=data.get("database") is True)
+            if "scheduler" in data or "experimental" in data:
+                switch_scheduler()
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
             return
         if p.startswith("/api/jira-links/"):
@@ -28738,6 +28774,10 @@ def main():
     # indexer helper (#493).
     index_reader.HUB = True
     switch_database()
+    # The scheduler helper (#499), when its setting is on: it asks for the
+    # jobs of the loops started here, which then leave them to it.
+    scheduler_hub.HUB = True
+    switch_scheduler()
     # Services (#437, service_hub.py): each one that is on is checked on its
     # schedule, only while Experimental is on.
     service_hub.start_scheduler()
@@ -28782,6 +28822,7 @@ def main():
     except KeyboardInterrupt:
         print()
         index_reader.end()
+        scheduler_hub.end()
         db_lists.close()
         state_db.stop()
 

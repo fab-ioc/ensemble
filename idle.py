@@ -598,9 +598,40 @@ def _wake(state: dict, now: float, rooms: dict) -> dict:
 # The tick
 # ---------------------------------------------------------------------------
 
-def tick(now: float | None = None) -> dict[str, str]:
-    """Look at every task once. Returns {roomId: what was done}."""
+def board_now() -> tuple[set, dict, set] | None:
+    """(PO rooms, archived, rooms with a live terminal), one read for a tick."""
+    try:
+        projects = _d.load_projects()
+        archived = _d.load_archived()
+        live_ptys = {(x.get("meta") or {}).get("room") for x in _d.ptyrun.list_sessions()
+                     if x.get("alive")}
+    except Exception as e:
+        _log(f"cannot read the board: {str(e)[:200]}")
+        return None
+    return {p.get("poRoomId") for p in projects if p.get("poRoomId")}, archived, live_ptys
+
+
+def look_at(rid: str, state: dict, now: float, limit: int, board: tuple, rooms: dict) -> str:
+    """One task: what was done. ``rooms`` gets its room when it is looked at."""
+    po_ids, archived, live_ptys = board
+    room = _d.chatroom.get_room(rid, public=False, copy_room=False, messages=False)
+    if not room:
+        return ""
+    if (not room.get("launched", True) or room.get("pruned")
+            or room.get("archived") or rid in archived or rid in po_ids):
+        for key in ("tasks", "resolved", "stopped"):
+            state[key].pop(rid, None)
+        return ""
+    rooms[rid] = room
+    return _look(room, state, now, limit, live_ptys)
+
+
+def tick(now: float | None = None, only: set | None = None) -> dict[str, str]:
+    """Look at every task once. Returns {roomId: what was done}. ``only``: the
+    rooms the scheduler helper named (scheduler.py), all others are as they were."""
     now = time.time() if now is None else now
+    if only is not None and not only and not _UNSAVED:
+        return {}
     if not _LOCK.acquire(blocking=False):
         return {}                       # the last one is still at it
     try:
@@ -617,28 +648,15 @@ def tick(now: float | None = None) -> dict[str, str]:
             _log(f"rooms list failed: {str(e)[:200]}")
             return {}
         limit = threshold_s()
-        try:
-            projects = _d.load_projects()
-            archived = _d.load_archived()
-            live_ptys = {(x.get("meta") or {}).get("room") for x in _d.ptyrun.list_sessions()
-                         if x.get("alive")}
-        except Exception as e:
-            _log(f"cannot read the board: {str(e)[:200]}")
+        board = board_now()
+        if board is None:
             return {}
-        po_ids = {p.get("poRoomId") for p in projects if p.get("poRoomId")}
         out, rooms = {}, {}
         for rid in ids:
+            if only is not None and rid not in only:
+                continue
             try:
-                room = _d.chatroom.get_room(rid, public=False, copy_room=False, messages=False)
-                if not room:
-                    continue
-                if (not room.get("launched", True) or room.get("pruned")
-                        or room.get("archived") or rid in archived or rid in po_ids):
-                    for key in ("tasks", "resolved", "stopped"):
-                        state[key].pop(rid, None)
-                    continue
-                rooms[rid] = room
-                did = _look(room, state, now, limit, live_ptys)
+                did = look_at(rid, state, now, limit, board, rooms)
             except Exception as e:      # one task must not stop the others
                 _log(f"{rid}: {str(e)[:200]}")
                 continue

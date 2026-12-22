@@ -72,6 +72,12 @@ def _indexer(argv: list[str]) -> None:
     sys.exit(indexer.main())
 
 
+def _scheduler(argv: list[str]) -> None:
+    # Looks over the chats for the hub's timed jobs (#499, docs/scheduler.md).
+    import scheduler
+    sys.exit(scheduler.main())
+
+
 def _app_update(argv: list[str]) -> None:
     import app_update
     sys.exit(app_update.main(argv))
@@ -113,6 +119,7 @@ SCRIPTS = {
     "workspace_search": _workspace_search,
     "global_search": _global_search,
     "indexer": _indexer,
+    "scheduler": _scheduler,
     "state_db": _state_db,
 }
 
