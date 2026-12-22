@@ -1,0 +1,346 @@
+"""The speed check before a merge (#486): what it blocks and what it lets
+through, judged on two replays' summaries (no hub runs here)."""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import speed_gate as G  # noqa: E402
+
+
+def opts(**kw):
+    a = dict(ratio=1.25, floor_ms=0, confirm_ratio=1.45, min_n=100, max_ms=5000, max_count=2,
+             minutes=6, settle=15, idle=60)
+    a.update(kw)
+    return argparse.Namespace(**a)
+
+
+def summary(*rows):
+    """rows: (endpoint, n, p95, max) or (endpoint, n, p95, max, tail)."""
+    return {"requests": sum(r[1] for r in rows),
+            "endpoints": [{"endpoint": r[0], "n": r[1], "p50": r[2] / 3, "p95": r[2], "max": r[3],
+                           "tail": list(r[4]) if len(r) > 4 else [x for x in [r[3]] if x >= 2000]}
+                          for r in rows]}
+
+
+class Judge(unittest.TestCase):
+    def test_same_numbers_pass(self):
+        s = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 170, 500, 800))
+        self.assertTrue(G.judge(s, s, opts())["pass"])
+
+    def test_a_quarter_slower_p95_fails(self):
+        m = summary(("GET /api/room", 400, 100, 900))
+        self.assertTrue(G.judge(m, summary(("GET /api/room", 400, 125, 900)), opts())["pass"])
+        v = G.judge(m, summary(("GET /api/room", 400, 126, 900)), opts())
+        self.assertFalse(v["pass"])
+        self.assertIn("GET /api/room", v["fails"][0])
+
+    def test_floor_widens_small_p95s(self):
+        m = summary(("GET /api/live", 400, 20, 80))
+        b = summary(("GET /api/live", 400, 40, 80))
+        self.assertFalse(G.judge(m, b, opts())["pass"])
+        self.assertTrue(G.judge(m, b, opts(floor_ms=25))["pass"])
+
+    def test_rare_answers_not_judged_on_p95(self):
+        m = summary(("GET /api/inbox", 49, 300, 900))
+        b = summary(("GET /api/inbox", 49, 900, 1500))
+        v = G.judge(m, b, opts())
+        self.assertTrue(v["pass"])
+        self.assertFalse(v["rows"][0]["judged"])
+
+    def test_a_slow_branch_asked_less_often_is_judged(self):
+        m = summary(("GET /api/room", 400, 100, 900))
+        b = summary(("GET /api/room", 90, 4800, 4900))
+        self.assertFalse(G.judge(m, b, opts())["pass"])
+        self.assertFalse(G.confirm((m, b), (m, b), opts())["pass"])
+        self.assertTrue(G.judge(b, m, opts())["pass"])       # main's count decides
+
+    def test_a_poll_the_branch_never_asks_is_named(self):
+        m = summary(("GET /api/room", 400, 100, 900))
+        v = G.judge(m, summary(), opts())
+        self.assertEqual(v["rows"][0]["verdict"], "not asked on the branch")
+        self.assertIn("not asked", G.table(v, ""))
+
+    def test_two_answers_over_5s_fail(self):
+        m = summary(("GET /api/inbox", 49, 300, 4000))
+        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 5600, [5200, 5600])), opts())
+        self.assertFalse(v["pass"])
+        self.assertIn("2 answers over 5 s (main 0)", v["fails"][0])
+
+    def test_one_answer_over_5s_is_noise(self):
+        # Calibration (#486): main alone has one answer over 5 s in 8 runs of 40.
+        m = summary(("GET /api/inbox", 49, 300, 4000))
+        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 5200)), opts())
+        self.assertTrue(v["pass"])
+        self.assertIn("within noise", v["rows"][0]["verdict"])
+
+    def test_slow_on_main_too_is_the_baseline(self):
+        m = summary(("GET /api/inbox", 49, 300, 6000, [5500, 6000]))
+        v = G.judge(m, summary(("GET /api/inbox", 49, 300, 7000, [5100, 7000])), opts())
+        self.assertTrue(v["pass"])
+
+    def test_a_new_slow_endpoint_fails(self):
+        m = summary(("GET /api/room", 400, 100, 900))
+        b = summary(("GET /api/room", 400, 100, 900), ("GET /api/new", 3, 10, 5100, [5100, 5100]))
+        self.assertFalse(G.judge(m, b, opts())["pass"])
+
+    def test_external_endpoints_not_judged(self):
+        m = summary(("GET /api/update-check", 2, 100, 100))
+        b = summary(("GET /api/update-check", 2, 100, 9000, [9000, 9000]))
+        self.assertTrue(G.judge(m, b, opts())["pass"])
+
+    def test_table_lists_judged_rows(self):
+        m = summary(("GET /api/room", 400, 100, 900), ("GET /api/inbox", 49, 300, 900))
+        t = G.table(G.judge(m, m, opts()), "check 1:")
+        self.assertIn("/api/room ", t)
+        self.assertNotIn("/api/inbox", t)
+        self.assertTrue(t.endswith("PASS"))
+
+
+class Confirm(unittest.TestCase):
+    """A failed check blocks only when it and its rerun together show it."""
+    def room(self, p95, tail=()):
+        return summary(("GET /api/room", 400, p95, 900, list(tail)))
+
+    def test_rerun_that_passes_cancels(self):
+        v = G.confirm((self.room(100), self.room(150)), (self.room(100), self.room(110)), opts())
+        self.assertTrue(v["pass"])           # sqrt(1.5 * 1.1) = 1.28
+
+    def test_both_slower_blocks(self):
+        v = G.confirm((self.room(100), self.room(160)), (self.room(100), self.room(140)), opts())
+        self.assertFalse(v["pass"])          # sqrt(1.6 * 1.4) = 1.50
+        self.assertIn("1.50x", v["fails"][0])
+        self.assertEqual(v["rows"][0]["ratio"], 1.5)
+
+    def test_floor_holds_on_small_endpoints(self):
+        v = G.confirm((self.room(10), self.room(20)), (self.room(10), self.room(20)), opts(floor_ms=20))
+        self.assertTrue(v["pass"])           # twice as slow, but 10 ms
+
+    def test_slow_answers_must_repeat(self):
+        slow = self.room(100, [5500, 6000])
+        self.assertTrue(G.confirm((self.room(100), slow), (self.room(100), self.room(100)), opts())["pass"])
+        self.assertFalse(G.confirm((self.room(100), slow), (self.room(100), slow), opts())["pass"])
+
+
+class Rates(unittest.TestCase):
+    def test_counts(self):
+        ok = summary(("GET /api/room", 400, 100, 900))
+        slow = summary(("GET /api/room", 400, 200, 900))
+        # Checks: (ok, ok) pass, (ok, slow) fail, (ok, slow) fail, (ok, ok) pass.
+        r = G.rates([ok, ok, ok, slow, ok, slow, ok, ok], opts())
+        self.assertEqual((r["checks"], r["checkFails"]), (4, 2))
+        # In a row: 1+2 (first passes), 2+3 (both 2x: blocks), 3+4 (rerun 1.0: sqrt 2 = 1.41, passes).
+        self.assertEqual((r["gatesInARow"], r["gatesInARowBlocked"]), (3, 1))
+        self.assertEqual(r["sampledGates"], 4000)
+        self.assertTrue(0 < r["sampledGateBlockRate"] < 1)
+
+    def test_same_runs_never_block(self):
+        ok = summary(("GET /api/room", 400, 100, 900))
+        r = G.rates([ok] * 6, opts())
+        self.assertEqual((r["checkFails"], r["allPairRerunRate"], r["sampledGateBlockRate"]), (0, 0, 0))
+
+
+class Refs(unittest.TestCase):
+    def test_unknown_ref_cannot_be_measured(self):
+        with self.assertRaises(G.CouldNotMeasure):
+            G.resolve("no-such-ref-486")
+
+    def test_reserved_ports_refused(self):
+        for port in (8765, 8799):
+            with self.assertRaises(G.CouldNotMeasure):
+                G._check_port(port)
+
+
+FAKE = """
+import json, os, sys
+from pathlib import Path
+arg = lambda k: sys.argv[sys.argv.index(k) + 1]
+out = Path(arg("--out")); side = out.name.split("-")[1]; mode = os.environ["FAKE_" + side.upper()]
+if mode == "port": sys.exit("port 8794 is taken")
+if mode == "down": print("the hub stopped"); sys.exit(3)
+n, p95 = (1, 10) if mode == "empty" else (400, 200 if mode == "slow" else 100)
+if mode == "quiet": n = 3
+eps = [{"endpoint": "GET /api/" + e, "n": n, "p50": 30, "p95": p95, "max": 300} for e in ("room", "sessions")]
+(out / "summary.json").write_text(json.dumps({"requests": 2 * n, "endpoints": eps, "driverExit": int(mode == "nopage")}))
+(out / "requests.jsonl").write_text("")
+sys.exit(1)
+"""
+
+
+class Gate(unittest.TestCase):
+    """The whole check with a stand-in replay: what each side's fate exits."""
+    def run_gate(self, main="ok", branch="ok"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        (out / "fake.py").write_text(FAKE)
+        argv = ["speed_gate.py", "main", "branch", "--out", str(out / "run")]
+        with mock.patch.multiple(G, REPLAY=out / "fake.py", _snapshot=mock.DEFAULT, _check_port=mock.DEFAULT,
+                                 resolve=lambda r: r, merged=lambda m, b: "tree", export=lambda sha, d: d), \
+                mock.patch.dict(os.environ, FAKE_MAIN=main, FAKE_BRANCH=branch), \
+                mock.patch.object(G.signal, "signal"), \
+                mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            code = G.main()
+        return code, json.loads((out / "run" / "gate.json").read_text())
+
+    def test_same_passes_and_slow_blocks(self):
+        code, g = self.run_gate()
+        self.assertEqual((code, g["pass"], len(g["checks"])), (0, True, 1))
+        code, g = self.run_gate(branch="slow")
+        self.assertEqual((code, g["pass"], len(g["checks"])), (1, False, 2))
+
+    def test_the_branchs_hub_down_blocks(self):
+        code, g = self.run_gate(branch="down")
+        self.assertEqual((code, g["pass"], g["error"]), (1, False, "the hub stopped"))
+
+    def test_faults_of_the_check_do_not_block(self):
+        for main, branch, why in (("ok", "port", "port 8794 is taken"), ("ok", "nopage", "did not run to its end"),
+                                  ("down", "ok", "the hub stopped"), ("empty", "empty", "asked too little"),
+                                  ("nopage", "ok", "did not run to its end"),
+                                  ("ok", "quiet", "almost stopped asking")):
+            with self.subTest(main=main, branch=branch):
+                code, g = self.run_gate(main, branch)
+                self.assertEqual((code, g["pass"]), (2, None))
+                self.assertIn(why, g["error"])
+
+
+class Load(unittest.TestCase):
+    def test_a_request_never_answered_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "summary.json").write_text(json.dumps({"requests": 1, "endpoints": []}))
+            (out / "requests.jsonl").write_text("")
+            (out / "page.jsonl").write_text("".join(json.dumps(
+                {"at": at, "m": "GET", "p": "/api/room", "q": "", "ms": None, "open": True, "endAt": 60}) + "\n"
+                for at in (10, 20, 59)))
+            s = G.load(out)
+        self.assertEqual(s["endpoints"][0]["tail"], [40000, 50000])
+        self.assertFalse(G.judge(summary(("GET /api/room", 400, 100, 900)), s, opts())["pass"])
+
+    def replay(self, ats, *steps):
+        """A replay whose /api/room requests at ``ats`` got no answer by its end, 360 s."""
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "summary.json").write_text(json.dumps(
+                {"requests": 1, "endpoints": summary(("GET /api/room", 200, 100, 900))["endpoints"]}))
+            (out / "requests.jsonl").write_text("")
+            (out / "steps.jsonl").write_text("".join(json.dumps(s) + "\n" for s in (
+                {"at": 2, "do": "open", "ok": True}, {"at": 200, "do": "reload"}, *steps)))
+            (out / "page.jsonl").write_text("".join(json.dumps(
+                {"at": at, "m": "GET", "p": "/api/room", "q": "", "ms": None, "open": True, "endAt": 360}) + "\n"
+                for at in ats))
+            return G.load(out)
+
+    def test_a_poll_the_reload_cut_off_does_not(self):
+        # Before the reload, by the old page 13 ms after it (calibration run 22), after it.
+        s = self.replay((199.993, 200.013, 350), {"at": 201.45, "do": "open", "ok": True}, {"at": 300, "do": "thread"})
+        self.assertEqual((s["endpoints"][0]["tail"], s["drawn"]), ([10000], True))
+
+    def test_a_request_that_hangs_around_the_reload_counts(self):
+        main = summary(("GET /api/room", 400, 100, 900))
+        after, drawn = (201.5, 210, 220, 230), {"at": 202, "do": "open", "ok": True}
+        for why, ats, steps, shown in (
+                ("the chat is never drawn", after, ({"at": 321, "do": "open", "ok": False},), False),
+                ("opening it threw", after, ({"at": 321, "do": "reload-error", "error": "x"},), False),
+                ("hung before the reload", (50, 100, 150), (drawn,), True)):
+            with self.subTest(why):
+                s = self.replay(ats, *steps)
+                self.assertFalse(G.judge(main, s, opts())["pass"])
+                self.assertEqual(s["drawn"], shown)
+
+    def test_a_chat_not_drawn_after_the_reload_is_no_pass(self):
+        main = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 140, 100, 900))
+        for steps in ((), ({"at": 321, "do": "open", "ok": False},)):
+            s = {**main, "drawn": self.replay((), *steps)["drawn"]}
+            with self.assertRaisesRegex(G.CouldNotMeasure, "branch's page did not show"):
+                G.still_polls(main, s)
+            with self.assertRaisesRegex(G.CouldNotMeasure, "main's page did not show"):
+                G.measured(s, opts())
+
+
+class Merged(unittest.TestCase):
+    """The branch is measured as main will be with it merged."""
+    def test_merge_and_conflict(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=d,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+
+            def commit(name, text):
+                (Path(d) / name).write_text(text)
+                git("add", ".")
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            base = commit("a", "1")
+            main = commit("b", "main")
+            git("checkout", "-q", base)
+            branch = commit("c", "branch")
+            git("checkout", "-q", base)
+            clash = commit("b", "other")
+            with mock.patch.object(G, "ROOT", Path(d)):
+                tree = G.merged(main, branch)
+                self.assertEqual(git("ls-tree", "--name-only", tree).split(), ["a", "b", "c"])
+                with self.assertRaisesRegex(G.CouldNotMeasure, "conflicts"):
+                    G.merged(main, clash)
+
+
+class CouldNotRun(unittest.TestCase):
+    """A fault of the check exits 2, never 1 (which blocks the merge)."""
+    def exit_of(self, error):
+        argv = ["speed_gate.py", "main", "branch"]
+        with mock.patch.object(G, "gate", side_effect=error), mock.patch.object(sys, "argv", argv), \
+                mock.patch("sys.stderr"):
+            return G.main()
+
+    def test_faults_exit_2(self):
+        self.assertEqual(self.exit_of(G.CouldNotMeasure("x")), 2)
+        self.assertEqual(self.exit_of(OSError("disk full")), 2)
+
+    def test_stop_ends_the_replay_and_what_it_started(self):
+        # A parent that ends on the kill, its child ("the hub") that ignores it.
+        code = ("import subprocess,sys,time\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import signal,time;"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(60)'])\n"
+                "print(c.pid, flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, start_new_session=True)
+        lines = {p.stdout.readline().strip(), p.stdout.readline().strip()}   # child's pid, child ready
+        G._stop(p)
+        self.assertIsNotNone(p.returncode)
+        self.assertEqual(p.stdout.read(), "")                # end of file: the child is gone too
+        p.stdout.close()
+        self.assertEqual(len(lines), 2)
+
+    def test_a_killed_check_takes_its_replay_down(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, fake = Path(d), Path(d) / "fake.py"
+            fake.write_text("import os, sys, time\nfrom pathlib import Path\n"
+                            f"Path({str(out / 'pid')!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+            code = (f"import sys; sys.path.insert(0, {str(Path(G.__file__).parent)!r})\n"
+                    f"import speed_gate as G\nfrom pathlib import Path\nG.REPLAY = Path({str(fake)!r})\n"
+                    "G._snapshot = G._check_port = lambda *a, **k: None\nG.resolve = lambda r: r\n"
+                    "G.merged = lambda m, b: 'tree'\nG.export = lambda s, d: d\n"
+                    f"sys.argv = ['speed_gate.py', 'main', 'branch', '--out', {str(out / 'run')!r}]\nsys.exit(G.main())")
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(p.kill)
+            end = time.time() + 20
+            while time.time() < end and not ((out / "pid").exists() and (out / "pid").read_text()):
+                time.sleep(.05)
+            pid = int((out / "pid").read_text())
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(20), 2)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

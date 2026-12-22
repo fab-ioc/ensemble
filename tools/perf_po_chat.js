@@ -361,7 +361,7 @@ async function main() {
     // Every answer written, then long enough to show (the budget) and for a
     // confirmed send to have left the hub's list if nothing held it (2 min).
     for (const x of sent) if (x.answer) x.writtenAt = await written(x.tok, 20000);
-    const settle = Date.now() + Math.max(budgetsReplyMs(), 125000);
+    const settle = Date.now() + Math.max(budgetsReplyMs(), A.settleMs ?? 125000);
     while (Date.now() < settle) await sleep(500);
     sampling = false; await sampler;
     for (const x of sent) {
@@ -407,7 +407,7 @@ async function main() {
   await inChat(`const n = document.querySelector('#msgs .msg .text.md');
     if (!n) return false; const r = document.createRange(); r.selectNodeContents(n);
     const s = getSelection(); s.removeAllRanges(); s.addRange(r); return true;`);
-  const idleMs = Math.min(10 * 60000, Math.max(60000, minutes * 20000));
+  const idleMs = A.idleMs ?? Math.min(10 * 60000, Math.max(60000, minutes * 20000));
   await sleep(idleMs);
   await rotate();
   const overnightReport = await replay('report');
