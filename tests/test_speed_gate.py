@@ -283,9 +283,15 @@ class HeldToBefore(unittest.TestCase):
         self.assertNotIn("held", one["rows"][0])
 
     def test_a_main_that_asks_as_often_as_then_is_judged_as_before(self):
-        main = AskedLess.MAIN                                       # 400 reads
+        main = AskedLess.MAIN + [12] * 27                           # 427 reads, the fewest it asked then
         for branch in (main, [x * 1.6 for x in main], main[:360:3] + main[360:]):
             self.assertEqual(self.verdicts(branch, main), self.without(branch, main))
+
+    def test_a_main_that_asks_300_times_is_held_too(self):
+        """Since #494 main asks about 300 times: more than half of what it did."""
+        more = [15 + i / 10 for i in range(60)]
+        for v in self.verdicts(self.SLOWER + more, self.MAIN + more):
+            self.assertIn("no. 22 from the top", v["fails"][0])
 
     def test_the_floor_holds(self):
         main = [x / 4 for x in self.MAIN]                           # no. 22: 27 ms
@@ -296,7 +302,7 @@ class HeldToBefore(unittest.TestCase):
         a = opts(ratio=1.4, floor_ms=20)
         main, slower = self.reads(self.MAIN), self.reads(self.SLOWER)
         self.assertTrue(G.confirm((main, slower), (main, main), a)["pass"])
-        old = self.reads(AskedLess.MAIN)
+        old = self.reads(AskedLess.MAIN + [12] * 27)
         self.assertNotIn("held", G.confirm((main, slower), (old, old), a)["rows"][0])
 
     def test_too_few_reads_and_shorter_replays(self):

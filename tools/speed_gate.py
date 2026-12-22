@@ -52,6 +52,14 @@ that much less. The table shows the figures and the reads over 100, 140 and
 200 ms under such an endpoint. In every other case (asked about as often, more
 often, or under min-n times on the branch) the p95 rule stands alone.
 
+An endpoint main itself asks less often since its page listens (ASKED, #515;
+chat reads since #490): its own p95 rose with no read slower, so the p95 rule
+allows more than it did. ASKED keeps how often main asked before (430 chat reads
+in 6 minutes), and the read that was the p95 then, the 22nd slowest, is compared
+too, main against branch, by the same limits, on top of the rules above. Not
+when main asks so often that its p95 is that read or a quicker one. A rerun
+averages both checks, and counts it only if both have it.
+
 A failed check runs once more, the other way round (branch first, then
 main), and blocks only when the two checks together still show it: the
 endpoint's two p95 ratios (branch over main), averaged geometrically, over
@@ -85,6 +93,19 @@ the reads taken out, blocks by the p95 rule alone and by this one:
 
 Main's p95 rank alone, without p10, blocked 35% of the first; without the 10
 and 20% ranks, 27 and 75% of the last.
+
+Why the 22nd slowest chat read (#515): 12 recorded replays of the hub since
+#490 (22 Dec: main in #500's, #494's, #510's, #501's and #499's checks, and the
+branch in #490's and #500's), 3000 random gates per row, chat reads slowed.
+Blocks by the rules before, and with this one:
+
+- nothing slower (false blocks) 4.0 and 4.0%; the 8 replays of main alone 5.4
+  and 5.6%, nearly all on /api/point/refs; the 40 of #486 3.7 and 3.7%;
+- 1.25 times slower 16 and 19%, 1.5 times 47 and 58%, 1.75 times 74 and 90%;
+- 10% of the reads 150 ms slower 19 and 59%.
+
+A rerun blocks above about 180 ms (1.45 times main's 22nd slowest), by the p95
+alone above about 230.
 
 What it misses: small slowdowns, and
 - on an endpoint asked much less often, a slowdown of only its slower reads
@@ -350,14 +371,14 @@ def _rank(n: int, d: float) -> int:
 
 def _held(ep: str, mr: dict, br: dict, a):
     """The read of the rank main's p95 had when it still asked for ep ASKED
-    times, on both sides (None: no stored count, main asks about that often,
-    or too few reads)."""
+    times, on both sides (None: no stored count, too few reads, or main asks so
+    often that its p95 is that read or a quicker one: the p95 rule covers it)."""
     m, b = mr.get("times"), br.get("times")
     asked = round(ASKED.get(ep, 0) * a.minutes / 6)
-    if not m or not b or len(m) >= asked * a.fewer:
+    if not asked or not m or not b:
         return None
     k = _rank(asked, .05)
-    if k > min(len(m), len(b)):
+    if k > min(len(m), len(b)) or _rank(len(m), .05) >= k:
         return None
     return {"asked": asked, "rank": k, "msMain": m[-k], "msBranch": b[-k]}
 
