@@ -154,6 +154,17 @@ def _review_view(room: dict, alive) -> dict | None:
             "verdict": "" if running else (cur.get("verdict") or "")}
 
 
+def report_line(text: str) -> str:
+    """The first line of a finished report that says something, in plain words:
+    its headings' and lists' marks left out, a bare label ("Done:") passed over."""
+    for ln in (text or "").replace("\r", "").split("\n"):
+        s = re.sub(r"^\s*(?:#+|[-*+]|\d+[.)])\s+", "", ln)
+        s = " ".join(_MD_MARK.sub("", _MD_LINK.sub(r"\1", s)).split())
+        if s and not s.startswith("|") and not set(s) <= set("-=~") and not s.endswith(":"):
+            return clean(s, SPEC_SENTENCE_MAX)[0]
+    return ""
+
+
 def row_brief(room: dict, cold: bool = False) -> dict:
     """What a board card shows when opened, from the room alone (no git, no
     model): goal, its source, where it stands, the latest report and review."""
@@ -168,7 +179,8 @@ def row_brief(room: dict, cold: bool = False) -> dict:
              if isinstance(st, dict) and st.get("text") else None)
     rep = room.get("lastReport")
     report = ({"kind": rep.get("kind", ""), "at": rep.get("ts") or 0, "by": rep.get("identity", ""),
-               "msg": rep.get("messageId", "")}
+               "msg": rep.get("messageId", ""),
+               **({"line": report_line(rep.get("text") or "")} if rep.get("kind") == "completed" else {})}
               if isinstance(rep, dict) and rep.get("messageId") else None)
     alive = (lambda _pid: False) if cold else _d._pty_alive
     try:

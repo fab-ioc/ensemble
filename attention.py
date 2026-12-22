@@ -1755,11 +1755,34 @@ def _reported(room: dict, live_agents: list[str]) -> dict | None:
             "mid": put.get("id", "")}
 
 
+def _turn_since(pty_id: str, turn: str, hook: dict | None, now: float,
+                seen: dict[str, tuple[str, float]]) -> float:
+    """Since when this terminal's agent has been in ``turn``: by its own hooks,
+    else by the hub having seen it change, else 0 (not known, and the page then
+    says no time)."""
+    said = 0.0
+    if hook and turn == "working":
+        said = float(hook.get("turnAt") or 0)
+    elif hook and turn == hook.get("state") and turn in ("idle", "waiting") \
+            and hook.get("event") not in ("SessionStart", "Notification"):
+        said = float(hook.get("at") or 0)
+    was = _TURNS_SEEN.get(pty_id)
+    if not said and was and was[0] == turn:
+        said = was[1]
+    elif not said and was and now - _turns_looked <= _TURN_LOOK_MAX_S:
+        said = now
+    if pty_id:
+        seen[pty_id] = (turn, said)
+    return said
+
+
 def _items() -> list[dict]:
     now = time.time()
     _REPORTED.clear()
     _RUN.clear()
     _RUN_SINCE.clear()
+    _DOING.clear()
+    turns_seen: dict[str, tuple[str, float]] = {}
     rooms = _room_summaries()
     for room in rooms:
         _d.note_session_owners(room)
@@ -1818,8 +1841,16 @@ def _items() -> list[dict]:
                     turn = ""
                 if turn == "idle" and (ev.get("scan") or {}).get("ownWork"):
                     turn = "command"
+                since = _turn_since(part.get("ptyId") or "", turn, ev.get("hook"), now, turns_seen)
                 if _RUN_RANK.get(turn, 0) > _RUN_RANK.get(_RUN.get(room["id"], ""), 0):
                     _RUN[room["id"]] = turn
+                    _RUN_SINCE.pop(room["id"], None)
+                    if since:
+                        _RUN_SINCE[room["id"]] = since
+                    doing = {k: v for k in ("step", "todo") if (v := (ev.get("hook") or {}).get(k))}
+                    _DOING.pop(room["id"], None)
+                    if doing:
+                        _DOING[room["id"]] = doing
                     if turn == "command":
                         # Since its screen last changed: when its turn ended.
                         _RUN_SINCE[room["id"]] = float(ev.get("lastOutput") or 0) or \
@@ -1949,6 +1980,8 @@ def _items() -> list[dict]:
     for gone in [k for k in _FIRST_SEEN if k not in seen_now]:
         _FIRST_SEEN.pop(gone, None)
     _FIRST_RUN[0] = False
+    global _TURNS_SEEN, _turns_looked
+    _TURNS_SEEN, _turns_looked = turns_seen, now
     _prune_dealt_since(dealt_since, seen_now)
     items.sort(key=lambda it: (_SEVERITY.get(it["state"], 99), -(it.get("since") or 0)))
     return items
@@ -1968,6 +2001,15 @@ _REPORTED: dict[str, dict] = {}
 # Filled by ``_items`` like ``_REPORTED``.
 _RUN: dict[str, str] = {}
 _RUN_SINCE: dict[str, float] = {}
+# The hub's own knowledge of what that agent does, for the task's line on the
+# page (ED-507): ``step`` and ``todo`` of its hooks (``agent_hooks``).
+_DOING: dict[str, dict] = {}
+# What each terminal was doing at the last look, and since when (0: not seen
+# to begin): ``{ptyId: (turn, since)}``, and when that look was.
+_TURNS_SEEN: dict[str, tuple[str, float]] = {}
+_turns_looked = 0.0
+# Two looks further apart than this do not say when a state began.
+_TURN_LOOK_MAX_S = 60.0
 _RUN_RANK = {"idle": 1, "command": 2, "waiting": 3, "working": 4}
 
 
@@ -2003,6 +2045,7 @@ def snapshot(max_age: float = _RESULT_TTL) -> dict:
         # list's "Ready for your check", never Needs you (``_reported``).
         payload = {"items": items, "count": len(items), "byState": by_state,
                    "reported": dict(_REPORTED), "run": dict(_RUN), "runSince": dict(_RUN_SINCE),
+                   "doing": dict(_DOING),
                    "generatedAt": time.time()}
         with _RESULT_LOCK:
             _result, _result_rev = (payload["generatedAt"], payload), rev
@@ -2031,8 +2074,15 @@ def run_by_room(max_age: float = _RESULT_TTL) -> dict[str, str]:
 
 
 def run_since_by_room(max_age: float = _RESULT_TTL) -> dict[str, float]:
-    """Since when each task in ``command`` has been waiting on it (``_RUN_SINCE``)."""
+    """Since when each task has been in its run state (``run_by_room``); a task
+    whose start was not seen is missing."""
     return snapshot(max_age).get("runSince") or {}
+
+
+def doing_by_room(max_age: float = _RESULT_TTL) -> dict[str, dict]:
+    """The last step and to-do item each task's agent showed by its hooks
+    (``_DOING``): ``{step: {words, at}, todo: {now, next, at}}``."""
+    return snapshot(max_age).get("doing") or {}
 
 
 def by_room(max_age: float = _RESULT_TTL) -> dict[str, dict]:
