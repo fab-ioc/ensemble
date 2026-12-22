@@ -237,8 +237,8 @@ class KeptOut(Base):
     def tracked(self):
         return _git(self.root, "ls-files", "-z").stdout.split("\0")
 
-    def run_ok(self):
-        r = backup.run_backup(self.root)
+    def run_ok(self, remote=""):
+        r = backup.run_backup(self.root, remote)
         self.assertTrue(r["ok"], r["msg"])
         return r
 
@@ -292,24 +292,36 @@ class KeptOut(Base):
             self.assertEqual(self.run_ok()["skipped"], 0)       # not added again
         self.assertEqual([p for p in self.tracked() if "grew" in p or "clone" in p], [])
 
-    def test_a_committed_file_stays_tracked_until_it_is_too_big_to_push(self):
-        f = self.big("Proj/data.bin", 1)
+    def test_without_a_remote_a_file_of_any_size_stays_in_the_backup(self):
+        self.big("Proj/data.bin", 1)
         self.run_ok()
+        self.big("Proj/data.bin", 4)
+        self.write("new.md", "n")
+        self.assertTrue(self.run_ok()["committed"])
+        self.assertEqual(_git(self.root, "cat-file", "-s", "HEAD:Proj/data.bin").stdout.strip(), str(4 * 1024 * 1024))
+        self.assertIn("Proj/new.md", self.tracked())
+
+    def test_a_committed_file_stays_tracked_until_it_is_too_big_to_push(self):
+        remote = str(self.tmp / "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", remote], check=True)
+        f = self.big("Proj/data.bin", 1)
+        self.run_ok(remote)
         head = _git(self.root, "rev-parse", "HEAD").stdout
         self.big("Proj/data.bin", 2)                # over the limit, but in a commit
-        self.assertTrue(self.run_ok()["committed"])
+        self.assertTrue(self.run_ok(remote)["committed"])
         self.assertIn("Proj/data.bin", self.tracked())
         self.assertNotEqual(_git(self.root, "rev-parse", "HEAD").stdout, head)
         head = _git(self.root, "rev-parse", "HEAD").stdout
         self.big("Proj/data.bin", 4)
         self.write("notes.md", "changed")
-        r = backup.run_backup(self.root)
+        r = backup.run_backup(self.root, remote)
         self.assertFalse(r["ok"])
         self.assertFalse(r["committed"])
         self.assertIn("nothing committed: GitHub refuses a file over 3 MB, and these are: Proj/data.bin (4 MB)", r["msg"])
         self.assertEqual(_git(self.root, "rev-parse", "HEAD").stdout, head)
         f.unlink()
-        self.assertTrue(self.run_ok()["committed"])     # moved away: the backup goes on
+        r = self.run_ok(remote)                     # moved away: the backup goes on
+        self.assertTrue(r["committed"] and r["pushed"])
 
     def test_changes_that_are_not_staged_make_no_commit(self):
         """A pointer that an earlier backup committed, with files changed in

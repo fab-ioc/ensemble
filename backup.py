@@ -153,7 +153,7 @@ _NO_WALK = {".git", ".history", ".claude", ".codex", ".ensemble", "AppData", ".l
 # capture. GitHub refuses files over 100 MB and warns from 50.
 MAX_FILE_MB = 20
 # What GitHub refuses. A commit that holds a larger file can never be pushed,
-# nor can any commit after it, so it is not made.
+# nor can any commit after it, so with a remote it is not made.
 REFUSED_MB = 100
 
 
@@ -415,8 +415,10 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
             if err:
                 result["msg"] += err + "; "
         result["skipped"] = len(nested) + len(oversize) + len(late)
-        # Only a file that is in the backup already can still be this large.
-        refused = [(p, n) for _s, p, n in _staged(root) if n > REFUSED_MB * 1024 * 1024]
+        # Only a file that is in the backup already can still be this large. It
+        # is the remote that refuses it: without one the backup goes on.
+        remote = (remote or "").strip()
+        refused = [(p, n) for _s, p, n in _staged(root) if n > REFUSED_MB * 1024 * 1024] if remote else []
         if refused:
             result["msg"] += (f"nothing committed: GitHub refuses a file over {REFUSED_MB} MB, and these are: "
                               + ", ".join(f"{p.encode('utf-8', 'replace').decode()} ({n / 1024 / 1024:.0f} MB)"
@@ -439,7 +441,6 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
                 result["msg"] += "commit failed: " + ((c.stderr or "").strip() or (c.stdout or "").strip())[:200]
                 return result
             result["committed"] = True
-        remote = (remote or "").strip()
         if remote:
             p = _git(root, "push", "-u", "origin", "HEAD", timeout=1800)
             if p.returncode != 0:
