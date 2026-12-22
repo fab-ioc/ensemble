@@ -3,7 +3,7 @@ the hub with its real server class, agents that are real terminals and real
 transcripts, and a real Chrome: a reply shows within a second, an idle chat asks
 nothing, a chat in the board shares its line, the line lost and found again.
 
-    python3 -m unittest tests.test_chat_listens_cdp
+    python3 -m pytest tests/test_chat_listens_cdp.py
 """
 from __future__ import annotations
 
