@@ -17364,6 +17364,30 @@ def _prune_classify(agent: str, path: Path, sid: str) -> tuple[str, str]:
     return "own", first_words(first) if first else ""
 
 
+def _old_capture(r: dict, cutoff: float) -> str:
+    """Why Disk space leaves a recording (a row of captures.rows) alone, or ""."""
+    return ("it is still being recorded" if r["state"] in ("recording", "finishing") else
+            "it is newer than the days asked" if r["created"] > cutoff else "")
+
+
+def _prune_captures(cutoff: float) -> list[dict]:
+    if not experimental.enabled():
+        return []
+    names = {p["id"]: p.get("name") or "" for p in load_projects()}
+    return [{**r, "projectName": names.get(r["project"], "")} for r in captures.rows(DASHBOARD_DIR, names)
+            if not _old_capture(r, cutoff)]
+
+
+def _prune_capture_delete(cid: str, cutoff: float) -> str:
+    if not experimental.enabled():
+        return "not available"
+    try:
+        captures.delete(DASHBOARD_DIR, cid, check=lambda r: _old_capture(r, cutoff))
+    except captures.Refused as e:
+        return e.message
+    return ""
+
+
 def _prune_hub() -> prune.Hub:
     def rooms():
         # Each with its project as the hub reads it (the links first), a
@@ -17409,7 +17433,8 @@ def _prune_hub() -> prune.Hub:
         scratch_root=lambda cwd: str(_scratch_root_for(cwd) or ""),
         progress=PRUNE_JOB.progress, keep_text=keep_conversation_text,
         pty_ids=lambda: {x.get("id") for x in ptyrun.list_sessions() if x.get("id")},
-        old_threads=old_threads, thread_act=old_thread_act)
+        old_threads=old_threads, thread_act=old_thread_act,
+        captures=_prune_captures, capture_delete=_prune_capture_delete)
 
 
 def keep_conversation_text(agent: str, sid: str, path: str) -> bool:

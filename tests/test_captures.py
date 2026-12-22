@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import captures  # noqa: E402
 import dashboard  # noqa: E402
 import experimental  # noqa: E402
+import prune  # noqa: E402
 import test_project_settings  # noqa: E402
 
 P = {"proj-1", "proj-2"}
@@ -365,6 +366,39 @@ class Addresses(test_project_settings.Hub):
         self.assertEqual(self.ask("POST", "/api/captures/start", [1])[0], 400)
         self.assertEqual(self.ask("POST", "/api/captures/delete", {"id": cid, "what": "all"})[0], 200)
         self.assertEqual(self.ask("GET", "/api/captures")[1]["captures"], [])
+
+
+    def test_disk_space_lists_old_ones_and_deletes_them_whole(self):
+        old, day = time.time() - 40 * 86400, 86400
+        cids = {}
+        for name, created in (("Old", old), ("Old, kept", old), ("Live", old), ("New", time.time())):
+            cid = cids[name] = captures.start(dashboard.DASHBOARD_DIR, P, name=name)["id"]
+            if name != "New":
+                captures.piece(dashboard.DASHBOARD_DIR, cid, 0, 4, io.BytesIO(b"abcd").read)
+            if name.startswith("Old"):
+                captures.finish(dashboard.DASHBOARD_DIR, cid, P, pieces=1)
+            f = dashboard.DASHBOARD_DIR / captures.FOLDER / cid / "meta.json"
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "created": created}), encoding="utf-8")
+        hub = dashboard._prune_hub()
+        hub.now = time.time
+
+        def scan():
+            return prune.scan(hub, 30, groups=("captures",))
+        pv = scan()
+        g = pv["groups"][0]
+        self.assertEqual((sorted(i["label"].split(" · ")[0] for i in g["items"]), g["ticked"]), (["Old", "Old, kept"], False))
+        ids = [f"cap:{cids[n]}" for n in ("Old", "Old, kept")]
+        res = prune.run(hub, pv, ids[:1])
+        self.assertEqual((len(res["done"]), res["skipped"]), (1, []))
+        self.assertGreater(res["freed"], 0)
+        self.assertEqual([i["id"] for i in scan()["groups"][0]["items"]], ids[1:])
+        # Checked again before it goes: the days asked, and a folder already gone.
+        self.assertIn("newer", prune.run(hub, {**pv, "days": 60}, ids[1:])["skipped"][0]["why"])
+        self.assertIn("not on this hub", prune.run(hub, pv, ids[:1])["skipped"][0]["why"])
+        self.assertIn("still being recorded", hub.capture_delete(cids["Live"], time.time() - 30 * day))
+        self.on = False
+        self.assertEqual(scan()["groups"][0]["items"], [])
+        self.assertEqual(prune.run(hub, pv, ids[1:])["done"], [])
 
 
 class RealHub(unittest.TestCase):

@@ -7,6 +7,7 @@ and the unmerged branch stay, and a pruned task keeps its slim record."""
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import io
 import json
 import os
 import subprocess
@@ -18,8 +19,10 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import captures
 import chatroom
 import dashboard
+import experimental
 import prune
 from test_page_update import CHROME
 from test_po_chat_clean import NODE
@@ -75,7 +78,7 @@ async function main() {
       await sleep(200);
       o.preview = await evalIn(`(() => { const d = document.querySelector('#modal'), r = d.getBoundingClientRect();
         const groups = [...d.querySelectorAll('.pr-group')].map(g => ({ id: g.dataset.g, head: g.querySelector('.pr-ghead').innerText,
-          ticked: g.querySelector('.pr-ghead input').checked, items: [...g.querySelectorAll('input[data-id]')].map(i => ({ id: i.dataset.id, on: i.checked, text: i.closest('li').innerText })) }));
+          ticked: g.querySelector('.pr-ghead input').checked, items: [...g.querySelectorAll('input[data-id]')].map(i => ({ id: i.dataset.id, on: i.checked })) }));
         return { groups, kept: (d.querySelector('.pr-kept') || {}).textContent || '', go: d.querySelector('#pr-go').textContent,
           ticked: d.querySelector('#pr-ticked').textContent, left: Math.round(r.left), right: Math.round(innerWidth - r.right),
           inside: [...d.querySelectorAll('*')].every(e => { const b = e.getBoundingClientRect(); return !b.width || (b.right <= r.right + 1 && b.left >= r.left - 1); }),
@@ -86,6 +89,7 @@ async function main() {
           dangerBg: getComputedStyle(d.querySelector('#pr-go')).backgroundColor }; })()`);
       await evalIn(`document.querySelectorAll('#modal .pr-group details').forEach(x => x.open = true); 0`);
       await sleep(150);
+      o.capText = await evalIn(`[...document.querySelectorAll('#modal .pr-group[data-g="captures"] li')].map(x => x.innerText)`);
       await shot(`prune-${w}-preview`);
       // Untick a group, then tick it back: the button follows.
       o.untick = await evalIn(`(() => { const b = document.querySelector('#modal input[data-g="done"]'); b.click(); const t1 = document.querySelector('#pr-go').textContent;
@@ -142,6 +146,8 @@ class InChrome(unittest.TestCase):
             mock.patch.object(dashboard, "_read_agent_session_files", lambda *a, **k: []),
             mock.patch.object(dashboard.ptyrun, "list_sessions", lambda *a, **k: []),
             mock.patch.object(dashboard, "operator_name", return_value="sam"),
+            mock.patch.object(experimental, "enabled", return_value=True),
+            mock.patch.object(captures, "_free", return_value=10 ** 12),
             mock.patch.object(dashboard, "workspace_access_ok", lambda path: True),
             mock.patch.object(dashboard.Handler, "_agent_peer", lambda h: ""),
             mock.patch.object(dashboard.Handler, "log_message", lambda *a, **k: None),
@@ -203,6 +209,21 @@ class InChrome(unittest.TestCase):
         own.write_text('{"type":"user","cwd":"C:\\\\Users\\\\sam\\\\elsewhere"}\n', encoding="utf-8")
         os.utime(own, (OLD, OLD))
         cls.own = own
+        # #510: two old recordings, one joined, one that never was, and one of today.
+        cls.caps = {}
+        for name, pid, done, old in (("Demo call", project["id"], True, True), ("Demo tab", "", False, True),
+                                     ("Demo today", "", True, False)):
+            cid = captures.start(state, {project["id"]}, name=name, project=pid)["id"]
+            captures.piece(state, cid, 0, 300_000, io.BytesIO(bytes(300_000)).read)
+            if done:
+                captures.finish(state, cid, (), pieces=1, length=58 * 60)
+            d = state / "captures" / cid
+            if old:
+                meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+                (d / "meta.json").write_text(json.dumps({**meta, "created": OLD}), encoding="utf-8")
+                for p in (d / "parts").glob("*"):
+                    os.utime(p, (OLD + 360, OLD + 360))
+            cls.caps[name] = d
         logs = state / "logs"
         logs.mkdir()
         (logs / "ensemble.log.1").write_text("old " * 1000, encoding="utf-8")
@@ -243,6 +264,15 @@ class InChrome(unittest.TestCase):
             self.assertFalse(groups["own"]["ticked"], w)
             self.assertTrue(all(not i["on"] for i in groups["own"]["items"]), w)
             self.assertIn("housekeeping", groups, w)
+            caps = groups["captures"]
+            self.assertEqual([g["id"] for g in pv["groups"]][:3], ["done", "own", "captures"], w)
+            self.assertFalse(caps["ticked"], w)
+            self.assertIn("Video captures", caps["head"], w)
+            text = {n: t for t in o["capText"] for n in self.caps if n in t}
+            self.assertEqual(sorted(text), ["Demo call", "Demo tab"], w)
+            self.assertFalse(any(i["on"] for i in caps["items"]), w)
+            self.assertRegex(text["Demo call"], r"Demo call · \d{4}-\d\d-\d\d · 58 min\s+293 KB\s+Shop · video 293 KB$", w)
+            self.assertRegex(text["Demo tab"], r"6 min\s+293 KB\s+Unassigned · pieces 293 KB · not finished: ", w)
             self.assertIn("sess/old-b", pv["kept"], w)
             self.assertIn("not merged", pv["kept"], w)
             self.assertRegex(pv["go"], r"^Delete \d+ items \(", w)
@@ -280,6 +310,7 @@ class InChrome(unittest.TestCase):
         self.assertTrue(busy["conv"].exists())
         self.assertTrue((self.docs / "#1 report.md").exists())
         self.assertTrue(self.own.exists())          # not ticked: stays
+        self.assertTrue(all(d.exists() for d in self.caps.values()))
         self.assertTrue((self.code / "a.txt").exists())
         log = (dashboard.DASHBOARD_DIR / "logs" / "prune.log").read_text(encoding="utf-8")
         self.assertIn("old-a", log)

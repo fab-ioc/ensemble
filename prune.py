@@ -23,6 +23,8 @@ The groups of a preview:
   tasks deleted before #260), older than N days.
 * ``own``: the person's own conversations, older than N days: listed, never
   ticked by itself.
+* ``captures`` (#510, experimental): tab recordings (captures.py) older than N
+  days, each whole: never ticked by itself, never one still recording.
 * ``orphans``: task folders under a project's home that no task names, and
   worktrees git still lists whose folder is gone.
 * ``housekeeping``: rotated logs, uploads, sends and terminal spools of tasks
@@ -65,9 +67,10 @@ RECENT_S = 3600                 # a conversation written this recently is never 
 LOG_NAME = "prune.log"
 # A task's copy of a project with no git: what it changed may be in no other place.
 COPY_NOTE = "its repo/ is a copy with no git: its work may exist nowhere else"
-GROUPS = ("done", "po", "hub", "own", "orphans", "housekeeping", "threads")
-# Ticked by itself in a preview: everything but the person's own conversations.
-TICKED = {"done": True, "po": True, "hub": True, "own": False, "orphans": True, "housekeeping": True, "threads": True}
+GROUPS = ("done", "po", "hub", "own", "captures", "orphans", "housekeeping", "threads")
+# Ticked by itself in a preview: everything but the person's own conversations and recordings.
+TICKED = {"done": True, "po": True, "hub": True, "own": False, "captures": False,
+          "orphans": True, "housekeeping": True, "threads": True}
 # Names a task folder holds that say it is one (and never a project's own).
 _KEEP_NAMES = {"documents", *protected_paths.LOWER_NAMES, ".history", ".git"}
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -103,6 +106,10 @@ class Hub:
     # chat, at, openPoints); (row, action, cutoff) -> "" or why not.
     old_threads: Callable[[float], list] = lambda cutoff: []
     thread_act: Callable[[dict, str, float], str] = lambda row, action, cutoff: "not available"
+    # #510: cutoff -> tab recordings (captures.rows, plus ``projectName``);
+    # (id, cutoff) -> "" when deleted whole, or why not.
+    captures: Callable[[float], list] = lambda cutoff: []
+    capture_delete: Callable[[str, float], str] = lambda cid, cutoff: "not available"
     progress: Callable[..., None] = lambda *a, **k: None
     now: Callable[[], float] = time.time
     # (agent, sid, file) -> whether the conversation's text is kept by the hub
@@ -648,6 +655,8 @@ def scan(hub: Hub, days: int = DEFAULT_DAYS, groups=GROUPS, stop: Callable[[], b
             items.append(_item("po", f"po:{rid}", f"{name} · PO: {len(parts)} past conversation"
                                f"{'' if len(parts) == 1 else 's'}", parts, room=rid))
 
+    if "captures" in groups and not (stop and stop()):
+        items += _captures(hub, cutoff)
     if "orphans" in groups:
         items += _orphans(hub, projects, rooms, cutoff, kept, unread_folders, stop)
     if "housekeeping" in groups and not (stop and stop()):
@@ -883,6 +892,33 @@ def _housekeeping(hub: Hub, room_ids: set, live: set, cutoff: float) -> list[dic
     return items
 
 
+def _length(s) -> str:
+    m = round(float(s or 0) / 60)
+    return "under 1 min" if m < 1 else f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m % 60 else f"{m // 60} h"
+
+
+def _captures(hub: Hub, cutoff: float) -> list[dict]:
+    """One item per recording, whole: its parts say what goes with it."""
+    try:
+        rows = hub.captures(cutoff) or []
+    except Exception as e:                          # noqa: BLE001
+        print(f"[prune] recordings not read: {e!r}", flush=True)
+        return []
+    items = []
+    for r in rows:
+        day = time.strftime("%Y-%m-%d", time.localtime(r["created"]))
+        # Not joined yet: what is there are the pieces it came in.
+        parts = [_part("pieces" if k == "video" and r["state"] != "done" else k, size=n)
+                 for k, n in r["sizes"].items() if n and k != "other"]
+        it = _item("captures", f"cap:{r['id']}", f"{r['name']} · {day} · {_length(r['length'])}", parts,
+                   capture=r["id"], project=r.get("projectName") or "Unassigned")
+        it["bytes"] = r["size"]
+        if r["state"] != "done":
+            it["note"] = "not finished: the recording can still be made from what arrived"
+        items.append(it)
+    return items
+
+
 def _old_threads(hub: Hub, cutoff: float) -> list[dict]:
     """One item per old thread, oldest first: archive by default."""
     try:
@@ -973,6 +1009,13 @@ def run(hub: Hub, preview: dict, ids, *, how: str = "manual", stop: Callable[[],
                     continue
                 others = set().union(*(seats for k, seats in seats_of.items() if k != rid))
                 n, errs = _prune_task(hub, r, by_pid, projects, it, live_sids | others, how)
+            elif it["group"] == "captures":
+                why = hub.capture_delete(it.get("capture") or "", cutoff)
+                if why:
+                    skipped.append({"id": it["id"], "label": it.get("label"), "why": why})
+                    continue
+                n, errs = int(it.get("bytes") or 0), []
+                log(hub, f"recording {it.get('capture')} deleted", "", n, how=how)     # never its name
             elif it["group"] == "threads":
                 action = "delete" if actions.get(it["id"]) == "delete" else "archive"
                 key = (it.get("kind"), it.get("tid"))
