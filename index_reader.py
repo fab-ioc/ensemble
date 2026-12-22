@@ -25,6 +25,7 @@ import indexer
 RETRY_S = (2, 5, 15, 60, 300)       # after a death, then after each one that follows
 STEADY_S = 600                      # alive this long: the next death is a first one
 SILENT_S = 300                      # says nothing for this long: ended and started again
+END_S = 3                           # asked to end and still there after this: killed
 HUB = False                         # a hub's main sets it: a test's hub starts no helper by its settings
 STALE_ROOMS = 40                    # more changed rooms than this: the old way is quicker
 
@@ -124,6 +125,11 @@ class _Helper:
             if self.stop.wait(5) or time.monotonic() - self.heard > SILENT_S:
                 with contextlib.suppress(OSError):
                     proc.terminate()
+                try:
+                    proc.wait(END_S)
+                except subprocess.TimeoutExpired:       # stopped, or stuck in a read
+                    with contextlib.suppress(OSError):
+                        proc.kill()
                 return
 
     def down(self) -> None:
@@ -256,7 +262,9 @@ def look(path, stt: os.stat_result) -> Look | None:
         ident, off, size, mtime_ns, mark, facts = row
         if ident != indexer.ident_of(stt) or stt.st_size < off:
             return None
-        if (size, mtime_ns) != (stt.st_size, stt.st_mtime_ns):
+        if size == stt.st_size and mtime_ns != stt.st_mtime_ns:
+            return None                     # changed in place: anywhere in it
+        if size != stt.st_size:
             with open(key, "rb") as fh:
                 if indexer.mark_at(fh, off) != mark:
                     return None         # changed in place, not only added to
@@ -284,18 +292,22 @@ def transcripts(files: list[list[str]], groups: list[list[str]]) -> list[list[st
     try:
         with contextlib.closing(h.connect()) as db:
             db.execute("BEGIN")
-            known = {p: (i, off, blob) for i, p, off, blob in db.execute("SELECT id, path, off, blob FROM files")}
-            blobs = {i for i, _, blob in known.values() if blob}
+            known, blobs = {}, set()        # path -> (id, what the file is when it was read to its end)
+            for i, p, ident, off, size, mtime_ns, blob in db.execute(
+                    "SELECT id, path, ident, off, size, mtime_ns, blob FROM files"):
+                known[p] = (i, (ident, size, mtime_ns) if off == size else None)
+                if blob:
+                    blobs.add(i)
             may: dict[str, set[int] | None] = {}
             for t in global_search.terms_of(groups):
                 m = _match(t)
                 if m is None:
                     may[t] = None       # any file
                     continue
-                may[t] = {f for f, in db.execute("SELECT DISTINCT file FROM chunks WHERE id IN "
+                # A picture's bytes are not indexed: such a file may hold any
+                # word, and any phrase that runs into them.
+                may[t] = blobs | {f for f, in db.execute("SELECT DISTINCT file FROM chunks WHERE id IN "
                                                  "(SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?)", (m,))}
-                if not any(c.isspace() for c in t):
-                    may[t] |= blobs     # a picture's bytes are not indexed, and hold no space
     except (sqlite3.Error, OSError):
         return None
     out = []
@@ -303,9 +315,10 @@ def transcripts(files: list[list[str]], groups: list[list[str]]) -> list[list[st
         k = known.get(f[0])
         if k is not None:
             try:
-                whole = os.path.getsize(f[0]) == k[1]
+                st = os.stat(f[0])
             except OSError:
                 continue
+            whole = k[1] == (indexer.ident_of(st), st.st_size, st.st_mtime_ns)
             if whole and not any(all(may[t] is None or k[0] in may[t] for t in g) for g in groups):
                 continue
         out.append(f)
@@ -398,28 +411,35 @@ def search_rooms(rooms_dir: Path, groups: list[list[str]], extra, read, refs_of
                     tasks[rid] = {"roomId": rid, "where": "chat", "hits": len(own),
                                   "snippet": global_search.snippet(text, terms)}
             place = {e["id"]: i for i, e in enumerate(entries)}
-            newest = []
+            newest, top = [], global_search.ITEMS_MAX
             if found:
-                newest = db.execute("SELECT room, ts, pos, entry, text FROM msgs WHERE id IN "
-                                    "(SELECT value FROM json_each(?)) ORDER BY ts DESC LIMIT ?",
-                                    (json.dumps(found), global_search.ITEMS_MAX)).fetchall()
+                sql = ("SELECT room, ts, pos, entry, text FROM msgs WHERE id IN (SELECT value FROM json_each(?)) "
+                       "{} ORDER BY ts DESC {}")
+                ids = json.dumps(found)
+                newest = db.execute(sql.format("", "LIMIT ?"), (ids, top + 1)).fetchall()
+                if len(newest) > top and newest[top][1] == newest[top - 1][1]:
+                    # the limit cuts through messages of one time: all of that time
+                    newest = db.execute(sql.format("AND ts >= ?", ""), (ids, newest[top][1])).fetchall()
     except (sqlite3.Error, OSError, TypeError):
         return None
-    messages = []
-    for rid, ts, pos, entry, text in newest:
-        m = json.loads(entry)
-        messages.append((-ts, place[rid], pos, {"roomId": rid, "msgId": m.pop("id"), "ts": m.pop("ts"),
-                                                "from": m.pop("from"), "to": m.pop("to"),
-                                                "snippet": global_search.snippet(text, terms), **m}))
-    messages.sort(key=lambda x: x[:3])
-    items = [m[3] for m in messages]
+    # As search_rooms sorts them: newest first, and of one time in the order of
+    # the rooms, then of the chat.
+    messages = [(-ts, place[rid], pos, (rid, entry, text)) for rid, ts, pos, entry, text in newest]
+    total = len(found)
     if stale:
         whole = [w for w in (global_search._read_entry(sigs[e["id"]][0], None, read, None) for e in stale) if w]
         t2, m2 = global_search.search_rooms(whole, groups, refs)
         tasks.update(t2)
-        items = sorted(items + m2, key=lambda m: -m["ts"])
-        total = len(found) + len(m2)
-    else:
-        total = len(found)
-    items = items[:global_search.ITEMS_MAX]
+        tasks = {e["id"]: tasks[e["id"]] for e in entries if e["id"] in tasks}
+        messages += [(-m["ts"], place[m["roomId"]], i, m) for i, m in enumerate(m2)]
+        total += len(m2)
+    messages.sort(key=lambda x: x[:3])
+    items = []
+    for *_, m in messages[:top]:
+        if isinstance(m, tuple):
+            rid, entry, text = m
+            m = json.loads(entry)
+            m = {"roomId": rid, "msgId": m.pop("id"), "ts": m.pop("ts"), "from": m.pop("from"), "to": m.pop("to"),
+                 "snippet": global_search.snippet(text, terms), **m}
+        items.append(m)
     return entries, tasks, items + [{}] * (total - len(items))

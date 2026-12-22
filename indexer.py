@@ -126,8 +126,8 @@ class CodexFacts:
 
 
 def mark_at(fh, off: int) -> bytes:
-    """The bytes just before ``off``: a file changed in place, not only
-    added to, does not have them there any more."""
+    """The bytes just before ``off``: a file cut or written anew, then grown,
+    does not have them there any more."""
     n = min(64, off)
     fh.seek(off - n)
     return fh.read(n)
@@ -189,7 +189,10 @@ class Indexer:
                                          lambda n: n.startswith("rollout-") and n.endswith(".jsonl"))
         self.rooms_at = 0.0
         # path -> (size, mtime_ns) as last read, so a look at what changed asks the database nothing
-        self.seen = {p: (s, m) for p, s, m in self.db.execute("SELECT path, size, mtime_ns FROM files")}
+        # Not one that an earlier run left half read, or read with other Jira settings.
+        self.seen = {p: (s, m) for p, s, m in self.db.execute(
+            "SELECT path, size, mtime_ns FROM files WHERE off = size AND "
+            "(agent <> 'claude' OR json_extract(facts, '$.jk') = ?)", (jira_key(*self.jira),))}
         self.room_seen = {r: (m, s) for r, m, s in self.db.execute("SELECT id, mtime_ns, size FROM rooms")}
         self.bad: dict[str, tuple] = {}     # what could not be read, until it changes
 
@@ -236,12 +239,13 @@ class Indexer:
         """Read on in one transcript, committed block by block."""
         with open(path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            row = self.db.execute("SELECT id, ident, off, mark, ok, blob, facts, more FROM files WHERE path=?",
-                                  (path,)).fetchone()
+            row = self.db.execute("SELECT id, ident, off, mark, ok, blob, facts, more, size, mtime_ns FROM files "
+                                  "WHERE path=?", (path,)).fetchone()
             if row and (row[1] != ident_of(st) or st.st_size < row[2] or mark_at(fh, row[2]) != row[3]
+                        or (row[8] == st.st_size and row[9] != st.st_mtime_ns)      # changed in place
                         or (agent == "claude" and json.loads(row[6]).get("jk") != jira_key(*self.jira))):
                 row = None
-            fid, _, off, _, ok, blob, facts, more = row or (None, "", 0, b"", 1, 0, "{}", "{}")
+            fid, _, off, _, ok, blob, facts, more = row[:8] if row else (None, "", 0, b"", 1, 0, "{}", "{}")
             facts, more = json.loads(facts), json.loads(more)
             reader = CodexFacts(facts) if agent == "codex" else ClaudeFacts(facts, more, *self.jira)
             while True:

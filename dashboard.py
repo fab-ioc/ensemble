@@ -13042,12 +13042,18 @@ def ws_search_cancel(tag: str, seq: int) -> tuple[int, dict]:
     tag = tag[:200]
     if not tag:
         return 400, {"error": "no_tag"}
+    return 200, {"stopped": bool(_ws_search_take(tag, seq))}
+
+
+def _ws_search_take(tag: str, seq: int) -> bool | None:
+    """``seq`` is the box's latest, with no child of its own: the one before
+    it ends (whether one was running). None when a newer one is under way."""
     with _WS_SEARCHES_LOCK:
         cur = _WS_SEARCHES.get(tag)
         if cur is not None and cur[0] > seq:
-            return 200, {"stopped": False}
+            return None
         _ws_searches_put(tag, seq, None)
-    return 200, {"stopped": _ws_stop(cur[1] if cur else None)}
+    return _ws_stop(cur[1] if cur else None)
 
 
 def _ws_search_done(tag: str, proc: subprocess.Popen) -> None:
@@ -14005,19 +14011,21 @@ def _find_deep(q: str, tag: str, seq: int) -> tuple[int, dict]:
     hit = _FIND_DEEP_CACHE.get(q)
     if hit and time.time() - hit[0] < _FIND_DEEP_TTL:
         return 200, hit[1]
+    key = ("find:" + tag)[:200] if tag else ""
     files = _find_files()
     # The indexer helper (#493) knows which of them cannot hold the words.
     may = index_reader.transcripts(files, global_search.parse_query(q))
     if may is not None:
         files = may
         if not files:
+            if key and _ws_search_take(key, seq) is None:
+                return 409, {"error": "cancelled"}
             return 200, {"found": [], "files": 0, "timedOut": False, "seconds": 0.0}
     with tempfile.NamedTemporaryFile(prefix="ensemble-find-", suffix=".json", delete=False) as pf:
         progress_path = pf.name
     req = json.dumps({"q": q, "files": files, "deadline": global_search.DEADLINE_S,
                       "progressFile": progress_path}).encode("utf-8")
     argv = _search_argv("global_search", global_search)
-    key = ("find:" + tag)[:200] if tag else ""
     try:
         proc = _ws_search_start(key, seq, argv)
     except OSError as e:
