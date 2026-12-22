@@ -17,6 +17,7 @@ from unittest import mock
 import dashboard
 import db_lists
 import experimental
+import inbox_facts
 import index_reader
 import list_facts
 import state_db
@@ -140,8 +141,8 @@ class Rooms(Lists):
         self.room(A, line(1))
         self.trusted()
         seen = []
-        with mock.patch.object(state_db, "FACTS", (list_facts.VERSION, lambda s, m: seen.append(m := list(m)) or
-                                                   list_facts.fold(s, m))):
+        with mock.patch.object(state_db, "FACTS", (state_db.FACTS[0], lambda s, m: seen.append(m := list(m)) or
+                                                   inbox_facts.chat_facts(s, m))):
             with (self.dir / f"rooms/messages/{A}.jsonl").open("a", newline="\n") as f:
                 f.write(line(2))
             self.saved(A)
@@ -152,12 +153,14 @@ class Rooms(Lists):
     def test_another_version_works_them_out_again_and_checks(self):
         self.room(A, line(1))
         self.room(E, "", updatedAt=4.0)                 # an empty log has facts too
+        self.room(C, updatedAt=3.0, messages=[])        # and so has an old room with neither
         with mock.patch.object(state_db, "FACTS", (0, lambda s, m: {"old": len(list(m))})):
             self.trusted()
             state_db.stop()
-        self.sql("DELETE FROM facts WHERE chat=?", E)
+        self.sql("DELETE FROM facts WHERE chat IN (?,?)", C, E)
         self.on()
-        self.assertTrue(until(lambda: (self.status().get("lastCheck") or {}).get("facts") == list_facts.VERSION))
+        self.assertTrue(until(lambda: (self.status().get("lastCheck") or {}).get("facts") == state_db.FACTS[0]))
+        self.assertEqual(self.status()["lastCheck"]["differences"], 0)
         self.same()
 
     def test_wrong_facts_are_found_by_the_check(self):
@@ -189,6 +192,32 @@ class Rooms(Lists):
         self.assertIsNone(db_lists._HELD)
 
 
+    def test_the_database_is_let_go_when_the_writing_ends(self):
+        """Windows renames no open file: a damaged database could not be put aside."""
+        self.room(A, line(1))
+        self.trusted()
+        db_lists.rooms()
+        got = state_db.reader(1)
+        self.assertIsNotNone(db_lists._HELD)
+        with contextlib.redirect_stdout(io.StringIO()):
+            state_db._stopped(state_db._WRITER, "a test")
+            self.assertTrue(until(lambda: db_lists._HELD is None))
+        with db_lists._LOCK, self.assertRaises(db_lists.NotNow):     # one who asked before it ended
+            db_lists._held(got)
+        self.assertIsNone(db_lists._HELD)
+        db_lists._HELD = held = mock.Mock()             # one still open when the damaged one is put aside
+        aside = []
+        with mock.patch.object(state_db.Store, "damage", return_value="damaged"), \
+                mock.patch.object(state_db, "_put_aside", lambda db: aside.append(db_lists._HELD)):
+            self.assertEqual(state_db.start_again(self.dir), "")
+        self.assertEqual(aside, [None])
+        held.store.close.assert_called_once()
+        self.assertTrue(until(state_db.may_read) or self.check()["differences"] == 0)
+        db_lists.rooms(trusted=False)
+        self.assertIsNotNone(db_lists._HELD)
+        state_db.switch(False, self.dir)
+        self.assertIsNone(db_lists._HELD)
+
     def test_a_row_the_check_put_right_is_read_again(self):
         self.room(A, line(1), title="Right")
         code = self.project("One")
@@ -204,6 +233,7 @@ class Rooms(Lists):
         for f in (code, self.root):
             os.utime(f, (old, old))
         state_db.note_projects()
+        self.assertIsNotNone(state_db.reader(10))       # it looked: the row below stays as it is written
         self.sql("UPDATE project_files SET body=CAST(replace(CAST(body AS TEXT), 'proj-One', 'proj-Bad') AS BLOB)")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-Bad"])
         self.assertEqual(self.check()["differences"], 2)
@@ -211,6 +241,16 @@ class Rooms(Lists):
         self.assertTrue(until(state_db.may_read))
         self.assertEqual(db_lists.rooms()[0]["title"], "Right")
         self.assertEqual([p["id"] for p in dashboard._projects_from_database()], ["proj-One"])
+
+    def test_a_row_that_is_not_what_the_hub_wrote(self):
+        self.room(A, line(1))
+        self.trusted()
+        for state in ("{", "[]", "{}"):
+            with self.subTest(state=state):
+                self.sql("UPDATE facts SET state=?", state)
+                db_lists.close()
+                with self.assertRaises(db_lists.NotNow):
+                    db_lists.rooms()
 
     def test_a_busy_writer_is_waited_for_once_and_by_all_together(self):
         self.room(A, line(1))
@@ -444,6 +484,23 @@ class SideBySide(Lists):
         self.assertEqual((len(self.log()), len(self.po)), (1, 1))
         self.assertEqual(self.compare.status(self.dir)["differences"], 1)
 
+    def test_a_choice_made_while_the_po_is_told_stays(self):
+        self.room(A, line(1))
+        self.trusted()
+        db_lists._put_status(self.dir, switched={"at": 1.0, "copy": "x"}, refused={"at": 1.0, "why": "y"})
+        self.sql("UPDATE chats SET head=json_set(head, '$.title', 'Other')")
+
+        def tell(text):
+            self.po.append(text)
+            db_lists.leave(self.dir)                    # the person chooses the files just now
+            return True
+        self.compare.tell = tell
+        self.compare.now()
+        self.assertEqual(len(self.po), 1)
+        self.assertFalse(db_lists.switched(self.dir))
+        self.assertEqual(self.status()["lists"].keys(), {"side"})
+        self.assertEqual((self.status()["lists"]["side"]["told"], self.status()["lists"]["side"]["differences"]), (True, 1))
+
     def test_one_that_could_not_be_logged_is_logged_the_next_time(self):
         self.room(A, line(1))
         self.trusted()
@@ -507,7 +564,7 @@ class Switch(Lists):
     def go(self):
         with contextlib.redirect_stdout(io.StringIO()):
             why = db_lists.switch(self.dir, self.compare, lambda: self.done.append(1))
-            self.assertTrue(until(lambda: db_lists._SWITCHING is None, 60))
+            self.assertTrue(until(lambda: not db_lists._SWITCHING, 60))
         return why or (db_lists._lists_status(self.dir).get("refused") or {}).get("why", "")
 
     def test_a_full_copy_the_round_trip_and_side_by_side_first(self):
@@ -523,7 +580,7 @@ class Switch(Lists):
     def test_refused(self):
         self.assertIn("is off", self.go())
         self.trusted()
-        with mock.patch.object(list_facts, "VERSION", 99):
+        with mock.patch.object(state_db, "FACTS", (99, state_db.FACTS[1])):
             self.assertIn("not compared with the files yet", self.go())
         self.assertTrue(state_db._WRITER.flush())
         self.sql("UPDATE facts SET state='{}'")
@@ -584,6 +641,10 @@ class TheSetting(Hub):
     """PUT /api/settings and the health line."""
 
     req = test_experimental.HubTests.req
+    setting, key = "readListsFrom", "lists"         # test_db_inbox.py: the Inbox's
+
+    def reads(self):
+        return dashboard.READ_SETTINGS[self.setting][0]()
 
     def setUp(self):
         super().setUp()
@@ -596,30 +657,30 @@ class TheSetting(Hub):
             self.addCleanup(p.stop)
 
     def put(self, value):
-        st, body = self.req("PUT", "/api/settings", {"readListsFrom": value})
+        st, body = self.req("PUT", "/api/settings", {self.setting: value})
         return st, body.get("message", "")
 
     def test_the_choices(self):
-        self.assertEqual(dashboard.lists_from(), "files")
+        self.assertEqual(self.reads(), "files")
         self.assertEqual(self.put("side"), (409, "Saving to a database as well is off."))
         self.assertEqual(self.put("files")[0], 200)
         dashboard.save_settings({"experimental": True, "database": True})
         self.assertEqual(self.put("nonsense")[0], 400)
         self.assertEqual(self.put("side")[0], 200)
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
         with mock.patch.object(db_lists, "switch", return_value="Not now."):
             self.assertEqual(self.put("database"), (409, "Not now."))
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
         with mock.patch.object(db_lists, "switch", return_value="") as switch:
             self.assertEqual(self.put("database")[0], 200)
-            self.assertEqual(dashboard.load_settings()["readListsFrom"], "side")    # until its checks went well
+            self.assertEqual(dashboard.load_settings()[self.setting], "side")    # until its checks went well
             switch.call_args[0][2]()
-        self.assertEqual(dashboard.load_settings()["readListsFrom"], "database")
-        self.assertEqual(dashboard.lists_from(), "side")            # nothing says the checks were made
+        self.assertEqual(dashboard.load_settings()[self.setting], "database")
+        self.assertEqual(self.reads(), "side")            # nothing says the checks were made
         with mock.patch.object(db_lists, "switched", return_value=True):
-            self.assertEqual(dashboard.lists_from(), "database")
+            self.assertEqual(self.reads(), "database")
         dashboard.save_settings({"database": False})
-        self.assertEqual(dashboard.lists_from(), "files")
+        self.assertEqual(self.reads(), "files")
 
     def test_a_request_refused_for_something_else_changes_nothing(self):
         dashboard.save_settings({"experimental": True, "database": True})
@@ -631,14 +692,14 @@ class TheSetting(Hub):
 
     def test_the_writing_switched_off_asks_for_the_checks_again(self):
         folder = dashboard.DASHBOARD_DIR
-        dashboard.save_settings({"experimental": True, "database": True, "readListsFrom": "database"})
-        db_lists._put_status(folder, switched={"at": 1.0, "copy": "x"})
+        dashboard.save_settings({"experimental": True, "database": True, self.setting: "database"})
+        db_lists._put_status(folder, self.key, switched={"at": 1.0, "copy": "x"})
         dashboard.switch_database()
-        self.assertEqual(dashboard.lists_from(), "database")
+        self.assertEqual(self.reads(), "database")
         dashboard.save_settings({"database": False})
         dashboard.switch_database()
         dashboard.save_settings({"database": True})
-        self.assertEqual(dashboard.lists_from(), "side")
+        self.assertEqual(self.reads(), "side")
 
     def test_page_or_po_only(self):
         dashboard.save_settings({"experimental": True, "database": True})
@@ -646,13 +707,13 @@ class TheSetting(Hub):
         self.assertEqual(self.put("side")[0], 403)
 
     def test_the_health_line(self):
-        self.assertEqual(self.req("GET", "/api/health")[1]["database"]["lists"], {"from": "files"})
+        self.assertEqual(self.req("GET", "/api/health")[1]["database"][self.key], {"from": "files"})
 
     def test_a_check_asked_for_answers_with_the_lists_too(self):
         dashboard.save_settings({"experimental": True, "database": True})
         with mock.patch.object(state_db, "check_now", return_value=True):
             st, body = self.req("POST", "/api/database", {"do": "check"})
-        self.assertEqual((st, body["database"]["lists"]), (200, {"from": "files"}))
+        self.assertEqual((st, body["database"][self.key]), (200, {"from": "files"}))
 
 
 class Later(unittest.TestCase):

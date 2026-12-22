@@ -23,6 +23,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `chat_store.py` | The one door for saves of a chat, its points, threads, sends and cards ([changes.md](changes.md#the-chat-store)) |
 | `state_db.py` | The database beside the hub's files: writing, checks and the way back ([database.md](database.md)) |
 | `db_lists.py`, `list_facts.py` | The task and project lists read from that database, side by side with the files first; what the lists say from a chat's messages ([database.md](database.md#where-the-lists-are-read-from)) |
+| `db_inbox.py`, `inbox_facts.py` | The Inbox and "needs you" read from that database; which of a chat's messages they look at ([database.md](database.md#the-inbox-and-needs-you)) |
 | `indexer.py`, `index_reader.py`, `transcript_facts.py` | The indexer helper, a program of its own that reads transcripts and chats for the session list and the search; the hub's side of it; what is read from a transcript line ([indexer.md](indexer.md)) |
 | `scheduler.py`, `scheduler_hub.py` | The scheduler helper, a program of its own that looks over the chats for the hub's timed jobs; the hub's side of it, which runs them ([scheduler.md](scheduler.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
