@@ -180,6 +180,24 @@ class LiveLine(unittest.TestCase):
         changes.note("usage", "y")
         self.assertGreater(self.b.until(t, "HT.read.length >= 3 && !HT.out", 20), 1)
 
+    def test_a_slow_list_always_due_again_keeps_no_other_waiting(self):
+        t = self.open()
+        self.b.ev(t, '''(() => {
+          window.HT = { a: 0, b: 0, c: 0 };
+          for (const name of ['a', 'b', 'c']) HubLine.list({ name, heavy: true, every: 100, check: 1e9, kinds: ['usage'],
+            fetch: async () => { await new Promise(r => setTimeout(r, 300)); HT[name]++; } });
+        })()''')
+        self.b.until(t, "HT.a && HT.b && HT.c", 20)               # a new list is read once
+        self.b.ev(t, "HT.a = HT.b = HT.c = 0; true")
+        end, i = time.monotonic() + 8, 0
+        while time.monotonic() < end:
+            i += 1
+            changes.note("usage", f"s{i}")
+            time.sleep(0.1)
+        n = self.b.ev(t, "[HT.a, HT.b, HT.c]")
+        self.assertGreaterEqual(min(n), 3, n)
+        self.assertLessEqual(max(n) - min(n), 2, n)
+
     def test_ten_tabs_hold_one_line_and_outlive_the_first(self):
         tabs = [self.b.tab(self.url, HIDE) for _ in range(10)]
         self.addCleanup(lambda: [self.b.close(t) for t in tabs])

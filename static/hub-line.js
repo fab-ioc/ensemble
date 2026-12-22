@@ -166,12 +166,14 @@
   }
   // One change is news for several lists, and the hub works each out anew: the
   // heavy ones asked for together slow each other down (and the chat's own
-  // requests). So while the line is up those are read one after another, in the
-  // order they were given; one that takes longer than TURN_MS holds up no other.
+  // requests). So while the line is up those are read one after another; one
+  // that takes longer than TURN_MS holds up no other. The turn goes to the one
+  // read longest ago: in a fixed order a slow first list, due again by the time
+  // the next is through, would keep the last ones waiting for as long as it lasts.
   function pump() {
     const now = Date.now();
     const taken = () => S.live && lists.some(l => l.heavy && l.running && now - l.at < TURN_MS);
-    for (const l of lists) if (!l.running && !(l.heavy && taken()) && due(l, now)) run(l);
+    for (const l of [...lists].sort((a, b) => a.at - b.at)) if (!l.running && !(l.heavy && taken()) && due(l, now)) run(l);
   }
 
   window.HubLine = {
