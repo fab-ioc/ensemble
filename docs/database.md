@@ -2,9 +2,10 @@
 
 The hub can save its state to a database as well as to its files
 (`state_db.py`, #491, P547 step 6). The files stay the master: every save writes
-them exactly as before, and **nothing reads the database yet**. It is there so
-that a later step may read it, once it has shown on a hub's own data that it
-holds the same as the files.
+them exactly as before. The task and project lists can be read from the database
+once it has shown on the hub's own data that it holds the same as the files
+([below](#where-the-lists-are-read-from), #494); everything else is read from
+the files.
 
 It is off by default: Hub Settings, *Experimental*, *Save to a database as well*
 (the setting `database`, `PUT /api/settings`), which counts only while the
@@ -23,7 +24,8 @@ One SQLite file, `~/.ensemble/state.sqlite3` (WAL, readable by its user only).
 | Its points, threads and sends | `points/`, `threads/`, `sends/<id>.json` |
 | The queue of messages between POs | `po_messages.json` |
 | The mark of the cards' repeat rule | `ask-repeats-since` |
-| The projects and the board lists | `projects.json`, `boards.json` |
+| The projects and the board lists | `projects.json`, `boards.json`, `closed_projects.json` |
+| What each project's own folder says of it | `project.json` in the project's folder, outside the state folder (not part of the rebuild) |
 
 Not held: the `.prev` copies of files, `cards.json`, `gone-sessions.jsonl`, the
 settings, usage readings, input records and the other small files, the agents'
@@ -58,6 +60,8 @@ are told there already.
 | `points` | point of a ledger | `body`, its text in the ledger |
 | `projects` | project | `body`, its text in the list |
 | `records` | any other file | `body`, the whole file; for a ledger, what is around its points |
+| `facts` | room file | what the lists say from its messages (`list_facts.py`), and the version of the code that worked it out |
+| `project_files` | project's own `project.json` | its bytes, with the time and size they were read at |
 
 The texts are exact slices of the files, so putting them together again gives
 the same bytes. The other columns are read from those texts, for queries.
@@ -110,6 +114,59 @@ whole. A copy written elsewhere with `ensemble db copy --to FILE` is never
 deleted. What a copy cut off by a stop left behind (`.part`, `.turns`) is cleared
 before the next one; nothing else in `backups/` is touched.
 
+## Where the lists are read from
+
+Under *Where the hub reads from* a person, or the PO, chooses for *Task and
+project lists* (the setting `readListsFrom`, `PUT /api/settings`). It counts only
+while the database is on.
+
+| Choice | The lists show | The database |
+|---|---|---|
+| Files (`files`, the default) | the files' answer | is not read |
+| Side by side (`side`) | the files' answer | is compared with it, in the background |
+| Database (`database`) | the database's answer | is read |
+
+Changes to a task or a project always read the files, and the files are written
+whatever is chosen. So choosing *Files* again takes effect at once and loses
+nothing.
+
+**Side by side** compares what the lists are made of: each task's record with the
+facts of its messages, and the project list. Only a task that changed is looked
+at again. What differs is looked at up to three times, because it may be moving.
+A difference goes to `lists-differences.jsonl` in the state folder (the newest
+2000; a value under a name with token, secret, password or API key in it is
+hidden, but up to 80 characters of a message can be in it), which *See them*
+(`GET /api/database/differences`) shows as text. The PO is told of the first.
+
+**Choosing Database** is refused while the writing is off, stopped, filling or
+checking, or when the last check found differences or was made by another version
+of the facts. Otherwise the hub makes a full copy, runs the round trip in a
+program of its own, compares side by side once, and only then changes the
+setting. The files are read until that is done. Choosing something else
+meanwhile drops it. So does switching the writing off: on again, the lists are
+read side by side until *Database* is chosen once more. `"database"` written into the settings by hand counts as
+side by side.
+
+**Falling back.** The database answers only while it is up to date with the
+saves and `state_db.may_read()` is true. At any other moment (the writing
+stopped, a check found differences, a save not in it within a second) that one
+answer comes from the files, and it goes back by itself. `fellBack` counts them.
+Once a list waited that second in vain, the next ones take the files at once
+until those saves are in. After a check that put the database right, everything
+is read from it again.
+
+**The facts.** What a list says from a chat's messages (its last activity, its
+last message and so on) is worked out from the messages once and carried on with
+each new one. A change to that code needs a higher `list_facts.VERSION` (and
+`chatroom.CARDS_VERSION` when the kept cards change): the next start then works
+all of them out again and runs a check. `tests/test_list_facts.py` fails when the
+code changed and the version did not.
+
+`GET /api/health` has it under `database.lists`: `from`, `switching` (`copy` or
+`check`), `side` (`since`, `compared`, `differences`, `told`), `refused` with its
+reason, for a day, `switched`, `filesNow` with why the files are read just now,
+`fellBack` and `lastFall`.
+
 ## When something goes wrong
 
 **The writing fails** (disk full, a damaged database, a file that cannot be
@@ -132,10 +189,9 @@ whatever a running hub saves.
 byte, with the one on the disk, and the columns with the texts. It runs at the
 end of the import, at the first tick after 03:00, and on `POST /api/database {"do": "check"}`. Differences
 are written to `state-database-differences.jsonl`, told to the PO, and put right
-from the files. `state_db.may_read()`, which a later step must ask before it
-reads the database, is false until a check finds none. A file no check could
-read counts as "not compared", not as a difference: the step that switches the
-first read must decide what `may_read()` says then.
+from the files. `state_db.may_read()`, which every reader of the database asks
+first, is false until a check finds none. A file no check could read counts as
+"not compared", not as a difference.
 
 `GET /api/health` has it under `database`: `state` (`off`, `copying`, `filling`,
 `starting`, `catching up`, `on`, `checking`, `stopped`), `lastCheck` with the
@@ -148,7 +204,8 @@ disk does not let into that file is kept in memory until the hub ends. Between s
 
 ## The way back
 
-As long as the files are the master, going back is switching the setting off:
+To read the lists from the files again, choose *Files*. As long as the files are
+the master, going back altogether is switching the database off:
 the files are whole and current, also for an older version of the hub.
 
 If the files themselves are lost or damaged, they can be made from the database
@@ -186,5 +243,6 @@ To go back to the full copy instead: stop the hub, move `~/.ensemble` aside, and
 unpack the archive into a new `~/.ensemble`. What was saved after the copy is not
 in it, and logs, caches and video captures are not either (move `captures/` over by hand).
 
-`tests/test_state_db.py` covers all of this. Before a change to `state_db.py` is
+`tests/test_state_db.py` covers all of this, `tests/test_db_lists.py` and
+`tests/test_list_facts.py` the reading of the lists. Before a change to `state_db.py` is
 released, run `ensemble db roundtrip` on a copy of a real state as well.

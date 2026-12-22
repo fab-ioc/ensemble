@@ -3,8 +3,8 @@
 One SQLite file, ``~/.ensemble/state.sqlite3``, holds what the chat store's
 files hold (``chat_store.py``: rooms and their message logs, points, threads,
 sends, the PO queue, the asks' mark) and the project and board lists. The
-files stay the master: every save writes them exactly as before, and nothing
-reads the database yet. ``docs/database.md`` has the schema, its migrations
+files stay the master: every save writes them exactly as before. The task and
+project lists may be read from it (``db_lists.py``, #494). ``docs/database.md`` has the schema, its migrations
 and the way back.
 
 * :func:`note` is called after each save, under the saver's lock. It only puts
@@ -69,6 +69,7 @@ FILES = {
     "asks": ("ask-repeats-since",),
     "projects": ("projects.json",),
     "boards": ("boards.json",),
+    "closed": ("closed_projects.json",),
 }
 HEAD, LOG = FILES["chat"]
 
@@ -114,7 +115,22 @@ CREATE TABLE records (          -- every other file, whole (a ledger without its
     path TEXT PRIMARY KEY, body TEXT NOT NULL,
     tail TEXT                   -- a ledger: what follows its points
 );
+""", """
+CREATE TABLE facts (            -- what the lists say from a chat's messages (list_facts.py)
+    chat TEXT PRIMARY KEY, version INTEGER NOT NULL,
+    state TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE project_files (    -- the project.json of every project's own folder
+    path TEXT PRIMARY KEY,      -- of the file, whole: these lie outside the state folder
+    mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+    body BLOB NOT NULL          -- its bytes
+) WITHOUT ROWID;
 """]
+
+# Set by the hub, so that this module stands alone (#494).
+FACTS: tuple | None = None          # (version, fold(state or None, messages) -> state): list_facts.py
+PROJECT_FILES = None                # a function answering every project.json there may be now, as Paths
+LOOK_S = 60                         # files changed outside the hub (a git pull, by hand) are looked for this often
 
 # Each table's columns read from a record's JSON: (key, type).
 COLUMNS = {
@@ -375,11 +391,13 @@ class Store:
             else:
                 lines.pop()
             self._rows("messages", room, lines)
+            self._facts(room, None, lines)
         elif area == "chat":
             d = _parsed(text)
             inline = _inline(d)
             if inline is not None and not self.held_one(LOG.format(room)):
                 self._rows("messages", room, inline)
+                self._facts(room, None, inline)
             self.conn.execute(
                 "INSERT OR REPLACE INTO chats (id, project, no, title, status, workflow, priority, waiting_for,"
                 " created, updated, workflow_at, merged_at, head) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -429,8 +447,54 @@ class Store:
         except UnicodeDecodeError:
             return None
         self._insert("messages", room, [(last[0] + 1 + i, b) for i, b in enumerate(lines)])
+        state = self.facts_of(room)
+        self._facts(room, state, lines if state else self._bodies(room))
         self.conn.execute("UPDATE files SET mtime=?, size=? WHERE path=?", (*got[0], path))
         return len(got[1])
+
+    def _bodies(self, room: str) -> list[str]:
+        return [b for b, in self.conn.execute("SELECT body FROM messages WHERE chat=? ORDER BY seq", (room,))]
+
+    def facts_of(self, room: str) -> dict | None:
+        """What the lists say from the chat's messages, None when not worked out by this version."""
+        row = FACTS and self.conn.execute("SELECT state FROM facts WHERE chat=? AND version=?",
+                                          (room, FACTS[0])).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _facts(self, room: str, state: dict | None, bodies: list[str]) -> None:
+        """The chat's facts are ``state`` worked on over ``bodies``."""
+        if FACTS:
+            self.conn.execute("INSERT OR REPLACE INTO facts (chat, version, state) VALUES (?,?,?)",
+                              (room, FACTS[0], json.dumps(FACTS[1](state, map(_parsed, bodies)))))
+
+    def without_facts(self) -> list[str]:
+        """The chats whose messages were read by a version with other facts, or
+        none; one whose log is there and empty too."""
+        return [c for c, in self.conn.execute(
+            "SELECT chat FROM (SELECT DISTINCT chat FROM messages UNION"
+            " SELECT room FROM files WHERE area='chat' AND path LIKE '%.jsonl')"
+            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))] if FACTS else []
+
+    def take_project_files(self, paths) -> int:
+        """The rows of the project.json files are those at ``paths``; how many changed."""
+        had = {p: (m, s) for p, m, s in self.conn.execute("SELECT path, mtime, size FROM project_files")}
+        changed, there = 0, set()
+        for p in paths:
+            try:
+                st = _stat(p)
+                got = _read(p) if st and had.get(str(p)) != st else None
+            except OSError:                 # not readable now: as if not there
+                continue
+            if got:
+                self.conn.execute("INSERT OR REPLACE INTO project_files (path, mtime, size, body) VALUES (?,?,?,?)",
+                                  (str(p), *got[0], got[1]))
+                changed += 1
+            if st:
+                there.add(str(p))
+        for p in had.keys() - there:
+            self.conn.execute("DELETE FROM project_files WHERE path=?", (p,))
+            changed += 1
+        return changed
 
     def _insert(self, table: str, room: str, rows: list[tuple[int, str]]) -> None:
         marks = ",".join("?" * (len(COLUMNS[table]) + 3))
@@ -449,8 +513,9 @@ class Store:
         if area == "chat":
             table, key = ("messages", "chat") if path.endswith(".jsonl") else ("chats", "id")
             self.conn.execute(f"DELETE FROM {table} WHERE {key}=?", (room,))
-            if table == "chats" and not self.held_one(LOG.format(room)):
+            if table == "messages" or not self.held_one(LOG.format(room)):
                 self.conn.execute("DELETE FROM messages WHERE chat=?", (room,))
+                self.conn.execute("DELETE FROM facts WHERE chat=?", (room,))
             return
         self.conn.execute("DELETE FROM records WHERE path=?", (path,))
         if area == "points":
@@ -497,7 +562,7 @@ class Store:
                 if inline != [b for b, in self.conn.execute(
                         "SELECT body FROM messages WHERE chat=? ORDER BY seq", (room,))]:
                     return "the messages are not the room file's"
-                return self._rows_differ("messages", room)
+                return self._rows_differ("messages", room) or self._facts_differ(room)
             return ""
         if area == "points":
             text, tail = self.conn.execute("SELECT body, tail FROM records WHERE path=?", (path,)).fetchone()
@@ -505,13 +570,19 @@ class Store:
                     "SELECT body FROM points WHERE chat=? ORDER BY seq", (room,))]:
                 return "the points are not the ledger's"
         if area in ("chat", "points"):
-            return self._rows_differ("messages" if area == "chat" else "points", room)
+            return self._rows_differ("messages" if area == "chat" else "points", room) or (
+                self._facts_differ(room) if area == "chat" else "")
         if area == "projects":
             body = self.conn.execute("SELECT body FROM records WHERE path=?", (path,)).fetchone()
             rows = self.conn.execute("SELECT seq, id, name, path, po_chat, created, body FROM projects ORDER BY seq")
             if not body or list(rows) != self._projects(body[0]):
                 return "the project rows are not what the file says"
         return ""
+
+    def _facts_differ(self, room: str) -> str:
+        if not FACTS or self.facts_of(room) == json.loads(json.dumps(FACTS[1](None, map(_parsed, self._bodies(room))))):
+            return ""
+        return "what the lists say from the chat is not what its messages say"
 
     def _rows_differ(self, table: str, room: str) -> str:
         for n, row in enumerate(self.conn.execute(
@@ -582,6 +653,11 @@ class Writer:
         self.tries: dict[str, int] = {}
         self.want_check = False
         self.closing = False
+        self.told = self.taken = 0          # saves told so far, and those of them that are in
+        self.late = 0                       # the saves somebody waited for in vain
+        self.want_look = False              # a project.json was written
+        self.hurry = False                  # a list waits for what was told (settle)
+        self.looked = time.monotonic()
         self.busy = True
         self.ready = False                  # every file is in
         self.phase = "starting"
@@ -596,7 +672,35 @@ class Writer:
         with self.cond:
             for p in paths:
                 self.dirty[p] = self.dirty.get(p, False) or whole
+            self.told += 1
             self.cond.notify_all()
+
+    def note_projects(self) -> None:
+        with self.cond:
+            self.want_look = True
+            self.told += 1
+            self.cond.notify_all()
+
+    def settle(self, timeout: float) -> bool:
+        """Wait until every save told before now is in: a list read after a save shows it.
+        Once one waited in vain (a long check), nobody waits again until those saves are in."""
+        with self.cond:
+            told = self.told
+            if self.taken < told:
+                self.hurry = True
+                self.cond.notify_all()
+            if self.taken < self.late:
+                return False
+            if self.cond.wait_for(lambda: self.taken >= told or self.closing, timeout):
+                return not self.closing
+            if timeout > 0:
+                self.late = max(self.late, told)
+            return False
+
+    def _pause(self, seconds: float) -> None:
+        """Sleep, unless a list waits for what was told."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.hurry or self.closing, seconds)
 
     # -- the thread
 
@@ -613,11 +717,14 @@ class Writer:
                 with self.cond:
                     self.busy = False
                     self.cond.notify_all()
-                    self.cond.wait_for(lambda: self.dirty or self.want_check or self.closing)
+                    self.cond.wait_for(lambda: self.dirty or self.want_look or self.want_check or self.closing,
+                                       max(1.0, self.looked + LOOK_S - time.monotonic()))
                     self.busy = True
                 if self.dirty and not self.closing:
-                    time.sleep(MERGE_S)
+                    self._pause(MERGE_S)
                 self._drain()
+                if not self.closing and time.monotonic() - self.looked >= LOOK_S:
+                    self._look()
                 if self.want_check and not self.closing:
                     self._check()
                     self.want_check = False
@@ -634,8 +741,9 @@ class Writer:
             except sqlite3.Error:
                 pass
 
-    def _take(self, items: list[tuple[str, bool]]) -> None:
-        """These files into the database, in one transaction."""
+    def _take(self, items: list[tuple[str, bool]]) -> bool:
+        """These files into the database, in one transaction; False when one
+        could not be read and stays on the list."""
         failed = []
         # A log before its room file, which holds the messages when there is no log.
         items = sorted(items, key=lambda i: not i[0].endswith(".jsonl"))
@@ -660,14 +768,56 @@ class Writer:
                 for path in failed:
                     self.dirty[path] = True
             time.sleep(0.25)
+        return not failed
 
     def _drain(self) -> None:
         while not self.closing:
             with self.cond:
-                items, self.dirty = list(self.dirty.items()), {}
-            if not items:
-                return
-            self._take(items)
+                items, self.dirty, told = list(self.dirty.items()), {}, self.told
+                look, self.want_look = self.want_look, False
+            whole = not items or self._take(items)
+            if look:
+                self._take_projects()
+            with self.cond:
+                if whole:
+                    self.taken = told
+                if self.taken >= self.told:
+                    self.hurry = False
+                self.cond.notify_all()
+                if not self.dirty and not self.want_look:
+                    return
+
+    def _take_projects(self) -> int:
+        if PROJECT_FILES is None:
+            return 0
+        paths = PROJECT_FILES()
+        self.store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            n = self.store.take_project_files(paths)
+            self.store.conn.execute("COMMIT")
+            return n
+        except BaseException:
+            if self.store.conn.in_transaction:
+                self.store.conn.execute("ROLLBACK")
+            raise
+
+    def _look(self) -> None:
+        """Take what was changed outside the hub, which nobody tells. A file
+        written this moment is left: its own save tells of it."""
+        self.looked = time.monotonic()
+        held, disk = self.store.held(), scan(self.dir)
+        fresh = time.time_ns() - 2 * 10 ** 9
+        todo = sorted(p for p in held.keys() | disk.keys()
+                      if held.get(p) != disk.get(p) and disk.get(p, (0, 0))[0] < fresh)
+        with self.cond:
+            todo = [p for p in todo if p not in self.dirty]
+        if todo:
+            self._refuse_lost(todo)
+            for i in range(0, len(todo), 20):
+                self._take([(p, True) for p in todo[i:i + 20]])
+                self._drain()
+            print(f"[database] {len(todo)} files were changed outside the hub (first: {todo[0]})", flush=True)
+        self._take_projects()
 
     def _catch_up(self) -> None:
         """Read what is not in the database as it is on the disk: all of it the
@@ -699,6 +849,15 @@ class Writer:
             self.done += sum(p in disk for p in todo[i:i + 20])
             self._drain()
             self._rest(t)
+        again = self.store.without_facts()      # read by a version with other facts, or none
+        for room in again:
+            if self.closing:
+                return
+            t = time.monotonic()
+            self.store._facts(room, None, self.store._bodies(room))
+            self._drain()
+            self._rest(t)
+        self._take_projects()
         if todo:
             update_status(self.dir, catchUp={"at": time.time(), "files": len(todo), "first": first,
                                              "seconds": round(time.time() - t0, 1)})
@@ -708,6 +867,9 @@ class Writer:
             self._import_seconds({**imp, "finished": time.time()}, t0)
         self.files_right = False            # that word was about this loss, not the next one
         self.ready, self.phase = True, "on"
+        if again and not first:             # the last check knew nothing of these facts
+            with self.cond:
+                self.want_check = True
 
     def _import_seconds(self, imp: dict, since: float) -> None:
         """Save the import's record with this run's time added."""
@@ -726,9 +888,10 @@ class Writer:
 
     def _rest(self, since: float) -> None:
         """Leave the hub half of the time during long work."""
-        time.sleep(min(1.0, time.monotonic() - since))
+        self._pause(min(1.0, time.monotonic() - since))
 
     def _check(self) -> None:
+        global _REPAIRS
         self.phase = "checking"
         began, t0 = time.time(), time.monotonic()
         damage = self.store.damage()
@@ -751,6 +914,8 @@ class Writer:
             else:
                 differences.append({"path": path, "what": what})
             self._rest(t)
+        for path, what in self._project_files_differ():
+            differences.append({"path": path, "what": what})
         if self.closing:
             return                          # switched off during the last file
         record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, len(chats))
@@ -763,8 +928,17 @@ class Writer:
             history = (f"All past history is in the database: {imp['files']:,} files{took}"
                        f"{_copy_place(self.dir)}. ")
         if differences:
-            self._refuse_lost(d["path"] for d in differences)
-            self._take([(d["path"], True) for d in differences])
+            ours = [d["path"] for d in differences if area_of(d["path"])]
+            self._refuse_lost(ours)
+            self._take([(p, True) for p in ours])
+            # A row can be wrong while its file's time and size are right.
+            self.store.conn.executemany("DELETE FROM project_files WHERE path=?",
+                                        [(d["path"],) for d in differences if d["path"] not in ours])
+            self._take_projects()
+            self._drain()                   # a file held open by another program is taken again here
+            if self.closing:
+                return                      # maybe not put right
+            _REPAIRS += 1
             told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}; all of them are in "
@@ -775,17 +949,38 @@ class Writer:
         elif history:
             _say(self, f"{history}Compared with the files, byte for byte: {same:,} the same, no differences"
                        + (f"; {moving:,} in use and not compared, the check tonight takes them" if moving else "")
-                       + ". The hub still reads its files only.")
+                       + ". The files stay the master.")
         if imp:
             update_status(self.dir, **{"import": {**imp, "checked": began}})
         self.phase = "on"
+
+    def _project_files_differ(self) -> list[tuple[str, str]]:
+        """The project.json files that are not as the database holds them."""
+        if PROJECT_FILES is None:
+            return []
+        bad = []
+        for attempt in range(3):            # one may be written this moment
+            self._take_projects()
+            held = dict(self.store.conn.execute("SELECT path, body FROM project_files"))
+            now = {}
+            for p in PROJECT_FILES():
+                with contextlib.suppress(OSError):
+                    if got := _read(p):
+                        now[str(p)] = got[1]
+            bad = [(p, "the database holds other bytes, or it is on one side only")
+                   for p in sorted(held.keys() | now.keys()) if held.get(p) != now.get(p)]
+            if not bad or self.closing:
+                return []
+            time.sleep(0.3)
+        return bad
 
     # -- for the hub
 
     def flush(self, timeout: float = 30) -> bool:
         """Wait until everything told so far is in (tests, a stop)."""
         with self.cond:
-            return self.cond.wait_for(lambda: not self.busy and not self.dirty and not self.want_check
+            return self.cond.wait_for(lambda: not self.busy and not self.dirty and not self.want_look
+                                      and not self.want_check
                                       or self.phase == "ended", timeout)
 
     def close(self, timeout: float = 5) -> None:
@@ -836,7 +1031,7 @@ def record_check(state_dir: Path, began: float, same: int, moving: int, differen
             f.writelines(json.dumps({"at": began, **d}) + "\n" for d in differences)
     clean = None if differences else read_status(state_dir).get("cleanSince") or began
     update_status(state_dir, cleanSince=clean, lastCheck={
-        "at": began, "seconds": round(seconds, 1), "same": same, "notCompared": moving, "chats": chats,
+        "at": began, "facts": FACTS[0] if FACTS else None, "seconds": round(seconds, 1), "same": same, "notCompared": moving, "chats": chats,
         "differences": len(differences), "shown": differences[:SHOWN_DIFFERENCES]})
 
 
@@ -870,6 +1065,38 @@ def note(area: str, room_id: str = "", whole: bool = False) -> None:
         w.note(area, room_id, whole)
     except Exception as e:      # noqa: BLE001 — a save never fails for the database
         _stopped(w, f"{type(e).__name__}: {e}")
+
+
+def note_projects() -> None:
+    """A project.json was written, made or removed (they lie outside the
+    state folder). Never raises."""
+    w = _WRITER
+    if w is not None:
+        w.note_projects()
+
+
+def reader(settle_s: float = 0.0) -> tuple[object, "Path"] | None:
+    """For one who reads the database now: (the writer, the state folder) when
+    all told so far is in, waiting ``settle_s`` for it at most; else None."""
+    w = _WRITER
+    if w is None or not w.ready or not w.settle(settle_s):
+        return None
+    return w, w.dir
+
+
+def folder() -> "Path | None":
+    """The state folder whose database is written now, up to date or not."""
+    w = _WRITER
+    return w.dir if w else None
+
+
+_REPAIRS = 0
+
+
+def repairs() -> int:
+    """How often a check put the database right in this program. What was read
+    before is read again then: a repair changes no file's time or size."""
+    return _REPAIRS
 
 
 def _say(w: Writer, text: str) -> bool:
@@ -1097,7 +1324,7 @@ def maybe_tick(now: float | None = None) -> None:
 
 
 def may_read() -> bool:
-    """Whether a later step may read the database on this hub: it is written,
+    """Whether the database may be read on this hub: it is written,
     every file is in, and the last check found all of it the same."""
     w = _WRITER
     return bool(w and w.ready and read_status(w.dir).get("cleanSince"))
@@ -1493,7 +1720,8 @@ def hub_answers(state_dir: Path) -> bool:
 
 def roundtrip(state_dir: Path) -> dict:
     """Files, database, files: a new database from ``state_dir`` (only read),
-    files from it, and every byte compared."""
+    files from it, and every byte compared. A running hub writes meanwhile: a
+    file that changed since it was read is counted (``moving``), not compared."""
     state_dir = Path(state_dir)
     with tempfile.TemporaryDirectory(prefix="ens-roundtrip-") as tmp:
         t0 = time.monotonic()
@@ -1509,18 +1737,22 @@ def roundtrip(state_dir: Path) -> dict:
             raw = [p for p, in store.conn.execute("SELECT path FROM files WHERE raw IS NOT NULL")]
             counts = {t: store.conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
                       for t in ("chats", "messages", "points", "projects", "records")}
+            held = store.held()
         finally:
             store.close()
         t2 = time.monotonic()
         out = rebuild(Path(tmp) / DB_NAME, Path(tmp) / "files")
         t3 = time.monotonic()
-        wrong = columns
+        wrong, moving = columns, 0
         for path in paths:
-            if (state_dir / path).read_bytes() != (Path(tmp) / "files" / path).read_bytes():
+            now, back = _read(state_dir / path), _read(Path(tmp) / "files" / path)
+            if now is None or now[0] != held.get(path):
+                moving += 1
+            elif back is None or now[1] != back[1]:
                 wrong.append(f"{path}: other bytes")
         extra = [p.relative_to(Path(tmp) / "files").as_posix() for p in (Path(tmp) / "files").rglob("*") if p.is_file()]
         wrong += [f"{p}: not in the state" for p in sorted(set(extra) - set(paths))]
-        return {**out, "rows": counts, "keptAsBytes": raw, "databaseBytes": (Path(tmp) / DB_NAME).stat().st_size,
+        return {**out, "moving": moving, "rows": counts, "keptAsBytes": raw, "databaseBytes": (Path(tmp) / DB_NAME).stat().st_size,
                 "fillSeconds": round(t1 - t0, 1), "rebuildSeconds": round(t3 - t2, 1), "wrong": wrong}
 
 

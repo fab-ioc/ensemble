@@ -41,6 +41,9 @@ What such an answer reads in the background is not waited for:
   last list of open cards is shown meanwhile (`pending`). When the read ends
   with another list, that is counted as `inbox`, `points` and `tasks`, and as
   `chat` for the cards the chat itself lists.
+- A transcript that must be read whole while the task list is built (its cost,
+  its last word, its tickets, a Codex conversation's title). The list shows what
+  was known before; another answer is counted as `sessions`.
 - The threads of a PO chat nobody opened since the hub started, looked at again
   after 30 s at the earliest; another look is counted as `inbox`.
 - The threads of a PO chat that was opened: the Inbox uses the last index the

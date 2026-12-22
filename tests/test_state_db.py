@@ -96,6 +96,7 @@ class Folder(unittest.TestCase):
         self.put("ask-repeats-since", "1700000000.5")
         self.put("projects.json", json.dumps([{"id": "p1", "name": "One", "path": "/x"}, "odd"], indent=2))
         self.put("boards.json", '{"p1": {}}')
+        self.put("closed_projects.json", '{"p2": {"path": "/y"}}')
         self.put("settings.json", "{}")                 # not held
         self.put(f"rooms/{ROOM}.json.tmp", "{}")
         self.put("points/notes.json", "{}")
