@@ -3,6 +3,7 @@ ensemble_report kind progress, where the hub keeps it, who is told to write
 it, and that it wakes nobody and asks nothing."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import subprocess
 import sys
