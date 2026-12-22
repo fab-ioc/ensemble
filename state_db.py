@@ -751,11 +751,16 @@ class Writer:
             else:
                 differences.append({"path": path, "what": what})
             self._rest(t)
+        if self.closing:
+            return                          # switched off during the last file
         record_check(self.dir, began, same, moving, differences, time.monotonic() - t0, len(chats))
         imp = self._unchecked()
         history = ""
         if imp and imp["files"]:
-            history = (f"All past history is in the database: {imp['files']:,} files in {imp.get('seconds', 0):.0f} s"
+            took = imp.get("seconds", 0)
+            # A run that was killed did not save its time.
+            took = f", copied in {'at least ' * (imp['runs'] > 1)}{took:.0f} s" if took >= 1 else ""
+            history = (f"All past history is in the database: {imp['files']:,} files{took}"
                        f"{_copy_place(self.dir)}. ")
         if differences:
             self._refuse_lost(d["path"] for d in differences)
@@ -878,10 +883,35 @@ def _say(w: Writer, text: str) -> bool:
     return False
 
 
+def _was_all_in(status: dict) -> bool:
+    """Whether the past history was all in once, by the status alone. A hub
+    filled before there was a record of the import has only its catch-up,
+    which was written when that was done."""
+    imp = status.get("import")
+    return bool(imp.get("finished") if imp else status.get("catchUp"))
+
+
+def _all_in(state_dir: Path, status: dict) -> bool:
+    """The same, and the database still holds it: not deleted or put aside since."""
+    db = Path(state_dir) / DB_NAME
+    if not db.exists() or not _was_all_in(status):
+        return False
+    try:
+        conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            return conn.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def _copy_place(state_dir: Path) -> str:
     """Where the full copy is, for a sentence to the PO; "" when none was made."""
     path = (read_status(state_dir).get("copy") or {}).get("path")
-    return f" (the full copy of the hub's files made before: [{Path(path).name}]({path}))" if path else ""
+    if not path or not Path(path).is_file():
+        return ""
+    return f" (the full copy of the hub's files made before: [{Path(path).name}]({path}))"
 
 
 def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
@@ -907,7 +937,7 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
             if lost else
             f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
             "the database stays off on this hub until it is started again."
-            + ("" if (read_status(w.dir).get("import") or {}).get("finished") else
+            + ("" if _was_all_in(read_status(w.dir)) else
                f" The past history is not all in yet{_copy_place(w.dir)}; started again, it goes on where it was."))
 
     def tell() -> None:
@@ -953,7 +983,7 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
     try:
         status = read_status(state_dir)
         copy = status.get("copy")
-        if not (status.get("import") or {}).get("finished"):
+        if not _all_in(state_dir, status):
             if copy and not Path(copy["path"]).is_file():
                 copy = None             # no import without its full copy
             _room_for_import(state_dir, copying=not copy)

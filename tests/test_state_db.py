@@ -814,14 +814,61 @@ class TheImport(Folder):
         self.assertEqual((taken, got["copy"], got["import"]["runs"]), ([], st["copy"], 1))
         self.assertEqual(len(self.told), 2)
 
-    def test_a_new_database_is_filled_and_compared_again(self):
+    def little_room(self):
+        return mock.patch.object(state_db.shutil, "disk_usage", return_value=mock.Mock(free=1000))
+
+    def filled_and_gone(self) -> Path:
         self.fill()
-        self.finish()
+        copy = Path(self.finish()["copy"]["path"])
         state_db.stop()
         for end in ("", "-wal", "-shm"):
             Path(f"{self.db()}{end}").unlink(missing_ok=True)
-        self.assertEqual(self.finish()["import"]["runs"], 1)
-        self.assertEqual(len(self.told), 2)
+        self.told.clear()
+        return copy
+
+    def test_a_filled_hub_needs_no_room_and_no_second_copy(self):
+        self.fill()
+        copy = Path(self.finish()["copy"]["path"])
+        for before in ({}, {"import": None}):       # as it is, and as #491 left it
+            with self.subTest(before):
+                state_db.stop()
+                state_db.update_status(self.dir, **before)
+                copy.unlink(missing_ok=True)
+                with self.little_room():
+                    st = self.finish()
+                self.assertNotIn("stopped", st)
+                self.assertFalse(copy.exists())
+        self.assertNotIn(str(copy), self.told[-1])  # no link to a file that is gone
+
+    def test_a_new_database_is_filled_and_compared_again(self):
+        copy = self.filled_and_gone()
+        copy.unlink()
+        st = self.finish()
+        self.assertEqual(st["import"]["runs"], 1)
+        self.assertTrue(Path(st["copy"]["path"]).is_file())
+        self.assertEqual(len(self.told), 1)
+        self.assertIn(st["copy"]["path"], self.told[0])
+
+    def test_a_new_database_needs_room_too(self):
+        self.filled_and_gone()
+        with self.little_room():
+            self.start()
+            self.assertTrue(until(lambda: self.told))
+        self.assertIn("not enough free space", self.told[0])
+        self.assertFalse(self.db().exists())
+
+    def test_a_damaged_database_needs_room_too(self):
+        self.fill()
+        self.finish()
+        state_db.stop()
+        self.db().write_bytes(b"not a database" * 999)
+        state_db.update_status(self.dir, stopped={"at": 1.0, "reason": "damaged"})
+        self.told.clear()
+        with self.little_room():
+            self.assertEqual(state_db.start_again(self.dir, self.told.append), "")
+            self.assertTrue(until(lambda: self.told))
+        self.assertIn("not enough free space", self.told[0])
+        self.assertFalse(self.db().exists())
 
 
 class TheCheck(Folder):

@@ -94,10 +94,13 @@ on the database's own thread; no page and no save waits for it.
 - When everything is in, the check below runs at once. The PO gets one message:
   how many files, how long, where the full copy is, and what the check found.
   A hub that ended before the check does it at its next start.
-- A hub filled before there was a record of the import is only compared.
+- A hub filled before there was a record of the import is only compared: no
+  check of the room, no second copy.
 
 It is done once. A database that was deleted or put aside is filled and compared
-again in the same way.
+again in the same way, with the same check of the room, and with a new full copy
+when the old one is gone. `checked` in its record means that it was compared, not
+that nothing was found: `lastCheck` and `cleanSince` say that.
 
 Switching off ends the writing and leaves the database where it is. Switching on
 again makes a new full copy, and reads what changed meanwhile. The newest three
