@@ -197,10 +197,35 @@ class Same(Inbox):
         read, real = [], db_inbox._messages
         self.chat(A, msg(1, "user", "Go"))
         self.saved(A)
-        with mock.patch.object(db_inbox, "_messages", lambda c, rid, f: read.append(rid) or real(c, rid, f)):
+        with mock.patch.object(db_inbox, "_messages", lambda c, rid, *more: read.append(rid) or real(c, rid, *more)):
             db_inbox.room_index()
             db_inbox.room_index()
         self.assertEqual(read, [A])
+
+    def test_a_chat_that_changes_parses_only_what_is_new(self):
+        self.world()
+        self.trusted()
+        self.way = "database"
+        db_inbox.room_index()
+        first = [msg(1, "user", "Go"), msg(2, "claude", ASK, "user"), msg(3, "x", "one")]
+
+        def texts(*msgs):
+            """The chat has these now: what is parsed for it, and what the Inbox reads."""
+            self.chat(A, *msgs)
+            self.saved(A)
+            with mock.patch.object(db_inbox, "state_db", mock.Mock(wraps=state_db)) as theirs:
+                room = db_inbox.room(A)
+            parsed = sorted(json.loads(c.args[0])["id"] for c in theirs._parsed.call_args_list)
+            return parsed, [(m["id"], m["text"]) for m in room["messages"]]
+
+        self.assertEqual(texts(*first), (["m1", "m2", "m3"], [("m1", "Go"), ("m2", ASK), ("m3", "one")]))
+        self.assertEqual(texts(*first, msg(4, text="two"))[0], ["m4"])
+        # a message written over in its place is read as it is now
+        first[1] = msg(2, "claude", ASK.replace("Blue", "Green"), "user")
+        got = texts(*first, msg(4, text="two"))
+        self.assertEqual(got[0], ["m2"])
+        self.assertIn(("m2", first[1]["text"]), got[1])
+        self.assertEqual(texts(msg(9, text="new"))[1], [("m9", "new")])
 
     def test_whether_a_message_is_there_is_asked_of_all_of_them(self):
         self.chat(A, msg(1), msg(2, "user"), msg(3, "user"), messages=[msg(8)])

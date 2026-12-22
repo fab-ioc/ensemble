@@ -65,6 +65,8 @@ class _Kept:
     def __init__(self, held):
         self.held, self.repairs = held, None
         self.rooms: dict[str, tuple] = {}       # room id -> (its card in held.cards, its index entry)
+        # room id -> {place: (the line, its message)}, of a room read more than once
+        self.lines: dict[str, dict[int, tuple[str, object]]] = {}
         self.version = None                     # PRAGMA data_version of the stats below
         self.stats: dict[str, tuple] = {}       # ledger path -> (mtime, size)
         self.ledgers: dict[str, tuple] = {}     # room id -> (that stat, the ledger or None)
@@ -82,6 +84,7 @@ def _kept(got: tuple) -> _Kept:
     if _KEPT.repairs != state_db.repairs():     # a repair changes no time or size
         _KEPT.repairs = state_db.repairs()
         _KEPT.rooms.clear()
+        _KEPT.lines.clear()
         _KEPT.ledgers.clear()
     return _KEPT
 
@@ -94,8 +97,10 @@ def _let_go() -> None:
 state_db.LET_GO.append(_let_go)
 
 
-def _messages(conn, room_id: str, facts) -> Short:
-    """The room's messages the rules look at, of the moment of its facts."""
+def _messages(conn, room_id: str, facts, lines: dict | None = None) -> Short:
+    """The room's messages the rules look at, of the moment of its facts.
+    ``lines``: those of the time before, parsed; a line that is still the same
+    is not parsed again. It holds this time's afterwards."""
     s = facts.state["inbox"]
     rows = s["n"] - len(facts.inline)           # the first of the messages in the room file
     places = inbox_facts.wanted(s)
@@ -103,9 +108,14 @@ def _messages(conn, room_id: str, facts) -> Short:
     found: list = []
     for n in range(0, len(logged), 500):
         some = logged[n:n + 500]
-        found += conn.execute(f"SELECT body FROM messages WHERE chat=? AND seq IN ({','.join('?' * len(some))}) "
+        found += conn.execute(f"SELECT seq, body FROM messages WHERE chat=? AND seq IN ({','.join('?' * len(some))}) "
                               "ORDER BY seq", (room_id, *some)).fetchall()
-    msgs = [state_db._parsed(b) for b, in found]
+    before = lines or {}
+    now = {at: hit if (hit := before.get(at)) and hit[0] == b else (b, state_db._parsed(b)) for at, b in found}
+    if lines is not None:
+        lines.clear()
+        lines.update(now)
+    msgs = [m for _b, m in now.values()]
     msgs += [facts.inline[at - rows] for at in places if at >= rows]
     return Short([m for m in msgs if isinstance(m, dict)], facts.state["turns"], room_id, facts.inline)
 
@@ -115,13 +125,16 @@ def _entry(k: _Kept, room_id: str) -> dict | None:
     card = k.held.cards.get(room_id)
     if card is None:
         k.rooms.pop(room_id, None)
+        k.lines.pop(room_id, None)
         return None
     hit = k.rooms.get(room_id)
     if hit and hit[0] is card:
         return hit[1]
     revision, room, facts = card
     room = {f: v for f, v in room.items() if f != chatroom.CARD_KEY}
-    room["messages"] = _messages(k.held.store.conn, room_id, facts)
+    # A chat that changed changes again: only those keep their lines.
+    lines = k.lines.setdefault(room_id, {}) if hit else None
+    room["messages"] = _messages(k.held.store.conn, room_id, facts, lines)
     entry = {"id": room["id"], "signature": revision, "room": room}
     k.rooms[room_id] = (card, entry)
     return entry
@@ -141,6 +154,7 @@ def _index(k: _Kept) -> list[dict]:
     db_lists._refresh(k.held)
     for gone in k.rooms.keys() - k.held.cards.keys():
         del k.rooms[gone]
+        k.lines.pop(gone, None)
     return [e for e in [_entry(k, rid) for rid in list(k.held.cards)] if e]
 
 
