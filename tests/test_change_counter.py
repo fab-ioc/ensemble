@@ -232,7 +232,10 @@ class EachKind(Counted):
         self.addCleanup(d.agent_hooks.forget, "pty-487")
         self.assertEqual(say("UserPromptSubmit"), {("sessions", self.rid)})
         self.assertEqual(say("PreToolUse", tool_name="Bash"), set())
+        # The first step of a kind is told, the ones after it within seconds not.
+        self.assertEqual(say("PostToolUse", tool_name="Bash"), {("sessions", self.rid)})
         self.assertEqual(say("PostToolUse", tool_name="Bash"), set())
+        self.assertEqual(say("PostToolUse", tool_name="Edit"), set())
         self.assertEqual(say("Stop"), {("sessions", self.rid)})
 
     def test_a_terminal_starts_stops_and_dies(self):

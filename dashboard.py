@@ -16375,9 +16375,9 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
         reported = {}
     try:
         run_state = attention.run_by_room()
-        run_since = attention.run_since_by_room() if "command" in run_state.values() else {}
+        run_since, doing = attention.run_since_by_room(), attention.doing_by_room()
     except Exception:
-        run_state, run_since = {}, {}
+        run_state, run_since, doing = {}, {}, {}
     try:
         po_room_ids = {p.get("poRoomId") for p in load_projects() if p.get("poRoomId")}
         shown_sig = (seat_model_shown("claude"), seat_model_shown("codex"))
@@ -16477,8 +16477,13 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
                 "isLive": live, "status": "busy" if (live and busy) else "idle",
                 # Not working, but its turn ended waiting on a command of its
                 # own, which wakes it when it ends (ED-212): "running a command".
-                **({"runState": "command", "runSince": run_since.get(rid) or 0}
-                   if live and run_state.get(rid) == "command" else {}),
+                **({"runState": "command"} if live and run_state.get(rid) == "command" else {}),
+                # Since when it is working, waiting, idle or on that command
+                # (missing: not known), the last step and to-do item its hooks
+                # showed (ED-507), and when it was stopped.
+                "runSince": (run_since.get(rid) or None) if live else None,
+                "doing": doing.get(rid) if live else None,
+                "stoppedAt": None if live else (rm.get("stoppedAt") or None),
                 # `status` above is the activity dot; the action bar needs the
                 # room's own lifecycle (active / paused / waiting_human) and
                 # whether a resume is under way, as the pop-out reads them.
@@ -16519,10 +16524,12 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
                 # board poll carries this row.
                 "reviewAllocations": [a for a in (rm.get("reviewAllocations") or [])
                                       if isinstance(a, dict) and a.get("changed")][-1:],
-                # {state, reason, agentIdentity, since, askKind} when this task
+                # {state, reason, agentIdentity, since, askKind, and an open
+                # ask's quote, askId, askPart} when this task
                 # needs a human; askKind names what it put to them.
                 "attention": ({k: v for k, v in att_by_room[rid].items()
-                               if k in ("state", "reason", "agentIdentity", "since", "askKind")}
+                               if k in ("state", "reason", "agentIdentity", "since", "askKind",
+                                        "quote", "askId", "askPart")}
                               if rid in att_by_room else None),
                 # {since, kind, line, agent}: an ask its PO has not answered
                 # yet (task → PO → CEO) — shown quietly, it is not the CEO's.

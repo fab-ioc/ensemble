@@ -33,6 +33,13 @@ nothing here and the screen rules until the next hook; a relaunched agent has a
 new terminal, so nothing an older run said can stick to it. Codex has no hooks
 and never appears here.
 
+Three facts go with the state, for the task's line on the page (ED-507):
+``turnAt`` (when the turn it is in began), ``step`` (the last tool call of the
+agent itself that came back, in plain words, and when) and ``todo`` (the item
+of its own to-do list it is on, and the next one). Nothing here is guessed: a
+turn whose start was not seen (the hub restarted in the middle) has no
+``turnAt``.
+
 An event is accepted only from a terminal the hub owns whose room and identity
 match what the hook claims, so a stray or forged post can at most misreport the
 agent that sent it.
@@ -58,6 +65,26 @@ _NOTIFY_IDLE = ("idle_prompt",)
 # Older Claude Code sends the sentence without a type.
 _MSG_WAITING = re.compile(r"needs your (?:permission|approval|attention)|permission to use", re.I)
 _MSG_IDLE = re.compile(r"waiting for your input", re.I)
+
+# A finished tool call in plain words, for "Last step: ...".
+_STEP_WORDS = {
+    "Edit": "edited a file", "MultiEdit": "edited a file", "NotebookEdit": "edited a file",
+    "Write": "wrote a file", "Read": "read a file", "Grep": "searched the files",
+    "Glob": "searched the files", "Bash": "ran a command", "PowerShell": "ran a command",
+    "WebFetch": "read a web page", "WebSearch": "searched the web",
+    "Agent": "used a helper agent", "Task": "used a helper agent",
+    "Skill": "read its instructions", "AskUserQuestion": "asked a question",
+    "ExitPlanMode": "proposed a plan", "TodoWrite": "updated its to-do list",
+    "TaskCreate": "updated its to-do list", "TaskUpdate": "updated its to-do list",
+    "mcp__ensemble__chat_send": "sent a message", "mcp__ensemble__chat_read": "read its messages",
+    "mcp__ensemble__ensemble_ask": "asked a question", "mcp__ensemble__ensemble_report": "sent a report",
+}
+# A working agent finishes a tool call every few seconds. The page is told of a
+# new kind of step at most this often per terminal, and of the same one again
+# (only its time moved) less often still.
+STEP_NOTE_S = 20.0
+STEP_SAME_NOTE_S = 60.0
+_MAX_TODO = 100
 
 _MAX_AGENTS = 500
 _MAX_WAITS = 50
@@ -104,6 +131,72 @@ def state_of(event: dict) -> tuple[str, str]:
     # PermissionDenied (Claude's safety check refused a tool call) is news, not
     # a state: the agent carries on. ``record`` keeps it on the entry.
     return "", ""
+
+
+def step_words(tool: str) -> str:
+    """What a finished call of ``tool`` is called on the page."""
+    if tool in _STEP_WORDS:
+        return _STEP_WORDS[tool]
+    m = re.match(r"mcp__(.+?)__", tool or "")
+    if m:
+        return f"used {m.group(1).replace('_', ' ')}"
+    return f"used {tool}" if tool else ""
+
+
+def _note_turn(held: dict, was: dict | None, name: str, at: float) -> None:
+    """Keep when the turn began. ``was`` is what the agent last said before this
+    event. A prompt sent into a running turn does not start another one."""
+    base = held["base"]
+    if not base or base is was:
+        return
+    if base["state"] != "working":
+        held.pop("turnAt", None)
+    elif was and was["state"] == "working" and not was["stale"]:
+        return
+    elif name == "UserPromptSubmit" or was:
+        held["turnAt"] = at
+    else:
+        held.pop("turnAt", None)        # already in a turn when first heard of
+
+
+def _note_todo(held: dict, event: dict, at: float) -> None:
+    """Take what a finished to-do call changed (``agent_hook.todo_fields``)."""
+    if "todo_now" in event:                     # TodoWrite: the whole list
+        if at >= held.get("todoAt", 0):
+            held["todoItems"] = {k: {"text": event[f], "status": st, "at": at}
+                                 for k, f, st in (("now", "todo_now", "in_progress"),
+                                                  ("next", "todo_next", "pending")) if event.get(f)}
+            held["todoAt"] = at
+        return
+    key = event.get("todo_id")
+    if not key:
+        return
+    # One hook runs beside another, so an item's update can come before its
+    # creation: each field is kept by its own time.
+    items = held.setdefault("todoItems", {})
+    item = items.setdefault(key, {"text": "", "status": "pending", "at": 0.0})
+    if event.get("todo_text") and (event.get("tool_name") == "TaskUpdate" or not item["text"]):
+        item["text"] = event["todo_text"]
+    if event.get("todo_status") and at >= item["at"]:
+        item["status"], item["at"] = event["todo_status"], at
+    held["todoAt"] = max(held.get("todoAt", 0), at)
+    while len(items) > _MAX_TODO:
+        items.pop(next(iter(items)))
+
+
+def _todo(held: dict) -> dict | None:
+    """``{now, next, at}``: the to-do item the agent is on and the first one
+    waiting, or None when none is in progress."""
+    items = held.get("todoItems") or {}
+    order = sorted(items, key=lambda k: (0, int(k)) if k.isdecimal() else (1, 0))
+    first = {}
+    for k in order:
+        if items[k]["text"]:
+            first.setdefault(items[k]["status"], items[k])
+    now = first.get("in_progress")
+    if not now:
+        return None
+    return {"now": now["text"], "next": (first.get("pending") or {}).get("text", ""), "at": now["at"]}
 
 
 def _answers(wait: dict, agent: str, tool_use_id: str, tool: str) -> bool:
@@ -184,6 +277,13 @@ def _effective(held: dict | None) -> dict | None:
         who["mode"], who["modeAt"] = held["mode"], held.get("modeAt", 0.0)
     if held.get("denied"):
         who["denied"] = dict(held["denied"])
+    if held.get("step"):
+        who["step"] = dict(held["step"])
+    todo = _todo(held)
+    if todo:
+        who["todo"] = todo
+    if held.get("turnAt") and held["base"] and held["base"]["state"] == "working" and not held["base"]["stale"]:
+        who["turnAt"] = held["turnAt"]
     if held["waits"]:
         w = max(held["waits"], key=lambda w: w["at"])
         return {"state": "waiting", "detail": w["detail"], "event": w["event"], "at": w["at"],
@@ -202,7 +302,17 @@ def _shown(state: dict | None) -> tuple:
     """What of a state a page shows: not each tool call of a working agent."""
     s = state or {}
     return (s.get("state"), s.get("waits"), s.get("detail") if s.get("state") != "working" else "",
-            s.get("limit"), s.get("mode"), s.get("denied"))
+            s.get("limit"), s.get("mode"), s.get("denied"), s.get("turnAt"),
+            {k: v for k, v in (s.get("todo") or {}).items() if k != "at"})
+
+
+def _step_due(held: dict, at: float) -> bool:
+    """Whether the page is told of the step just kept (and that it now is)."""
+    step, told = held["step"], held.get("stepTold") or {"words": "", "at": 0.0}
+    if at - told["at"] < (STEP_SAME_NOTE_S if step["words"] == told["words"] else STEP_NOTE_S):
+        return False
+    held["stepTold"] = {"words": step["words"], "at": at}
+    return True
 
 
 def record(payload, owner, now: float | None = None) -> dict:
@@ -235,14 +345,23 @@ def record(payload, owner, now: float | None = None) -> dict:
                                              "base": None, "waits": []}
         _STATES[pty_id] = held                      # newest last
         held["lastEventAt"] = max(float(held.get("lastEventAt") or 0), at)
-        before = _effective(held)
+        before, was, step_due = _effective(held), held["base"], False
         if state:
             _apply(held, event, state, detail, at)
+            _note_turn(held, was, name, at)
             if not event.get("agent_id") and event.get("session_id"):
                 held["sessionId"] = event["session_id"]
         if not event.get("agent_id") and event.get("permission_mode") \
                 and at >= float(held.get("modeAt") or 0):
             held["mode"], held["modeAt"] = event["permission_mode"], at
+        if name == "SessionStart" and event.get("source") == "clear":
+            held.pop("todoItems", None)         # a new conversation, a new list
+        if name == "PostToolUse" and not event.get("agent_id"):
+            _note_todo(held, event, at)
+            words = step_words(event.get("tool_name") or "")
+            if words and at >= (held.get("step") or {}).get("at", 0):
+                held["step"] = {"words": words, "at": at}
+                step_due = _step_due(held, at)
         if name == "PermissionDenied":
             held["denied"] = {"tool": event.get("tool_name") or "", "reason": event.get("reason") or "",
                               "toolUseId": event.get("tool_use_id") or "",
@@ -257,7 +376,7 @@ def record(payload, owner, now: float | None = None) -> dict:
     changed = (before or {}).get("state") != (after or {}).get("state") or \
         (before or {}).get("at") != (after or {}).get("at")
     with changes.guarded():
-        if _shown(before) != _shown(after):
+        if step_due or _shown(before) != _shown(after):
             changes.note("sessions", room)
     return {"ok": True, "state": (after or {}).get("state", ""), "changed": changed}
 

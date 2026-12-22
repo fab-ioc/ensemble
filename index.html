@@ -2636,6 +2636,11 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .run .dot.warning { background: var(--c-warning-bold); }
   .run .dot.danger { background: var(--c-danger-bold); }
   .run .dot.neutral { background: var(--c-neutral-bold); }
+  .run .dot.fin { background: transparent; box-shadow: inset 0 0 0 2px var(--run-working); }
+  :is(.dp-run, .ldp-st) .dot.off { border-radius: 2px; }
+  /* What it does now, on its card: one line (ED-507). */
+  .cnow { font-size: var(--fs-200); line-height: var(--lh-200); color: var(--fg-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cnow.w { color: var(--c-warning-fg); }
   /* The state word (#289) stays on one line; the card's status line wraps around it. */
   .tstate { white-space: nowrap; flex: 0 0 auto; }
   @keyframes cardpulse {
@@ -3033,10 +3038,6 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     background: var(--surface-sunken); border-radius: var(--r-200);
   }
   .dp-summary.draft { display: flex; align-items: center; gap: var(--s-300); flex-wrap: wrap; }
-  .dp-summary-h {
-    font-size: var(--fs-100); font-weight: 600; text-transform: uppercase;
-    letter-spacing: .05em; color: var(--fg-muted); margin-bottom: 4px;
-  }
   .dp-summary-t { font-size: var(--fs-200); line-height: var(--lh-300); color: var(--fg-subtle); flex: 1; min-width: 0; }
   .dp-summary.draft .dp-summary-t { color: var(--fg); }
   /* Fixed tab set, moving default. Tabs that reorder themselves break
@@ -4373,6 +4374,9 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .ldp-row[aria-current="true"], .ldp-row[data-cur] { background: var(--selected-bg); color: var(--selected-fg); font-weight: 600; }
   .ldp-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ldp-row[data-ldp="all"] { padding-left: 34px; }
+  .ldp-st { flex: none; align-self: flex-start; justify-content: center; width: 22px; height: 17px; }
+  .ldp-two { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .ldp-now { font-weight: 400; font-size: 11px; color: var(--fg-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* #370: a task's or session's 12px icon sits in the project tile's 22px column. */
   .ldp-row > svg.ldp-ico { margin: 0 5px; }
   .ldp-ico { flex: none; display: block; width: 12px; height: 12px; }
@@ -5044,7 +5048,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
       top: calc(var(--top-h) + var(--vv-top, 0px)); height: calc(var(--vv-h, 100dvh) - var(--top-h) - var(--vv-safe, env(safe-area-inset-bottom, 0px)));
     }
   }
-.dp-state-short, .dp-state-narrow { display:none; }
+.dp-state-short { display:none; }
 /* Phone focus (#167): breadcrumb owns the title; metadata owns one row. */
 @media (max-width: 767px) and (pointer: coarse), (max-width: 640px) {
   body.row2 { --header-h:calc(2 * var(--touch-min) + 1px); }
@@ -5058,12 +5062,13 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   body.dp-docked .dp-meta > .loz { align-self:center; }
   body.dp-docked .dp-meta .dp-state-full { display:none; }
   body.dp-docked .dp-meta .dp-state-short { display:inline; }
+  .dp-summary-phone .now-tx { flex-direction:column; gap:0; line-height:18px; }
+  .now-link a { position:relative; }
+  .now-link a::after { content:''; position:absolute; inset:-13px -8px; }
   body.dp-docked .dp-meta .wf-btn, body.dp-docked .dp-meta .pr-btn { min-height:var(--touch-min); padding:0 var(--s-100); font-size:var(--fs-100); }
   body.dp-docked .dp-meta .wf-btn::after, body.dp-docked .dp-meta .pr-btn::after { content:none; }
-  body.dp-docked #detail-panel .dp-summary { margin:0; padding:0 var(--s-200); border-radius:0; }
-  body.dp-docked #detail-panel .dp-summary-h { display:none; }
+  body.dp-docked #detail-panel .dp-summary { margin:0; padding:0 var(--s-200); border-radius:0; background:transparent; }
   .dp-summary-phone { display:none; }
-  body.dp-docked #detail-panel.has-open-ask .dp-summary { display:none; }
   body.dp-docked #detail-panel .dp-summary > .dp-summary-t { display:none; }
   body.dp-docked #detail-panel .dp-summary-phone { display:block; }
   .dp-summary-phone summary { min-height:var(--touch-min); line-height:var(--touch-min); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; font-size:var(--fs-200); }
@@ -5071,8 +5076,28 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .dk-tab.on { background:var(--selected-bg); color:var(--selected-fg); box-shadow:inset 0 -4px var(--accent); }
 }
 .dp-summary-phone { display:none; }
-/* Shared report and focus marks; the same disclosure serves every width. */
-.dp-summary-phone summary > :is(p, .ln, h3, h4, h5, h6, blockquote, ul, ol, pre) { display:inline; margin:0; font:inherit; }
+/* The now line (ED-507), one disclosure at every width: Now and Next beside
+   each other on a computer, under each other on a phone; the age at the right. */
+.dp-summary-phone summary { display:flex; align-items:center; gap:var(--s-200); min-width:0; list-style:none; color:var(--fg); }
+.dp-summary-phone summary::-webkit-details-marker { display:none; }
+.dp-summary-phone summary::before { content:'\25b6\fe0e'; flex:none; font-size:9px; }
+.dp-summary-phone[open] summary::before { content:'\25bc\fe0e'; }
+.now-tx { flex:1 1 auto; min-width:0; display:flex; gap:0 18px; }
+.now-n { flex:0 1 auto; min-width:0; display:flex; gap:var(--s-100); }
+.now-w, .now-x { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.now-x { flex:0 1 auto; color:var(--fg-subtle); }
+.now-link { flex:none; }
+.now-link a { color:var(--link); }
+.now-src, .now-age { color:var(--fg-muted); }
+.now-age { flex:none; white-space:nowrap; }
+.now-age.old { color:var(--c-warning-fg); font-weight:600; }
+/* The notice's colour runs from edge to edge of the header. */
+body #detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg); box-shadow:calc(-1 * var(--s-200)) 0 var(--c-warning-bg), var(--s-200) 0 var(--c-warning-bg); }
+.now-warn summary .now-w > b { color:var(--c-warning-fg); }
+.now-h { display:block; color:var(--fg); }
+.now-plan { margin:var(--s-050) 0 var(--s-200); padding-left:18px; }
+.now-plan .d { color:var(--fg-muted); text-decoration:line-through; }
+.now-plan .n { font-weight:600; color:var(--fg); }
 .dp-summary-phone .dp-summary-t { white-space:normal; overflow-wrap:anywhere; }
 #detail-panel.is-live .dp-summary-phone .dp-summary-t { display:block; -webkit-line-clamp:unset; overflow:auto; }
 .dp-summary-phone .dp-summary-t > :first-child { margin-top:0; }
@@ -5094,10 +5119,10 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   body.dp-docked #detail-panel .dp-close { display:none; }
   #detail-panel .dp-meta { grid-column:2; grid-row:1; margin:0; padding:0; gap:var(--s-200); min-width:0; flex-wrap:nowrap; }
   #detail-panel .dp-meta > * { flex-shrink:0; white-space:nowrap; align-self:center; }
+  #detail-panel .dp-meta > .dp-run { flex-shrink:1; min-width:0; overflow:hidden; }
   #detail-panel .dp-meta .dp-when { margin-left:0; white-space:nowrap; }
   #detail-panel .dp-actions { grid-column:3; grid-row:1; margin:0; padding:0; }
   #detail-panel .dp-summary { grid-column:1 / -1; margin:0; padding:0; min-width:0; background:transparent; }
-  #detail-panel .dp-summary-h, #detail-panel .dp-summary:not(.draft) > .dp-summary-t { display:none; }
   #detail-panel .dp-summary-phone { display:block; }
   .dp-summary-phone summary { height:28px; line-height:28px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; font-size:var(--fs-200); }
   .dp-summary-phone .dp-summary-t { max-height:160px; overflow:auto; padding-bottom:var(--s-200); }
@@ -5118,10 +5143,6 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   #detail-panel .dp-meta .dp-state-short { display:inline; }
   #detail-panel .dp-meta { gap:var(--s-100); }
   #detail-panel .wf-btn, #detail-panel .pr-btn { padding-inline:var(--s-100); }
-  #detail-panel .dp-meta > .loz:has(.dp-state-narrow) .dp-state-short { display:none; }
-  #detail-panel .dp-state-narrow { display:inline; }
-  #detail-panel .dp-run .dp-state-full, #detail-panel .dp-run .dp-state-short { display:none; }
-  #detail-panel .dp-run .run { font-size:0; gap:0; }
   #detail-panel .dp-meta { gap:var(--s-050); }
   #detail-panel .dp-actions .am-primary { font-size:0; padding:0; width:32px; min-width:32px; }
   #detail-panel .dp-actions .am-primary::after { content:'\25b6'; font-size:var(--fs-200); }
@@ -6107,8 +6128,10 @@ const fmtAgo = secs => {
 // nodes, so no click fires), drops focus to <body>, and loses hover. They
 // render into <span data-ago="epoch seconds">, are left out of every render
 // signature, and are patched in place, the way the board's .cwhen always was.
-const agoSpan = ts => `<span data-ago="${ts == null ? '' : Number(ts)}">`
-  + `${esc(fmtAgo(ts == null ? null : Date.now() / 1000 - ts))}</span>`;
+const agoSpan = (ts, long) => `<span data-ago="${ts == null ? '' : Number(ts)}"${long ? ' data-ago-long' : ''}>`
+  + `${esc((long ? fmtAgoLong : fmtAgo)(ts == null ? null : Date.now() / 1000 - ts))}</span>`;
+// "12 min", "1 h": an age read as words, "12 min ago" (the now line, ED-507).
+const fmtAgoLong = secs => fmtAgo(secs).replace(/^(\d+)([smhd])$/, (_, n, u) => `${n} ${{ s: 's', m: 'min', h: 'h', d: 'd' }[u]}`);
 // An ask the agent reported is dated by its report, as a time of day: "since
 // 15:55" ("since Sep 17, 15:55" before today). It does not tick.
 function sinceClock(ts) {
@@ -6117,11 +6140,11 @@ function sinceClock(ts) {
   return 'since ' + (d.toDateString() === new Date().toDateString() ? t
     : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t);
 }
-const withoutAgo = html => html.replace(/(<span data-ago="[^"]*">)[^<]*/g, '$1');
+const withoutAgo = html => html.replace(/(<span data-ago="[^"]*"[^>]*>)[^<]*/g, '$1');
 function tickAgo(root) {
   const now = Date.now() / 1000;
   root.querySelectorAll('[data-ago]').forEach(el => {
-    const t = el.dataset.ago === '' ? '-' : fmtAgo(now - Number(el.dataset.ago));
+    const t = el.dataset.ago === '' ? '-' : ('agoLong' in el.dataset ? fmtAgoLong : fmtAgo)(now - Number(el.dataset.ago));
     if (el.textContent !== t) el.textContent = t;
   });
 }
@@ -7367,27 +7390,24 @@ function priorityPicker(r, isRoom) {
 // they are reference rather than headline.
 // A task in a project with a PO asks its PO, not you (task → PO → CEO): the
 // row says so quietly, in the neutral tone — it is not on your list.
-function poWaitLoz(r, compact = false) {
+function poWaitLoz(r) {
   const w = r.waitingOnPo;
   if (!w) return '';
   const at = w.since ? new Date(w.since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   const tip = `${w.kind === 'blocked' ? 'Blocked' : 'Asked its PO'}${at ? ' at ' + at : ''}${w.line ? ': ' + w.line : ''}`;
-  return `<span class="loz neutral" title="${esc(tip)}">${compact ? '<span class="dp-state-full">waiting for the PO</span><span class="dp-state-short">PO reply</span>' : 'waiting for the PO'}</span>`;
+  return `<span class="loz neutral" title="${esc(tip)}">waiting for the PO</span>`;
 }
 
+// The run state says since when, and what needs you (ED-507); only a stall
+// keeps a lozenge beside it, since the agent is idle and stalled at once.
 function detailMeta(r, isLive, isRoom, now) {
-  const attn = ATTENTION_BY_ROOM.get(r.roomId) || r.attention || null;
-  const tone = (attn && (attn.state === 'agent_gone' || attn.state === 'blocked')) ? 'danger'
-             : (attn && attn.state === 'stalled') ? 'neutral' : 'warning';
-  const attnLoz = attn
-    ? `<span class="loz ${tone}" title="${esc(attn.reason || '')}"><span class="dp-state-full">${esc(ATTN_LABEL[attn.state] || attn.state)}</span><span class="dp-state-short">${esc(attn.state === 'waiting_for_you' ? 'Your reply' : ATTN_LABEL[attn.state] || attn.state)}</span><span class="dp-state-narrow">${esc(attn.state === 'waiting_for_you' ? 'Reply' : attn.state === 'agent_gone' ? 'Gone' : ATTN_LABEL[attn.state] || attn.state)}</span></span>` : poWaitLoz(r, true);
-  return `<div class="dp-meta">${workflowPicker(r, isRoom)}${attnLoz}${priorityPicker(r, isRoom)}<span class="dp-run">${isRoom ? stateChip(r, true, attn) : runChip(r, true)}</span>
-    <span class="dp-when"><span class="dp-updated-label">updated </span>${agoSpan(r.updatedAt)} ago</span></div>`;
+  const attn = nowAttn(r), room = isRoom && !!r.roomId && !r.draft;
+  const stall = attn && attn.state === 'stalled'
+    ? `<span class="loz neutral" title="${esc(attn.reason || '')}">${esc(ATTN_LABEL.stalled)}</span>` : '';
+  return `<div class="dp-meta">${workflowPicker(r, isRoom)}${stall}${priorityPicker(r, isRoom)}<span class="dp-run">${room ? nowChip(r) : runChip(r, true)}</span>`
+    + (room ? '' : `<span class="dp-when"><span class="dp-updated-label">updated </span>${agoSpan(r.updatedAt)} ago</span>`) + '</div>';
 }
 
-// The summary answers "what did this task do" in one line, before any tab is
-// opened. For a task that never ran there is no answer, and printing a dash is
-// worse than saying nothing — so it carries the truth and the way forward.
 function reportHtml(r, text) {
   const tpl = document.createElement('template');
   tpl.innerHTML = mdIn(r, text);
@@ -7406,14 +7426,145 @@ function detailSummary(r, isRoom) {
       <div class="dp-summary-t">Not started. The spec below is what the agents will be given; Start launches them.</div>
     </div>`;
   }
+  const n = nowLine(r, CHAT_ASK && CHAT_ASK.roomId === r.roomId ? CHAT_ASK : null);
+  if (!n) return '';
   const last = (r.lastAgent || '').trim();
-  if (!last) return '';
   return `<div class="dp-summary">
-    <div class="dp-summary-h">What happened</div>
-    <div class="dp-summary-t">${esc(last.length > 400 ? last.slice(0, 400) + '\u2026' : last)}</div>
-    <details class="dp-summary-phone"><summary aria-label="What happened">${reportHtml(r, last.split('\n')[0])}</summary><div class="dp-summary-t">${reportHtml(r, last)}</div></details>
+    <details class="dp-summary-phone${n.k === 'you' ? ' now-warn' : ''}"${n.askAt ? ` data-ask-room="${esc(r.roomId)}" data-ask-at="${Number(n.askAt)}"` : ''}>`
+    + `<summary>${nowHeadHtml(n, r.roomId)}</summary><div class="dp-summary-t">${nowPlanHtml(r)}<b class="now-h">What happened</b>`
+    + `${last ? reportHtml(r, last) : '<p>Nothing written yet</p>'}</div></details>
   </div>`;
 }
+
+// ---- What a task does now and next (ED-507): begin --------------------------
+// One reading of a row for its header, its board card and its row in the
+// Projects panel: what it waits for, else its own note (progress reports,
+// brief.state), else what the hub saw by itself (doing: its to-do list's item,
+// the last step it finished), else its result or last words. A text the hub
+// does not have is said to be missing, never made up.
+// {k: you|po|working|finished|idle|stopped, label, text, src, next, at, old,
+//  link: {msg, part, word}, askAt}
+const NOW_OLD_S = 1800;         // a note older than this, on a working task, is doubted: "48 min ago?"
+let CHAT_ASK = null;            // the open ask as the task's chat holds it (session.html, showAskLine)
+function nowAttn(r) {
+  const a = (r.roomId && ATTENTION_BY_ROOM.get(r.roomId)) || r.attention || null;
+  return a && !swReported(a) ? a : null;
+}
+// The first line that says something, without Markdown marks.
+function nowWords(text) {
+  for (const l of String(text || '').split('\n')) {
+    const t = l.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^[#>\-*\s]+|[*`]+/g, '').replace(/\s+/g, ' ').trim();
+    if (t) return t;
+  }
+  return '';
+}
+function nowLine(r, ask) {
+  if (r.draft) return null;
+  const lastWords = nowWords(r.lastAgent);
+  if (!r.roomId) return lastWords ? { k: 'idle', label: 'Last', text: lastWords, at: r.updatedAt } : null;
+  const st = (r.brief && r.brief.state) || {}, next = st.next || '';
+  const a = nowAttn(r), w = r.waitingOnPo;
+  if ((a && a.state !== 'stalled') || (ask && ask.to !== 'po')) {
+    const need = a && a.state !== 'stalled' ? a : null, at = need ? need.since : ask.ts;
+    const same = ask && ask.to !== 'po' && Math.abs(ask.ts - at) < 1 ? ask : null;   // the chat's own link to its balloon
+    const q = !need || need.askKind === 'question' || need.askKind === 'asks';
+    const gone = need && need.state === 'agent_gone';
+    const msg = (same && same.mid) || (need && need.askId) || '';
+    return { k: 'you', label: gone ? 'Agent gone:' : q ? 'Waiting for your answer:' : 'Waiting for you:', ask: !!(q || (need && need.askId)),
+      text: nowWords((need ? (need.askId && need.quote) || need.reason : ask.line)) || 'see the report', next, at,
+      link: msg && { msg, part: (!(same && same.mid) && need && need.askPart) || '', word: q ? 'Answer' : 'Show' }, askAt: at };
+  }
+  if (w || ask) {
+    const at = w ? w.since : ask.ts;
+    return { k: 'po', label: 'Waiting for the PO:', text: nowWords(w ? w.line : ask.line) || 'see the report', next, at,
+      link: ask && ask.mid && Math.abs(ask.ts - at) < 1 && { msg: ask.mid, part: '', word: 'Show' }, askAt: at };
+  }
+  if (r.isLive && r.status === 'busy') {
+    const did = r.doing || {}, todo = did.todo, step = did.step;
+    const past = at => Date.now() / 1000 - at > NOW_OLD_S || !!(r.runSince && at < r.runSince);
+    if (st.now) {
+      const at = st.stepAt || st.at;
+      return { k: 'working', label: 'Now', text: st.now, next, at,
+        old: past(at) };
+    }
+    // An item from before this turn may be long done: a step taken since is the newer fact.
+    const left = todo && r.runSince && todo.at < r.runSince && step && step.words && step.at > todo.at;
+    if (todo && todo.now && !left) return { k: 'working', label: 'Now', text: todo.now, src: 'from its to-do list', next: todo.next || next, at: todo.at, old: past(todo.at) };
+    if (step && step.words) return { k: 'working', label: 'Now', text: 'Last step: ' + step.words, src: 'no note yet', next: next || null, at: step.at };
+    return { k: 'working', label: 'Now', text: '', src: 'no note yet', next: next || null };
+  }
+  const rep = r.brief && r.brief.report, noteAt = st.stepAt || st.at || 0;
+  if (rep && rep.kind === 'completed' && rep.line && rep.at >= noteAt)
+    return { k: 'finished', label: 'Result', text: nowWords(rep.line), at: rep.at };
+  const note = nowWords(st.done || st.now || st.text), saidAt = Number(r.newsAt) || Number(r.updatedAt) || 0;
+  const own = note && (!lastWords || noteAt >= saidAt);
+  const text = own ? note : lastWords, k = r.isLive ? 'idle' : 'stopped';
+  if (!text && !(st.plan || []).length && k === 'stopped') return null;
+  return { k, label: 'Last', text: text || '', src: text ? '' : 'nothing written yet', at: text ? (own ? noteAt : saidAt) : null,
+    next: k === 'idle' ? next : '', resumes: k === 'stopped' };
+}
+const nowSrc = t => `<span class="now-src">${esc(t)}</span>`;
+function nowHeadHtml(n, room) {
+  let text = n.text;
+  if (n.resumes && text) text = text.replace(/[.\s]+$/, '') + '. A reply resumes it';
+  const src = n.src ? nowSrc(text ? ` (${n.src})` : n.src) : '';
+  const link = n.link ? `<span class="now-link">${msgLinkHtml({ room, msg: n.link.msg, part: n.link.part }, esc(n.link.word))}</span>` : '';
+  // null: a working task that has not said what comes next; '': nothing to say.
+  const nx = n.next ? esc(n.next) : n.next === null ? 'not written yet' : '';
+  const age = n.at ? `<span class="now-age${n.old ? ' old' : ''}"${n.old ? ' title="An old note: it may do something else by now"' : ''}>${agoSpan(n.at, true)} ago${n.old ? '?' : ''}</span>` : '';
+  return `<span class="now-tx"><span class="now-n"><span class="now-w"><b>${esc(n.label)}</b> ${esc(text)}${src}</span>${link}</span>`
+    + (nx ? `<span class="now-x"><b>Next</b> ${nx}</span>` : '') + `</span>${age}`;
+}
+// Its plan, the current step marked where the plan has it word for word (its
+// now, or the one before its next): no guess from words that only look alike.
+function nowPlanHtml(r) {
+  const st = (r.brief && r.brief.state) || {}, plan = st.plan || [];
+  if (!plan.length) return '';
+  const same = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const at = t => same(t) ? plan.findIndex(l => same(l) === same(t)) : -1;
+  let cur = at(st.now);
+  if (cur < 0 && st.now && at(st.next) > 0) cur = at(st.next) - 1;
+  return `<b class="now-h">Plan</b><ol class="now-plan">${plan.map((l, i) =>
+    `<li${i < cur ? ' class="d"' : i === cur ? ' class="n" aria-current="step"' : ''}>${esc(l)}${i === cur ? ' ' + nowSrc('now') : ''}</li>`).join('')}</ol>`;
+}
+// The same in one short line: a card's, and a Projects panel row's.
+function nowShort(r, row) {
+  const n = nowLine(r);
+  if (!n) return '';
+  const age = row && n.k === 'idle' && n.at && n.text ? `, ${agoSpan(n.at, true)} ago` : '';
+  const label = n.k === 'you' && n.ask ? (row ? 'Asks: ' : '') : n.k === 'working' && n.text.startsWith('Last step: ') ? '' : n.label.replace(/:$/, '') + ': ';
+  return `${esc(label + (n.text || n.src))}${age}`;
+}
+function cardNowHtml(r) {
+  const t = nowShort(r);
+  return t ? `<div class="cnow${(nowLine(r) || {}).k === 'you' ? ' w' : ''}">${t}</div>` : '';
+}
+// A time of day; with its day when that is not today.
+function clockDay(ts) {
+  const d = new Date(Number(ts) * 1000);
+  return (d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ') + clockOf(ts);
+}
+// {dot, word, tip}: the state and since when, which is left out when the hub did not see it start.
+function nowState(r) {
+  const since = (w, ts) => w + (ts ? ' since ' + clockDay(ts) : '');
+  const a = nowAttn(r), st = a ? a.state : '', w = r.waitingOnPo, tip = a && a.reason ? a.reason : '';
+  if (r.resuming) return { dot: 'working', word: 'resuming…', tip: 'resuming' };
+  if (st === 'agent_gone' || st === 'blocked') return { dot: 'danger', word: since(ATTN_LABEL[st], a.since), tip: tip || ATTN_LABEL[st] };
+  if (r.isLive && r.status === 'busy') return { dot: 'working', word: since('working', r.runSince), tip: 'working: an agent is in a turn now' };
+  if (st === 'waiting_for_you') return { dot: 'warning', word: since('waiting on you', a.since), tip: tip || 'waiting for you' };
+  if (w) return { dot: 'idle', word: since('waiting on the PO', w.since), tip: `${w.kind === 'blocked' ? 'blocked, its PO to answer' : 'asked its PO'}${w.line ? ': ' + w.line : ''}` };
+  if (r.isLive && r.waitMark) { const t = taskState(r); return { dot: 'idle', word: t.word.toLowerCase().replace('ceo', 'CEO'), tip: t.tip }; }
+  if (r.isLive && r.runState === 'command') return { dot: 'idle', word: commandWords(r), tip: commandTip(r) };
+  const n = nowLine(r);
+  if (n && n.k === 'finished') return { dot: 'fin', word: 'finished ' + clockDay(n.at), tip: r.isLive ? 'finished: its agent is still open' : 'finished: a reply resumes it' };
+  if (!r.isLive) return { dot: 'off', word: 'stopped' + (r.stoppedAt ? ' ' + clockDay(r.stoppedAt) : ''), tip: 'stopped: a reply resumes it' };
+  return { dot: 'idle', word: since('idle', r.runSince || r.idleSince), tip: 'idle: running, not working' };
+}
+function nowChip(r) {
+  const s = nowState(r);
+  return `<span class="run${s.dot === 'off' ? ' off' : ''}" data-state-room="${esc(r.roomId)}" title="${esc(s.word === s.tip ? s.tip : s.word + '. ' + s.tip)}"><span class="dot ${s.dot}"></span><span class="run-w">${esc(s.word)}</span></span>`;
+}
+// ---- What a task does now and next: end ---------------------------------------
 
 // The tab set never changes and never reorders: tabs that rearrange themselves
 // break "nothing moves" exactly where someone is building a habit. What moves
@@ -7620,6 +7771,41 @@ function dpWsMount(ws, sid) {
   wsMount(ws.querySelector('.wsp'), { kind: 'task', sid });
   return true;
 }
+// The header drawn again. Its now line is a disclosure being read: it stays in
+// the page, and only the part of it that changed is written, so a new step
+// takes neither a selection nor the focus nor the place read. This top belongs
+// to one room; a room switch creates a new top.
+function topDraw(top, html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const fresh = tpl.content.querySelector('.dp-summary-phone'), report = top.querySelector('.dp-summary-phone');
+  const parts = d => ({ sum: withoutAgo(d.querySelector('summary').innerHTML), body: d.querySelector('.dp-summary-t').innerHTML });
+  const now = fresh && parts(fresh);
+  const kept = report && fresh ? report.closest('.dp-summary') : null;
+  const around = [...tpl.content.children].filter(x => !x.contains(fresh));
+  const aroundSig = withoutAgo(around.map(x => x.outerHTML).join(''));
+  const focus = focusKeyIn(top);
+  if (!kept) top.innerHTML = html;
+  else {
+    if (aroundSig !== top._around) {
+      [...top.children].forEach(x => { if (x !== kept) x.remove(); });
+      kept.before(...around);
+    }
+    report.className = fresh.className;
+    for (const k of ['data-ask-room', 'data-ask-at']) {
+      if (fresh.hasAttribute(k)) report.setAttribute(k, fresh.getAttribute(k)); else report.removeAttribute(k);
+    }
+    const was = report._parts || {}, body = report.querySelector('.dp-summary-t'), at = body.scrollTop;
+    const inReport = report.contains(top.ownerDocument.activeElement);
+    if (was.sum !== now.sum) report.querySelector('summary').innerHTML = fresh.querySelector('summary').innerHTML;
+    if (was.body !== now.body) { body.innerHTML = now.body; body.scrollTop = at; }
+    if (inReport && !report.contains(top.ownerDocument.activeElement)) report.querySelector('summary').focus({ preventScroll: true });
+  }
+  top._around = aroundSig;
+  const shown = top.querySelector('.dp-summary-phone');
+  if (shown) shown._parts = now;
+  if (focus && !top.contains(top.ownerDocument.activeElement)) restoreFocus(top, focus);
+}
 function renderDetail() {
   const sid = SELECTED_SID;
   if (!sid) { closeDetail(); return; }
@@ -7648,6 +7834,7 @@ function renderDetail() {
   if (panel.dataset.shell !== sid) {
     pdFrameReturn(panel);   // the last task's chat goes back to its tab (#386)
     panel.dataset.shell = sid;
+    CHAT_ASK = null;        // the last task's: this one's chat says its own
     delete panel.dataset.topPending;
     // The last task's panes, wherever they are (a tool of the dock).
     Object.values(panel._panes || {}).forEach(x => x.remove());
@@ -7670,26 +7857,11 @@ function renderDetail() {
     if (top.querySelector(DP_MENU_OPEN) || SessionActions.openIn(top) || (THEME_MENU && top.contains(THEME_MENU._amFrom))) {
       panel.dataset.topPending = '1';     // apply once the menu closes
     } else {
-      const focus = focusKeyIn(top);
-      // A status tick must not close the report or move the passage being read.
-      // This top belongs to one room; a room switch creates a new top above.
-      const report = top.querySelector('.dp-summary-phone');
-      const reportScroll = report?.querySelector('.dp-summary-t')?.scrollTop || 0;
-      const reportFocused = report?.contains(top.ownerDocument.activeElement);
+      topDraw(top, topHtml);
       top._html = topSig;
-      top.innerHTML = topHtml;
-      const freshReport = top.querySelector('.dp-summary-phone');
-      if (report && freshReport) {
-        if (report.innerHTML !== freshReport.innerHTML) {
-          report.querySelector('summary').innerHTML = freshReport.querySelector('summary').innerHTML;
-          report.querySelector('.dp-summary-t').innerHTML = freshReport.querySelector('.dp-summary-t').innerHTML;
-        }
-        freshReport.replaceWith(report);
-        report.querySelector('.dp-summary-t').scrollTop = reportScroll;
-        if (reportFocused) report.querySelector('summary').focus({ preventScroll:true });
-      }
-      restoreFocus(top, focus);
       delete panel.dataset.topPending;
+      // The chat says its open ask itself only while this header does not.
+      try { panel.querySelector('iframe.dp-session')?.contentWindow.placeAsk?.(); } catch (e) {}
     }
   }
   tickAgo(top);
@@ -7709,7 +7881,6 @@ function renderDetail() {
     // Only the room identity may rebuild the terminal. A label, a pin or an
     // idle flip must not reconnect a running agent's session.
     if (act.dataset.room !== r.roomId) {
-      panel.classList.remove('has-open-ask');
       act.dataset.room = r.roomId;
       act._sig = '';
       // Opened from @codex@18: at that agent.
@@ -8358,23 +8529,20 @@ function runChip(r, compact = false) {
 // A conversation's state in its header, the one place it is said (#232): the
 // chat under it says it only when no header with data-state-room="<room>"
 // is on screen (session.html, placeState). Words as the chat's own line.
-// compact is a task's header, whose lozenge says what needs you: there the chip
-// says the run state only. Elsewhere (the PO's header) it says that too.
-function stateChip(r, compact = false, attn = r.attention) {
-  if (r.draft || !r.roomId) return runChip(r, compact);
+// A task's own header says since when as well (nowChip, ED-507).
+function stateChip(r, attn = r.attention) {
+  if (r.draft || !r.roomId) return runChip(r);
   const st = (attn && attn.state) || '';
-  const a = compact ? null : attnDot({ attention: attn });
-  const words = (full, short) => compact && short ? `<span class="dp-state-full">${esc(full)}</span><span class="dp-state-short">${esc(short)}</span>` : esc(full);
-  const chip = (cls, tip, full, short, off = '') =>
-    `<span class="run${off}" data-state-room="${esc(r.roomId)}" title="${esc(a ? a.tip : tip)}"><span class="dot ${a ? a.tone : cls}"></span>${words(full, short)}</span>`;
+  const a = attnDot({ attention: attn });
+  const chip = (cls, tip, words, off = '') =>
+    `<span class="run${off}" data-state-room="${esc(r.roomId)}" title="${esc(a ? a.tip : tip)}"><span class="dot ${a ? a.tone : cls}"></span>${esc(words)}</span>`;
   if (r.resuming) return chip('working', 'resuming', 'resuming…');
   if (a && a.tone === 'danger') return chip('danger', a.tip, a.tip);   // blocked, agent gone
-  if (!r.isLive) return chip('off', 'stopped: a reply resumes it', 'stopped — reply resumes', 'stopped', ' off');
+  if (!r.isLive) return chip('off', 'stopped: a reply resumes it', 'stopped — reply resumes', ' off');
   if (r.status === 'busy') return chip('working', 'working', 'working');
   if (r.runState === 'command') return chip('idle', commandTip(r), commandWords(r));
-  if (compact ? !st && (r.roomStatus === 'waiting_human' || r.roomStatus === 'paused')
-    : st === 'waiting_for_you' || r.roomStatus === 'waiting_human' || r.roomStatus === 'paused')
-    return chip('warning', 'waiting for you', 'waiting for you', 'your turn');
+  if (st === 'waiting_for_you' || r.roomStatus === 'waiting_human' || r.roomStatus === 'paused')
+    return chip('warning', 'waiting for you', 'waiting for you');
   return chip('idle', 'idle: running, not working', 'idle');
 }
 
@@ -8391,7 +8559,7 @@ function taskState(r) {
   const why = a && a.reason ? ': ' + a.reason : '';
   // A block is what you must act on: it shows even while the agent works.
   if (st === 'blocked') return { k: 'waiting', dot: swTone(st), word: 'Waiting on you', tip: 'blocked' + why };
-  if (r.isLive && r.status === 'busy') return { k: 'working', dot: 'working', word: 'Working', tip: 'working: an agent is in a turn now' };
+  if (r.isLive && r.status === 'busy') return { k: 'working', dot: 'working', word: 'Working' + (r.runSince ? ' since ' + clockDay(r.runSince) : ''), tip: 'working: an agent is in a turn now' };
   if (st === 'waiting_for_you' || st === 'blocked')
     return { k: 'waiting', dot: swTone(st), word: 'Waiting on you', tip: (st === 'blocked' ? 'blocked' : 'waiting for you') + why };
   const w = r.waitingOnPo;
@@ -8403,7 +8571,7 @@ function taskState(r) {
     return { k: 'waiting', dot: 'neutral', word, tip: word + (r.waitMark.what ? ': ' + r.waitMark.what : '') };
   }
   if (r.isLive && r.runState === 'command') return { k: 'idle', dot: 'idle', word: commandWords(r), tip: commandTip(r) };
-  if (r.isLive && r.idleSince) return { k: 'idle', dot: 'idle', word: 'Idle since ' + clockOf(r.idleSince), tip: 'idle: an agent is open and has done nothing since then' };
+  if (r.isLive && r.idleSince) return { k: 'idle', dot: 'idle', word: 'Idle since ' + clockDay(r.idleSince), tip: 'idle: an agent is open and has done nothing since then' };
   if (r.isLive) return { k: 'idle', dot: 'idle', word: 'Idle', tip: 'idle: an agent is open, not working' };
   return { k: 'stopped', dot: 'off', word: 'Stopped', tip: 'stopped: no agent is running; a reply resumes it' };
 }
@@ -8719,6 +8887,7 @@ function cardHtml(r, now) {
     ${loz}
     <div class="ctitle">${unreadDotHtml(r)}${taskNoHtml(r, !SELECTED_PROJECT)}${esc(rowTitle(r))}</div>
     <div class="crow1">${r.roomId ? prioIcon(prioOf(r)) : ''}${taskStateChip(r)}${gateChip(r)}${costChipHtml(r, 'ccost')}${changesChipHtml(r, 'ccost cchg')}${pointsCountHtml(r.points, 'cpts')}${proj}${paceHoldHtml(r)}</div>
+    ${cardNowHtml(r)}
     <div class="crow2">${cardAgents(r)}<span class="cwhen">${esc(fmtAgo(now - r.updatedAt))}</span></div>
     ${open ? cardBriefHtml(r) : ''}
   </article>`;
@@ -9430,6 +9599,11 @@ function patchCards(rows, now) {
       const a = el.querySelector(sel), b = next.querySelector(sel);
       if (a && b && a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML;
     }
+    // So does the line that says what it does now (ED-507).
+    const curNow = el.querySelector('.cnow'), newNow = next.querySelector('.cnow');
+    if (newNow && !curNow) el.querySelector('.crow2').before(newNow);
+    else if (!newNow && curNow) curNow.remove();
+    else if (newNow && curNow.outerHTML !== newNow.outerHTML) curNow.replaceWith(newNow);
     // The attention lozenge appears and disappears, so it is add/remove
     // rather than a content swap.
     const curLoz = el.querySelector('.loz'), newLoz = next.querySelector('.loz');
@@ -16011,7 +16185,7 @@ function poHeadHtml(pj, row, peek) {
   // The PO is called PO; its agent, model and seat identity are in the tooltip (#232).
   const who = [m.agent || '', model, m.identity && m.identity !== m.agent ? m.identity : ''].filter(Boolean).join(' · ');
   // The role label says PO once. A drawer has no tab, so it also names the project.
-  const sub = stateChip(row, false, ATTENTION_BY_ROOM.get(row.roomId) || row.attention)
+  const sub = stateChip(row, ATTENTION_BY_ROOM.get(row.roomId) || row.attention)
     + (peek ? `<span class="po-sub-proj">${esc(noun('one') + ' ' + pj.name)}</span>` : '')
     + `<span>${open} task${open === 1 ? '' : 's'} open</span>`;
   const acts = [];
@@ -16839,6 +17013,8 @@ function pdFrameLend(act, room) {
   act.textContent = '';
   pdMove(act, f);
   f.classList.add('pd-adopted');
+  // What it said of its ask while in its tab was not for this panel's header.
+  try { f.contentWindow.tellAsk?.(); } catch (e) {}
   return true;
 }
 function pdFrameReturn(panel, keep) {
@@ -18554,7 +18730,8 @@ window.addEventListener('message', e => {
   const panel = pdById('detail-panel');
   const frame = panel?.querySelector('iframe.dp-session');
   if (!frame || frame.contentWindow !== e.source || frame.dataset.room !== e.data.roomId) return;
-  panel.classList.toggle('has-open-ask', !!e.data.open);
+  CHAT_ASK = e.data.open ? { roomId: e.data.roomId, line: e.data.line, to: e.data.to, ts: Number(e.data.ts) || 0, mid: e.data.mid || '' } : null;
+  renderDetail();
   fitLiveChat();
 });
 function pdMenuItems(ctx) {
@@ -18564,7 +18741,6 @@ function pdMenuItems(ctx) {
   const items = pdActionItems(r, ctx, { el: PD.els['po-chat'] });
   if (phoneNow() && r.lastAgent) items.push({id:'report',label:'What happened',run:() => {
     const panel = pdById('detail-panel');
-    panel.classList.remove('has-open-ask');
     const report = panel.querySelector('.dp-summary-phone');
     if (report) report.open = true;
     fitLiveChat();
@@ -18662,6 +18838,45 @@ function pdToolRemember() {
   // mount the first time they are on screen).
   if (id) pdShown(id);
   else barCrumbs();
+}
+// A task in no project has no Board (ED-507): not in the tools, not in a
+// phone's tabs. Left open, it closes there and the conversation has the width
+// (a phone shows Chat); back in a project it is where it was, open again if it
+// was open. Only a Board out in its own window stays: that is a window of the
+// person's, not a tool of this task. Called on every dock change, so it does
+// nothing unless what is wanted changed.
+function pdBoardSync() {
+  const d = PD.dock;
+  if (!d || PD.boardSync || !document.body.classList.contains('po-dock')) return;
+  const r = pdTask() && rowBySid(SELECTED_SID);
+  const want = !(r && taskNoProject(r)), has = d.title('board') != null;
+  if (want === has || (has && d.popWindow('board'))) return;
+  PD.boardSync = true;
+  try {
+    if (!want) {
+      const open = d.flyOpen() === 'board', front = d.frontOf('board') === 'board';
+      PD.boardFront = front;
+      // Closed by the page, not the person: cd-tool-open keeps it (pdToolRemember).
+      if (open) PD.flySeen = '';
+      d.removePanel('board');
+      // Out of the dock its element waits where it came from: it is still drawn.
+      document.getElementById('po-dock-panels').appendChild(PD.els.board);
+      if (d.narrow() && front) d.activate('po-chat');
+      return;
+    }
+    // Added, a panel comes to the front of its stack or slides out: what was
+    // there stays, unless the Board was it.
+    const fly = d.flyOpen(), fronts = [...new Set(PD_TOOLS.concat('po-chat').filter(id => d.title(id) != null).map(id => d.frontOf(id)).filter(Boolean))];
+    d.addPanel(pdPanelDef('board'));
+    if (d.narrow()) { const f = fronts.find(id => id !== 'board'); if (f) d.activate(f); return; }
+    if (d.isAuto('board')) {
+      if (fly) d.openFly(fly);
+      else if (pdToolSaved() !== 'board') d.closeFly();
+    } else if (!PD.boardFront) {
+      const f = fronts.find(id => id !== 'board' && d.frontOf(id) === 'board');
+      if (f) d.activate(f);
+    }
+  } finally { PD.boardSync = false; }
 }
 // A click in a conversation's frame, told once it is over (session.html; the
 // frame is marked data-pressed meanwhile, which Dock's modalSelector counts as
@@ -18964,6 +19179,7 @@ function pdMove(parent, el, before) {
 // another page, or over a phone's open task), or out of sight (pd-off) while
 // the panel is hidden or in its own window. It moves only when that changes.
 function pdPlaceChat() {
+  pdBoardSync();
   const ph = PD.els['po-chat'];
   const dock = document.body.classList.contains('po-dock') && !!PD.dock;
   const task = dock && pdTask();
@@ -20260,6 +20476,14 @@ function ldpJoinsHtml(joins) {
       + `<span class="ldp-name">${esc(ch)}</span><span class="loz ${tone}">${esc(word)}</span></button></div>`;
   }).join('');
 }
+// A task in no project: its state's dot, its name, and under it what it does
+// now or did last (ED-507). Always two lines, so no row jumps.
+function ldpTaskHtml(r, no, title) {
+  const s = r.draft ? { dot: 'off', word: 'not started' } : nowState(r);
+  return `<span class="run ldp-st"><span class="dot ${s.dot}" role="img" aria-label="${esc(s.word)}"></span></span>`
+    + `<span class="ldp-two"><span class="ldp-name">${no ? `${esc(no)} ` : ''}${esc(title)}</span>`
+    + `<span class="ldp-now">${r.draft ? 'Not started' : nowShort(r, true) || 'Nothing written yet'}</span></span>`;
+}
 function ldpHtml(m) {
   const cnt = ldpCount;
   // `k`: the row's key for ldpCount ('' for All); no pill when nothing waits.
@@ -20305,6 +20529,7 @@ function ldpHtml(m) {
     const ls = LDP.moreLoose ? m.loose : m.loose.slice(0, LDP_LOOSE_N);
     for (const e of ls) {
       const r = e.row;
+      const task = r && e.kind === 'task' && r.roomId;
       const no = r && e.kind === 'task' ? taskNoText(r, true) : '';
       const title = r ? (e.kind === 'task' ? rowTitle(r) : detailTitle(r)) : ((e.it && (e.it.title || e.it.ref)) || e.key);
       const room = r ? (r.roomId || '') : e.key;
@@ -20313,8 +20538,8 @@ function ldpHtml(m) {
       const n = cnt(lk);
       const on = !selAll && lp === 'room:' + (room || sid);
       const ref = `data-ldp-room="${esc(room)}" data-ldp-sid="${esc(sid)}"`;
-      h += `<div class="ldp-item"><button type="button" class="ldp-row" ${ref}${cur(on)} title="${esc((no ? no + ' ' : '') + title)}">`
-        + `${ldpKindIcon(e.kind)}<span class="ldp-name">${no ? `${esc(no)} ` : ''}${esc(title)}</span>${pill(n, lk)}</button>`
+      h += `<div class="ldp-item"><button type="button" class="ldp-row${task ? ' ldp-task' : ''}" ${ref}${cur(on)} title="${esc((no ? no + ' ' : '') + title)}">`
+        + (task ? ldpTaskHtml(r, no, title) : `${ldpKindIcon(e.kind)}<span class="ldp-name">${no ? `${esc(no)} ` : ''}${esc(title)}</span>`) + `${pill(n, lk)}</button>`
         + (r ? `<button type="button" class="ldp-dots" data-ldp-menu ${ref} aria-haspopup="menu" aria-expanded="false" aria-label="${esc('More for ' + title)}" title="More">⋯</button>` : '')
         + '</div>';
     }
@@ -20676,9 +20901,10 @@ function ldpPaint() {
   if (!el) return;
   if (PIN.drag) { PIN.drag.repaint = true; return; }   // #362: after the drop
   const html = (window.LD && LD.dock && !window.ensListDocked) ? ldpHtml(ldpModel()) : '';
-  if (html === LDP.sig) { ldtTick(); return; }
+  const sig = withoutAgo(html);
+  if (sig === LDP.sig) { tickAgo(el); ldtTick(); return; }
   if (LDP_PRESS.at && Date.now() - LDP_PRESS.at < 10000) { LDP_PRESS.later = true; ldtTick(); return; }
-  LDP.sig = html;
+  LDP.sig = sig;
   rowExpandBeforeChange(el);
   // Keep focus on the same control across the repaint.
   const a = document.activeElement, keep = a && el.contains(a)
@@ -28364,8 +28590,12 @@ function barTopTask() {
   if (!barTabsOn() || !pdMid()) return null;
   const r = rowBySid(SELECTED_SID);
   if (!r) return null;
+  return taskNoProject(r) ? r : null;
+}
+// Whether a task is in no project: it has no PO, no board and no roadmap.
+function taskNoProject(r) {
   const pj = projectOfRoom(r.roomId) || wsProjectForRow(r);
-  return !pj || pj.id === UNASSIGNED_ID ? r : null;
+  return !pj || pj.id === UNASSIGNED_ID;
 }
 // The room whose threads thread ▾ lists: the conversation in the project's
 // tab (the PO's, or a task in no project that is the top level).

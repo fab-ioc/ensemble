@@ -29,7 +29,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `notify.py`, `webpush.py` | Notifications on your devices: what notifies, the devices, Web Push encryption and signing |
 | `due.py` | What a handover's `## Due` section names for a time, typed into its idle agent then |
 | `attention.py` | Needs you: blocked, stalled, dead or waiting tasks |
-| `agent_hooks.py`, `agent_hook.py` | What each Claude agent says it is doing, through its Claude Code hooks; `attention.py` reads it before the agent's screen |
+| `agent_hooks.py`, `agent_hook.py` | What each Claude agent says it is doing, through its Claude Code hooks; `attention.py` reads it before the agent's screen. Also since when it works or is idle, its last step and its to-do item (`doing`), which the pages show where the agent wrote no note |
 | `usage.py`, `usage_statusline.py` | Plan allowance readings for Claude and Codex |
 | `backup.py` | Backup of `~/EnsembleProjects` to a git remote |
 | `legacy_install.py` | Moving from claude-dashboard: copies its state into `~/.ensemble` at startup |
@@ -81,7 +81,7 @@ That is the start, not the whole job. Today these parts of the hub name Claude a
 - **Launching a hub agent** (`dashboard.py`): the `ensemble` MCP server is wired per CLI (a `--mcp-config` file for Claude, `-c mcp_servers…` for Codex), and so are the model and effort flags and the sign-in check.
 - **Models**: `agent_models.py` (`KINDS`) and the model pickers in Settings → Agent models.
 - **Usage and pacing**: `usage.py` reads each CLI's plan allowance in its own way, and `plan_weights.py`, `pacing.py` and the owner choice in `rotation.py` (`_OTHER_KIND`) balance work between exactly these two kinds.
-- **Idle and attention**: `attention.py` and `agent_hooks.py` recognise each CLI's prompt and status (Claude through its hooks, Codex through its terminal).
+- **Idle and attention**: `attention.py` and `agent_hooks.py` recognise each CLI's prompt and status (Claude through its hooks, Codex through its terminal). An agent without hooks has no last step and no to-do item: its task shows only its own notes.
 - **Pages**: the agent pickers and labels in `index.html` and `session.html`.
 
 ## Run the tests

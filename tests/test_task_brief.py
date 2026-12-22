@@ -158,6 +158,18 @@ class Goal(_Rooms):
         self.assertIsNone(b["state"])
 
 
+class ReportLine(unittest.TestCase):
+    def test_the_first_line_that_says_something(self):
+        for text, line in (("## Done\n\nx", "Done"), ("**Result:**\n\n- [Search](/a/b) works", "Search works"),
+                           ("---\n1. `ok`", "ok"), ("| a |\n", ""), ("", ""), (None, "")):
+            self.assertEqual(task_brief.report_line(text), line)
+
+    def test_only_a_finished_report_has_one_on_the_row(self):
+        for kind, has in (("completed", True), ("blocked", False), ("update", False)):
+            b = task_brief.row_brief({"lastReport": {"kind": kind, "text": "It works.", "messageId": "m"}}, cold=True)
+            self.assertEqual(b["report"].get("line"), "It works." if has else None)
+
+
 class State(_Rooms):
     def report(self, **extra) -> dict:
         return ensemble_tools._report(self.ctx(), {"kind": "update", "text": "half done", **extra},

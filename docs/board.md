@@ -2,7 +2,7 @@
 
 ## What it is
 
-Each project has a board for its tasks. A card's column is its chosen workflow stage: **Backlog**, **To do**, **In progress**, **Waiting**, **In review** or **Done**. Its live status is separate, so a task can be stopped while its card stays in In progress. A priority and task number make it easier to find.
+Each project has a board for its tasks. A card's column is its chosen workflow stage: **Backlog**, **To do**, **In progress**, **Waiting**, **In review** or **Done**. Its live status is separate, so a task can be stopped while its card stays in In progress. One line on the card says what the task does now, what it asks you, or what it did last; open the task to see what comes next and its plan. A priority and task number make it easier to find.
 
 ![Board panel in the Recipe Box demo project](images/board.png)
 
