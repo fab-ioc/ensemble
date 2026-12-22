@@ -38,7 +38,8 @@ endpoint's two p95 ratios (branch over main), averaged geometrically, over
 ``--confirm-ratio`` (1.45) and more than 20 ms above main on average; or 2+
 answers over 5 s (more than main) in both checks. A replay that did not run
 to its end, or a main that was not asked its polls 100 times, is an error,
-not a pass; so is a branch that would pass but whose page asked /api/room or
+not a pass; so is a branch that would pass but whose page did not show its
+chat (at the start or after the replay's reload), or asked /api/room or
 /api/sessions under a tenth as often as on main.
 
 Why these thresholds and not "a quarter slower" (calibration, #486): the
@@ -234,8 +235,8 @@ def _last_line(p: Path) -> str:
 def load(out: Path) -> dict:
     """A replay's summary, each endpoint with its answers over 2 s ("tail", ms),
     which the max rule counts: also how long the page's requests that never
-    got an answer had waited when the run ended. Not those the replay's own
-    reload cut off: Chrome never reports their end (the hub's log has it)."""
+    got an answer had waited when the run ended. One the replay's own reload
+    cut off had waited until the reload: Chrome never reports its end."""
     s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     tail = {}
     for line in (out / "requests.jsonl").open(encoding="utf-8"):
@@ -245,11 +246,16 @@ def load(out: Path) -> dict:
             continue
         if r["p"] not in perf_po_chat.NOT_TIMED and r["ms"] >= 2000:
             tail.setdefault(f"{r['m']} {r['p']}", []).append(round(r["ms"]))
-    since = _drawn_again(perf_po_chat._jsonl(out / "steps.jsonl"))
+    steps = list(perf_po_chat._jsonl(out / "steps.jsonl"))
+    s["drawn"] = _drawn(steps)
+    reload = _last_reload(steps)
     for r in perf_po_chat._jsonl(out / "page.jsonl"):
-        if r.get("open") and r["at"] >= since and r.get("status") is None and r.get("endAt") is not None \
-                and r["p"] not in perf_po_chat.NOT_TIMED and (r["endAt"] - r["at"]) * 1000 >= 2000:
-            tail.setdefault(f"{r['m']} {r['p']}", []).append(round((r["endAt"] - r["at"]) * 1000))
+        if r.get("open") and r.get("status") is None and r.get("endAt") is not None \
+                and r["p"] not in perf_po_chat.NOT_TIMED:
+            # The old page may still ask a few ms after the reload step.
+            ms = ((reload if r["at"] < reload + 1 else r["endAt"]) - r["at"]) * 1000
+            if ms >= 2000:
+                tail.setdefault(f"{r['m']} {r['p']}", []).append(round(ms))
     known = {row["endpoint"] for row in s.get("endpoints", [])}
     s.setdefault("endpoints", []).extend(
         {"endpoint": ep, "n": 0, "p50": None, "p95": None, "max": None} for ep in tail if ep not in known)
@@ -258,16 +264,15 @@ def load(out: Path) -> dict:
     return s
 
 
-def _drawn_again(steps: list) -> float:
-    """When the page last showed its chat after a reload (0: no reload). The
-    old page may still ask a few ms after the reload step itself."""
-    at = 0.0
-    for s in steps:
-        if s.get("do") == "reload":
-            at = math.inf
-        elif s.get("do") == "open" and at == math.inf:
-            at = s["at"]
-    return at
+def _last_reload(steps: list) -> float:
+    """When the replay last reloaded its page (-inf: it did not)."""
+    return max((s["at"] for s in steps if s.get("do") == "reload"), default=-math.inf)
+
+
+def _drawn(steps: list) -> bool:
+    """The chat showed the last time the replay opened or reloaded it."""
+    last = [s for s in steps if s.get("do") in ("open", "reload")][-1:]
+    return all(s["do"] == "open" and s.get("ok", True) for s in last)
 
 
 def _over(row, ms: float) -> int:
@@ -317,7 +322,10 @@ def judge(main: dict, branch: dict, a) -> dict:
 
 
 def measured(main: dict, a) -> None:
-    """Main's replay must have asked the polls often enough to judge them."""
+    """Main's replay must have shown its chat and asked the polls often enough
+    to judge them."""
+    if not main.get("drawn", True):
+        raise CouldNotMeasure("main's page did not show its chat")
     m = _rows(main)
     few = [f"{ep} {m.get(ep, {}).get('n', 0)}" for ep in POLLS if m.get(ep, {}).get("n", 0) < a.min_n]
     if few:
@@ -325,9 +333,12 @@ def measured(main: dict, a) -> None:
 
 
 def still_polls(main: dict, branch: dict) -> None:
-    """A branch that passes must still have asked the polls (a tenth of
-    main's count): a page that broke midway asks nothing, slow or not. A step
-    that drops one of POLLS on purpose changes POLLS with it."""
+    """A branch that passes must have shown its chat, also after the reload,
+    and still have asked the polls (a tenth of main's count): a broken page
+    asks nothing, slow or not. A step that drops one of POLLS on purpose
+    changes POLLS with it."""
+    if not branch.get("drawn", True):
+        raise CouldNotMeasure("the branch's page did not show its chat")
     m, b = _rows(main), _rows(branch)
     gone = [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in POLLS
             if b.get(ep, {}).get("n", 0) < m[ep]["n"] / 10]

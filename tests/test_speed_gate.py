@@ -225,20 +225,45 @@ class Load(unittest.TestCase):
         self.assertEqual(s["endpoints"][0]["tail"], [40000, 50000])
         self.assertFalse(G.judge(summary(("GET /api/room", 400, 100, 900)), s, opts())["pass"])
 
-
-    def test_a_poll_the_reload_cut_off_does_not(self):
+    def replay(self, ats, *steps):
+        """A replay whose /api/room requests at ``ats`` got no answer by its end, 360 s."""
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
-            (out / "summary.json").write_text(json.dumps({"requests": 1, "endpoints": []}))
+            (out / "summary.json").write_text(json.dumps(
+                {"requests": 1, "endpoints": summary(("GET /api/room", 200, 100, 900))["endpoints"]}))
             (out / "requests.jsonl").write_text("")
             (out / "steps.jsonl").write_text("".join(json.dumps(s) + "\n" for s in (
-                {"at": 2, "do": "open"}, {"at": 200, "do": "reload"}, {"at": 201.45, "do": "open"},
-                {"at": 300, "do": "thread"})))
-            # Before the reload, by the old page 13 ms after it (calibration run 22), after it.
+                {"at": 2, "do": "open", "ok": True}, {"at": 200, "do": "reload"}, *steps)))
             (out / "page.jsonl").write_text("".join(json.dumps(
                 {"at": at, "m": "GET", "p": "/api/room", "q": "", "ms": None, "open": True, "endAt": 360}) + "\n"
-                for at in (199.993, 200.013, 350)))
-            self.assertEqual(G.load(out)["endpoints"][0]["tail"], [10000])
+                for at in ats))
+            return G.load(out)
+
+    def test_a_poll_the_reload_cut_off_does_not(self):
+        # Before the reload, by the old page 13 ms after it (calibration run 22), after it.
+        s = self.replay((199.993, 200.013, 350), {"at": 201.45, "do": "open", "ok": True}, {"at": 300, "do": "thread"})
+        self.assertEqual((s["endpoints"][0]["tail"], s["drawn"]), ([10000], True))
+
+    def test_a_request_that_hangs_around_the_reload_counts(self):
+        main = summary(("GET /api/room", 400, 100, 900))
+        after, drawn = (201.5, 210, 220, 230), {"at": 202, "do": "open", "ok": True}
+        for why, ats, steps, shown in (
+                ("the chat is never drawn", after, ({"at": 321, "do": "open", "ok": False},), False),
+                ("opening it threw", after, ({"at": 321, "do": "reload-error", "error": "x"},), False),
+                ("hung before the reload", (50, 100, 150), (drawn,), True)):
+            with self.subTest(why):
+                s = self.replay(ats, *steps)
+                self.assertFalse(G.judge(main, s, opts())["pass"])
+                self.assertEqual(s["drawn"], shown)
+
+    def test_a_chat_not_drawn_after_the_reload_is_no_pass(self):
+        main = summary(("GET /api/room", 400, 100, 900), ("GET /api/sessions", 140, 100, 900))
+        for steps in ((), ({"at": 321, "do": "open", "ok": False},)):
+            s = {**main, "drawn": self.replay((), *steps)["drawn"]}
+            with self.assertRaisesRegex(G.CouldNotMeasure, "branch's page did not show"):
+                G.still_polls(main, s)
+            with self.assertRaisesRegex(G.CouldNotMeasure, "main's page did not show"):
+                G.measured(s, opts())
 
 
 class Merged(unittest.TestCase):
