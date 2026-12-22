@@ -162,7 +162,10 @@ const MORE_LOOSE = `(() => { LDP.moreLoose = true; LDP.sig = ''; ldpPaint(); ret
     for (const [w, h] of [[1440, 900], [1728, 1117], [390, 844]]) for (const theme of ['light', 'dark']) {
       const K = `${w}x${h}-${theme}`, p = await page(w, h, theme);
       if (w >= 600) {
-        await p.evalIn(MORE_LOOSE); await sleep(300);
+        // The panel's rows are drawn from the hub's list, which may be a few seconds
+        // old: worked out while the rooms above were still being made (ED-518).
+        await p.until(`(() => { ${MORE_LOOSE}; return !!document.querySelector('#ld-projs [data-ldp-menu][data-ldp-room=${JSON.stringify(A.looseSession)}]') && ${VIS}.length > 2; })()`, 30000);
+        await sleep(300);
         out.menus[K + '-row-first'] = await measure(p, K + '-row-first', `${VIS}[0]`);
         out.menus[K + '-row-middle'] = await measure(p, K + '-row-middle', `(v => v[Math.floor(v.length / 2)])(${VIS})`);
         out.menus[K + '-row-last'] = await measure(p, K + '-row-last', `(v => v[v.length - 1])(${VIS})`);
