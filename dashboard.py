@@ -7136,11 +7136,11 @@ def tell_po_database(text: str) -> bool:
     return _tell_upkeep_po("database", text)
 
 
-def tell_backup(kind: str, text: str, record: dict) -> bool:
+def tell_backup(kind: str, text: str, record: dict, plain: str) -> bool:
     """The projects backup keeps failing (``down``, ``again``) or works again
-    (``up``), backup.py: told to the PO who works on Ensemble here, else to
-    the person with the hub's own card (health.py) in the first PO chat there
-    is. False when there is no PO chat at all: the status line in Settings
+    (``up``), backup.py: told to the PO who works on Ensemble here in
+    ``text``, else to the person in ``plain`` words with the hub's own card
+    (health.py) in the first PO chat there is. False when there is no PO chat at all: the status line in Settings
     says it then. True when it was posted."""
     if _tell_upkeep_po("backup", text):
         return True
@@ -7149,8 +7149,9 @@ def tell_backup(kind: str, text: str, record: dict) -> bool:
         rid = (p.get("poRoomId") or "").strip()
         if rid and chatroom.get_room(rid):
             question = "The projects backup works again." if kind == "up" else "The projects backup keeps failing."
-            return bool(health.tell(sys.modules[__name__], record, rid, digest.SENDER, "backup", kind, text,
-                                    question, time.time()))
+            detail = "Closes this card." + ("" if kind == "up" else " You are told again in a day if it still fails.")
+            return bool(health.tell(sys.modules[__name__], record, rid, digest.SENDER, "backup", kind, plain,
+                                    question, time.time(), detail))
     return False
 
 

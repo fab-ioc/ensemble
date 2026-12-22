@@ -62,8 +62,9 @@ _TELL = None
 
 def configure(state_file: Path, tell=None) -> None:
     """Keep the backup's history in ``state_file`` and read what it holds.
-    ``tell(kind, text, record) -> bool`` tells someone that the backup keeps
-    failing (``down``, ``again``) or works again (``up``); True when told."""
+    ``tell(kind, text, record, plain) -> bool`` tells someone that the backup
+    keeps failing (``down``, ``again``) or works again (``up``); True when told.
+    ``text`` is for the PO who works on Ensemble, ``plain`` for a person."""
     global _FILE, _TELL
     _FILE, _TELL = Path(state_file), tell
     kept = durable.read_json(_FILE)
@@ -101,6 +102,7 @@ def _record(result: dict, now: float) -> None:
         h.update(fails=0, failingSince=0)
         if h.get("toldAt"):
             kind, text = "up", f"The hourly backup of the projects folder works again ({_when(now)})."
+            plain = f"Your projects are being backed up again. Last backup: {_when(now)}."
     else:
         h["fails"] = int(h.get("fails") or 0) + 1
         h["failingSince"] = h.get("failingSince") or _STATE["lastRun"]
@@ -109,10 +111,15 @@ def _record(result: dict, now: float) -> None:
             kind = "again" if told else "down"
             text = (f"The backup of the projects folder has failed since {_when(h['failingSince'])}, "
                     f"{h['fails']} runs in a row; {last_good_text()}. The last run said: {result['msg'][:400]}")
+            good = _STATE["lastGood"]
+            plain = ((f"Your projects have not been backed up since {_when(good)}." if good
+                      else "Your projects have not been backed up yet.")
+                     + " The files themselves are not affected, and Ensemble keeps trying. If this goes on, "
+                       f"ask the PO in this chat to look into it.\n\nTechnical detail: {result['msg'][:400]}")
     if kind and _TELL is not None:
         try:
             # Not told (no one to tell, a chat that could not be written): due again next run.
-            if _TELL(kind, text, h.setdefault("notice", {})):
+            if _TELL(kind, text, h.setdefault("notice", {}), plain):
                 h["toldAt"] = 0 if kind == "up" else now
         except Exception as e:                      # telling must never sink the backup
             print(f"[backup] the {kind} notice was not posted: {e!r}", flush=True)

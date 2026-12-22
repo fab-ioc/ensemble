@@ -428,7 +428,8 @@ class Notices(Base):
     def start(self):
         """The hub starts: nothing in memory, what the file holds is read."""
         backup._STATE.update(lastRun=0.0, lastOk=None, lastMsg="", lastGood=0.0)
-        backup.configure(self.file, lambda kind, text, rec: self.can_tell and not self.told.append((kind, text)))
+        backup.configure(self.file, lambda kind, text, rec, plain:
+                         self.can_tell and not self.told.append((kind, text, plain)))
 
     def run_at(self, hour, ok):
         now = 1_800_000_000 + hour * self.H
@@ -436,7 +437,7 @@ class Notices(Base):
         backup._record({"ok": ok, "msg": "committed" if ok else "git add failed: planted"}, now)
 
     def kinds(self):
-        return [k for k, _ in self.told]
+        return [t[0] for t in self.told]
 
     def test_told_once_then_daily_then_once_when_it_works(self):
         self.run_at(0, True)
@@ -446,7 +447,12 @@ class Notices(Base):
         self.run_at(4, False)
         self.assertEqual(self.kinds(), ["down"])
         self.assertIn("4 runs in a row", self.told[0][1])
+        self.assertIn("last good backup: ", self.told[0][1])
         self.assertIn("planted", self.told[0][1])
+        self.assertEqual(self.told[0][2],
+                         f"Your projects have not been backed up since {backup._when(1_800_000_000)}. The files "
+                         "themselves are not affected, and Ensemble keeps trying. If this goes on, ask the PO in this "
+                         "chat to look into it.\n\nTechnical detail: git add failed: planted")
         self.start()                                # a restart does not tell it again
         for h in range(5, 28):
             self.run_at(h, False)
@@ -456,6 +462,9 @@ class Notices(Base):
         self.run_at(29, True)
         self.run_at(30, True)
         self.assertEqual(self.kinds(), ["down", "again", "up"])
+        when = backup._when(1_800_000_000 + 29 * self.H)
+        self.assertEqual(self.told[2][1], f"The hourly backup of the projects folder works again ({when}).")
+        self.assertEqual(self.told[2][2], f"Your projects are being backed up again. Last backup: {when}.")
 
     def test_three_hours_but_too_few_runs(self):
         self.run_at(0, False)
@@ -463,6 +472,7 @@ class Notices(Base):
         self.assertEqual(self.kinds(), [])
         self.run_at(10, False)
         self.assertEqual(self.kinds(), ["down"])
+        self.assertTrue(self.told[0][2].startswith("Your projects have not been backed up yet. The files"))
 
     def test_a_short_failure_is_told_to_nobody(self):
         self.run_at(0, False)
@@ -523,23 +533,31 @@ class WhoIsTold(unittest.TestCase):
     def test_the_upkeep_po(self):
         with mock.patch.object(self.d.issues, "target_project", return_value={"poRoomId": self.po}), \
                 mock.patch.object(self.d.quiet_reports, "hold") as hold:
-            self.assertTrue(self.d.tell_backup("down", "planted words", {}))
+            self.assertTrue(self.d.tell_backup("down", "planted words", {}, "plain words"))
         hold.assert_called_once()
         self.assertEqual(self.last()["reportKind"], "backup")
         self.assertIn("planted words", self.last()["text"])
+        self.assertNotIn("plain words", self.last()["text"])
 
     def test_without_one_the_person_gets_the_hubs_card(self):
         rec = {}
         with mock.patch.object(self.d.issues, "target_project", return_value=None), \
                 mock.patch.object(self.d, "load_projects", return_value=[{"id": "p"}, {"poRoomId": self.po}]) as pl:
-            self.assertTrue(self.d.tell_backup("down", "planted words", rec))
+            self.assertTrue(self.d.tell_backup("down", "planted words", rec, "plain words"))
             first = self.last()
+            self.assertEqual(first["text"], "plain words")
+            self.assertEqual(first["asks"][0]["question"], "The projects backup keeps failing.")
+            self.assertEqual(first["asks"][0]["options"][0]["detail"],
+                             "Closes this card. You are told again in a day if it still fails.")
             self.assertTrue(self.cr.is_hub_card(first))
             self.assertEqual(rec["card"]["mid"], first["id"])
-            self.assertTrue(self.d.tell_backup("up", "works again", rec))
+            self.assertTrue(self.d.tell_backup("up", "works again", rec, "plain again"))
+            self.assertEqual(self.last()["text"], "plain again")
+            self.assertEqual(self.last()["asks"][0]["question"], "The projects backup works again.")
+            self.assertEqual(self.last()["asks"][0]["options"][0]["detail"], "Closes this card.")
             self.assertNotEqual(rec["card"]["mid"], first["id"])
             pl.return_value = []
-            self.assertFalse(self.d.tell_backup("down", "x", {}))
+            self.assertFalse(self.d.tell_backup("down", "x", {}, "x"))
 
 
 if __name__ == "__main__":
