@@ -312,6 +312,24 @@ class SideBySide(Lists):
             db_lists._log(self.dir, [{"n": 5}])
         self.assertEqual([d["n"] for d in self.log()], [3, 4, 5])
 
+    def test_the_log_as_a_person_reads_it(self):
+        self.assertTrue(db_lists.differences_text(self.dir).endswith("\nNone.\n"))
+        one = {"at": 1.0, "what": "task", "room": A, "revision": "r", "field": "title", "files": '"é"', "database": '"b"'}
+        db_lists._log(self.dir, [one, {**one, "what": "projects", "room": "", "field": ""}])
+        with (self.dir / db_lists.LOG_NAME).open("a", encoding="utf-8") as f:
+            f.write('{"at": 2')
+        text = db_lists.differences_text(self.dir)
+        self.assertLess(text.index("project list, all of it"), text.index(f"task {A}, title"))
+        self.assertIn('    files:    "é"\n    database: "b"\n', text)
+        self.assertEqual(text.count("database: "), 2)
+
+    def test_a_refusal_is_shown_for_a_day(self):
+        self.trusted()
+        db_lists._put_status(self.dir, refused={"at": time.time(), "why": "No."})
+        self.assertEqual(db_lists.health(self.dir, "side", self.compare)["refused"]["why"], "No.")
+        db_lists._put_status(self.dir, refused={"at": time.time() - db_lists.REFUSED_S - 1, "why": "No."})
+        self.assertNotIn("refused", db_lists.health(self.dir, "side", self.compare))
+
 
 class Switch(Lists):
     def setUp(self):
@@ -440,6 +458,12 @@ class TheSetting(Hub):
 
     def test_the_health_line(self):
         self.assertEqual(self.req("GET", "/api/health")[1]["database"]["lists"], {"from": "files"})
+
+    def test_a_check_asked_for_answers_with_the_lists_too(self):
+        dashboard.save_settings({"experimental": True, "database": True})
+        with mock.patch.object(state_db, "check_now", return_value=True):
+            st, body = self.req("POST", "/api/database", {"do": "check"})
+        self.assertEqual((st, body["database"]["lists"]), (200, {"from": "files"}))
 
 
 class Later(unittest.TestCase):

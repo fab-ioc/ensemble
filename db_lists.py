@@ -41,6 +41,7 @@ LOG_NAME = "lists-differences.jsonl"
 LOG_LINES = 2000            # the log keeps this many at most, the newest
 STATUS_EVERY_S = 600.0      # the compared count goes to the status file this often
 SAY_EVERY_S = 60.0
+REFUSED_S = 86400.0         # the page says this long why the database was refused
 ROUNDTRIP_S = 900.0
 _SECRET = re.compile(r"token|secret|password|api_?key", re.I)
 
@@ -383,6 +384,25 @@ def _log(folder: Path, lines: list[dict]) -> None:
     tmp.replace(path)
 
 
+def differences_text(folder: Path) -> str:
+    """The log as a person reads it, newest first: what the page's link opens."""
+    try:
+        kept = (folder / LOG_NAME).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        kept = []
+    out = []
+    for raw in reversed(kept):
+        try:
+            d = json.loads(raw)
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["at"]))
+            what = f"task {d['room']}" if d["what"] == "task" else "project list"
+            out.append(f"{when}  {what}, {d['field'] or 'all of it'}\n    files:    {d['files']}\n    database: {d['database']}\n")
+        except (ValueError, KeyError, TypeError, OverflowError, OSError):
+            continue                        # a line cut short
+    head = "Differences between the files and the database in the task and project lists, newest first.\n"
+    return head + "\n" + ("\n".join(out) if out else "None.\n")
+
+
 # ---------------------------------------------------------------------------
 # The switch to the database, and how it stands
 # ---------------------------------------------------------------------------
@@ -524,7 +544,7 @@ def health(folder: Path, mode: str, compare: Compare) -> dict:
     if mode == "side":
         out["side"] = compare.status(folder)
         out["log"] = str(folder / LOG_NAME)
-    if d.get("refused") and not s and mode != "database":
+    if d.get("refused") and not s and mode != "database" and time.time() - d["refused"]["at"] < REFUSED_S:
         out["refused"] = d["refused"]
     if mode == "database":
         out["switched"] = d.get("switched")

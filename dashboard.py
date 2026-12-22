@@ -7863,6 +7863,12 @@ LISTS_COMPARE = db_lists.Compare(
     lambda text: tell_po_database(text))
 
 
+def database_health() -> dict:
+    """How the database stands and what is read from it (#491, #494)."""
+    return {**state_db.health(DASHBOARD_DIR),
+            "lists": db_lists.health(DASHBOARD_DIR, lists_from(), LISTS_COMPARE)}
+
+
 def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> list[dict]:
     """The registered projects — explicit, never guessed. Two sources, merged
     (deduped by id):
@@ -21619,9 +21625,19 @@ class Handler(BaseHTTPRequestHandler):
                                   "pid": os.getpid(), "slow": slow_requests(),
                                   "chatRepairs": chat_repairs,
                                   "chatCatchups": chat_catchups,
-                                  "database": {**state_db.health(DASHBOARD_DIR),
-                                               "lists": db_lists.health(DASHBOARD_DIR, lists_from(), LISTS_COMPARE)},
+                                  "database": database_health(),
                                   "indexer": index_reader.health()})
+            return
+        if p == "/api/database/differences":
+            # #494: the log of side by side, for the setting's "See them".
+            body = db_lists.differences_text(DASHBOARD_DIR).encode("utf-8", "replace")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if p == "/startup":
             self._send_startup_page()
@@ -26025,7 +26041,7 @@ class Handler(BaseHTTPRequestHandler):
             if why:
                 self._send_json(409, {"error": "not_done", "message": why})
                 return
-            self._send_json(200, {"ok": True, "database": state_db.health(DASHBOARD_DIR)})
+            self._send_json(200, {"ok": True, "database": database_health()})
             return
         if p == "/api/move-check":
             # Run the move check again; {"repair": false} only looks.

@@ -3833,6 +3833,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .db-st.warn p { color: var(--c-warning-fg); }
   .db-st .po-btn { flex: 0 0 auto; }
   .db-st a.po-btn { text-decoration: none; }
+  #settings-panel .db-st a.po-btn[hidden] { display: none; }     /* a phone's link rule shows it */
   /* #494: where each thing is read from, a row each. */
   .rd-h { margin: var(--s-400) 0 0; font-size: var(--fs-200); line-height: 16px; font-weight: 600; color: var(--fg-subtle); }
   #settings-panel .rd { display: flex; align-items: center; gap: var(--s-300); margin-top: var(--s-300); }
@@ -20782,7 +20783,7 @@ function rdLine(d) {
   }
   if (d.refused) {
     const why = String(d.refused.why || '').replace(/[.\s]+$/, '');
-    return say(`<b>Not switched to Database: ${esc(why.charAt(0).toLowerCase() + why.slice(1))}.</b> The hub stays on ${RD_NAME[d.from] || 'Files'}.`, true);
+    return say(`<b>Not switched to Database: ${esc(why.charAt(0).toLowerCase() + why.slice(1))}.</b> The hub stays on ${RD_NAME[d.from] || 'Files'}.`, true, d.from === 'side' && !!(d.side || {}).differences);
   }
   if (d.from === 'side') {
     const s = d.side || {}, n = s.differences || 0, m = s.compared || 0;
@@ -20855,7 +20856,7 @@ async function dbDo(what) {
   DB.busy = true; DB.ask = false; dbPaint();
   try {
     const r = await api('/api/database', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: what }) });
-    DB.n++; DB.st = r.database;
+    DB.n++; DB.st = r.database; rdPaint();
   } catch (e) { toast((what === 'start' ? 'Not started: ' : 'Not checked: ') + histErr(e).replace(/^Not started: /, ''), 6000, 'err'); }
   DB.busy = false; dbPaint();
   if (dbRuns()) dbNext(); else dbLoad();
