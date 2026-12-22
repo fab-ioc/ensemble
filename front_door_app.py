@@ -164,13 +164,16 @@ def _parse_head(head: bytes):
     return int(lines[0].split(b" ", 2)[1]), headers
 
 
-async def _pump(receive, link: Link) -> None:
-    """The rest of a request's body, to today's server."""
+async def _pump(receive, cycle, link: Link) -> None:
+    """A request's body, to today's server, as it arrives."""
     more = True
     while more:
         msg = await receive()
         if msg["type"] != "http.request":
-            link.close()            # the client left: the body ends here
+            # The client left. What it sent first is still heard, as it is by
+            # today's server; then the body ends here.
+            link.writer.write(bytes(cycle.body))
+            link.close()
             return
         more = msg["more_body"]
         try:
@@ -193,26 +196,24 @@ async def _pass_through(scope, receive, send) -> None:
     conn: Connection = scope["state"]["connection"]
     sent = {k: v for k, v in scope["headers"] if k in (b"content-length", b"transfer-encoding")}
     skip = {b"expect"}              # answered by uvicorn, as the body is read
-    body, more = b"", False
+    has_body, cycle = False, conn.cycle
     if b"transfer-encoding" in sent:
         # Today's server reads no chunked body: it says so, from the header.
         skip.add(b"content-length")
-    elif sent.get(b"content-length", b"0").strip(b"0"):
-        # Before anything else is awaited: a client that sends and leaves at
-        # once is still heard, as it is by today's server.
-        msg = await receive()
-        if msg["type"] != "http.request":
-            return
-        body, more = msg["body"], msg["more_body"]
+    else:
+        has_body = bool(sent.get(b"content-length", b"0").strip(b"0"))
     link = await conn.get_link()
     link.writer.write(b"".join((
         scope["method"].encode("latin-1"), b" ", _target(scope).encode("latin-1"),
         b" HTTP/", scope["http_version"].encode("latin-1"), b"\r\n",
-        _head_lines(scope, skip), b"\r\n", body)))
-    if conn.lost:
+        _head_lines(scope, skip), b"\r\n")))
+    if conn.lost:                   # sent and left at once: heard all the same
+        if has_body:
+            link.writer.write(bytes(cycle.body))
         link.close()
         return
-    pump = asyncio.ensure_future(_pump(receive, link)) if more else None
+    # Beside the answer: today's server may refuse before the body is there.
+    pump = asyncio.ensure_future(_pump(receive, cycle, link)) if has_body else None
     try:
         keep = await _relay(scope["method"], link, send)
         if pump is not None and not pump.done():
@@ -333,8 +334,16 @@ async def _health(asked, scope, send, began) -> None:
 
 async def _metrics(asked, scope, send, began) -> None:
     # Off the loop: it sorts every endpoint's samples.
-    asked.h._send_json(200, await asyncio.to_thread(hub_metrics.snapshot))
+    asked.h._send_json(200, await asyncio.to_thread(_snapshot))
     await asked.send(send)
+
+
+def _snapshot() -> dict:
+    hub_metrics.begin("GET", "/api/metrics")    # it lists itself among the open requests
+    try:
+        return hub_metrics.snapshot()
+    finally:
+        hub_metrics.end(None)                   # counted by _timed
 
 
 async def _changes(asked, scope, send, began) -> None:

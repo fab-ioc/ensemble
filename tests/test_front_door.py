@@ -342,6 +342,21 @@ class FrontDoorTests(unittest.TestCase):
             changes.note("chat", "room-0b0b0b0b")
             self.assertTrue(wait(lambda: changes.stream_count() == 0), "streams outlived their readers")
 
+    def test_a_refusal_does_not_wait_for_the_body(self):
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(b"POST /t/refuse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\n\r\n")
+            self.assertIn(b" 413 ", c.recv(4096).split(b"\r\n")[0])
+
+    def test_a_body_sent_after_its_headers_by_a_client_that_leaves(self):
+        with serving(self.door) as s:
+            for wait_s in (0, 0.001, 0.05):
+                s.posted.clear()
+                with socket.create_connection(s.server_address[:2], timeout=5) as c:
+                    c.sendall(b"POST /t/post HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\n")
+                    time.sleep(wait_s)
+                    c.sendall(b"hello")
+                self.assertTrue(wait(lambda: s.posted == [b"hello"]), (wait_s, s.posted))
+
     def test_each_answer_is_timed_once(self):
         noted = []
         with serving(self.door) as s, mock.patch.object(
