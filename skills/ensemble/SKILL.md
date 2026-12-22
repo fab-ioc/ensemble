@@ -125,10 +125,33 @@ final reply reaches only whoever happens to open it. Report through the tool:
 | Claude's safety check (the "auto mode classifier") denied an action. You already run in bypass mode, so never advise a restart in bypass mode; say what was blocked | `blocked` |
 | You need a decision before you continue | `question` |
 | A milestone worth knowing, while you keep working | `update` |
+| While you work: your plan, what you do now, what comes next | `progress` |
+
+**Say what you are doing: `progress`.** The person opens your chat, never your
+terminal. Every task's owner, in a project or in none, alone or in a team,
+writes there with `ensemble_report` kind `progress`:
+
+- **A plan within your first few minutes**, as soon as you have read enough to
+  have one: `plan` (2 to 5 short lines, in order) with `now` and `next`. Give
+  `plan` again only when it changes.
+- **A line at each real step**: a part finished, a finding that changes the
+  plan, a long test or command started and how long it usually takes, a wait
+  and for whom. `text` says what is done or found, `now` what you do now,
+  `next` what comes after.
+- **Plain words**, one short sentence each: no file lists, no tool names.
+- **Never a turn of its own.** Send it in the same reply as your next tool
+  call. Not on a timer, not after every call.
+
+It is shown in your own chat and kept on the task as the latest plan, now and
+next. It wakes nobody, not even the PO later, and asks nothing: what someone must act
+on is still `completed`, `blocked` or `question`. A reviewer and a PO do not
+write it. A Claude owner that has worked ten minutes without a report is
+reminded once, with a tool result.
 
 An `update` is for a milestone the PO would act on or the CEO would want to
 hear: the first working version is on the branch, a review round is done, a
-plan changed. **Not** for "still working", "starting review", a restatement
+plan changed. It is not how you say what you are doing now: that is
+`progress`, which does not reach the PO. **Not** for "still working", "starting review", a restatement
 of a review verdict the PO already got, or an acknowledgement of a PO note:
 end the turn without reporting. One task sending six updates in forty minutes
 made its PO's chat unreadable (2026-09-16). At most one `update` between two
@@ -153,7 +176,7 @@ CEO (the product owner) directly:
   list. It closes when the PO or the CEO answers — a line typed to you, an
   amendment of your spec, a message in your chat — or when you report again:
   once you carry on, say so with an `update`.
-- **Interim progress is an `update`**, never `chat_send to="user"`. A chat
+- **Interim news for the PO is an `update`**, never `chat_send to="user"`. A chat
   message to the user in a PO project asks nobody: the CEO may read it in your
   chat, the PO never hears of it. (OP-140, 2026-09-30, said "starting phase
   (b)" to the user and then sat idle for hours unnoticed.)
@@ -182,7 +205,7 @@ came back, the PO told you), say so with an `update` that carries
 - **Make it self-contained.** The PO does not see your conversation. Say what
   was done or what is needed, where it is (branch, commit, paths), how you
   verified it, and what you left out.
-- **Be terse by default.** No progress narration; tool calls need no preamble.
+- **Be terse by default.** Do not narrate your tool calls: they need no preamble.
   Reports: outcome, evidence and tests, files or commit, blocker or next
   decision. Do not repeat the spec. Concise English is the working language.
 - **In a team, the owner reports.** That is the engineer, or the only agent.
