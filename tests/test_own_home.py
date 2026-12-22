@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 WAYS = {
-    "pytest": ["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/{name}.py"],
-    "unittest discover": ["-m", "unittest", "discover", "-s", "tests", "-p", "{name}.py"],
+    "pytest": ["-m", "pytest", "-q", "-p", "no:cacheprovider", "{tests}/{name}.py"],
+    "unittest discover": ["-m", "unittest", "discover", "-s", "{tests}", "-p", "{name}.py"],
     "unittest by name": ["-m", "unittest", "tests.{name}"],
-    "the file itself": ["tests/{name}.py"],
+    "the file itself": ["{tests}/{name}.py"],
 }
 
 
@@ -41,10 +41,10 @@ def snapshot(home: Path) -> dict:
             for p in [home, *home.rglob("*")]}
 
 
-def run(way: str, name: str, home: Path, root: Path = ROOT):
+def run(way: str, name: str, home: Path, root: Path = ROOT, tests="tests"):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ENSEMBLE_", "PYTEST_", "PYTHONPATH"))}
     env.update(HOME=str(home), USERPROFILE=str(home), PYTHONDONTWRITEBYTECODE="1")
-    return subprocess.run([sys.executable, *(a.format(name=name) for a in WAYS[way])], cwd=root, env=env,
+    return subprocess.run([sys.executable, *(a.format(name=name, tests=tests) for a in WAYS[way])], cwd=root, env=env,
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=300)
 
@@ -115,6 +115,22 @@ class AForgottenLine(unittest.TestCase):
                     else:
                         self.assertNotEqual(out.returncode, 0)
                         self.assertIn("its first import must be `import own_home`", out.stdout + out.stderr)
+
+    def test_a_checkout_reached_through_a_symlink_is_refused_too(self):
+        for way in ("the file itself", "unittest discover"):
+            with self.subTest(way), tempfile.TemporaryDirectory() as td:
+                root = self.scratch(Path(td), self.BODY.format(module="backends.base", name="EDITOR_MAP_FILE"))
+                link = Path(td) / "link"
+                try:
+                    link.symlink_to(root, target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no symlinks here")
+                home = person(Path(td))
+                before = snapshot(home)
+                out = run(way, "test_new", home, root, tests=link / "tests")
+                self.assertEqual(snapshot(home), before)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn("its first import must be `import own_home`", out.stdout + out.stderr)
 
     def test_the_hub_itself_is_not_refused(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("ENSEMBLE_")}

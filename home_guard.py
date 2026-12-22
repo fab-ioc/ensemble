@@ -13,12 +13,12 @@ import sys
 
 def _test_importing_us() -> str:
     """The tests/test_*.py on this import's stack, or ""."""
-    tests = os.path.normcase(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
+    tests = os.path.normcase(os.path.join(os.path.dirname(os.path.realpath(__file__)), "tests"))
     frame = sys._getframe(1)
     while frame is not None:
         name = frame.f_code.co_filename
         if os.path.basename(name).startswith("test_"):
-            path = os.path.abspath(name)
+            path = os.path.realpath(name)     # a symlinked checkout is this one too
             if os.path.normcase(os.path.dirname(path)) == tests:
                 return path
         frame = frame.f_back

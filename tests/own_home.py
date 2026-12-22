@@ -74,7 +74,8 @@ def _begin():
             sys.path.remove(str(folder))
         sys.path.insert(0, str(folder))
     early = [m for m in ("backends.base", "dashboard", "usage") if m in sys.modules]
-    assert not early, f"{', '.join(early)} imported before the run had its own home: import own_home first"
+    assert not early, (f"{', '.join(early)} imported before the run had its own home: "
+                       "import own_home first, or run python3 -m pytest")
     real = Path.home()
     import git_env
     leaked = git_env.isolate()
