@@ -2,15 +2,18 @@
 for tests that change the hub and look at several tabs in turn (P547 step 3).
 
 ``Browser(tmp)``; ``tab(url, before="")`` opens a tab (``before``: a script run
-first in every document of it) and returns its number; ``ev(tab, js)`` evaluates
+first in every document of it; ``size``: its width and height, a phone's under
+600) and returns its number; ``ev(tab, js)`` evaluates
 (a promise is awaited); ``until(tab, js, s)`` waits for a true value and returns
 how long it took; ``close(tab)``; ``quit()``."""
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 from tests import chrome_profile
 
@@ -30,10 +33,11 @@ const A = JSON.parse(process.argv[process.argv.length - 1]);
   ws.onmessage = ev => { const m = JSON.parse(ev.data); const w = m.id && waits.get(m.id); if (w) { waits.delete(m.id); m.error ? w.j(new Error(m.error.message)) : w.r(m.result); } };
   const send = (method, params = {}, sessionId) => new Promise((r, j) => { const i = ++id; waits.set(i, { r, j }); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
   const DO = {
-    async tab({ url, before }) {
+    async tab({ url, before, size }) {
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
       await send('Page.enable', {}, sessionId);
+      if (size) await send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: size[0] < 600 }, sessionId);
       if (before) await send('Page.addScriptToEvaluateOnNewDocument', { source: before }, sessionId);
       await send('Page.navigate', { url }, sessionId);
       tabs.set(++n, { targetId, sessionId });
@@ -44,6 +48,7 @@ const A = JSON.parse(process.argv[process.argv.length - 1]);
       if (r.exceptionDetails) throw new Error(js.slice(0, 200) + ' :: ' + JSON.stringify(r.exceptionDetails).slice(0, 400));
       return r.result.value;
     },
+    async shot({ tab }) { return (await send('Page.captureScreenshot', { format: 'png' }, tabs.get(tab).sessionId)).data; },
     async close({ tab }) { await send('Target.closeTarget', { targetId: tabs.get(tab).targetId }); tabs.delete(tab); return true; },
   };
   let buf = '', chain = Promise.resolve();
@@ -82,8 +87,12 @@ class Browser:
         self.p.stdin.flush()
         return self._answer()
 
-    def tab(self, url: str, before: str = "") -> int:
-        return self._do("tab", url=url, before=before)
+    def tab(self, url: str, before: str = "", size: tuple[int, int] | None = None) -> int:
+        return self._do("tab", url=url, before=before, size=size)
+
+    def shot(self, tab: int, path) -> None:
+        """The tab as it is on screen, as a PNG at ``path``."""
+        Path(path).write_bytes(base64.b64decode(self._do("shot", tab=tab)))
 
     def ev(self, tab: int, js: str):
         return self._do("ev", tab=tab, js=js)

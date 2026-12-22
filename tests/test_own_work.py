@@ -302,7 +302,22 @@ class TheRowSaysRunningACommand(_Bell):
         self.assertEqual(self.run_state(), ("command", self.sess.last_output))
         self.assertIsNone(self.item())
         self.screen = SHELL_ENDED
+        before = time.time()
+        state, since = self.run_state()             # the hub saw it change just now
+        self.assertEqual(state, "idle")
+        self.assertGreaterEqual(since, before)
+        self.assertEqual(self.run_state(), ("idle", since))         # and it stays that time
+
+    def test_a_state_whose_start_was_not_seen_has_no_time(self):
+        self.screen = SHELL_ENDED
+        attention._TURNS_SEEN.clear()                               # the hub just started
         self.assertEqual(self.run_state(), ("idle", None))
+        self.assertEqual(self.run_state(), ("idle", None))
+        self.screen = ONE_SHELL
+        self.run_state()
+        self.screen = SHELL_ENDED
+        with mock.patch.object(attention, "_turns_looked", time.time() - 600):
+            self.assertEqual(self.run_state(), ("idle", None))      # changed some time in ten minutes
 
     def test_the_cap_rings_the_bell_with_the_command_as_the_reason(self):
         self.screen = TWO_SHELLS

@@ -33,7 +33,8 @@ class LaptopFocus(focus.PhoneFocus):
           });
           const overlaps=[];m.scrollTop=0;overlaps.push(overlap());m.scrollTop=m.scrollHeight;overlaps.push(overlap());input.focus();overlaps.push(overlap());input.blur();
           const header=${kind!=='po'}?document.querySelector('#detail-panel .dp-top'):null;
-          const fresh=document.querySelector('#detail-panel .dp-summary-phone summary');
+          // The report is under "What happened", inside the line that says what it does now (ED-507).
+          const fresh=document.querySelector('#detail-panel .dp-summary-phone .dp-summary-t');
           // A docked task's header does not name it again: its tab above does (#261).
           const elements=header?[...header.querySelectorAll('.dp-meta,.dp-actions')]:[...document.querySelectorAll('#po-panel .po-name,#po-panel .po-sub')];
           const titleShown=!!header && !!header.querySelector('h2') && b(header.querySelector('h2')).width>0;
