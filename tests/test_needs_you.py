@@ -386,6 +386,49 @@ class Decisions(point_cards.Resolver):
             self.assertEqual(points.view(self.rid)['needs']['decisions'], [])
         self.assertEqual(changes.since(n)['changes'], [])
 
+    def _said(self, n):
+        return {(c['kind'], c['id']) for c in changes.since(n)['changes']}
+
+    def test_a_repeated_line_found_by_the_read_counts_the_chat_once(self):
+        for kept in (points._LAST_DECISIONS, dashboard._LAST_OPEN_CARDS, dashboard._LAST_REPEATS):
+            self.addCleanup(kept.pop, self.rid, None)
+        since = mock.patch.object(asks, 'repeats_since', return_value=0.0)
+        since.start(); self.addCleanup(since.stop)
+        self.say('c1', time.time(), '**Ask (yes/no):** Should the back-test value Run C with the 189 DTE chain?')
+        asks.warm_cards(self.summary())
+        _join_cards()
+        self.say('c2', time.time(), '**Ask (yes/no):** Should the back-test value Run C with the 189 DTE chain?')
+        n = changes.revision()
+        asks.warm_cards(self.summary())
+        _join_cards()
+        self.assertEqual([c['mid'] for c in dashboard._LAST_OPEN_CARDS[self.rid]], ['c1'])   # no new card ...
+        self.assertEqual(list(dashboard._LAST_REPEATS[self.rid]), ['c2'])                     # ... but a repeat
+        self.assertIn(('chat', self.rid), self._said(n))
+        n = changes.revision()
+        for _ in range(3):
+            asks._CARDS.pop(self.rid, None)
+            asks.warm_cards(self.summary())
+            _join_cards()
+        self.assertEqual(self._said(n), set())
+
+    def test_a_pages_own_fetch_with_other_cards_counts_for_the_next_page(self):
+        for kept in (points._LAST_DECISIONS, dashboard._LAST_OPEN_CARDS, dashboard._LAST_REPEATS):
+            self.addCleanup(kept.pop, self.rid, None)
+        self.say('c1', time.time(), 'Ask: Which one?\n- A\n- B')
+        n = changes.revision()
+        # The read has ended, and a page asks before the read compares its list.
+        with mock.patch.object(asks, '_landed'):
+            asks.warm_cards(self.summary())
+            _join_cards()
+        self.assertNotIn(('chat', self.rid), self._said(n))
+        room = dashboard._annotate_room_liveness(chatroom.get_room(self.rid), with_points=True)
+        self.assertEqual([c['mid'] for c in room['openCards']], ['c1'])
+        self.assertIn(('chat', self.rid), self._said(n))
+        n = changes.revision()
+        asks._landed(self.rid)
+        dashboard._annotate_room_liveness(chatroom.get_room(self.rid), with_points=True)
+        self.assertNotIn(('chat', self.rid), self._said(n))
+
     def test_time_alone_moves_no_counter(self):
         # What a page polls, asked again hours later: no age in the kept lists.
         self.addCleanup(points._LAST_DECISIONS.pop, self.rid, None)
