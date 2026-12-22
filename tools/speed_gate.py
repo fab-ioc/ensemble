@@ -52,6 +52,16 @@ that much less. The table shows the figures and the reads over 100, 140 and
 200 ms under such an endpoint. In every other case (asked about as often, more
 often, or under min-n times on the branch) the p95 rule stands alone.
 
+An endpoint main itself asks less often since its page listens (ASKED, #515;
+chat reads since #490): its own p95 rose with no read slower, so the p95 rule
+allows more than it did. ASKED keeps how often main asked before (430 chat reads
+in 6 minutes), and the read that was the p95 then, the 22nd slowest, is compared
+too, main against branch, by the same limits, on top of the rules above. A
+branch that asks more often than main has more slow reads with none slower, so
+its read is taken as much deeper (1.5 times the reads: its 33rd slowest). Not
+when main asks so often that its p95 is that read or a quicker one. A rerun
+averages both checks, and counts it only if both have it.
+
 A failed check runs once more, the other way round (branch first, then
 main), and blocks only when the two checks together still show it: the
 endpoint's two p95 ratios (branch over main), averaged geometrically, over
@@ -86,7 +96,28 @@ the reads taken out, blocks by the p95 rule alone and by this one:
 Main's p95 rank alone, without p10, blocked 35% of the first; without the 10
 and 20% ranks, 27 and 75% of the last.
 
+Why the 22nd slowest chat read (#515): 12 recorded replays of the hub since
+#490 (22 Dec: main in #500's, #494's, #510's, #501's and #499's checks, 8, and
+the branch in #490's and #500's, 4), 3000 random gates per row, chat reads
+changed. Left out: main in #499's first check (15:49), as the machine's load was
+13 then, against 3 to 8 in most others. Blocks by the rules before, and with this:
+
+- nothing slower (false blocks) 4.0 and 4.0%; the 8 of main alone 5.4 and 5.4%,
+  with the one left out 5.1 and 5.1%, nearly all on /api/point/refs; the 40 of
+  #486 3.7 and 3.7%;
+- asked 1.25, 1.5 or 1.8 times as often, none slower: as before (3.9 to 4.1%);
+  with the same rank on both sides, 1.8 times as often
+  was blocked 20% of the time (the review's count, on 21 replays);
+- 1.25 times slower 16 and 17%, 1.5 times 47 and 53%, 1.75 times 74 and 90%;
+- 10% of the reads 150 ms slower 21 and 52%.
+
+On a main that asks about 240 times a rerun blocks above about 180 ms (1.45
+times its 22nd slowest), by the p95 alone above about 230. Since #494 main asks
+about 310 times: about 210 and 230 ms, from one replay only.
+
 What it misses: small slowdowns, and
+- on chat reads, slow ones that come with many more quick ones: the branch's
+  read is then taken deeper, and more slow answers in all do not block;
 - on an endpoint asked much less often, a slowdown of only its slower reads
   while there are also fewer of those: reads taken out at random and those over
   the median twice as slow is blocked 50% of the time, 93% by the p95 alone
@@ -183,6 +214,10 @@ LISTENED = {"GET /api/room": 80, "GET /api/sessions": 15, "GET /api/projects": 1
 
 
 DEPTHS = (.05, .1, .2)                # equal ranks: main's slowest 5, 10 and 20% of an endpoint asked less often
+# How often main asked an endpoint in a 6-minute replay before it began to listen
+# for changes (#490). What went away were the quick reads, so its p95 rose with
+# no read slower; the read at the old count's p95 rank did not.
+ASKED = {"GET /api/room": 430}
 OVER_MS = (100, 140, 200)             # the table counts the reads over these, for an endpoint asked less often
 
 
@@ -339,14 +374,41 @@ def _rows(s: dict) -> dict:
     return {r["endpoint"]: r for r in s.get("endpoints", [])}
 
 
+def _rank(n: int, d: float) -> int:
+    """How many of n reads are at their slowest share d or slower: perf_po_chat.pct's index."""
+    return n - int(round((1 - d) * (n - 1)))
+
+
+def _held(ep: str, mr: dict, br: dict, a):
+    """The read of the rank main's p95 had when it still asked for ep ASKED
+    times, on both sides (None: no stored count, too few reads, or main asks so
+    often that its p95 is that read or a quicker one: the p95 rule covers it).
+    A branch that asks more often than main has more slow reads with none
+    slower, so its rank grows with its count; one that asks less keeps main's."""
+    m, b = mr.get("times"), br.get("times")
+    asked = round(ASKED.get(ep, 0) * a.minutes / 6)
+    if not asked or not m or not b:
+        return None
+    k = _rank(asked, .05)
+    if k > min(len(m), len(b)) or _rank(len(m), .05) >= k:
+        return None
+    kb = max(k, round(k * len(b) / len(m)))
+    return {"asked": asked, "rank": k, "rankBranch": kb, "msMain": m[-k], "msBranch": b[-kb]}
+
+
+def _nth(h: dict) -> str:
+    """_held's rank in words, the branch's own too when it differs."""
+    own = f" (the branch's no. {h['rankBranch']})" if h["rankBranch"] != h["rank"] else ""
+    return f"no. {h['rank']}{own} from the top"
+
+
 def _fewer(mr: dict, br: dict, a):
     """What an endpoint asked clearly less often on the branch is judged on
     besides its p95 (None: asked about as often, or too little left)."""
     m, b = mr.get("times"), br.get("times")
     if not m or not b or len(b) < a.min_n or len(b) >= len(m) * a.fewer:
         return None
-    # How many of main's reads are at its p95 (p90, p80) or slower: perf_po_chat.pct's index.
-    ranks = [len(m) - int(round((1 - d) * (len(m) - 1))) for d in DEPTHS]
+    ranks = [_rank(len(m), d) for d in DEPTHS]
     if ranks[0] > len(b):
         return None
     return {"ranks": [{"rank": k, "msMain": m[-k], "msBranch": b[-k]} for k in ranks if k <= len(b)],
@@ -406,6 +468,13 @@ def judge(main: dict, branch: dict, a) -> dict:
                 row["verdict"], more = _excused(fewer, a.ratio, a) if fewer else ("", "")
                 if not row["verdict"]:
                     why.append(f"p95 {br['p95']:.0f} ms > {limit:.0f} ms (main {mr['p95']:.0f} ms){more}")
+            held = _held(ep, mr, br, a)
+            if held:
+                held["limit"] = round(max(held["msMain"] * a.ratio, held["msMain"] + a.floor_ms), 1)
+                row["held"] = held
+                if held["msBranch"] > held["limit"]:
+                    why.append(f"{_nth(held)} {held['msBranch']:.0f} ms > {held['limit']:.0f} ms "
+                               f"(main {held['msMain']:.0f} ms; its p95 rank when asked {held['asked']} times)")
         over_b, over_m = _over(br, a.max_ms), _over(mr, a.max_ms)
         if over_b >= a.max_count and over_b > over_m:
             why.append(f"{over_b} answers over {a.max_ms / 1000:g} s (main {over_m})")
@@ -471,6 +540,16 @@ def confirm(first: tuple, second: tuple, a) -> dict:
                 row["verdict"], more = _excused(row["fewer"], a.confirm_ratio, a) if "fewer" in row else ("", "")
                 if not row["verdict"]:
                     why.append(f"p95 {ratio:.2f}x main's over both checks (> {a.confirm_ratio:g}x), +{diff:.0f} ms{more}")
+            h = [z["held"] for z in (x, y) if "held" in z]
+            if len(h) == 2:
+                hr = _gm(*(max(z["msBranch"], .1) / max(z["msMain"], .1) for z in h))
+                hd = sum(z["msBranch"] - z["msMain"] for z in h) / 2
+                row["held"] = {"asked": h[0]["asked"], "rank": h[0]["rank"],
+                               "rankBranch": round(sum(z["rankBranch"] for z in h) / 2),
+                               **{k: _gm(*(max(z[k], .1) for z in h)) for k in ("msMain", "msBranch")}}
+                if hr > a.confirm_ratio and hd > a.floor_ms:
+                    why.append(f"{_nth(row['held'])} {hr:.2f}x main's over both checks "
+                               f"(> {a.confirm_ratio:g}x), +{hd:.0f} ms (its p95 rank when asked {h[0]['asked']} times)")
         slow = [z["verdict"] for z in (x, y) if "answers over" in z["verdict"]]
         if len(slow) == 2:
             why.append("answers over 5 s in both checks")
@@ -498,6 +577,10 @@ def table(v: dict, label: str) -> str:
         L.append(f"{r['endpoint'].replace('GET ', '')[:26]:<26} {r['nMain']:>5}/{r['nBranch']:<5} "
                  f"{f(r['p50Main']):>5}/{f(r['p50Branch']):<5} {f(r['p95Main']):>5}/{f(r['p95Branch']):<5} "
                  f"{'-' if ratio is None else f'{ratio:.2f}':>5}  {r['verdict']}")
+        h = r.get("held")
+        if h:
+            L.append(f"  held to the {h['asked']} reads main asked before it listened: {_nth(h)}, "
+                     f"main/branch: {f(h['msMain'])}/{f(h['msBranch'])} ms ({h['msBranch'] / max(h['msMain'], .1):.2f}x)")
         w = r.get("fewer")
         if w:
             def counts(k):
@@ -584,7 +667,7 @@ def gate(a) -> int:
 
 def _thresholds(a) -> dict:
     return {"ratio": a.ratio, "floorMs": a.floor_ms, "confirmRatio": a.confirm_ratio, "minN": a.min_n,
-            "fewer": a.fewer, "quickRatio": a.quick_ratio,
+            "fewer": a.fewer, "quickRatio": a.quick_ratio, "asked": ASKED,
             "maxMs": a.max_ms, "maxCount": a.max_count, "minutes": a.minutes, "settle": a.settle, "idle": a.idle}
 
 
