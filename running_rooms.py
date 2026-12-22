@@ -91,7 +91,7 @@ def _write(rec: dict) -> None:
     tmp.write_text(json.dumps(rec, indent=1), encoding="utf-8")
     os.replace(tmp, p)
     # Not when only the times moved: the heartbeat writes those on an idle hub.
-    changes.note_new("sessions", p, {rid: _comparable(e) for rid, e in rec["rooms"].items()})
+    changes.note_new("sessions", p, lambda: {rid: _comparable(e) for rid, e in rec["rooms"].items()})
 
 
 def _live_rooms() -> set[str]:

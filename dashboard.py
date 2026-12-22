@@ -17721,7 +17721,7 @@ class OneProxyPerPty:
             if self._gen == gen:
                 self._list = (time.monotonic(), [dict(x) for x in out])
         # A terminal that ended by itself is seen here: the host tells nobody.
-        changes.note_new("sessions", "ptys", sorted((x["id"], bool(x.get("alive"))) for x in out))
+        changes.note_new("sessions", "ptys", lambda: frozenset((x["id"], bool(x.get("alive"))) for x in out))
         return out
 
     def _keep(self, proxy):
@@ -17745,7 +17745,8 @@ class OneProxyPerPty:
             self._list = None
             self._gen += 1
             self._gone.discard(proxy.id)
-        changes.note("sessions", (kwargs.get("meta") or {}).get("room", ""))
+        with changes.guarded():
+            changes.note("sessions", (kwargs.get("meta") or {}).get("room", ""))
         return self._keep(proxy)
 
     def get(self, pty_id):
@@ -17781,7 +17782,8 @@ def _count_local_ptys() -> None:
 
     def create(*args, **kwargs):
         sess = start(*args, **kwargs)
-        changes.note("sessions", (sess.meta or {}).get("room", ""))
+        with changes.guarded():
+            changes.note("sessions", (sess.meta or {}).get("room", ""))
         return sess
 
     def kill(pty_id):

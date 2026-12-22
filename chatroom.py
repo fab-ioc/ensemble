@@ -740,10 +740,10 @@ def _write(room: dict, *, removed: int = 0) -> None:
         # invalidates the chain and tells the browser to reload in full.
         if old is not None and len(new_msgs) >= len(old_msgs) and all(
                 a.get("id") == b.get("id") for a, b in zip(old_msgs, new_msgs)):
-            changed = {b.get("id") for a, b in zip(old_msgs, new_msgs) if a is not b and a != b}
+            other = [(a, b) for a, b in zip(old_msgs, new_msgs) if a is not b and a != b]
+            changed = {b.get("id") for _a, b in other}
             changed.update(m.get("id") for m in new_msgs[len(old_msgs):])
-            said = len(new_msgs) > len(old_msgs) or any(
-                _less_marks(a) != _less_marks(b) for a, b in zip(old_msgs, new_msgs) if b.get("id") in changed)
+            said = len(new_msgs) > len(old_msgs) or any(_less_marks(a) != _less_marks(b) for a, b in other)
             history = _CHANGES.setdefault(room["id"], [])
             history.append((old_sig, new_sig, changed))
             del history[:-64]
@@ -770,14 +770,15 @@ def _note_write(old: dict | None, room: dict, said: bool) -> None:
     """Count a write (changes.py): always the chat, and the task and the inbox
     when a field of theirs is another than before. ``said``: a message came,
     went or changed (more than its read marks), which may open or settle an ask."""
-    rid, was = room["id"], old or {}
-    changes.note("chat", rid)
-    if old is None or any(was.get(k) != room.get(k)
-                          for k in (was.keys() | room.keys()) - _CHAT_FIELDS):
-        changes.note("tasks", rid)
-    if old is None or said or any(was.get(k) != room.get(k)
-                                  for k in (was.keys() | room.keys()) - _NOT_INBOX_FIELDS):
-        changes.note("inbox", rid)
+    with changes.guarded():
+        rid, was = room["id"], old or {}
+        changes.note("chat", rid)
+        if old is None or any(was.get(k) != room.get(k)
+                              for k in (was.keys() | room.keys()) - _CHAT_FIELDS):
+            changes.note("tasks", rid)
+        if old is None or said or any(was.get(k) != room.get(k)
+                                      for k in (was.keys() | room.keys()) - _NOT_INBOX_FIELDS):
+            changes.note("inbox", rid)
 
 
 # ---------------------------------------------------------------------------

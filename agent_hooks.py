@@ -256,8 +256,9 @@ def record(payload, owner, now: float | None = None) -> dict:
             _STATES.pop(next(iter(_STATES)))
     changed = (before or {}).get("state") != (after or {}).get("state") or \
         (before or {}).get("at") != (after or {}).get("at")
-    if _shown(before) != _shown(after):
-        changes.note("sessions", room)
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
     return {"ok": True, "state": (after or {}).get("state", ""), "changed": changed}
 
 
@@ -287,8 +288,9 @@ def invalidate(pty_id: str, at: float, own_only: bool = False) -> dict | None:
         if held["base"] and held["base"]["at"] <= at:
             held["base"]["stale"] = True
         after, room = _effective(held), held["room"]
-    if _shown(before) != _shown(after):
-        changes.note("sessions", room)
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
     return after
 
 
@@ -311,8 +313,9 @@ def set_limit(pty_id: str, hit: dict | None, session_id: str = "") -> dict | Non
         else:
             base.pop("limit", None)
         after, room = _effective(held), held["room"]
-    if _shown(before) != _shown(after):
-        changes.note("sessions", room)
+    with changes.guarded():
+        if _shown(before) != _shown(after):
+            changes.note("sessions", room)
     return after
 
 

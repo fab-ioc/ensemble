@@ -23,6 +23,7 @@ import hashlib
 import json
 import threading
 import time
+import traceback
 
 KINDS = ("chat", "tasks", "inbox", "settings", "points", "threads", "sessions")
 RING_MAX = 4096             # changes kept; a reader further behind fetches everything
@@ -45,36 +46,65 @@ class _Stream:
         self.sock, self.rev, self.sent = sock, rev, time.monotonic()
 
 
+_SAID: set[tuple] = set()       # the errors of guarded() already logged
+
+
+@contextlib.contextmanager
+def guarded():
+    """Around the counting, never around the save. The state is on the disk by
+    then, so an error in here must not make the save or the poll fail: it is
+    logged, once for each place, and that change is not counted."""
+    try:
+        yield
+    except Exception as e:      # noqa: BLE001 — see above
+        at = traceback.extract_tb(e.__traceback__)
+        where = tuple((f.filename, f.lineno) for f in at)
+        if where not in _SAID:
+            _SAID.add(where)
+            print(f"[changes] a change was not counted ({at[-1].filename}:{at[-1].lineno}): {e!r}", flush=True)
+
+
 def note(kind: str, id: str = "") -> int:
     """Something of ``kind`` was saved: ``id`` names it, "" means any of the
     kind. Called last, once the state is saved and in the hub's memory; an
-    answer the hub keeps for a while may still be older (:func:`at_least`). Cheap, and safe under any of the hub's locks (it takes none of them)."""
+    answer the hub keeps for a while may still be older (:func:`at_least`).
+    Cheap, safe under any of the hub's locks (it takes none of them), and it
+    never raises (:func:`guarded`)."""
     global _REV, _FLOOR
-    if kind not in KINDS:
-        raise ValueError(f"no such kind of change: {kind!r}")
-    with _COND:
-        _REV += 1
-        _RING.append((_REV, kind, str(id or "")))
-        while len(_RING) > RING_MAX:
-            _FLOOR = _RING.popleft()[0]
-        if _STREAMS:
-            _COND.notify_all()
-        return _REV
+    with guarded():
+        if kind not in KINDS:
+            raise ValueError(f"no such kind of change: {kind!r}")
+        id = str(id or "")
+        with _COND:
+            _REV += 1
+            _RING.append((_REV, kind, id))
+            while len(_RING) > RING_MAX:
+                _FLOOR = _RING.popleft()[0]
+            if _STREAMS:
+                _COND.notify_all()
+            return _REV
+    return revision()
 
 
-_LAST: dict[str, bytes] = {}    # what each note_new key held, as a digest
+_LAST: dict[str, bytes | frozenset] = {}    # what each note_new key held: a digest, or the frozenset itself
 
 
 def note_new(kind: str, key, value, id: str = "") -> None:
     """:func:`note`, but only when ``value`` is another than at the last call
     with this ``key``: for what is written or read on a timer, changed or not,
-    so an idle hub's counter stands still."""
-    now = hashlib.sha1(json.dumps(value, sort_keys=True, default=str).encode("utf-8", "replace")).digest()
-    with _COND:
-        if _LAST.get(str(key)) == now:
-            return
-        _LAST[str(key)] = now
-    note(kind, id)
+    so an idle hub's counter stands still. A ``value`` that takes working out
+    is given as a function, called in here: an error in it is guarded too. A
+    frozenset is compared as it is, anything else by its JSON."""
+    with guarded():
+        value = value() if callable(value) else value
+        now = value if isinstance(value, frozenset) else hashlib.sha1(
+            json.dumps(value, sort_keys=True, default=str).encode("utf-8", "replace")).digest()
+        key = str(key)
+        with _COND:
+            if _LAST.get(key) == now:
+                return
+            _LAST[key] = now
+        note(kind, id)
 
 
 def revision() -> int:

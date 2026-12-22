@@ -2,7 +2,9 @@
 "since N" lists what changed or says to fetch everything; the waiting form
 answers as soon as something does, without a thread per waiter."""
 import ast
+import contextlib
 import http.client
+import io
 import json
 import shutil
 import socket
@@ -63,15 +65,51 @@ class Ring(Counted):
             self.assertTrue(changes.since(changes.parse_rev(raw))["reset"], raw)
         self.assertIsNone(changes.parse_rev(""))
 
-    def test_an_unknown_kind_is_an_error(self):
-        with self.assertRaises(ValueError):
-            changes.note("chats")
+    def test_every_kind_named_in_the_code_is_one(self):
+        # note() only logs an unknown one: the save it follows must not fail.
+        for f in ROOT.glob("*.py"):
+            for c in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+                if isinstance(c, ast.Call) and _notes(c) and isinstance(c.args[0], ast.Constant):
+                    self.assertIn(c.args[0].value, changes.KINDS, f"{f.name}:{c.lineno}")
 
     def test_note_new_counts_only_another_value(self):
         key = object()
         self.assertEqual(self.changed(lambda: changes.note_new("tasks", key, {"a": 1})), {("tasks", "")})
         self.assertEqual(self.changed(lambda: changes.note_new("tasks", key, {"a": 1})), set())
         self.assertEqual(self.changed(lambda: changes.note_new("tasks", key, {"a": 2})), {("tasks", "")})
+
+    def test_an_error_in_the_counting_is_logged_once_and_never_raised(self):
+        class NoWords:
+            def __str__(self):
+                raise RuntimeError("no words")
+        bad = (lambda: changes.note("chats"),
+               lambda: changes.note("chat", NoWords()),
+               lambda: changes.note_new("tasks", object(), {1: "a", "b": 2}),     # keys that do not sort
+               lambda: changes.note_new("tasks", NoWords(), 1),
+               lambda: changes.note_new("tasks", object(), lambda: {}["gone"]))
+        for act in bad:
+            out = io.StringIO()
+            with mock.patch.object(changes, "_SAID", set()), contextlib.redirect_stdout(out):
+                self.assertEqual(self.changed(lambda: [act() for _ in range(3)]), set())
+            self.assertEqual(out.getvalue().count("a change was not counted"), 1, out.getvalue())
+        self.assertEqual(self.changed(lambda: changes.note("chat", "on")), {("chat", "on")})
+
+    def test_a_save_or_a_poll_outlives_an_error_in_its_count(self):
+        def broken(*_a, **_k):
+            raise RuntimeError("counting is broken")
+        room = chatroom.create_room("Guarded", [{"identity": "claude", "agent": "claude"}])
+        self.addCleanup(chatroom.delete_room, room["id"])
+        host = d.OneProxyPerPty(mock.Mock(list_sessions=lambda: [{"alive": True}]))    # no id
+        self.addCleanup((Path(d.DASHBOARD_DIR) / "boards.json").unlink, missing_ok=True)
+        with mock.patch.object(changes, "_SAID", set()), contextlib.redirect_stdout(io.StringIO()) as out:
+            d.board._save({"p1": "damaged", "p2": {"lastCheck": 1}})
+            self.assertEqual(d.board._load()["p1"], "damaged")
+            self.assertEqual(host.list_sessions(), [{"alive": True}])
+            self.assertIn("a change was not counted", out.getvalue())
+            with mock.patch.object(changes, "KINDS", mock.MagicMock(__contains__=broken)):
+                chatroom.post_message(room["id"], "user", "kept all the same")
+                d.save_projects(d.load_projects())
+        self.assertEqual(chatroom.get_room(room["id"])["messages"][-1]["text"], "kept all the same")
 
     def test_many_writers_lose_nothing(self):
         n = changes.revision()
@@ -247,6 +285,16 @@ class EachKind(Counted):
         self.assertEqual(self.changed(lambda: d.rotation._reserve(self.rid, {})), said)
         self.assertEqual(self.changed(lambda: d.rotation._reserve(self.rid, {})), set())
         self.assertEqual(self.changed(lambda: d.rotation._unreserve(self.rid, None)), said)
+
+    def test_when_a_timer_last_looked_is_no_news(self):
+        st = {**d.issues._load(), "lastPoll": 1.0, "lastGood": 1.0}
+        for f in (d.issues._state_file(), Path(d.DASHBOARD_DIR) / "boards.json"):
+            self.addCleanup(f.unlink, missing_ok=True)
+        d.issues._save(st)
+        self.assertEqual(self.changed(lambda: d.issues._save({**st, "lastPoll": 9.0, "lastGood": 9.0})), set())
+        self.assertEqual(self.changed(lambda: d.issues._save({**st, "comments": {"5": 9.0}})), {("inbox", "")})
+        d.board._save({"p": {"lastCheck": 1, "a": 1}})
+        self.assertEqual(self.changed(lambda: d.board._save({"p": {"lastCheck": 2, "a": 1}})), set())
 
     def test_a_failed_save_is_not_counted(self):
         with mock.patch.object(d.durable, "write_tmp", side_effect=OSError("full")):
