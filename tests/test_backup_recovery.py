@@ -311,6 +311,30 @@ class KeptOut(Base):
         f.unlink()
         self.assertTrue(self.run_ok()["committed"])     # moved away: the backup goes on
 
+    def test_changes_that_are_not_staged_make_no_commit(self):
+        """A pointer that an earlier backup committed, with files changed in
+        its repository: status lists it, and there is nothing to commit."""
+        inner = self.root / "Proj" / "clone"
+        inner.mkdir()
+        _git(inner, "init", "-q")
+        (inner / "a.txt").write_text("a", encoding="utf-8")
+        _git(inner, "add", "-A")
+        _git(inner, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+        backup.ensure_repo(self.root)
+        _git(self.root, "add", "-A")
+        _git(self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+        (inner / "a.txt").write_text("b", encoding="utf-8")
+        self.assertIn("clone", _git(self.root, "status", "--porcelain").stdout)
+        self.assertFalse(self.run_ok()["committed"])
+        (self.root / "Proj" / "notes.md").unlink()
+        self.assertTrue(self.run_ok()["committed"])         # a deletion alone is something to commit
+
+    @unittest.skipUnless(POSIX, "Windows has no such name")
+    def test_a_big_file_whose_name_ends_in_spaces(self):
+        self.big("Proj/run  ")
+        self.assertEqual(self.run_ok()["skipped"], 1)
+        self.assertEqual(_git(self.root, "status", "--porcelain").stdout, "")
+
     def test_git_that_cannot_say_what_is_staged_stops_the_backup(self):
         self.run_ok()
         self.write("notes.md", "two")

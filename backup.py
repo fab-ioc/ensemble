@@ -160,7 +160,8 @@ REFUSED_MB = 100
 def _exclude_pattern(rel: str) -> str:
     """One anchored .git/info/exclude line for a path relative to the root."""
     out = "".join("\\" + ch if ch in "\\[]*?#!" else ch for ch in rel)
-    return "/" + out
+    bare = out.rstrip(" ")                          # git drops trailing spaces that are not escaped
+    return "/" + bare + "\\ " * (len(out) - len(bare))
 
 
 def scan(root: Path, max_file_mb: int | None = None) -> tuple[list[str], list[str], list[str]]:
@@ -423,13 +424,19 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
                               + (f" and {len(refused) - 3} more" if len(refused) > 3 else "")
                               + ". Make it smaller or move it out of the projects folder")
             return result
-        st = _git(root, "status", "--porcelain", timeout=LONG_S)
-        if (st.stdout or "").strip():
+        # Asked of the index, not of status: that also lists what is not staged
+        # (files changed inside a committed pointer's repository, a file written
+        # since the add), and a commit of nothing fails.
+        new = _git(root, "diff", "--cached", "--quiet", "--ignore-submodules=none", timeout=LONG_S)
+        if new.returncode not in (0, 1):
+            result["msg"] += "git diff failed: " + (new.stderr or "").strip()[:200]
+            return result
+        if new.returncode == 1:
             ts = time.strftime("%Y-%m-%d %H:%M")
             c = _git(root, "-c", "user.name=Ensemble Backup", "-c", f"user.email={_OWN_EMAIL}",
                      "commit", "-q", "-m", f"Backup {ts}", timeout=LONG_S)
             if c.returncode != 0:
-                result["msg"] += "commit failed: " + (c.stderr or "").strip()[:200]
+                result["msg"] += "commit failed: " + ((c.stderr or "").strip() or (c.stdout or "").strip())[:200]
                 return result
             result["committed"] = True
         remote = (remote or "").strip()
