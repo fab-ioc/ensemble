@@ -3832,6 +3832,14 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .db-st.warn { padding: var(--s-200) var(--s-300); background: var(--c-warning-bg); border-radius: var(--r-200); }
   .db-st.warn p { color: var(--c-warning-fg); }
   .db-st .po-btn { flex: 0 0 auto; }
+  .db-st a.po-btn { text-decoration: none; }
+  #settings-panel .db-st a.po-btn[hidden] { display: none; }     /* a phone's link rule shows it */
+  /* #494: where each thing is read from, a row each. */
+  .rd-h { margin: var(--s-400) 0 0; font-size: var(--fs-200); line-height: 16px; font-weight: 600; color: var(--fg-subtle); }
+  #settings-panel .rd { display: flex; align-items: center; gap: var(--s-300); margin-top: var(--s-300); }
+  .rd + .db-st { margin-top: var(--s-200); }
+  #settings-panel .rd label { flex: 1 1 auto; min-width: 0; margin: 0; }
+  #settings-panel .rd .pref-select { flex: 0 0 150px; width: 150px; font-family: inherit; }
   .db-st .po-btn[aria-disabled="true"] { color: var(--fg-disabled); cursor: default; }
   dialog #su-err:empty, dialog .kind-opt[hidden] { display: none; }
   dialog #su-closed-field:not([hidden]) { display: block; margin: var(--s-200) 0 0; }
@@ -6024,9 +6032,14 @@ window.DOC_LISTENERS_PAUSED = false;
       <!-- #491 (P550): saving to a database beside the files; its status line is dbPaint's. -->
       <h5 class="sp-sub">Database</h5>
       <label><input type="checkbox" id="pref-database" aria-describedby="pref-database-hint"> Save to a database as well</label>
-      <p class="cfg-hint" id="pref-database-hint">Every save goes to the files as today, and also to one database file beside them. The files stay in charge: the hub reads only them.</p>
+      <p class="cfg-hint" id="pref-database-hint">Every save goes to the files as today, and also to one database file beside them.</p>
       <div class="db-st" id="pref-database-st" hidden><p role="status"></p><button type="button" class="po-btn def" id="pref-database-do"></button></div>
       <div class="pick-ask" id="pref-database-ask" role="alertdialog" aria-labelledby="pref-database-ask-q" aria-describedby="pref-database-ask-why" hidden><b id="pref-database-ask-q">Are the files right as they are?</b><span class="cfg-hint" id="pref-database-ask-why">Starting again makes the database follow the files as they are now. What only the database still holds is then gone from it.</span><div class="actions"><button type="button" class="po-btn def" id="pref-database-right">The files are right, start again</button><button type="button" class="po-btn" id="pref-database-wait">Cancel</button></div></div>
+      <!-- #494: where each thing is read from; its line is rdPaint's. Steps 10 and 11 add their rows. -->
+      <h6 class="rd-h">Where the hub reads from</h6>
+      <div class="rd"><label for="pref-read-lists">Task and project lists</label><select class="pref-select" id="pref-read-lists" aria-describedby="pref-read-lists-t pref-read-hint" disabled><option value="files">Files</option><option value="side">Side by side</option><option value="database">Database</option></select></div>
+      <div class="db-st" id="pref-read-lists-st" hidden><p role="status" id="pref-read-lists-t"></p><a class="po-btn def" id="pref-read-lists-log" href="/api/database/differences" target="_blank" rel="noopener" hidden>See them</a></div>
+      <p class="cfg-hint" id="pref-read-hint">Side by side shows the files’ answer and compares the database’s with it. Database is faster, and allowed only when the last check found no differences. The files are written whatever is chosen, so going back to Files is always possible.</p>
       <!-- #437: each Service this hub ships, off by default; saved as it is clicked (svcPrefsRender). -->
       <h5 class="sp-sub">Services</h5>
       <p class="cfg-hint">Built-in helpers that check something on a schedule and pass what they find to your projects' POs. Each has its own PO chat under Services in the left panel.</p>
@@ -10266,6 +10279,7 @@ function renderPrefs() {
   const dbBox = document.getElementById('pref-database');
   if (dbBox) dbBox.checked = !!PREFS.database;
   dbPaint();          // #491: Settings › Experimental › Database
+  rdPaint();          // #494: where the hub reads from
   svcPrefsRender();   // #437: Settings › Experimental › Services
   const paceBrake = document.getElementById('pref-pace-brake');
   if (paceBrake && document.activeElement !== paceBrake) {
@@ -20760,6 +20774,48 @@ function dbLine(d) {
   }
   return say('Every save goes to the database too. It is compared with the files every night.', 'check');
 }
+// #494: the line under a row of "Where the hub reads from", for /api/health's
+// `database.lists`: { html, warn, log } or null.
+const RD_NAME = { files: 'Files', side: 'Side by side', database: 'Database' };
+function rdLine(d) {
+  const say = (html, warn = false, log = false) => ({ html, warn, log });
+  if (d.switching) {
+    return say(`${d.switching === 'copy' ? 'Making a full copy of the hub’s data first.' : 'Checking that the database gives everything back as it is in the files.'} The files are read until that is done.`);
+  }
+  if (d.refused) {
+    const why = String(d.refused.why || '').replace(/[.\s]+$/, '');
+    return say(`<b>Not switched to Database: ${esc(why.charAt(0).toLowerCase() + why.slice(1))}.</b> The hub stays on ${RD_NAME[d.from] || 'Files'}.`, true, d.from === 'side' && !!(d.side || {}).differences);
+  }
+  if (d.from === 'side') {
+    const s = d.side || {}, n = s.differences || 0, m = s.compared || 0;
+    if (!m) return say('Nothing was compared yet. That begins with the next list the hub makes.');
+    const day = new Date(s.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const what = `${m.toLocaleString('en-US')} lists compared since ${esc(day)}`;
+    return n ? say(`<b>${n.toLocaleString('en-US')} difference${n === 1 ? '' : 's'} in ${what}.</b> The hub shows the files' answer, so nothing on screen is wrong.${s.told ? ' The PO has the list.' : ''}`, true, true)
+      : say(`The same as the files: ${what}, no differences.`);
+  }
+  if (d.from === 'database') {
+    const stop = DB.st.state === 'stopped' && DB.st.stopped;
+    if (d.filesNow) return say(`<b>Reading from the files for now: ${esc(d.filesNow)}${stop ? ' ' + esc(dbWhen(stop.at)) : ''}.</b> It goes back to the database by itself when that is right again.`, true);
+    return d.switched ? say(`Read from the database since ${esc(dbWhen(d.switched.at).replace(/^on /, ''))}. A full copy of the hub's data was made first.`) : null;
+  }
+  return null;
+}
+function rdPaint() {
+  const sel = document.getElementById('pref-read-lists'), box = document.getElementById('pref-read-lists-st');
+  if (!sel || !box) return;
+  const on = dbOn(), d = on && DB.st ? DB.st.lists : null;
+  if (sel.disabled === on) sel.disabled = !on;
+  const now = !on ? 'files' : d ? (d.switching ? 'database' : d.from) : PREFS.readListsFrom || 'files';
+  if (!DB.choosing && sel.value !== now) sel.value = now;
+  const line = d ? rdLine(d) : null;
+  box.hidden = !line;
+  if (!line) return;
+  box.classList.toggle('warn', line.warn);
+  const p = box.querySelector('p');
+  if (p.dataset.sig !== line.html) { p.dataset.sig = line.html; p.innerHTML = line.html; }
+  document.getElementById('pref-read-lists-log').hidden = !line.log;
+}
 // Patched in place: the button stays the same element, so a click or the focus is never lost.
 function dbPaint() {
   const box = document.getElementById('pref-database-st'), ask = document.getElementById('pref-database-ask');
@@ -20781,17 +20837,18 @@ function dbPaint() {
 async function dbLoad() {
   clearTimeout(DB.timer);
   const n = ++DB.n;
-  if (!dbOn()) { DB.st = null; dbPaint(); return; }
+  if (!dbOn()) { DB.st = null; dbPaint(); rdPaint(); return; }
   if ($('#settings-panel').hidden || SP.tab !== 'experimental') return;
   let got = null;
   try { got = (await api('/api/health')).database; } catch (e) {}
   if (n !== DB.n) return;             // a later read or an answer to a click is newer
   if (got) DB.st = got;
   dbPaint();
+  rdPaint();
   dbNext();
 }
 // It is doing something that ends by itself: asked often, else now and then.
-const dbRuns = () => !!DB.st && !['on', 'stopped', 'off'].includes(DB.st.state);
+const dbRuns = () => !!DB.st && (!['on', 'stopped', 'off'].includes(DB.st.state) || !!(DB.st.lists || {}).switching);
 function dbNext() {
   clearTimeout(DB.timer);
   DB.timer = setTimeout(dbLoad, dbRuns() ? 1500 : 15000);
@@ -20801,7 +20858,7 @@ async function dbDo(what) {
   DB.busy = true; DB.ask = false; dbPaint();
   try {
     const r = await api('/api/database', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ do: what }) });
-    DB.n++; DB.st = r.database;
+    DB.n++; DB.st = r.database; rdPaint();
   } catch (e) { toast((what === 'start' ? 'Not started: ' : 'Not checked: ') + histErr(e).replace(/^Not started: /, ''), 6000, 'err'); }
   DB.busy = false; dbPaint();
   if (dbRuns()) dbNext(); else dbLoad();
@@ -20825,6 +20882,14 @@ function dbWire() {
       return;
     }
     dbDo(b.dataset.do);
+  });
+  // Database is asked for: the hub makes its copy and its checks, then changes the setting itself.
+  document.getElementById('pref-read-lists').addEventListener('change', async (ev) => {
+    const mine = DB.choosing = {};
+    await setPref('readListsFrom', ev.target.value);
+    if (DB.choosing !== mine) return;           // another choice since: its answer counts
+    DB.choosing = null;
+    dbLoad();                   // what it reads from now; a refused choice goes back
   });
   document.getElementById('pref-database-right').addEventListener('click', () => { b.focus(); dbDo('start'); });
   document.getElementById('pref-database-wait').addEventListener('click', () => { DB.ask = false; dbPaint(); b.focus(); });
