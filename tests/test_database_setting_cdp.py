@@ -166,15 +166,15 @@ async function main() {
   await lists('files');
   await plant({ ...A.states.same, lists: A.lists.equal });
   await pick('side');
-  await until(`!DB.choosing && document.getElementById('pref-read-lists-st').textContent.includes('The same as the files')`);
+  await until(`!RD_ROWS.some(r => r.choosing) && document.getElementById('pref-read-lists-st').textContent.includes('The same as the files')`);
   out.picked = { ...await rd(), calls: await calls(), saved: await (await fetch(A.base + '/test/reads')).json() };
   await plant({ ...A.states.same, lists: A.lists.equal, refuseLists: true });
   await pick('database');
-  await until(`!DB.choosing && document.getElementById('pref-read-lists').value === 'side' && document.body.innerText.includes('found 2 differences')`);
+  await until(`!RD_ROWS.some(r => r.choosing) && document.getElementById('pref-read-lists').value === 'side' && document.body.innerText.includes('found 2 differences')`);
   out.refusedPick = await rd();
   await plant({ ...A.states.same, lists: A.lists.switching });
   await pick('database');
-  await until(`!DB.choosing && document.getElementById('pref-read-lists-st').textContent.includes('Making a full copy')`);
+  await until(`!RD_ROWS.some(r => r.choosing) && document.getElementById('pref-read-lists-st').textContent.includes('Making a full copy')`);
   out.switchingPick = await rd();
   // It is asked often while it runs, so the end shows by itself.
   await plant({ ...A.states.same, lists: A.lists.database });
@@ -335,7 +335,7 @@ class DatabaseSettingTests(unittest.TestCase):
             mock.patch.object(chatroom, "ROOMS_DIR", base / "rooms"),
             mock.patch.object(experimental, "allowed", lambda: not now.get("notAllowed")),
             mock.patch.object(state_db, "health", health),
-            mock.patch.object(db_lists, "health", lambda _dir, mode, _c: now.get("lists") or {"from": mode}),
+            mock.patch.object(db_lists, "health", lambda _dir, mode, c: now.get(c.key) or {"from": mode}),
             mock.patch.object(db_lists, "switch", switch),
             mock.patch.object(state_db, "check_now", check),
             mock.patch.object(state_db, "start_again", start),

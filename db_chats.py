@@ -37,13 +37,6 @@ LOG_NAME = "chats-differences.jsonl"
 CHUNK = 200                 # rows read at a time by one who goes through a chat
 KEEP_OPEN = 4               # connections kept for the next request
 
-# What may hold the rows asked for: SQL that leaves the rest of a chat unread.
-# The hub writes a message with json.dumps, so a quoted word followed by a
-# colon is a key (in a text the quotes are escaped).
-CARDS = """instr(body, '"asks":')"""
-NOTICES = "kind='notice'"
-SAID = "kind='pomsg'"
-
 
 class Moved(NotNow):
     """The chat was saved while it was looked at: worth another try."""
@@ -196,11 +189,11 @@ class Messages(collections.abc.Sequence):
                 self._all = list(self._files())[:self.total]
         return next((i for i, m in enumerate(self._all[:below]) if m.get("id") == mid), None)
 
-    def where(self, keep, among: str, args: tuple = ()) -> list[dict]:
-        """The messages ``keep`` says yes to, looked for only ``among`` the
-        rows this SQL finds."""
-        got = self._rows(among, args)
-        return [m for m in (self._all if got is None else got) if keep(m)]
+    def where(self, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
+        """The messages ``keep`` says yes to, of the first ``below``, looked
+        for only ``among`` the rows this SQL finds."""
+        got = self._rows(among, args) if below is None else self._rows(f"seq<? AND ({among})", (below, *args))
+        return [m for m in (self._all[:below] if got is None else got) if keep(m)]
 
 
 def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = True) -> Messages:

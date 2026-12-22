@@ -507,7 +507,7 @@ class Switch(Lists):
     def go(self):
         with contextlib.redirect_stdout(io.StringIO()):
             why = db_lists.switch(self.dir, self.compare, lambda: self.done.append(1))
-            self.assertTrue(until(lambda: db_lists._SWITCHING is None, 60))
+            self.assertTrue(until(lambda: not db_lists._SWITCHING, 60))
         return why or (db_lists._lists_status(self.dir).get("refused") or {}).get("why", "")
 
     def test_a_full_copy_the_round_trip_and_side_by_side_first(self):

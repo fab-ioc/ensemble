@@ -46,6 +46,7 @@ import file_refs
 import link_check
 import link_notes
 import list_facts
+import db_chats
 import db_lists
 import file_owner
 import front_door
@@ -2345,6 +2346,8 @@ _SETTINGS_DEFAULTS = {
     # Where the task and project lists are read from (#494, db_lists.py):
     # files, side (by side) or database; counts only while "database" does.
     "readListsFrom": "files",
+    # The same for the chats: their messages and threads (#496, db_chats.py).
+    "readChatsFrom": "files",
     # The indexer helper (#493, index_reader.py) goes with "database"; false
     # here keeps it off alone.
     "indexer": True,
@@ -2601,6 +2604,7 @@ def settings_for_page() -> dict:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
         out.pop("readListsFrom", None)
+        out.pop("readChatsFrom", None)
         out.pop("indexer", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
@@ -2943,7 +2947,7 @@ def _cp_target(room_id: str) -> tuple[str, tuple]:
     if hit and now - hit[0] < 60:
         return hit[1], hit[2]
     # Read in place: a copy of a 10 MB chat cost a first open ~70 ms (#247).
-    room = chatroom.get_room(room_id, public=False, copy_room=False)
+    room = chatroom.get_room(room_id, public=False, copy_room=False, messages=False)
     folder = checkpoint_dir(room)
     owners = tuple(p.get("identity", "") for p in rotation.task_owners(room)) if folder else ()
     _CP_DIR[room_id] = (now, folder, owners)
@@ -3403,7 +3407,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
                  "experimental", "database", "indexer"):
             v = bool(v)
-        if k == "readListsFrom" and v not in db_lists.MODES:
+        if k in READ_SETTINGS and v not in db_lists.MODES:
             continue
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
@@ -5640,7 +5644,7 @@ def resolve_message_ref(room_id: str, msg_id: str) -> dict | None:
     room_id, msg_id = (room_id or "").strip(), (msg_id or "").strip()
     if not _REF_ROOM_ID.match(room_id) or not msg_id or msg_id == "task":
         return None
-    room = chatroom.get_room(room_id, copy_room=False)     # read only: a chip per link (#247)
+    room, _rev, messages = chat_snapshot(room_id, copy_room=False, shown=False)     # read only: a chip per link (#247)
     if room is None:
         return None
     is_po = any((p.get("poRoomId") or "") == room_id for p in load_projects())
@@ -5648,13 +5652,13 @@ def resolve_message_ref(room_id: str, msg_id: str) -> dict | None:
     out = {"roomId": room_id, "id": msg_id, "taskTitle": title, "isPo": is_po,
            **({"taskNo": room["no"]} if room.get("no") and not is_po else {})}
     who = lambda ident: operator_name() if ident == chatroom.HUMAN_IDENTITY else ident
-    for m in room.get("messages") or []:
-        if m.get("id") == msg_id:
-            return {**out, "from": m.get("from", ""), "who": who(m.get("from", "")),
-                    "ts": float(m.get("ts") or 0), **_ref_questions(m),
-                    "text": (points.strip_point_lines(m.get("text") or "")
-                             if m.get("from") == chatroom.HUMAN_IDENTITY else m.get("text") or ""),
-                    "where": chatroom.messages_file(room_id)}
+    m = chatroom.message_by_id(messages, msg_id)
+    if m is not None:
+        return {**out, "from": m.get("from", ""), "who": who(m.get("from", "")),
+                "ts": float(m.get("ts") or 0), **_ref_questions(m),
+                "text": (points.strip_point_lines(m.get("text") or "")
+                         if m.get("from") == chatroom.HUMAN_IDENTITY else m.get("text") or ""),
+                "where": chatroom.messages_file(room_id)}
     sid, sep, n = msg_id.rpartition(":")
     if not sep or not sid or not (n.isdigit() or (n[:1] == "q" and n[1:].isdigit()))             or "/" in sid or "\\" in sid:
         return None
@@ -7109,7 +7113,7 @@ def switch_database(*, by_person: bool = False) -> None:
         on = load_settings().get("database") is True and experimental.enabled()
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
-            db_lists.leave(DASHBOARD_DIR)       # on again, the lists need their copy and checks again
+            db_lists.leave(DASHBOARD_DIR, "lists", db_chats.KEY)    # on again, each needs its copy and checks again
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
@@ -7119,6 +7123,10 @@ def _lists_switched() -> None:
     """Every check before it went well: the lists come from the database."""
     save_settings({"readListsFrom": "database"})
     changes.note("tasks")
+
+
+def _chats_switched() -> None:
+    save_settings({"readChatsFrom": "database"})
 
 
 def switch_indexer() -> None:
@@ -7796,15 +7804,73 @@ def _project_files() -> list[Path]:
 state_db.PROJECT_FILES = _project_files
 
 
-def lists_from() -> str:
-    """Where the task and project lists are read from now (#494): files, side
-    or database. A "database" that was only written into settings.json, with
-    no full copy made and nothing checked, counts as side by side."""
+def _read_from(setting: str, key: str) -> str:
+    """Where a part of the hub is read from now: files, side or database. A
+    "database" that was only written into settings.json, with no full copy
+    made and nothing checked, counts as side by side."""
     st = load_settings()
-    mode = st.get("readListsFrom")
+    mode = st.get(setting)
     if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled():
         return "files"
-    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR) else mode
+    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR, key) else mode
+
+
+def lists_from() -> str:
+    """Where the task and project lists are read from now (#494)."""
+    return _read_from("readListsFrom", "lists")
+
+
+def chats_from() -> str:
+    """Where the chats' messages and threads are read from now (#496)."""
+    return _read_from("readChatsFrom", db_chats.KEY)
+
+
+def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -> tuple[dict | None, str, list]:
+    """A room, its revision and its messages to send: from the database only
+    what is asked of them is read (db_chats.Messages), else they are the
+    room's own. A finished task's room then has the same ones, so its chat is
+    not read whole. Read them, never change them. ``shown``: a chat a page
+    draws, which side by side compares."""
+    mode = chats_from()
+    if mode == "database":
+        for attempt in range(2):
+            room, revision = chatroom.get_room_snapshot(room_id, copy_room=copy_room, messages=False)
+            if room is None:
+                return None, "", []
+            try:
+                page = db_chats.messages(
+                    room_id, revision, chatroom.message_count(room),
+                    lambda: (chatroom.get_room(room_id, copy_room=False) or {}).get("messages") or [])
+            except db_lists.NotNow as e:
+                if isinstance(e, db_chats.Moved) and not attempt:
+                    continue                # saved a moment ago: once more
+                db_lists.fell_back(str(e), db_chats.KEY)
+                break
+            if room.pop(chatroom.CARD_KEY, None) is not None:
+                room["messages"] = page
+            return room, revision, page
+    room, revision = chatroom.get_room_snapshot(room_id, copy_room=copy_room)
+    if mode == "side" and shown and room is not None:
+        CHATS_COMPARE.soon(room_id)
+    return room, revision, (room or {}).get("messages") or []
+
+
+def chat_records(room_id: str) -> tuple[dict, dict] | None:
+    """threads.RECORDS: a chat's ledger and threads' record from the
+    database, None when the files answer."""
+    if chats_from() != "database":
+        return None
+    for attempt in range(2):
+        try:
+            return db_chats.thread_records(room_id)
+        except db_lists.NotNow as e:
+            if attempt or not isinstance(e, db_chats.Moved):
+                db_lists.fell_back(str(e), db_chats.KEY)
+                return None
+    return None
+
+
+threads.RECORDS = chat_records
 
 
 def _projects_from_database(trusted: bool = True) -> list[dict]:
@@ -7874,12 +7940,18 @@ LISTS_COMPARE = db_lists.Compare(
     lambda revs: chatroom.list_rooms(copy_rooms=False, revisions=revs),
     lambda database: _projects_from_database(trusted=False) if database else load_projects(),
     lambda text: tell_po_database(text))
+CHATS_COMPARE = db_chats.Compare(lambda text: tell_po_database(text))
+# Each setting of what is read from the database: where it is now, its
+# comparison, and what the checks before the switch end with.
+READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
+                 "readChatsFrom": (chats_from, CHATS_COMPARE, _chats_switched)}
 
 
 def database_health() -> dict:
     """How the database stands and what is read from it (#491, #494)."""
     return {**state_db.health(DASHBOARD_DIR),
-            "lists": db_lists.health(DASHBOARD_DIR, lists_from(), LISTS_COMPARE)}
+            **{compare.key: db_lists.health(DASHBOARD_DIR, now(), compare)
+               for now, compare, _done in READ_SETTINGS.values()}}
 
 
 def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> list[dict]:
@@ -8738,7 +8810,7 @@ def make_po_facts(data: dict, wait: bool = True) -> dict:
     po_of = {(p.get("poRoomId") or "").strip(): p for p in projects if (p.get("poRoomId") or "").strip()}
     if rid:
         # Read only: the indexed room, not a copy of every message (#228).
-        room = chatroom.get_room(rid, public=False, copy_room=False)
+        room = chatroom.get_room(rid, public=False, copy_room=False, messages=False)
         if room is None:
             return {"kind": "gone"}
         agents_in = chatroom.agent_participants(room)
@@ -15434,12 +15506,18 @@ def room_window(out: dict, n: int) -> dict:
     messages a link may name."""
     every = out.get("messages") or []
     shown = every[-n:] if n else []
-    rest = every[:len(every) - len(shown)]
+    rest = len(every) - len(shown)
     out["messages"] = shown
-    out["window"] = {"total": len(every), "before": len(rest)}
+    out["window"] = {"total": len(every), "before": rest}
     if rest:
-        out["pmIndex"] = [_pm_summary(m) for m in rest if m.get("kind") == "pomsg" and m.get("id")]
+        out["pmIndex"] = _pm_index(every, rest)
     return out
+
+
+def _pm_index(messages, below: int) -> list[dict]:
+    """The PO messages among the first ``below``, named without their text."""
+    return [_pm_summary(m) for m in chatroom.messages_where(
+        messages, lambda m: m.get("kind") == "pomsg" and m.get("id"), chatroom.ROWS_SAID, (), below)]
 
 
 # A chat's status (the room without its messages) as last sent, by room and
@@ -15509,17 +15587,11 @@ def lite_window(out: dict, n: int, budget: int) -> dict:
     return out
 
 
-def room_pm_index(messages: list[dict], before_id: str) -> list[dict]:
+def room_pm_index(messages, before_id: str) -> list[dict]:
     """``pmIndex`` for the messages above ``before_id`` (the oldest the page
     holds): what a link to an older PO message needs to name it."""
-    rest = []
-    for m in messages:
-        if m.get("id") == before_id:
-            break
-        rest.append(m)
-    else:
-        return []
-    return [_pm_summary(m) for m in rest if m.get("kind") == "pomsg" and m.get("id")]
+    at = chatroom.message_index(messages, before_id)
+    return _pm_index(messages, at) if at else []
 
 
 def _hub_card_in(room: dict | None, mid: str) -> bool:
@@ -15564,8 +15636,9 @@ def channel_hub_rows(out: dict, room: dict) -> dict:
         return out
     since = min(stamps)
     out["hubFrom"] = since
-    out["hubRows"] = [m for m in room.get("messages") or []
-                      if _hub_row(m) and float(m.get("ts") or 0) >= since]
+    out["hubRows"] = chatroom.messages_where(
+        room.get("messages"), lambda m: _hub_row(m) and float(m.get("ts") or 0) >= since,
+        "ts>=? OR ts IS NULL", (since,))
     return out
 
 
@@ -15749,7 +15822,7 @@ def status_patch(old: dict, new: dict) -> dict:
 ROOM_LINK_BELOW = 40        # a link's window in a chat: messages after its balloon
 
 
-def room_older_page(messages: list, before: str, n: int, upto: str, revision: str,
+def room_older_page(messages, before: str, n: int, upto: str, revision: str,
                     after: str = "") -> dict:
     """The ``n`` messages before ``before`` (or from ``upto``, with a few
     before it for context), oldest first, and how many are older still.
@@ -15757,19 +15830,19 @@ def room_older_page(messages: list, before: str, n: int, upto: str, revision: st
     before it and ROOM_LINK_BELOW after, and ``gap``, the messages between
     it and ``before`` not sent (#247 review 4). ``after``: the ``n`` after
     that one, as the reader scrolls down such a window, and the gap left."""
-    idx = next((i for i, m in enumerate(messages) if m.get("id") == before), None)
+    idx = chatroom.message_index(messages, before)
     if idx is None:
         return {"messages": [], "before": 0, "missing": True, "revision": revision}
     n = n or 100
     if after:
-        a = next((i for i, m in enumerate(messages[:idx]) if m.get("id") == after), None)
+        a = chatroom.message_index(messages, after, idx)
         if a is None:
             return {"messages": [], "gap": 0, "missing": True, "revision": revision}
         end = min(idx, a + 1 + n)
         return {"messages": messages[a + 1:end], "gap": idx - end, "revision": revision}
     start = max(0, idx - n)
     if upto:
-        j = next((i for i, m in enumerate(messages[:idx]) if m.get("id") == upto), None)
+        j = chatroom.message_index(messages, upto, idx)
         if j is not None:
             start = min(start, max(0, j - 5))
             end = j + 1 + ROOM_LINK_BELOW
@@ -21646,7 +21719,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/database/differences":
             # #494: the log of side by side, for the setting's "See them".
-            body = db_lists.differences_text(DASHBOARD_DIR).encode("utf-8", "replace")
+            # #496: ?of=chats the chats' own.
+            of = ((db_chats.LOG_NAME, "chats") if parse_qs(u.query).get("of", [""])[0] == db_chats.KEY else ())
+            body = db_lists.differences_text(DASHBOARD_DIR, *of).encode("utf-8", "replace")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -22190,7 +22265,7 @@ class Handler(BaseHTTPRequestHandler):
             if bad:
                 self._send_json(404, bad)
                 return
-            room, revision = chatroom.get_room_snapshot(rid) if rid else (None, "")
+            room, revision, page = chat_snapshot(rid) if rid else (None, "", [])
             if room is None:
                 self._send_json(404, {"error": "no_such_room"})
                 return
@@ -22206,7 +22281,7 @@ class Handler(BaseHTTPRequestHandler):
             if older:
                 # &before=<mid>&n=: the page of messages before the oldest one the
                 # chat holds, as it scrolls up (#228); &upto=<mid>: down to that one.
-                self._send_json(200, room_older_page(room.get("messages") or [], older, win,
+                self._send_json(200, room_older_page(page, older, win,
                                                      q.get("upto", [""])[0], revision,
                                                      q.get("after", [""])[0]))
                 return
@@ -22246,6 +22321,7 @@ class Handler(BaseHTTPRequestHandler):
                     out["slackShare"] = slack_channel.share_info(slack_proj)
                 except Exception as e:      # noqa: BLE001 — the rows show as sending
                     print(f"[slack] posts of {rid}: {e!r}", flush=True)
+            out["messages"] = page
             status = {k: v for k, v in out.items() if k != "messages"}
             status_text = json.dumps(status, sort_keys=True)
             status_sig = hashlib.sha1(status_text.encode("utf-8")).hexdigest()[:20]
@@ -22259,7 +22335,8 @@ class Handler(BaseHTTPRequestHandler):
                 every = out.pop("messages", [])
                 pm = q.get("pm", [""])[0]      # a first read's pmIndex, sent after it (#247)
                 pm_extra = {"pmIndex": room_pm_index(every, pm)} if pm else {}
-                messages = [m for m in every if m.get("id") in ids]
+                messages = chatroom.messages_where(every, lambda m: m.get("id") in ids, chatroom.ROWS_IDS,
+                                                   (json.dumps(sorted(ids)),)) if ids else []
                 had = q.get("statusSig", [""])[0]
                 same_status = had == status_sig
                 patch = None if same_status or not had else room_status_patch(rid, had, status_text)
@@ -22284,6 +22361,8 @@ class Handler(BaseHTTPRequestHandler):
                 lite_window(out, win or ROOM_WINDOW_MAX, LITE_BYTES - len(status_text) - 512)
             elif win:
                 room_window(out, win)
+            else:
+                out["messages"] = list(page)
             out["revision"] = revision
             out["statusSig"] = status_sig
             self._send_json(200, out)
@@ -22453,13 +22532,14 @@ class Handler(BaseHTTPRequestHandler):
             rid = (q.get("id", [""])[0] or "").strip()
             # Read in place: threads only read the room, and a PO room is
             # 13 MB to copy on every poll of the channel (#247).
-            room = chatroom.get_room(rid, public=False, copy_room=False) if rid else None
+            room, _rev, page = chat_snapshot(rid, copy_room=False) if rid else (None, "", [])
             if room is None:
                 self._send_json(404, {"error": "no_such_room"})
                 return
             if not threads.is_threaded(rid):
                 self._send_json(409, {"error": "not_threaded"})
                 return
+            room["messages"] = page
             arg = lambda k: (q.get(k, [""])[0] or "").strip()      # noqa: E731
             before = arg("before")
             try:
@@ -22805,18 +22885,18 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
-            if "readListsFrom" in data:
+            for setting in READ_SETTINGS.keys() & data.keys():
                 # #494: as "database"; files is taken always. Database itself is
                 # saved by the checks before it (db_lists.switch), never here.
                 refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
-                if data["readListsFrom"] not in db_lists.MODES:
-                    self._send_json(400, {"error": "bad_value", "message": "readListsFrom: files, side or database"})
+                if data[setting] not in db_lists.MODES:
+                    self._send_json(400, {"error": "bad_value", "message": f"{setting}: files, side or database"})
                     return
                 had = load_settings()
-                if data["readListsFrom"] != "files" and not (
+                if data[setting] != "files" and not (
                         (data.get("database", had.get("database")) is True)
                         and (experimental.enabled() or data.get(experimental.SETTING) is True)):
                     self._send_json(409, {"error": "not_done", "message": "Saving to a database as well is off."})
@@ -22883,14 +22963,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "unknown_model", "message": why})
                 return
             # #494: acted on only now that nothing else of the request is refused.
-            if data.get("readListsFrom") == "database":
-                why = "" if lists_from() == "database" else db_lists.switch(DASHBOARD_DIR, LISTS_COMPARE, _lists_switched)
-                if why:
-                    self._send_json(409, {"error": "not_done", "message": why})
-                    return
-                data = {k: v for k, v in data.items() if k != "readListsFrom"}
-            elif "readListsFrom" in data:
-                db_lists.leave(DASHBOARD_DIR)
+            for setting, (now, compare, done) in READ_SETTINGS.items():
+                if data.get(setting) == "database":
+                    why = "" if now() == "database" else db_lists.switch(DASHBOARD_DIR, compare, done)
+                    if why:
+                        self._send_json(409, {"error": "not_done", "message": why})
+                        return
+                    data = {k: v for k, v in data.items() if k != setting}
+                elif setting in data:
+                    db_lists.leave(DASHBOARD_DIR, compare.key)
             if "experimental" in data:
                 # #437: a Service's post or typed line checks Experimental under
                 # this lock, so once the switch-off returns none goes out.
@@ -28594,6 +28675,7 @@ def main():
         print()
         index_reader.end()
         db_lists.close()
+        db_chats.close()
         state_db.stop()
 
 
