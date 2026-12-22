@@ -1292,7 +1292,7 @@ def maybe_tick(now: float | None = None) -> None:
 
 
 def may_read() -> bool:
-    """Whether a later step may read the database on this hub: it is written,
+    """Whether the database may be read on this hub: it is written,
     every file is in, and the last check found all of it the same."""
     w = _WRITER
     return bool(w and w.ready and read_status(w.dir).get("cleanSince"))
