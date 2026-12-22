@@ -221,22 +221,30 @@ async function main() {
     await sleep(50);
     out.esc.after = await evalIn('!!IBX_SIDE.el');
     // A background paint for a different project must not be held under the old copy.
-    await move(5, 5); await sleep(500);
-    const [sx, sy] = await at(ids.long);
-    await move(sx, sy); await sleep(700); await frame();
-    // A busy machine opens the copy later than that: the switch is only a test of it once it is open.
-    await until("!!document.querySelector('.row-expanded')").catch(() => {});
-    out.switch = await evalIn(`(() => {
-      const body = ldPart('ld-ibx-body');
-      const hadCopy = !!document.querySelector('.row-expanded'), oldPid = body._ibxPid;
-      IBX.scope = 'project'; IBX.polled = true;
-      try { ibxPaintIn(body, 'p425-other-project', 'ldSig', false, { listed: true }); }
-      finally { IBX.polled = false; }
-      return { hadCopy, oldPid, newPid: body._ibxPid,
-        copyGone: !document.querySelector('.row-expanded'), rows: LD_INBOX.querySelectorAll('li.ibx-row').length };
-    })()`);
+    // The Inbox redraws by itself; a redraw closes the copy (or keeps it from opening) and
+    // a still pointer does not open it again: point at the card anew until one is open, and
+    // switch in the same step that sees it.
+    out.switch = { hadCopy: false };
+    for (const t0 = Date.now(); !out.switch.hadCopy && Date.now() - t0 < 20000;) {
+      await move(5, 5); await sleep(500);
+      const [sx, sy] = await at(ids.long);
+      await move(sx, sy); await sleep(700); await frame();
+      out.switch = await evalIn(`(() => {
+        const body = ldPart('ld-ibx-body');
+        if (!document.querySelector('.row-expanded')) return { hadCopy: false };
+        const oldPid = body._ibxPid;
+        IBX.scope = 'project'; IBX.polled = true;
+        try { ibxPaintIn(body, 'p425-other-project', 'ldSig', false, { listed: true }); }
+        finally { IBX.polled = false; }
+        return { hadCopy: true, oldPid, newPid: body._ibxPid,
+          copyGone: !document.querySelector('.row-expanded'), rows: LD_INBOX.querySelectorAll('li.ibx-row').length };
+      })()`);
+      out.switchTries = (out.switchTries || 0) + 1;
+    }
     await frame();
     out.switch.sideGone = await evalIn('!IBX_SIDE.el');
+    // Hidden with a sync still to come, the panel forgets it: else no later panel follows its card.
+    out.syncLeft = await evalIn('(() => { IBX_SIDE.raf = requestAnimationFrame(ibxSideSync); ibxSideHide(); return IBX_SIDE.raf; })()');
   } finally {
     try { ch.kill(); } catch (e) {}
   }
@@ -300,6 +308,9 @@ class HoverSteadyInChrome(close.CloseInChrome):
         self.assertTrue(s['copyGone'])
         self.assertTrue(s['sideGone'])
         self.assertEqual(s['rows'], 0)
+
+    def test_a_hidden_panel_leaves_no_sync_behind(self):
+        self.assertEqual(self.got['syncLeft'], 0)
 
     def test_panel_closes_after_leaving_for_chat_and_on_outside_click(self):
         self.assertEqual(len(self.got['dismiss']), 4)
