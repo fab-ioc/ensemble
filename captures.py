@@ -267,8 +267,10 @@ def _state(state_dir, cid: str, meta: dict, last: float) -> str:
     return "recording" if time.time() - last < QUIET_S else "unfinished"
 
 
-def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = None) -> dict:
-    meta = _meta(d)
+def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = None,
+         meta: dict | None = None) -> dict:
+    """``meta``: the details the caller has already, so an answer never mixes two readings."""
+    meta = _meta(d) if meta is None else meta
     pieces = _pieces(d) if pieces is None else pieces
     try:
         created = float(meta.get("created") or d.stat().st_mtime)
@@ -319,7 +321,7 @@ def status(state_dir, cid, projects: Collection[str], pieces=None) -> dict:
     d = _folder(state_dir, cid)
     have = _pieces(d)
     meta = _known(d)
-    row = _row(state_dir, d, projects, have)
+    row = _row(state_dir, d, projects, have, meta)
     if meta.get("state") in ("joining", "done"):
         # Its pieces are settled (``lost`` counts the gaps): none is taken any more.
         got = [n for n, _ in _join_list(meta)]
@@ -466,7 +468,7 @@ def finish(state_dir, cid, projects: Collection[str], pieces=None, length=None, 
         meta = _known(d)
         if meta.get("state") == "done":
             _drop_parts(d)
-            return _row(state_dir, d, projects)
+            return _row(state_dir, d, projects, meta=meta)
         if meta.get("state") != "joining":
             have = _pieces(d)
             if not have:
@@ -499,7 +501,7 @@ def finish(state_dir, cid, projects: Collection[str], pieces=None, length=None, 
         meta.update(state="done", finished=time.time())
         _save(d, meta)
         _drop_parts(d)
-    return _row(state_dir, _folder(state_dir, cid), projects)
+    return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
 
 
 def _drop_parts(d: Path) -> None:
@@ -556,7 +558,7 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
                 raise Refused(400, "bad_name", "A recording needs a name.")
             meta["name"] = name
         _save(d, meta)
-    return _row(state_dir, _folder(state_dir, cid), projects)
+    return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
 
 
 def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
@@ -569,7 +571,7 @@ def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
             fslinks.remove_tree(_video(d, meta))
         except OSError as e:
             raise Refused(409, "not_deleted", f"The video could not be deleted ({e.strerror or e}). Try again.")
-    return _row(state_dir, _folder(state_dir, cid), projects)
+    return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
 
 
 def delete(state_dir, cid) -> dict:

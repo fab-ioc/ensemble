@@ -259,6 +259,23 @@ class ProjectsAndLists(Store):
         captures.delete(self.dir, cid)
         self.assertEqual(self.left(), [])
 
+    def test_an_answer_uses_one_reading_of_the_details(self):
+        # The details read once and then fail: the answer is still the true one.
+        cid = self.new(name="Demo")
+        self.put(cid, 0, b"abcd")
+        self.finish(cid, pieces=1)
+        real = captures.durable.read_json
+        for f, k in ((captures.finish, {"pieces": 1}), (captures.change, {"name": "Demo"}),
+                     (captures.status, {}), (captures.delete_video, {})):
+            reads = []
+
+            def once(path, *a, **kw):
+                reads.append(path)
+                return real(path, *a, **kw) if len(reads) == 1 else None
+            with mock.patch.object(captures.durable, "read_json", side_effect=once):
+                row = f(self.dir, cid, P, **k)
+            self.assertEqual((row["state"], row["name"]), ("done", "Demo"), f.__name__)
+
     def test_details_that_do_not_read_once_are_never_saved_over(self):
         done, live = self.new(name="Demo"), self.new()
         for cid in (done, live):
