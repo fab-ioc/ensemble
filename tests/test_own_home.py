@@ -6,6 +6,7 @@ person's home is a stand-in folder here, never the real one.
 """
 import own_home  # noqa: F401  (first: this run gets its own home)
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -162,6 +163,25 @@ class TheLine(unittest.TestCase):
                 own_home.add_line(p)
                 self.assertEqual(p.read_bytes(), after)
                 self.assertEqual(own_home.missing(td), [])
+
+
+class ATool(unittest.TestCase):
+    """The programs in tools/ (the speed check) read the person's real home."""
+
+    def test_no_tool_imports_the_tests_package(self):
+        bad = [p.name for p in sorted((ROOT / "tools").glob("*.py"))
+               if re.search(r"^\s*(from tests\b|import tests\b)", p.read_text(encoding="utf-8"), re.M)]
+        self.assertEqual(bad, [], "tests/__init__.py gives the run a throwaway home: put tests/ on sys.path "
+                                  "and import the helper by its own name")
+
+    def test_the_speed_check_keeps_the_home_it_is_started_with(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {k: v for k, v in os.environ.items() if k != own_home.MARK}
+            env.update(HOME=home, USERPROFILE=home)
+            for tool in ("perf_po_chat", "speed_gate"):
+                out = subprocess.run([sys.executable, "-c", f"import {tool}; from pathlib import Path; print(Path.home())"],
+                                     cwd=ROOT / "tools", env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual((out.returncode, out.stdout.strip()), (0, home), out.stderr)
 
 
 if __name__ == "__main__":
