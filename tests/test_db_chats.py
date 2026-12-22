@@ -289,6 +289,20 @@ class NotNow(Chats):
         self.trusted()
         self.assertEqual((list(self.shown()), dashboard.chat_snapshot(B)), ([], (None, "", [])))
 
+    def test_the_log_cannot_be_looked_at(self):
+        self.room(A, log_of(20), updatedAt=time.time())
+        self.trusted()
+        self.assertIsInstance(dashboard.chat_snapshot(A)[2], db_chats.Messages)
+        stat = state_db._stat
+
+        def refused(p):
+            if p.name.endswith(".jsonl"):
+                raise PermissionError("in use")
+            return stat(p)
+        with mock.patch.object(state_db, "_stat", refused):
+            page = dashboard.chat_snapshot(A)[2]
+        self.assertEqual((type(page), page), (list, self.files()))
+
     def test_a_save_the_database_did_not_hear_of(self):
         self.room(A, line(1), updatedAt=time.time())
         self.trusted()

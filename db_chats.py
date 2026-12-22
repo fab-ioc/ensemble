@@ -271,7 +271,11 @@ def messages(room_id: str, revision: str, count: int, files, *, trusted: bool = 
             (room_id, head, log, room_id, room_id)).fetchone()
     if mtime is None or not f":{revision}".endswith(f":{size}:{mtime}"):
         raise Moved("the chat was just saved")
-    if (None if log_mtime is None else (log_mtime, log_size)) != state_db._stat(Path(got[1]) / log):
+    try:
+        on_disk = state_db._stat(Path(got[1]) / log)
+    except OSError as e:
+        raise NotNow(f"the chat's messages file was not looked at ({type(e).__name__}: {e})") from e
+    if (None if log_mtime is None else (log_mtime, log_size)) != on_disk:
         raise Moved("the chat's messages were just saved")
     if damaged:
         raise NotNow("a line of the chat's messages is damaged")
