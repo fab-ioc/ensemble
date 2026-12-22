@@ -220,6 +220,53 @@ def health() -> dict:
     return out
 
 
+# ---- A list read from the database (#494) ---------------------------------------------
+
+_LIST = threading.local()           # .on: this thread builds a list that reads no whole transcript
+_LATER: dict[tuple, object] = {}    # what to read in the background: key -> work
+_LATER_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def list_reading():
+    """In this thread, a transcript the helper cannot answer for is read in
+    the background when an earlier answer for it is known (:func:`later`)."""
+    was, _LIST.on = getattr(_LIST, "on", False), True
+    try:
+        yield
+    finally:
+        _LIST.on = was
+
+
+def later(key: tuple, work) -> bool:
+    """Whether ``work`` (a whole read of a transcript, which keeps its answer)
+    is done behind the list being built; the caller then answers what it knew."""
+    if not getattr(_LIST, "on", False):
+        return False
+    with _LATER_LOCK:
+        begin = not _LATER
+        _LATER.setdefault(key, work)
+    if begin:
+        threading.Thread(target=_read_later, name="transcripts-later", daemon=True).start()
+    return True
+
+
+def _read_later() -> None:
+    while True:
+        with _LATER_LOCK:
+            key = next(iter(_LATER), None)
+        if key is None:
+            return
+        try:
+            _LATER[key]()
+        except Exception as e:      # noqa: BLE001 — the earlier answer stays
+            print(f"[indexer] {key}: not read: {e!r}", flush=True)
+        with _LATER_LOCK:
+            _LATER.pop(key, None)
+            if not _LATER:          # under the lock: the next one begins a new thread
+                return
+
+
 # ---- A transcript's facts ------------------------------------------------------------
 
 class Look:

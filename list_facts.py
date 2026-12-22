@@ -8,8 +8,9 @@ files' way (dashboard._message_facts) is the same two functions over all of a
 room's messages, so both ways answer the same by construction.
 
 A change of what ``fold`` keeps needs another ``VERSION``: the database then
-works its states out again at the next start (tests/test_list_facts.py ties
-the two together).
+works its states out again at the next start. A change of what ``facts``
+gives needs another ``chatroom.CARDS_VERSION`` too: the finished tasks' cards
+keep it (tests/test_list_facts.py ties them to this source).
 """
 from __future__ import annotations
 

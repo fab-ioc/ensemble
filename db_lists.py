@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -244,12 +245,11 @@ def _short(at: str, value) -> str:
 
 class Compare:
     """The files' lists against the database's. ``from_files(revisions)``
-    gives the rooms as the hub lists them today, ``facts_of(room id)`` the
-    facts of a room read whole, ``projects(database)`` the project list from
-    either side, ``tell(text)`` tells the PO (True when told)."""
+    gives the rooms as the hub lists them today, ``projects(database)`` the
+    project list from either side, ``tell(text)`` tells the PO (True when told)."""
 
-    def __init__(self, from_files, facts_of, projects, tell):
-        self.from_files, self.facts_of, self.projects, self.tell = from_files, facts_of, projects, tell
+    def __init__(self, from_files, projects, tell):
+        self.from_files, self.projects, self.tell = from_files, projects, tell
         self.lock = threading.Lock()
         self.equal: dict[str, str] = {}         # room id -> the revision last found the same
         self.logged: set[tuple] = set()
@@ -284,8 +284,11 @@ class Compare:
         for attempt in range(COMPARE_TRIES):
             if attempt:
                 time.sleep(0.3)
+            before = {(d["what"], d.get("room"), d.get("revision")) for d in found}
             found, compared = self._look()
             self.counts["compared"] += compared
+            if attempt:         # saved between two looks: it is moving, and the next time tells
+                found = [d for d in found if (d["what"], d.get("room"), d.get("revision")) in before]
             if not found:
                 break
         new = [d for d in found if (d["what"], d.get("room"), d.get("revision"), d["field"]) not in self.logged]
@@ -294,9 +297,7 @@ class Compare:
         return found
 
     def _look(self) -> tuple[list[dict], int]:
-        """What differs now, and how many tasks and project lists were compared.
-        A task saved between the two reads has two revisions and is left for
-        the next time."""
+        """What differs now, and how many tasks and project lists were compared."""
         revs: dict[str, str] = {}
         theirs: dict[str, str] = {}
         ours = {r["id"]: r for r in self.from_files(revs)}
@@ -311,11 +312,11 @@ class Compare:
                               "files": "listed" if rid in ours else "not listed",
                               "database": "listed" if rid in held else "not listed"})
                 continue
-            if theirs[rid] != rev or self.equal.get(rid) == rev:
-                if theirs[rid] != rev:
-                    # Never the same twice: the file moved on, or the database did not.
-                    found.append({"what": "task", "room": rid, "revision": rev, "field": "(revision)",
-                                  "files": rev, "database": theirs[rid]})
+            if theirs[rid] != rev:
+                found.append({"what": "task", "room": rid, "revision": rev, "field": "(revision)",
+                              "files": rev, "database": theirs[rid]})
+                continue
+            if self.equal.get(rid) == rev:
                 continue
             compared += 1
             if d := self._room_differs(ours[rid], held[rid]):
@@ -336,10 +337,6 @@ class Compare:
         if d:
             return d
         facts = ours.get(key) or list_facts.facts(list_facts.fold(None, ours.get("messages") or []), ours)
-        if facts == held[key]:
-            return None
-        if key in ours:                 # a kept card may be from an older version
-            facts = self.facts_of(ours["id"]) or facts
         return first_difference(facts, held[key], "from the messages")
 
     # -- what it found
@@ -492,6 +489,8 @@ def _roundtrip(folder: Path) -> str:
     argv = app_version.script_argv("state_db", Path(state_db.__file__).resolve())
     if not app_version.packaged():
         argv = [argv[0], "-X", "utf8", *argv[1:]]
+    if os.name != "nt" and shutil.which("nice"):
+        argv = ["nice", "-n", "10", *argv]
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
     p = subprocess.run([*argv, "--state", str(folder), "roundtrip"], stdin=subprocess.DEVNULL, capture_output=True,
                        timeout=ROUNDTRIP_S, creationflags=flags)

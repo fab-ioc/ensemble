@@ -468,18 +468,24 @@ class Store:
                               (room, FACTS[0], json.dumps(FACTS[1](state, map(_parsed, bodies)))))
 
     def without_facts(self) -> list[str]:
-        """The chats whose messages were read by a version with other facts, or none."""
+        """The chats whose messages were read by a version with other facts, or
+        none; one whose log is there and empty too."""
         return [c for c, in self.conn.execute(
-            "SELECT DISTINCT chat FROM messages WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)",
-            (FACTS[0],))] if FACTS else []
+            "SELECT chat FROM (SELECT DISTINCT chat FROM messages UNION"
+            " SELECT room FROM files WHERE area='chat' AND path LIKE '%.jsonl')"
+            " WHERE chat NOT IN (SELECT chat FROM facts WHERE version=?)", (FACTS[0],))] if FACTS else []
 
     def take_project_files(self, paths) -> int:
         """The rows of the project.json files are those at ``paths``; how many changed."""
         had = {p: (m, s) for p, m, s in self.conn.execute("SELECT path, mtime, size FROM project_files")}
         changed, there = 0, set()
         for p in paths:
-            st = _stat(p)
-            if st and had.get(str(p)) != st and (got := _read(p)):
+            try:
+                st = _stat(p)
+                got = _read(p) if st and had.get(str(p)) != st else None
+            except OSError:                 # not readable now: as if not there
+                continue
+            if got:
                 self.conn.execute("INSERT OR REPLACE INTO project_files (path, mtime, size, body) VALUES (?,?,?,?)",
                                   (str(p), *got[0], got[1]))
                 changed += 1
@@ -835,7 +841,8 @@ class Writer:
             self.done += sum(p in disk for p in todo[i:i + 20])
             self._drain()
             self._rest(t)
-        for room in self.store.without_facts():     # read by a version with other facts, or none
+        again = self.store.without_facts()      # read by a version with other facts, or none
+        for room in again:
             if self.closing:
                 return
             t = time.monotonic()
@@ -852,6 +859,9 @@ class Writer:
             self._import_seconds({**imp, "finished": time.time()}, t0)
         self.files_right = False            # that word was about this loss, not the next one
         self.ready, self.phase = True, "on"
+        if again and not first:             # the last check knew nothing of these facts
+            with self.cond:
+                self.want_check = True
 
     def _import_seconds(self, imp: dict, since: float) -> None:
         """Save the import's record with this run's time added."""
@@ -935,7 +945,11 @@ class Writer:
         for attempt in range(3):            # one may be written this moment
             self._take_projects()
             held = dict(self.store.conn.execute("SELECT path, body FROM project_files"))
-            now = {str(p): got[1] for p in PROJECT_FILES() if (got := _read(p))}
+            now = {}
+            for p in PROJECT_FILES():
+                with contextlib.suppress(OSError):
+                    if got := _read(p):
+                        now[str(p)] = got[1]
             bad = [(p, "the database holds other bytes, or it is on one side only")
                    for p in sorted(held.keys() | now.keys()) if held.get(p) != now.get(p)]
             if not bad or self.closing:
@@ -1673,7 +1687,8 @@ def hub_answers(state_dir: Path) -> bool:
 
 def roundtrip(state_dir: Path) -> dict:
     """Files, database, files: a new database from ``state_dir`` (only read),
-    files from it, and every byte compared."""
+    files from it, and every byte compared. A running hub writes meanwhile: a
+    file that changed since it was read is counted (``moving``), not compared."""
     state_dir = Path(state_dir)
     with tempfile.TemporaryDirectory(prefix="ens-roundtrip-") as tmp:
         t0 = time.monotonic()
@@ -1689,18 +1704,22 @@ def roundtrip(state_dir: Path) -> dict:
             raw = [p for p, in store.conn.execute("SELECT path FROM files WHERE raw IS NOT NULL")]
             counts = {t: store.conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
                       for t in ("chats", "messages", "points", "projects", "records")}
+            held = store.held()
         finally:
             store.close()
         t2 = time.monotonic()
         out = rebuild(Path(tmp) / DB_NAME, Path(tmp) / "files")
         t3 = time.monotonic()
-        wrong = columns
+        wrong, moving = columns, 0
         for path in paths:
-            if (state_dir / path).read_bytes() != (Path(tmp) / "files" / path).read_bytes():
+            now, back = _read(state_dir / path), _read(Path(tmp) / "files" / path)
+            if now is None or now[0] != held.get(path):
+                moving += 1
+            elif back is None or now[1] != back[1]:
                 wrong.append(f"{path}: other bytes")
         extra = [p.relative_to(Path(tmp) / "files").as_posix() for p in (Path(tmp) / "files").rglob("*") if p.is_file()]
         wrong += [f"{p}: not in the state" for p in sorted(set(extra) - set(paths))]
-        return {**out, "rows": counts, "keptAsBytes": raw, "databaseBytes": (Path(tmp) / DB_NAME).stat().st_size,
+        return {**out, "moving": moving, "rows": counts, "keptAsBytes": raw, "databaseBytes": (Path(tmp) / DB_NAME).stat().st_size,
                 "fillSeconds": round(t1 - t0, 1), "rebuildSeconds": round(t3 - t2, 1), "wrong": wrong}
 
 

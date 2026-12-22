@@ -46,6 +46,7 @@ import file_refs
 import link_check
 import link_notes
 import list_facts
+import db_lists
 import file_owner
 import sys
 import tempfile
@@ -1340,6 +1341,8 @@ def compute_session_cost(jsonl_path: Path | None) -> dict:
         _COST_CACHE[jsonl_path] = (mtime, kept["r"])
         _SAID_AT[jsonl_path] = float(kept.get("s") or 0.0)
         return kept["r"]
+    if cached and index_reader.later(("cost", str(jsonl_path)), lambda: compute_session_cost(jsonl_path)):
+        return cached[1]
     cost = transcript_facts.Cost()
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
@@ -1749,6 +1752,8 @@ def compute_codex_session_cost(session_id: str) -> dict:
         return empty
     cached = _CODEX_COST_CACHE.get(session_id)
     if cached and cached[0] == sig and session_id in _CODEX_SAID_AT:
+        return cached[1]
+    if cached and index_reader.later(("codexcost", session_id), lambda: compute_codex_session_cost(session_id)):
         return cached[1]
     by_model: dict[str, dict[str, int]] = {}
     said = 0.0
@@ -2332,6 +2337,9 @@ _SETTINGS_DEFAULTS = {
     # The hub's saves go to a database beside the files too (#491,
     # state_db.py); counts only while experimental.enabled().
     "database": False,
+    # Where the task and project lists are read from (#494, db_lists.py):
+    # files, side (by side) or database; counts only while "database" does.
+    "readListsFrom": "files",
     # The indexer helper (#493, index_reader.py) goes with "database"; false
     # here keeps it off alone.
     "indexer": True,
@@ -2584,6 +2592,7 @@ def settings_for_page() -> dict:
     if not allowed:
         out.pop(experimental.SETTING, None)
         out.pop("database", None)
+        out.pop("readListsFrom", None)
         out.pop("indexer", None)
     out.pop("slackPollMin", None)   # #439: Slack Router reads the channels; a value saved before is left unused
     out.pop("hubName", None)    # P515: never shown, never set
@@ -3386,6 +3395,8 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                  "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "startAtSignIn",
                  "experimental", "database", "indexer"):
             v = bool(v)
+        if k == "readListsFrom" and v not in db_lists.MODES:
+            continue
         if k == "notifyDeviceChoices":
             if not isinstance(v, dict) or len(v) > 30 or any(
                     not isinstance(device, str) or len(device) > 80
@@ -7094,6 +7105,12 @@ def switch_database(*, by_person: bool = False) -> None:
     switch_indexer()
 
 
+def _lists_switched() -> None:
+    """Every check before it went well: the lists come from the database."""
+    save_settings({"readListsFrom": "database"})
+    changes.note("tasks")
+
+
 def switch_indexer() -> None:
     """The indexer helper (#493, index_reader.py) runs while the database
     setting is on; ``"indexer": false`` in settings.json keeps it off alone.
@@ -7713,14 +7730,16 @@ def _projects_folders_sig(codes: list[str], out: list[dict]) -> tuple:
 PROJECTS_FOLDERS_RECHECK_S = 5.0
 
 
-def load_projects() -> list[dict]:
+def load_projects(texts=None) -> list[dict]:
     """The registered projects (:func:`_load_projects_uncached`), read again
     only when one of the files it read has changed, or a folder it looked at
     (a code folder there or not, a repository made). Every per-room lookup
     (the PO of a task, its project) read and parsed them all: ~30 s of the
-    hub's lock in 15 min (#256)."""
+    hub's lock in 15 min (#256). ``texts``: what gives the files' bytes in
+    place of the disk (listed_projects); a change always reads the disk."""
+    slot = "database" if texts else "hit"
     with _PROJECTS_CACHE_LOCK:
-        hit = _PROJECTS_CACHE.get("hit")
+        hit = _PROJECTS_CACHE.get(slot)
     if hit and _projects_files_sig(hit["dirs"]) == hit["files"]:
         now = time.monotonic()
         if now - hit["checked"] < PROJECTS_FOLDERS_RECHECK_S:
@@ -7730,12 +7749,12 @@ def load_projects() -> list[dict]:
             return copy.deepcopy(hit["out"])
     dirs: list[str] = []
     codes: list[str] = []
-    out = _load_projects_uncached(dirs, codes)
+    out = _load_projects_uncached(dirs, codes, texts)
     files = _projects_files_sig(dirs)
     entry = {"files": files, "folders": _projects_folders_sig(codes, out), "dirs": dirs,
              "codes": codes, "out": copy.deepcopy(out), "checked": time.monotonic()}
     with _PROJECTS_CACHE_LOCK:
-        _PROJECTS_CACHE["hit"] = entry if _settled(files) else None
+        _PROJECTS_CACHE[slot] = entry if _settled(files) else None
     return out
 
 
@@ -7754,7 +7773,97 @@ def _settled(sig) -> bool:
     return ok(sig)
 
 
-def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
+def _project_files() -> list[Path]:
+    """Every project.json there may be in the projects root."""
+    try:
+        return [d / "project.json" for d in sorted(PROJECTS_ROOT.iterdir()) if d.is_dir()]
+    except OSError:
+        return []
+
+
+state_db.PROJECT_FILES = _project_files
+
+
+def lists_from() -> str:
+    """Where the task and project lists are read from now (#494): files, side
+    or database. A "database" that was only written into settings.json, with
+    no full copy made and nothing checked, counts as side by side."""
+    st = load_settings()
+    mode = st.get("readListsFrom")
+    if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled():
+        return "files"
+    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR) else mode
+
+
+def _projects_from_database(trusted: bool = True) -> list[dict]:
+    """load_projects with the files' text from the database. Raises NotNow."""
+    names = {str(PROJECTS_FILE): PROJECTS_FILE.name, str(_closed_file()): _closed_file().name}
+
+    def texts() -> dict[str, bytes]:
+        got = db_lists.project_texts(_project_files(), tuple(names.values()), trusted=trusted)
+        return {**got, **{p: got[n] for p, n in names.items() if n in got}}
+    return load_projects(texts)
+
+
+def listed_projects() -> list[dict]:
+    """The projects for the lists; what changes a project takes load_projects."""
+    if lists_from() == "database":
+        try:
+            return _projects_from_database()
+        except db_lists.NotNow as e:
+            db_lists.fell_back(str(e))
+    return load_projects()
+
+
+def _listed_rooms(revisions: dict) -> list[dict]:
+    """The rooms for the lists (read them, never change them): cards from the
+    database, or the files' rooms as ever."""
+    mode = lists_from()
+    if mode == "database":
+        try:
+            return db_lists.rooms(revisions)
+        except db_lists.NotNow as e:
+            db_lists.fell_back(str(e))
+    out = chatroom.list_rooms(copy_rooms=False, revisions=revisions)
+    if mode == "side":
+        LISTS_COMPARE.soon()
+    return out
+
+
+def _rooms_with_messages() -> list[dict]:
+    """GET /api/rooms: every room, the caller's own to change. From the
+    database the records are its; the messages of the rooms not finished are
+    the open chats', in memory, until the chats are read from it too."""
+    if lists_from() != "database":
+        return chatroom.list_rooms()
+    try:
+        theirs: dict[str, str] = {}
+        cards = db_lists.rooms(theirs)
+    except db_lists.NotNow as e:
+        db_lists.fell_back(str(e))
+        return chatroom.list_rooms()
+    revs: dict[str, str] = {}
+    whole = {r["id"]: r for r in chatroom.list_rooms(copy_rooms=False, revisions=revs)}
+    out = []
+    for card in cards:
+        r = whole.get(card["id"])
+        if r is None or r.get(chatroom.CARD_KEY) is not None:
+            out.append(chatroom._listed_copy(card))
+        elif revs[card["id"]] != theirs[card["id"]]:    # saved a moment ago
+            out.append(chatroom._listed_copy(r))
+        else:
+            out.append(chatroom._listed_copy({**{k: v for k, v in card.items() if k != chatroom.CARD_KEY},
+                                              "messages": r.get("messages") or []}))
+    return out
+
+
+LISTS_COMPARE = db_lists.Compare(
+    lambda revs: chatroom.list_rooms(copy_rooms=False, revisions=revs),
+    lambda database: _projects_from_database(trusted=False) if database else load_projects(),
+    lambda text: tell_po_database(text))
+
+
+def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> list[dict]:
     """The registered projects — explicit, never guessed. Two sources, merged
     (deduped by id):
       1. layout v2: every <PROJECTS_ROOT>/<dir>/project.json — the project's
@@ -7798,6 +7907,15 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                 own_homes.add(key)
         out.append(p)
 
+    held = texts() if texts else None
+
+    def read(p: Path) -> str:
+        if held is None:
+            return p.read_text(encoding="utf-8")
+        if str(p) not in held:
+            raise FileNotFoundError(str(p))
+        return held[str(p)].decode("utf-8")
+
     try:
         if PROJECTS_ROOT.is_dir():
             for d in sorted(PROJECTS_ROOT.iterdir()):
@@ -7806,7 +7924,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
                 if not d.is_dir() or not pj.is_file():
                     continue
                 try:
-                    meta = json.loads(pj.read_text(encoding="utf-8"))
+                    meta = json.loads(read(pj))
                 except (OSError, json.JSONDecodeError):
                     continue
                 if not isinstance(meta, dict) or not meta.get("id"):
@@ -7861,7 +7979,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
     except OSError:
         pass
     try:
-        d = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
+        d = json.loads(read(PROJECTS_FILE))
         if isinstance(d, list):
             for p in d:
                 if isinstance(p, dict) and p.get("id") and p.get("path"):
@@ -7870,7 +7988,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str]) -> list[dict]:
         pass
     # A project closed on this hub (#443) is not on its list; its files are
     # all there, and New project on its folder brings it back.
-    closed = load_closed_projects()
+    closed = load_closed_projects() if held is None else _closed_of(held.get(str(_closed_file()), b""))
     return [p for p in out if p["id"] not in closed] if closed else out
 
 
@@ -10679,6 +10797,16 @@ def _closed_file() -> Path:
     return DASHBOARD_DIR / "closed_projects.json"
 
 
+def _closed_of(data: bytes) -> dict[str, dict]:
+    try:
+        d = json.loads(data.decode("utf-8"))
+    except ValueError:          # not JSON, or not UTF-8
+        return {}
+    return {k: v for k, v in d.items()
+            if isinstance(k, str) and k and isinstance(v, dict) and (v.get("path") or v.get("home"))
+            } if isinstance(d, dict) else {}
+
+
 def load_closed_projects() -> dict[str, dict]:
     """The projects closed on this hub, by id; parsed again only when the file changed."""
     f = _closed_file()
@@ -10686,14 +10814,10 @@ def load_closed_projects() -> dict[str, dict]:
     hit = _CLOSED_CACHE.get("hit")
     if hit and hit[0] == sig:
         return copy.deepcopy(hit[1])
-    out: dict[str, dict] = {}
     try:
-        d = json.loads(f.read_text(encoding="utf-8"))
-        if isinstance(d, dict):
-            out = {k: v for k, v in d.items()
-                   if isinstance(k, str) and k and isinstance(v, dict) and (v.get("path") or v.get("home"))}
-    except (OSError, json.JSONDecodeError):
-        pass
+        out = _closed_of(f.read_bytes())
+    except OSError:
+        out = {}
     _CLOSED_CACHE["hit"] = (sig, copy.deepcopy(out)) if _settled(sig) else None
     return out
 
@@ -10706,8 +10830,9 @@ def save_closed_projects(m: dict[str, dict]) -> None:
     tmp.replace(f)
     _CLOSED_CACHE.pop("hit", None)
     with _PROJECTS_CACHE_LOCK:
-        _PROJECTS_CACHE.pop("hit", None)
+        _PROJECTS_CACHE.clear()
     changes.note("tasks")
+    state_db.note("closed")
 
 
 def closed_room_filter(closed: dict[str, dict] | None = None):
@@ -12032,7 +12157,7 @@ def build_projects() -> dict:
     linked by the explicit session→project sidecar (falling back to path
     containment for legacy sessions). Everything unmatched lands in an
     'Unassigned' bucket so nothing disappears (those get ported later)."""
-    projects_reg = load_projects()
+    projects_reg = listed_projects()
     links = load_session_projects()
     rows = load_sessions(500)
     # taskDir is the task's own folder; cwd is where its agents run, which for a
@@ -14597,8 +14722,10 @@ _JIRA_USER_TURN_MAX_CHARS = 600
 _JIRA_USER_TURN_MAX_TICKETS = 3
 
 
-def _jira_scan(jsonl_path, reader, kept: str) -> list[str]:
-    """``kept``: the name the indexer helper keeps the same tickets under."""
+def _jira_scan(jsonl_path, reader, kept: str, known: list[str] | None = None, again=None) -> list[str] | None:
+    """``kept``: the name the indexer helper keeps the same tickets under.
+    None when the file is read behind the list being built (``again``), which
+    then shows the tickets ``known`` before."""
     try:
         look = _index_look(jsonl_path)
         if look is not None and look.facts.get("jk") == indexer.jira_key((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES):
@@ -14612,6 +14739,8 @@ def _jira_scan(jsonl_path, reader, kept: str) -> list[str]:
                 return sorted(reader.found)
     except OSError:
         pass
+    if known is not None and index_reader.later((kept, str(jsonl_path)), lambda: again(jsonl_path)):
+        return None
     try:
         with jsonl_path.open(encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -14641,7 +14770,10 @@ def scan_jira_urls_in_user_turns(jsonl_path) -> list[str]:
     cached = _JIRA_USER_CACHE.get(jsonl_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES), "ju")
+    result = _jira_scan(jsonl_path, transcript_facts.JiraUrls(base, JIRA_PREFIXES), "ju",
+                        cached and cached[1], scan_jira_urls_in_user_turns)
+    if result is None:
+        return cached[1]
     _JIRA_USER_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -14687,7 +14819,9 @@ def scan_jira_created_in_transcript(jsonl_path) -> list[str]:
     if cached and cached[0] == mtime:
         return cached[1]
     result = _jira_scan(jsonl_path, transcript_facts.JiraCreated((JIRA_BASE or "").rstrip("/"), JIRA_PREFIXES),
-                        "jc")
+                        "jc", cached and cached[1], scan_jira_created_in_transcript)
+    if result is None:
+        return cached[1]
     _JIRA_CREATED_CACHE[jsonl_path] = (mtime, result)
     return result
 
@@ -15688,7 +15822,9 @@ def _refresh_sessions_locked(n: int, hit) -> list:
         progress.set_progress(key, "Finding conversations")
     try:
         with changes.building() as rev:
-            rows = _load_sessions_uncached(n, progress_key=key)
+            # Read from the database, a list waits for no whole transcript (#494).
+            with index_reader.list_reading() if lists_from() == "database" else contextlib.nullcontext():
+                rows = _load_sessions_uncached(n, progress_key=key)
     finally:
         if key:
             progress.clear(key)
@@ -15948,7 +16084,7 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     # the room before it under the revision after it.
     revs: dict[str, str] = {}
     try:
-        rooms = chatroom.list_rooms(copy_rooms=False, revisions=revs)
+        rooms = _listed_rooms(revs)
     except Exception:
         rooms = []
     collab_sids: set[str] = set()
@@ -15962,7 +16098,8 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     # folder and first words (old_po_room): {roomId: [row]}, for its list of
     # past conversations, and off the board.
     try:
-        po_folders = po_seat_folders(load_projects(), rooms)
+        projects = listed_projects()
+        po_folders = po_seat_folders(projects, rooms)
     except Exception:
         po_folders = ({}, {})
     past_found: dict[str, list[dict]] = {}
@@ -16228,7 +16365,7 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     except Exception:
         run_state, run_since, doing = {}, {}, {}
     try:
-        po_room_ids = {p.get("poRoomId") for p in load_projects() if p.get("poRoomId")}
+        po_room_ids = {p.get("poRoomId") for p in projects if p.get("poRoomId")}
         shown_sig = (seat_model_shown("claude"), seat_model_shown("codex"))
         cold_done_kept = 0
         for gone in [r for r in _COLD_ROWS if r not in holds]:
@@ -21482,7 +21619,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "pid": os.getpid(), "slow": slow_requests(),
                                   "chatRepairs": chat_repairs,
                                   "chatCatchups": chat_catchups,
-                                  "database": state_db.health(DASHBOARD_DIR),
+                                  "database": {**state_db.health(DASHBOARD_DIR),
+                                               "lists": db_lists.health(DASHBOARD_DIR, lists_from(), LISTS_COMPARE)},
                                   "indexer": index_reader.health()})
             return
         if p == "/startup":
@@ -21873,7 +22011,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A chat page asks only which rooms are POs (#228): not the
                 # project grouping, which carries every project's rows.
                 self._send_json(200, {"projects": [{"id": x["id"], "poRoomId": x.get("poRoomId", "")}
-                                                   for x in load_projects()]})
+                                                   for x in listed_projects()]})
                 return
             with self._heard_of(u):
                 built = build_projects()
@@ -22007,7 +22145,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/api/rooms":
             rooms = []
-            for r in chatroom.list_rooms():
+            for r in _rooms_with_messages():
                 hub_metrics.checkpoint()        # #485: a page that left stops here
                 rooms.append(_annotate_room_liveness(r))
             self._send_json(200, rooms)
@@ -22635,6 +22773,33 @@ class Handler(BaseHTTPRequestHandler):
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
+            if "readListsFrom" in data:
+                # #494: as "database"; files is taken always. Database itself is
+                # saved by the checks before it (db_lists.switch), never here.
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
+                if refusal:
+                    self._send_json(403, {"error": "forbidden", "message": refusal})
+                    return
+                if data["readListsFrom"] not in db_lists.MODES:
+                    self._send_json(400, {"error": "bad_value", "message": "readListsFrom: files, side or database"})
+                    return
+                had = load_settings()
+                if data["readListsFrom"] != "files" and not (
+                        (data.get("database", had.get("database")) is True)
+                        and (experimental.enabled() or data.get(experimental.SETTING) is True)):
+                    self._send_json(409, {"error": "not_done", "message": "Saving to a database as well is off."})
+                    return
+                if data["readListsFrom"] == "database":
+                    if lists_from() == "database":
+                        why = ""
+                    else:
+                        why = db_lists.switch(DASHBOARD_DIR, LISTS_COMPARE, _lists_switched)
+                    if why:
+                        self._send_json(409, {"error": "not_done", "message": why})
+                        return
+                    data = {k: v for k, v in data.items() if k != "readListsFrom"}
+                else:
+                    db_lists.leave(DASHBOARD_DIR)
             if "indexer" in data:
                 # #493: as "database", whose helper it keeps off.
                 refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
@@ -28397,6 +28562,7 @@ def main():
     except KeyboardInterrupt:
         print()
         index_reader.end()
+        db_lists.close()
         state_db.stop()
 
 

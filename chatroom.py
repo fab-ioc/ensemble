@@ -165,7 +165,7 @@ def room_is_cold(room: dict, is_live=None, now: float | None = None) -> bool:
 # is opened or changed (get_room, _load), the last few kept (FULL_KEEP).
 ARCHIVE_AFTER_S = 86400
 CARDS_FILE_NAME = "cards.json"
-CARDS_VERSION = 1
+CARDS_VERSION = 2       # another one when what CARD_FACTS give changes (list_facts.VERSION)
 CARDS_SAVE_S = 60.0
 # The cards file is written by a hub (dashboard.main says so) or into a rooms
 # folder other than the one this process started with (a test's own): a test
