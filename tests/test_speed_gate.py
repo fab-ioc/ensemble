@@ -76,7 +76,7 @@ class Judge(unittest.TestCase):
         self.assertIn("2 answers over 5 s (main 0)", v["fails"][0])
 
     def test_one_answer_over_5s_is_noise(self):
-        # Calibration (#486): main alone has one answer over 5 s in 12 runs of 40.
+        # Calibration (#486): main alone has one answer over 5 s in 8 runs of 40.
         m = summary(("GET /api/inbox", 49, 300, 4000))
         v = G.judge(m, summary(("GET /api/inbox", 49, 300, 5200)), opts())
         self.assertTrue(v["pass"])
@@ -167,6 +167,7 @@ out = Path(arg("--out")); side = out.name.split("-")[1]; mode = os.environ["FAKE
 if mode == "port": sys.exit("port 8794 is taken")
 if mode == "down": print("the hub stopped"); sys.exit(3)
 n, p95 = (1, 10) if mode == "empty" else (400, 200 if mode == "slow" else 100)
+if mode == "quiet": n = 3
 eps = [{"endpoint": "GET /api/" + e, "n": n, "p50": 30, "p95": p95, "max": 300} for e in ("room", "sessions")]
 (out / "summary.json").write_text(json.dumps({"requests": 2 * n, "endpoints": eps, "driverExit": int(mode == "nopage")}))
 (out / "requests.jsonl").write_text("")
@@ -203,7 +204,8 @@ class Gate(unittest.TestCase):
     def test_faults_of_the_check_do_not_block(self):
         for main, branch, why in (("ok", "port", "port 8794 is taken"), ("ok", "nopage", "did not run to its end"),
                                   ("down", "ok", "the hub stopped"), ("empty", "empty", "asked too little"),
-                                  ("nopage", "ok", "did not run to its end")):
+                                  ("nopage", "ok", "did not run to its end"),
+                                  ("ok", "quiet", "almost stopped asking")):
             with self.subTest(main=main, branch=branch):
                 code, g = self.run_gate(main, branch)
                 self.assertEqual((code, g["pass"]), (2, None))
@@ -222,6 +224,21 @@ class Load(unittest.TestCase):
             s = G.load(out)
         self.assertEqual(s["endpoints"][0]["tail"], [40000, 50000])
         self.assertFalse(G.judge(summary(("GET /api/room", 400, 100, 900)), s, opts())["pass"])
+
+
+    def test_a_poll_the_reload_cut_off_does_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "summary.json").write_text(json.dumps({"requests": 1, "endpoints": []}))
+            (out / "requests.jsonl").write_text("")
+            (out / "steps.jsonl").write_text("".join(json.dumps(s) + "\n" for s in (
+                {"at": 2, "do": "open"}, {"at": 200, "do": "reload"}, {"at": 201.45, "do": "open"},
+                {"at": 300, "do": "thread"})))
+            # Before the reload, by the old page 13 ms after it (calibration run 22), after it.
+            (out / "page.jsonl").write_text("".join(json.dumps(
+                {"at": at, "m": "GET", "p": "/api/room", "q": "", "ms": None, "open": True, "endAt": 360}) + "\n"
+                for at in (199.993, 200.013, 350)))
+            self.assertEqual(G.load(out)["endpoints"][0]["tail"], [10000])
 
 
 class Merged(unittest.TestCase):

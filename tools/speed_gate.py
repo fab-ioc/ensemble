@@ -23,8 +23,9 @@ What one check does:
 The branch fails a check when, for one endpoint:
 
 - asked at least ``--min-n`` (100) times on main (the chat and board polls;
-  main's count alone, as a slow branch is asked less often), its p95 is more than ``--ratio`` (1.4) times main's and more than
-  ``--floor-ms`` (20 ms) above it; or
+  main's count alone, as a slow branch is asked less often), its p95 is more
+  than ``--ratio`` (1.4) times main's and more than ``--floor-ms`` (20 ms)
+  above it; or
 - it has ``--max-count`` (2) or more answers over ``--max-ms`` (5 s) on the
   branch, and more than on main (today's slow answers are the baseline, not
   a failure). A request still unanswered at the end counts with the time it
@@ -37,14 +38,15 @@ endpoint's two p95 ratios (branch over main), averaged geometrically, over
 ``--confirm-ratio`` (1.45) and more than 20 ms above main on average; or 2+
 answers over 5 s (more than main) in both checks. A replay that did not run
 to its end, or a main that was not asked its polls 100 times, is an error,
-not a pass.
+not a pass; so is a branch that would pass but whose page asked /api/room or
+/api/sessions under a tenth as often as on main.
 
 Why these thresholds and not "a quarter slower" (calibration, #486): the
 same code replayed twice gives each endpoint's p95 within about 20% of the
 other (one standard deviation of the log ratio: 0.2 to 0.28), run after run
 and also with both hubs running at the same moment, so the noise is in the
 hub run itself, not the machine. At a quarter, 20 checks of main against
-main failed 13 times and, with the rerun, 27% of gates blocked falsely. With
+main failed 13 times and, with the rerun, 28% of gates blocked falsely. With
 these: a rerun in 23% of checks and a false block in 3.7% (under 1 in 20).
 Caught, with the recorded times scaled: the whole hub 1.5 times slower 84%,
 1.25 times 37%; one endpoint twice as slow 86 to 97% (room, channel, refs,
@@ -56,8 +58,8 @@ What it misses: small slowdowns, and
   of the time. /api/room/thread is also asked under 100 times, so not judged,
   in 18 of 40 replays;
 - one answer over 5 s on an endpoint, even in both checks, does not block:
-  main alone has one in 12 of 40 replays, and blocking on it made 6.0% false
-  blocks and 41% reruns.
+  main alone has one in 8 of 40 replays, and blocking on it made 5.8% false
+  blocks and 36% reruns.
 
 Exit: 0 passes, 1 blocks, 2 could not measure (a ref that does not exist,
 a merge conflict, a port taken, a hub that did not start on main, a page that
@@ -91,8 +93,9 @@ The merge template runs it from the main checkout, before the merge:
 and merges only on exit 0. Run it in the background and wait for its exit
 code: it takes up to 26 minutes, longer than an agent's foreground command may
 (10). One check at a time: a second one finds the port taken (exit 2). A kill
-(SIGTERM, SIGHUP, Ctrl-C) stops its hub and page too; SIGKILL does not. Exit 1 prints the endpoints that got slower;
-exit 2 means the check did not run (retry, or say so in the merge report).
+(SIGTERM, SIGHUP, Ctrl-C) stops its hub and page too; SIGKILL does not. Exit 1
+prints the endpoints that got slower; exit 2 means the check did not run
+(retry, or say so in the merge report).
 
 Calibration: ``--calibrate N REF`` runs 2N replays of REF one after the
 other (a stopped calibration picks up its finished runs), judges each pair
@@ -231,7 +234,8 @@ def _last_line(p: Path) -> str:
 def load(out: Path) -> dict:
     """A replay's summary, each endpoint with its answers over 2 s ("tail", ms),
     which the max rule counts: also how long the page's requests that never
-    got an answer had waited when the run ended."""
+    got an answer had waited when the run ended. Not those the replay's own
+    reload cut off: Chrome never reports their end (the hub's log has it)."""
     s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     tail = {}
     for line in (out / "requests.jsonl").open(encoding="utf-8"):
@@ -241,9 +245,9 @@ def load(out: Path) -> dict:
             continue
         if r["p"] not in perf_po_chat.NOT_TIMED and r["ms"] >= 2000:
             tail.setdefault(f"{r['m']} {r['p']}", []).append(round(r["ms"]))
-    page = out / "page.jsonl"
-    for r in perf_po_chat._jsonl(page):
-        if r.get("open") and r.get("status") is None and r.get("endAt") is not None \
+    since = _drawn_again(perf_po_chat._jsonl(out / "steps.jsonl"))
+    for r in perf_po_chat._jsonl(out / "page.jsonl"):
+        if r.get("open") and r["at"] >= since and r.get("status") is None and r.get("endAt") is not None \
                 and r["p"] not in perf_po_chat.NOT_TIMED and (r["endAt"] - r["at"]) * 1000 >= 2000:
             tail.setdefault(f"{r['m']} {r['p']}", []).append(round((r["endAt"] - r["at"]) * 1000))
     known = {row["endpoint"] for row in s.get("endpoints", [])}
@@ -252,6 +256,18 @@ def load(out: Path) -> dict:
     for row in s["endpoints"]:
         row["tail"] = sorted(tail.get(row["endpoint"], []))
     return s
+
+
+def _drawn_again(steps: list) -> float:
+    """When the page last showed its chat after a reload (0: no reload). The
+    old page may still ask a few ms after the reload step itself."""
+    at = 0.0
+    for s in steps:
+        if s.get("do") == "reload":
+            at = math.inf
+        elif s.get("do") == "open" and at == math.inf:
+            at = s["at"]
+    return at
 
 
 def _over(row, ms: float) -> int:
@@ -306,6 +322,17 @@ def measured(main: dict, a) -> None:
     few = [f"{ep} {m.get(ep, {}).get('n', 0)}" for ep in POLLS if m.get(ep, {}).get("n", 0) < a.min_n]
     if few:
         raise CouldNotMeasure(f"main's replay asked too little (under {a.min_n}): {', '.join(few)}")
+
+
+def still_polls(main: dict, branch: dict) -> None:
+    """A branch that passes must still have asked the polls (a tenth of
+    main's count): a page that broke midway asks nothing, slow or not. A step
+    that drops one of POLLS on purpose changes POLLS with it."""
+    m, b = _rows(main), _rows(branch)
+    gone = [f"{ep} {b.get(ep, {}).get('n', 0)} (main {m[ep]['n']})" for ep in POLLS
+            if b.get(ep, {}).get("n", 0) < m[ep]["n"] / 10]
+    if gone:
+        raise CouldNotMeasure(f"the branch's page almost stopped asking: {', '.join(gone)}")
 
 
 def confirm(first: tuple, second: tuple, a) -> dict:
@@ -409,6 +436,14 @@ def gate(a) -> int:
         checks.append(v)
         print(table(v, "\ncheck 1 (main then branch):" if i == 0 else
                     "\ncheck 2 (branch then main), judged with check 1:"), flush=True)
+        if v["pass"]:
+            try:
+                for p in pairs:
+                    still_polls(*p)
+            except CouldNotMeasure as e:
+                (out / "gate.json").write_text(json.dumps(
+                    {"pass": None, "side": "branch", "error": str(e), "checks": checks}, indent=1), encoding="utf-8")
+                raise
         if v["pass"] or a.no_rerun:
             break
         if i == 0:
@@ -477,7 +512,7 @@ def calibrate(a) -> int:
 
 
 def _killed(sig, _frame):
-    """A kill ends the replay too, as Ctrl-C does (replay's except); once."""
+    """A kill or Ctrl-C ends the replay too (replay's except); once."""
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, signal.SIG_IGN)
     print("could not measure: the check was killed", file=sys.stderr, flush=True)
@@ -510,8 +545,9 @@ def main() -> int:
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")
     a = ap.parse_args()
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _killed)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(sig) != signal.SIG_IGN:     # nohup keeps its meaning
+            signal.signal(sig, _killed)
     try:
         if a.judge:
             if len(a.judge) not in (2, 4):
