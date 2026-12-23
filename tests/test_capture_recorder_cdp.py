@@ -98,6 +98,7 @@ navigator.mediaDevices.getUserMedia = async () => { window.voice = tone(); retur
 @unittest.skipUnless(NODE and chrome_profile.CHROME, "node and Chrome are needed")
 class Recorder(test_captures.RealHub):
     test_a_recording_over_a_restart_has_the_same_bytes_and_leaves_nothing = None    # its own file runs it
+    test_from_a_recording_to_its_page_and_the_video_is_gone = None    # so does this one: it starts its own hub
 
     def setUp(self):
         super().setUp()

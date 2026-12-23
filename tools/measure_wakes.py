@@ -67,6 +67,7 @@ READ_ONLY_ENSEMBLE = frozenset({
     "chat_read", "chat_whoami", "ensemble_whoami", "ensemble_get_task", "ensemble_list_tasks",
     "ensemble_list_attention", "ensemble_plan_usage", "ensemble_get_roadmap", "ensemble_list_projects",
     "ensemble_get_project", "ensemble_list_sends", "review_log",
+    "ensemble_list_captures", "ensemble_read_capture",
 })
 READ_ONLY_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "TodoRead", "WebFetch", "WebSearch",
                              "ToolSearch", "Monitor", "ListAgents", "read_file", "list_dir",
