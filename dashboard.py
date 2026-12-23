@@ -21452,7 +21452,6 @@ def install_agent_skills() -> list[str]:
     return written
 
 
-SWITCH_S = 0.0005           # how long a thread keeps the interpreter another waits for (main; Python's own: 5 ms)
 # The page requests being answered: when each came in, by its thread; and
 # when the last one was answered (#247).
 _ANSWERING: dict[int, float] = {}
@@ -29619,11 +29618,6 @@ def main():
                 return
             print("gave up waiting for Tailscale; serving loopback only", flush=True)
         threading.Thread(target=_await_tailnet, daemon=True).start()
-
-    # ED-523: a request gives up the interpreter at each file it looks at, and
-    # waits for it one interval per thread that computes. At Python's 5 ms a
-    # task list of 0.3 s work took 25 s beside the chats read after a start.
-    sys.setswitchinterval(SWITCH_S)
 
     # Listen first (ED-227): a page opened while the hub starts gets the
     # start-up page and /api/health says how far it is, instead of a browser
