@@ -14,7 +14,9 @@
   const HEARD = 10000;                      // the recorder answers each look; silent for this long, it is gone
   const el = () => PD.els.captures;
   let rows = null, tools = null, failed = '', unfolded = false, drawn = null;
-  let timer = 0, loading = null, resuming = 0, helped = false;
+  let timer = 0, loading = null, helped = false;
+  let resumed = Promise.resolve();
+  const resuming = new Map();     // capture id -> a promise: this page sends what the browser still had of it
   const heard = new Map();                  // id: what its recorder last said
   const marks = new Map();                  // id: how far its transcript was, and when
   const acting = new Set();                 // ids with a write under way
@@ -74,8 +76,8 @@
       if (rec || c.state === 'recording') {
         return { loz: 'progress', label: 'Recording', live: rec ? rec.seconds : c.length, acts: rec ? [btn('show', 'Show the recorder')] : [] };
       }
-      if (resuming) return { loz: 'progress', label: 'Uploading', why: 'What this browser still has is being sent. Keep this page open.', acts: [] };
-      return { loz: 'warning', label: 'Not finished', why: 'The recorder closed too early. Finish it to keep what has arrived.',
+      if (resuming.has(c.id)) return { loz: 'progress', label: 'Uploading', why: 'What this browser still has is being sent. Keep this page open.', acts: [] };
+      return { loz: 'warning', label: 'Not finished', why: 'Nothing more arrives. If the recorder is still open somewhere, let it send first. Finish keeps what is here.',
                acts: [btn('finish', 'Finish'), DEL] };
     }
     const lost = c.lost ? `About ${many(c.lost, 'second')} did not arrive.` : '';
@@ -189,6 +191,7 @@
         failed = '';
       } catch (e) { failed = 'The captures could not be read just now. Trying again.'; }
       loading = null;
+      if ((rows || []).some(c => c.state !== 'done' && !recorder(c.id) && !resuming.has(c.id))) resume().catch(() => {});
       draw();
       again();
     })();
@@ -203,23 +206,31 @@
   async function fresh() { if (loading) await loading; return load(); }
   function sync() {
     if (!shown()) return;
-    if (!helped) { helped = true; resume(); }
+    if (!helped) { helped = true; resume().catch(() => { helped = false; }); }
     if (drawn !== project() || !rows) draw();
     if (!timer && !loading) load();
   }
-  // What a recorder that was closed or crashed left in this browser.
-  function resume() {
+  let lib = null;
+  const sendLib = () => lib || (lib = new Promise((ok, no) => {
     const s = document.createElement('script');
     s.src = '/static/capture-send.js';
-    s.onload = () => CaptureSend.resume().then(async rest => {
-      if (!rest.length) return;
-      resuming = rest.length;
-      draw();
-      await Promise.allSettled(rest);
-      resuming = 0;
-      fresh();
-    }).catch(() => {});
+    s.onload = ok;
+    s.onerror = () => { lib = null; s.remove(); no(new Error('not loaded')); };
     document.head.appendChild(s);
+  }));
+  // What a recorder that was closed or crashed left in this browser. Resolves once
+  // the sending has begun; `resuming` has a promise for the end of each. Asked at
+  // every look while a recording has no recorder: a window can close at any time.
+  const resume = () => (resumed = resumed.catch(() => {}).then(resumeNow));       // one after the other
+  async function resumeNow() {
+    await sendLib();
+    for (const { id, done } of await CaptureSend.resume()) {
+      resuming.set(id, done.then(({ dropped }) => {
+        const c = (rows || []).find(x => x.id === id);
+        if (dropped) toast(`${many(dropped, 'second')} came too late${c ? ` for “${c.name}”` : ''}: the recording was already finished.`, 8000, 'err');
+      }).catch(() => {}).then(() => { resuming.delete(id); fresh(); }));
+    }
+    draw();
   }
 
   // ---- the recorder ----
@@ -290,6 +301,22 @@
     dlg.querySelector('#vc-close').onclick = () => dlg.close();
     dlg.querySelector('.vc-lines').focus();
   }
+  // First what this browser still has of it: a finished recording takes no more.
+  async function finish(c) {
+    acting.add(c.id);
+    draw();
+    let stop = '';
+    try {
+      await resume();
+      const sent = resuming.get(c.id);
+      if (sent) await sent;
+      else if (await CaptureSend.held(c.id)) stop = 'Another window of this browser still has this recording, and sends it itself.';
+    } catch (e) { stop = 'This browser could not look for what it still has of the recording. Reload the page and try again.'; }
+    if (!stop) { write(c, '/api/captures/finish', { id: c.id, partial: true }); return; }
+    toast(stop, 6000, 'err');
+    acting.delete(c.id);
+    draw();
+  }
   let menuOff = null;
   function assign(c, b) {
     if (menuOff) { const same = menuOff.id === c.id; menuOff(); if (same) return; }
@@ -352,7 +379,7 @@
     else if (act === 'uninstall') write(c, '/api/captures/tools', { do: 'cancel' });
     else if (act === 'again') write(c, '/api/captures/read', { id: c.id });
     // Without a count it finishes with what the hub has.
-    else if (act === 'finish') write(c, '/api/captures/finish', { id: c.id, partial: true });
+    else if (act === 'finish') finish(c);
   }
 
   document.addEventListener('visibilitychange', sync);

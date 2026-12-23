@@ -306,6 +306,52 @@ class Recorder(test_captures.RealHub):
         self.assertGreater(silent, 40)
         self.assertGreater(heard, 40)
 
+    def loudest(self, t, frm, to):
+        return self.b.ev(t, f"{SOUND}('{self.only()['id']}', {frm}, {to})")[2]
+
+    def test_a_call_that_is_muted_at_the_start_lets_no_voice_through(self):
+        t = self.window(SHARED + "call.now = {muted: true};")
+        self.go(t)
+        time.sleep(3)
+        self.assertEqual(self.b.ev(t, "document.querySelector('#mic-name').textContent"), "Muted in Meet")
+        self.end(t)
+        self.assertLess(self.loudest(t, 0, 99), .001)
+
+    def test_a_recording_finished_from_elsewhere_stops_and_says_so(self):
+        t = self.window()
+        self.go(t)
+        self.b.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures[0].length >= 1 || r.captures[0].size > 0)")
+        time.sleep(1.5)
+        self.b.ev(t, "fetch('/api/captures').then(r => r.json()).then(r => CaptureSend.ask('/api/captures/finish', {id: r.captures[0].id, partial: true}, true))")
+        self.b.until(t, "document.title === 'Saved'")
+        self.assertRegex(self.b.ev(t, NOTES), r"^This recording was finished from another window\. About \d+ seconds? of it (is|are) not in the video\.$")
+        self.shot(t, "finished-elsewhere")
+        self.assertFalse(self.b.ev(t, "captureBusy()"))
+
+    def test_a_piece_or_a_store_that_cannot_be_read_costs_nothing_else(self):
+        t = self.window("const a = Blob.prototype.arrayBuffer; let n = 0; Blob.prototype.arrayBuffer = function () {"
+                        "n++; return n >= 3 && n < 6 ? Promise.reject(new DOMException('', 'NotReadableError')) : a.call(this); };")
+        self.go(t)
+        time.sleep(5)
+        self.end(t)
+        c = self.only()
+        self.assertEqual((c["state"], c["lost"]), ("done", 1), c)
+        self.assertEqual(self.b.ev(t, NOTES), "Part of the recording is missing. About 1 second of it is not in the video.")
+        self.b.close(t)
+        # The pieces of a closed window, and a store that fails twice: all of them arrive.
+        t = self.window(ready=False)
+        cid = self.b.ev(t, "CaptureSend.ask('/api/captures/start', {name: 'Left'}, true).then(r => r.body.capture.id)")
+        self.b.ev(t, "(async id => { window.piecesOf = await CaptureSend.open(id, 99); const f = window.fetch; "
+                     "window.fetch = () => Promise.reject(new TypeError('off')); "
+                     "for (let i = 0; i < 3; i++) await piecesOf.add(new Blob([new Uint8Array([26, 69, 223, 163, i])]), i + 1); window.fetch = f; })"
+                     f"('{cid}')")
+        self.b.close(t)
+        t = self.window("const g = IDBObjectStore.prototype.get; let bad = 0; IDBObjectStore.prototype.get = function (k) {"
+                        "if (bad++ < 2) throw new DOMException('', 'UnknownError'); return g.call(this, k); };", ready=False)
+        self.b.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures.some(c => c.name === 'Left' && c.state === 'done'))")
+        got = [c for c in self.ask("GET", "/api/captures")[1]["captures"] if c["name"] == "Left"][0]
+        self.assertEqual(got["lost"], 0, got)
+
     def test_without_the_microphone_meet_is_not_followed(self):
         t = self.window(SHARED + "localStorage.setItem('cd-capture-mic', '0'); call.now = {muted: true};")
         self.go(t)

@@ -228,7 +228,7 @@ class Panel(unittest.TestCase):
         self.until(t, f"{ROWS}(0)[1][1] === 'Transcript not made'")
         self.assertEqual(captures._reading(captures._folder(self.state, bad), captures._known(captures._folder(self.state, bad)))["state"], "waiting")
         self.assertEqual(self.b.ev(t, f"{ROWS}(0)[2].slice(1, 4)"),
-                         ["Not finished", "The recorder closed too early. Finish it to keep what has arrived.", "Finish|Delete…"])
+                         ["Not finished", "Nothing more arrives. If the recorder is still open somewhere, let it send first. Finish keeps what is here.", "Finish|Delete…"])
         self.press(t, "Cut short", "Finish")
         self.until(t, f"{ROWS}(0)[2][1] === 'Transcript not made'")
         # Asked first, with its size; it goes on in the row and can be stopped.
@@ -242,6 +242,44 @@ class Panel(unittest.TestCase):
         self.until(t, f"{ROWS}(0)[0][4] === '65%'")
         self.press(t, "Talk", "Stop installing")
         self.until(t, f"{ROWS}(0)[0][3] === 'How to install|Delete…'")
+
+    LEFT = """(async (id, from, to) => { const d = await new Promise((ok, no) => { const r = indexedDB.open('ensemble-captures', 1);
+          r.onupgradeneeded = () => { r.result.createObjectStore('pieces', {keyPath: ['id', 'n']}); r.result.createObjectStore('notes', {keyPath: 'id'}); };
+          r.onsuccess = () => ok(r.result); r.onerror = no; });
+        const t = d.transaction(['pieces', 'notes'], 'readwrite');
+        for (let n = from; n < to; n++) t.objectStore('pieces').put({id, n, data: new Uint8Array(8).buffer});
+        t.objectStore('notes').put({id, made: to, length: to});
+        await new Promise(ok => { t.oncomplete = ok; }); d.close(); })"""
+
+    def cut(self, name):
+        cid = self.made(name, self.proj, done=False, ago=9999)
+        old = time.time() - 9999
+        for f in (captures._folder(self.state, cid) / "parts").iterdir():
+            os.utime(f, (old, old))
+        return cid
+
+    def test_finish_sends_first_what_this_browser_still_has(self):
+        t = self.open()
+        time.sleep(1)                               # the look at the page's start is over
+        held, left = self.cut("Held"), self.cut("Left")
+        for name, cid in (("Held", held), ("Left", left)):
+            self.b.ev(t, f"{self.LEFT}('{cid}', 1, 10)")
+        self.b.ev(t, f"new Promise(ok => navigator.locks.request('ensemble-capture-{held}', () => {{ ok(); return new Promise(r => {{ window.letGo = r; }}); }}))")
+        self.b.ev(t, "Captures.sync(); document.dispatchEvent(new Event('visibilitychange'))")
+        # Left with no recorder, it is sent and finished by itself, whole.
+        self.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures.some(c => c.name === 'Left' && c.state === 'done'))")
+        row = {r["name"]: r for r in captures.rows(self.state, self.pids)}
+        self.assertEqual((row["Left"]["lost"], row["Left"]["length"]), (0, 10))
+        # Another window has the other one: Finish leaves it alone.
+        self.press(t, "Held", "Finish")
+        self.b.until(t, "document.body.innerText.includes('Another window of this browser still has this recording')")
+        self.assertNotEqual({r["name"]: r for r in captures.rows(self.state, self.pids)}["Held"]["state"], "done")
+        self.b.ev(t, "letGo()")
+        time.sleep(.3)
+        self.b.ev(t, "[...PD.els.captures.querySelectorAll('.vc-btn')].filter(b => b.getAttribute('aria-label') === 'Finish: Held').forEach(b => b.click())")
+        self.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures.every(c => c.state === 'done'))")
+        got = {r["name"]: r for r in captures.rows(self.state, self.pids)}["Held"]
+        self.assertEqual((got["lost"], got["length"]), (0, 10))
 
     def test_the_minutes_left(self):
         cid = self.made("Book club", self.proj, state="working", step="transcript", at=.1)

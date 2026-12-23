@@ -8,7 +8,7 @@ const VIDEO = { displaySurface: 'browser', width: { ideal: 1920 }, height: { ide
 const TAB_SOUND = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false };
 const TYPES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'];
 const BITS = { videoBitsPerSecond: 1500000, audioBitsPerSecond: 128000 };
-const PIECE_MS = 1000, LAG = 0.5, MIC = 'cd-capture-mic';
+const PIECE_MS = 1000, LAG = 0.7, MIC = 'cd-capture-mic';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 let phase = 'ready';            // ready, starting, recording, sending, saved, no
@@ -18,6 +18,7 @@ let cap = null;                 // the capture on the hub
 let send = null, rec = null, began = 0, length = 0;
 let streams = [], sound = null, muted = false;
 let meet = null;                // what Meet's mute button says: muted, on, unknown; null: no Meet call seen
+let gated = false;              // the voice is held back until the first look at the picture says whether Meet is muted
 let meetSure = null;            // its last sure answer
 let here = false;               // the button here was pressed, so Meet no longer decides
 const notes = new Map();        // what the notices say: key -> {cls, head, text}
@@ -40,7 +41,7 @@ function nameNow() {
 }
 
 // ---- drawing ----
-const ORDER = ['stop', 'link', 'black', 'mic', 'choose', 'project', 'earlier'];
+const ORDER = ['stop', 'short', 'link', 'store', 'black', 'mic', 'choose', 'project', 'earlier'];
 function noteBox(n) {
   const d = document.createElement('div');
   d.className = 'note ' + n.cls;
@@ -213,6 +214,7 @@ function joinSound(tab, mic) {
     const late = ctx.createDelay(1), mute = ctx.createGain();
     s.mic = side(mic, 1, late, mute);
     s.gain = mute.gain;
+    s.gain.value = 0;           // gated
     s.late = late.delayTime;
   }
   join.connect(out);
@@ -308,6 +310,8 @@ async function start() {
   began = performance.now();
   muted = here = false;
   meet = meetSure = null;
+  gated = !!mic;
+  if (gated) setTimeout(() => { if (gated) setMeet('none'); }, 3000);
   phase = 'recording';
   draw();
   drawProjects();
@@ -326,7 +330,6 @@ function tick() {
   ticker = setTimeout(tick, 100);
 }
 function watch(picture) {
-  if (!window.MediaStreamTrackProcessor) return;
   try {
     const own = picture.clone();
     streams.push(new MediaStream([own]));
@@ -339,9 +342,9 @@ function watch(picture) {
       if (e.data.meet) setMeet(e.data.meet);
     };
     // It broke: say that Meet cannot be seen, if it was followed.
-    w.onerror = () => { if (meet) setMeet('unknown'); };
+    w.onerror = () => setMeet(meet ? 'unknown' : 'none');
     w.postMessage({ frames, meet: !!sound.mic }, [frames]);
-  } catch (e) {}                // only the notice is lost, and Meet is not followed
+  } catch (e) { setMeet('none'); }      // only the notice is lost, and Meet is not followed
 }
 // Meet's button is read up to half a second after it was pressed. So in a call the
 // voice waits LAG seconds before the mute: a mute in Meet cuts off what still waits,
@@ -349,6 +352,7 @@ function watch(picture) {
 function setMute(on, cut) {
   const t = sound.ctx.currentTime;
   muted = on;
+  if (gated) { drawMute(); return; }
   if (cut) {
     sound.gain.cancelScheduledValues(t);
     sound.gain.setValueAtTime(0, t);
@@ -357,7 +361,13 @@ function setMute(on, cut) {
   drawMute();
 }
 function setMeet(state) {
-  if (phase !== 'recording') return;
+  if (phase !== 'recording' || !sound.mic) return;
+  if (state === 'none') {       // no call in the picture, so far
+    gated = false;
+    setMute(muted);
+    return;
+  }
+  gated = false;
   const first = !meet;
   meet = state;
   if (state !== 'unknown') meetSure = state;
@@ -385,9 +395,11 @@ async function stopped() {
   if (phase === 'recording') { length = now(); phase = 'sending'; }
   letGo();
   draw();
-  const got = await send.finish(Math.round(length * 10) / 10);
+  let got = null, why = '';
+  try { got = await send.finish(Math.round(length * 10) / 10); }
+  catch (e) { why = 'What has arrived is kept: finish it in the Video captures panel.'; }
   if (!got) {
-    const why = send.view().message;
+    why = why || send.view().message;
     no(why ? 'The recording could not be finished.' : 'The recording is gone.', why || 'It was deleted while it was being sent.', []);
     tell();
     return;
@@ -395,16 +407,33 @@ async function stopped() {
   cap = got;
   phase = 'saved';
   note('link');
+  note('store');
+  const lost = send.view().dropped + (cap.lost || 0);
+  if (lost) {
+    note('short', 'warn', send.view().closed ? CLOSED : 'Part of the recording is missing.',
+         `About ${lost === 1 ? '1 second' : lost + ' seconds'} of it ${lost === 1 ? 'is' : 'are'} not in the video.`);
+  }
   draw();
   tell();
 }
+const CLOSED = 'This recording was finished from another window.';
 function sent(v) {
+  if (v.closed && phase === 'recording') {
+    note('short', 'warn', CLOSED, 'Nothing can be added to it, so the recorder stopped. Start a new one to go on.');
+    stop();
+  }
+  if (v.unsafe && phase === 'recording') {
+    note('store', 'warn', 'This browser cannot keep a copy.', 'What is not sent yet is lost if this window closes. Keep it open.');
+  }
   if (v.state === 'offline') {
     note('link', 'warn', v.waiting ? `Connection lost. ${pieces(v.waiting)} wait${v.waiting === 1 ? 's' : ''} here.` : 'Connection lost.',
          (phase === 'recording' ? 'Recording goes on. They are' : 'The rest is') + ' sent when the hub is back. Keep this window open.');
   } else if (v.state === 'refused') {
     note('link', 'warn', `The hub cannot take the recording now. ${pieces(v.waiting)} wait${v.waiting === 1 ? 's' : ''} here.`,
          (v.message ? v.message + ' ' : '') + 'It is tried again. Keep this window open.');
+  } else if (v.state === 'store') {
+    note('link', 'warn', `This browser cannot read what it kept. ${pieces(v.waiting)} wait${v.waiting === 1 ? 's' : ''} here.`,
+         'It is tried again. Keep this window open.');
   } else if (v.state === 'gone') {
     note('link');
     if (phase === 'recording') stop();
@@ -450,8 +479,9 @@ CaptureSend.resume().then(async rest => {
   if (!rest.length) return;
   earlier = rest.length;
   note('earlier', '', 'An earlier recording is still being sent.', 'Keep this window open.');
-  await Promise.all(rest);
+  const late = (await Promise.all(rest.map(r => r.done))).reduce((n, r) => n + r.dropped, 0);
   earlier = 0;
-  note('earlier');
+  if (late) note('earlier', 'warn', 'An earlier recording is shorter than it was.', `It was already finished when its last ${late === 1 ? 'second' : late + ' seconds'} came.`);
+  else note('earlier');
 }).catch(() => {});
 })();

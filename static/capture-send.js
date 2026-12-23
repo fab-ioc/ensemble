@@ -8,12 +8,17 @@
 //   s.kick()                 try now, if its time has come (called every second)
 //   s.finish(seconds)        no more pieces: send the rest, then finish; resolves
 //                            to the finished capture, or null when it is gone
-//   s.view()                 {made, sent, waiting, bytes, bytesSent, state, message}
+//   s.view()                 {made, sent, waiting, dropped, bytes, bytesSent, state, message, closed, unsafe}
 //   CaptureSend.resume()     sends what an earlier window left behind; resolves to a
-//                            list with a promise for each, done when it is finished
+//                            list of {id, done}, done: a promise of {capture, dropped}
+//   CaptureSend.held(id)     true while a window of this browser records or sends it
 //
 // state: 'ok', 'offline' (the hub does not answer), 'refused' (it answers, but
-// cannot take a piece now: message says why), 'gone' (the capture was deleted).
+// cannot take a piece now: message says why), 'store' (this browser cannot read
+// what it kept), 'gone' (the capture was deleted).
+// closed: it was finished from elsewhere, so no piece can be added any more.
+// dropped: the pieces that the hub did not take for good. unsafe: the store
+// failed, so what waits is only in this window.
 (function () {
   'use strict';
   const DB = 'ensemble-captures';
@@ -32,8 +37,8 @@
         r.result.createObjectStore('pieces', { keyPath: ['id', 'n'] });
         r.result.createObjectStore('notes', { keyPath: 'id' });
       };
-      r.onsuccess = () => ok(r.result);
-      r.onerror = () => no(r.error);
+      r.onsuccess = () => { r.result.onclose = () => { opened = null; }; ok(r.result); };
+      r.onerror = () => { opened = null; no(r.error); };
     }));
   }
   async function tx(stores, mode, work) {
@@ -85,9 +90,9 @@
 
   function sender(id, pieceMax, onchange, queue, note) {
     // queue: [{n, size, data?}], the pieces the hub does not have yet.
-    let held = 0, busy = false, wait = 0, notBefore = 0, ending = null, stored = true;
-    const v = { id, made: note.made, sent: note.made - queue.length, waiting: queue.length, bytes: 0, bytesSent: 0,
-                state: 'ok', message: '' };
+    let held = 0, busy = false, wait = 0, notBefore = 0, ending = null;
+    const v = { id, made: note.made, sent: note.made - queue.length, waiting: queue.length, dropped: 0, bytes: 0, bytesSent: 0,
+                state: 'ok', message: '', closed: false, unsafe: false };
     const tell = () => { v.waiting = queue.length; onchange && onchange(v); };
     function later(state, message) {
       v.state = state;
@@ -105,21 +110,27 @@
       if (ending) ending(null);
     }
     async function one(p) {
+      if (v.closed) { v.dropped++; return true; }
       let data = p.data;
       if (!data) {
-        const row = await store.get(id, p.n).catch(() => null);
-        data = row && row.data;
+        // An error passes, or not: the piece is there, so it is never skipped for that.
+        try { const row = await store.get(id, p.n); data = row && row.data; } catch (e) { later('store'); return false; }
       }
       // Only if this browser's store lost it: the finish then says it is missing.
       if (!data) return true;
       const r = await ask(`/api/captures/piece?id=${encodeURIComponent(id)}&n=${p.n}`, data);
-      const finished = r.status === 409;       // finished, or here already: nothing more to do with it
       if (missing(r)) { gone(); return false; }
-      if (r.status !== 200 && !finished) {
+      if (r.status === 409) {                  // never taken: finished from elsewhere, or another piece has its number
+        if (r.body.error === 'finished') v.closed = true;
+        v.dropped++;
+        return true;                           // it stays in the store until the end is told
+      }
+      if (r.status !== 200) {
         later(r.status && r.status < 500 || r.status === 507 ? 'refused' : 'offline', r.body.message);
         return false;
       }
-      if (r.status === 200) { v.sent++; v.bytesSent += p.size; }
+      v.sent++;
+      v.bytesSent += p.size;
       if (p.stored) store.drop(id, p.n).catch(() => {});
       return true;
     }
@@ -169,14 +180,19 @@
     let adding = Promise.resolve();
     function add(blob, seconds) {
       adding = adding.then(async () => {
-        const all = await blob.arrayBuffer();
+        let all = null;
+        for (let tries = 0; !all && tries < 3; tries++) {
+          try { all = await blob.arrayBuffer(); } catch (e) { await new Promise(ok => setTimeout(ok, 100)); }
+        }
+        // One bad second must not cost the rest: its number is used up, so the finish counts it as lost.
+        if (!all) { v.made = ++note.made; note.length = seconds; return; }
         for (let at = 0; at < all.byteLength; at += pieceMax) {
           const data = all.byteLength <= pieceMax ? all : all.slice(at, at + pieceMax);
           const p = { n: note.made, size: data.byteLength, data, stored: false };
           note.made++;
           note.length = seconds;
-          if (stored) {
-            try { await store.put(id, p.n, data, { ...note }); p.stored = true; } catch (e) { stored = false; }
+          if (!v.unsafe) {
+            try { await store.put(id, p.n, data, { ...note }); p.stored = true; } catch (e) { v.unsafe = true; }
           }
           // A copy stays in memory only while little waits.
           if (p.stored && held + p.size > MEMORY) p.data = null; else held += p.size;
@@ -186,7 +202,7 @@
         }
         tell();
         kick();
-      });
+      }).catch(() => {});
       return adding;
     }
     async function finish(seconds) {
@@ -194,7 +210,7 @@
       if (seconds != null) note.length = seconds;
       note.ended = true;
       if (v.state === 'gone') return null;
-      if (stored) store.note({ ...note }).catch(() => {});
+      if (!v.unsafe) store.note({ ...note }).catch(() => {});
       return new Promise(ok => { ending = ok; notBefore = 0; kick(); });
     }
     return { id, add, finish, view: () => v, kick: () => { kick(); },
@@ -217,20 +233,25 @@
   // finished with what is here: its window is gone, so no more will come.
   async function resume() {
     if (!navigator.locks || !window.indexedDB) return [];
-    const notes = await store.notes().catch(() => []);
+    const notes = await store.notes();
     const rest = [];
-    await Promise.all((notes || []).map(note => new Promise(ok => {
+    await Promise.all(notes.map(note => new Promise(ok => {
       navigator.locks.request(lockName(note.id), { ifAvailable: true }, async lock => {
         if (!lock) { ok(); return; }
-        const keys = await store.numbers(note.id).catch(() => []);
+        let keys;
+        try { keys = await store.numbers(note.id); } catch (e) { ok(); return; }      // unread is not empty: next time
         const s = sender(note.id, 0, null, keys.map(k => ({ n: k[1], size: 0, stored: true })), note);
-        const done = s.finish(null);
-        rest.push(done);
+        const done = s.finish(null).then(capture => ({ capture, dropped: s.view().dropped }));
+        rest.push({ id: note.id, done });
         ok();
         await done;
       }).catch(ok);
     })));
     return rest;
   }
-  window.CaptureSend = { open, resume, ask };
+  async function held(id) {
+    if (!navigator.locks) return false;
+    return (await navigator.locks.query()).held.some(l => l.name === lockName(id));
+  }
+  window.CaptureSend = { open, resume, held, ask };
 })();

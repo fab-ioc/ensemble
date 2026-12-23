@@ -3,8 +3,8 @@
 //   {black: true} once the picture has been all black for a while, as copy-protected
 //     video is, and {black: false} when it is not any more;
 //   {meet: 'muted' | 'on' | 'unknown'} when asked to follow Meet and its microphone
-//     button changed. Nothing before a button was read for sure: until then the tab
-//     is not known to be a call.
+//     button changed. {meet: 'none'} once, when the first looks found no button: until
+//     one was read for sure the tab is not known to be a call.
 'use strict';
 const EVERY = 5000, LOOKS = 3;                   // the black picture
 const FAST = 100, SLOW = 1000;                   // ms between two looks for Meet's button: in a call, and before one is seen
@@ -29,7 +29,8 @@ let newest = null, timer = 0, nextAt = 0;        // the newest frame waits for i
 let meet = null, cand = null, candAt = 0, sure = 0;
 function settle() {
   sure = 0;
-  if (meet || cand !== 'unknown') { meet = cand; postMessage({ meet }); }
+  meet = !meet && cand === 'unknown' ? 'none' : cand;
+  postMessage({ meet });
   cand = null;
 }
 function lookMeet() {
@@ -39,7 +40,7 @@ function lookMeet() {
   let state = 'unknown';
   try { state = readPicture(f, f.displayWidth, f.displayHeight).state; } catch (e) {} finally { f.close(); }
   const at = performance.now();
-  if (state === (meet || 'unknown')) {
+  if (state === (meet === 'none' ? 'unknown' : meet)) {
     cand = null;
     clearTimeout(sure);
     sure = 0;
@@ -50,7 +51,7 @@ function lookMeet() {
     if (left <= 0) { clearTimeout(sure); settle(); } else if (!sure) sure = setTimeout(settle, left);
   }
   // Never more than half of one processor.
-  nextAt = at + Math.max(meet || cand ? FAST : SLOW, at - began);
+  nextAt = at + Math.max(meet !== 'none' || cand ? FAST : SLOW, at - began);
 }
 function forMeet(frame) {
   if (newest) newest.close();

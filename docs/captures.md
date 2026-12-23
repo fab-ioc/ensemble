@@ -29,6 +29,10 @@ channel, the microphone on the right). **Mute** silences the microphone alone.
   address the window says so and offers the https address, when there is one.
 - With the hub away it goes on recording and sends afterwards. A window closed too
   early leaves its pieces in that browser: the next recorder, or the panel, sends them.
+- **Finish** in the panel first sends what that browser still holds, and is refused while
+  another window of it still has the recording. A recording finished from another
+  computer takes no more: its recorder stops, and says how much is not in the video.
+- A second that Chrome cannot hand over is counted as lost, and the recording goes on.
 - Closing or reloading asks first while something is recorded or still waits.
 - When the whole tab stays black for some 15 seconds the window says that
   copy-protected video cannot be recorded. A black player inside a page is not noticed.
@@ -39,8 +43,11 @@ channel, the microphone on the right). **Mute** silences the microphone alone.
   (hidden, covered, too small) it keeps the last answer and warns.
 - **Mute** in the recorder always wins over Meet, until **Follow Meet** hands back.
 - A mute in Meet is seen up to half a second late. So once a call is seen the microphone goes
-  into the file half a second late, and what still waits is cut off at a mute. The tab's
+  into the file 0.7 seconds late, and what still waits is cut off at a mute. The tab's
   sound stays with its picture.
+- The voice is held back until the first look at the picture, about half a second (3 seconds
+  at most), so a call that starts muted lets none through. With Meet's buttons hidden at
+  the start it is recorded, and nothing is said about Meet, until they show.
 - It tells the other pages of the same browser how it goes once a second, on the
   BroadcastChannel `ensemble-capture`: `{id, phase, seconds, percent}`.
 
