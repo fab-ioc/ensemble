@@ -127,6 +127,24 @@ Measured on a copy of a real hub, 2026-12-23, with the reads answered here
 A recorded session of the pages (2860 reads per server), replayed at three times
 its pace: median 36 -> 68, p95 632 -> 539.
 
+The writes (#503), one client, 2026-12-23, `tools/front_door_writes.py
+--snapshot --rounds 30` on a copy of a real hub; 30 to 210 of each kind:
+
+| Write | median | p95 |
+|---|---|---|
+| `PUT /api/settings` | 1.0 -> 1.5 | 1.3 -> 2.1 |
+| `POST /api/room/workflow` | 1.2 -> 1.8 | 1.9 -> 3.0 |
+| `POST /api/room/attachment` | 1.2 -> 2.6 | 2.0 -> 3.6 |
+| `POST /api/room/say` | 2.6 -> 3.6 | 13 -> 14 |
+| `POST /api/files/upload` | 4.9 -> 6.5 | 30 -> 32 |
+| `POST /api/room/ask` | 22 -> 23 | 35 -> 36 |
+| `POST /mcp` | 32 -> 43 | 85 -> 105 |
+| `POST /api/attention/done` | 84 -> 93 | 105 -> 120 |
+| `PUT /api/backup/now` | 1622 -> 1639 | 1745 -> 1742 |
+
+Over all kinds the middle of the added medians is 0.6 ms (0.0 with today's
+server on both sides).
+
 So one small answer costs about half a millisecond more, a board list about
 six. Many at once cost more: the front door is one thread in today's server's
 process, and each step of an answer waits while another thread holds the
@@ -162,6 +180,8 @@ with it off. The Action runs it on Windows, macOS and Linux.
   live state. It runs itself with no network and may write only to its own folder.
   Writes that would reach a program, Slack or a push service are sent so that they
   are refused.
+  What the hub typed into an agent is compared line by line, not in its order: a
+  thread types the lines that wait, on either server a little sooner or later.
 - `ENSEMBLE_FRONT_DOOR=1 python3 tools/speed_gate.py main BRANCH` is the speed
   check with the front door on for the branch. It times each answer at the front
   door, so its own time counts. If `main` has the front door too, both sides use it.

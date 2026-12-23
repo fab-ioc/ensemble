@@ -500,6 +500,16 @@ class Hub:
                 return
             time.sleep(0.1)
 
+    def typed(self, seconds=30) -> None:
+        """Until no line waits for the agent. After a command the hub holds the others back for ten seconds (it may
+        have opened a menu), about as long as a round: a line on either side of that moment is saved differently."""
+        end = time.monotonic() + seconds
+        held = self.home / ".ensemble" / "menu-held.json"
+        while held.exists() and (json.loads(held.read_text(encoding="utf-8") or "{}").get("held")):
+            if time.monotonic() > end:
+                raise SystemExit(f"{held}: lines still wait after {seconds} s")
+            time.sleep(0.1)
+
     def state(self, before: dict) -> dict:
         """{file: its contents as plain values}, but for the files that are as they were."""
         out = {}
@@ -541,9 +551,18 @@ class Hub:
         except ValueError:
             pass
         try:
+            if f.parent.name == "input-provenance":
+                return typed_lines([json.loads(line) for line in text.splitlines()])
             return [self.plain(json.loads(line)) for line in text.splitlines()]
         except ValueError:
             return self.plain(text)
+
+
+def typed_lines(rows: list) -> list:
+    """The record of what the hub typed into an agent, as the lines it typed: each once, with who it is from. Not their
+    order, nor which were typed as one: a line that waits is typed by a thread of its own, before or after the next."""
+    return sorted(json.dumps({k: v for k, v in line.items() if k not in ("id", "at", "chars", "parts")}, sort_keys=True)
+                  for row in rows for line in row.get("parts") or [row])
 
 
 # Values two hubs never share, by the address or file and the value's name: a theme drawn at random; the push key a hub makes; the bytes of a capture's own record, which holds times; the seconds a preview of old things took.
@@ -589,6 +608,8 @@ def replay(out: Path, snapshot: Path | None = None, rounds: int = 1, control: bo
             for h in hubs:
                 h.names.update(n=str(n), home=str(h.home), live=LIVE, session=SESSION)
                 (h.home / "EnsembleProjects" / f"replay-{n}").mkdir(parents=True)
+            for h in hubs:
+                h.typed()
             for i, w in enumerate(writes):
                 got = {}
                 for k in ((0, 1) if (n + i) % 2 else (1, 0)):
@@ -607,6 +628,7 @@ def replay(out: Path, snapshot: Path | None = None, rounds: int = 1, control: bo
                 if what:
                     different.append({"round": n, "write": i, "asked": asked, "what": what})
         for h in hubs:
+            h.typed()
             h.settled()
     finally:
         for h in hubs:

@@ -36,6 +36,27 @@ class Recording(unittest.TestCase):
                 answer, _ = hub.send(fw.W("/api/room/command", {"text": "/compact"}))
             self.assertEqual((answer, hub.busy), (last, 2))
 
+    def test_typed_lines_are_compared_but_for_their_order(self):
+        one, two = {"hash": "1", "kind": "human", "senderId": "user"}, {"hash": "2", "kind": "human", "senderId": "user"}
+        apart = [{"id": "a", "at": 1, **one}, {"id": "b", "at": 2, **two}]
+        together = [{"id": "c", "at": 3, "hash": "12", "kind": "human", "parts": [{**two, "chars": 1}, {**one, "chars": 1}]}]
+        self.assertEqual(fw.typed_lines(apart), fw.typed_lines(together))
+        self.assertNotEqual(fw.typed_lines(apart), fw.typed_lines([*apart, apart[0]]))
+        self.assertNotEqual(fw.typed_lines(apart), fw.typed_lines([{**apart[0], "senderId": "x"}, apart[1]]))
+
+    def test_a_round_waits_for_the_lines_that_wait(self):
+        hub = fw.Hub.__new__(fw.Hub)
+        with tempfile.TemporaryDirectory() as d:
+            hub.home = Path(d)
+            hub.typed()
+            held = hub.home / ".ensemble" / "menu-held.json"
+            held.parent.mkdir()
+            held.write_text('{"held": []}', encoding="utf-8")
+            hub.typed()
+            held.write_text('{"held": [{"items": [{}]}]}', encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                hub.typed(seconds=0.2)
+
     def test_a_value_left_out_is_only_that_value(self):
         a = {"theme": "dark", "other": 1}
         b = {"theme": "light", "other": 2}
