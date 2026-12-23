@@ -11,7 +11,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 | Lock between copies | Held in one copy, it holds in all |
 | Checked against its source | Remembered with the size and time of its file, or a like mark. Another copy's change makes it unlike, so it is read again |
 | For a short time | Remembered for seconds, or until the shared change counter moves |
-| Its own work | Threads, queues, wake-ups, notes of what was logged, and the locks around them. They concern only the process they are in |
+| Its own work | The marks of timed jobs (`_LAST`, `_LAST_TICK`, `_LAST_POLL`, `_TICK`), which only the lead runs. Threads, queues, wake-ups, notes of what was logged, and the locks around them. They concern only the process they are in |
 | Set at the start | Worked out once from the program or the machine, the same in each copy |
 
 ## Where the large pieces went

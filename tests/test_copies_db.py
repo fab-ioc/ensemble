@@ -71,6 +71,18 @@ def test_one_full_copy_then_saves_stop_and_start_again(two):
     assert a("len(copied)") + b("len(copied)") == 1
 
 
+def test_a_save_in_a_copy_that_still_starts_its_writing(two):
+    a, b = two
+    a.run("state_db.switch(True, D)")
+    a.soon("ready()", within=20)
+    a.run("state_db._COPY_ALONE.acquire()")         # the other copy's start waits
+    b.run("state_db.switch(True, D); room('room-00000003', 'three')")
+    a.soon("ready() and 'rooms/room-00000003.json' in files()", within=3)
+    assert b("state_db._WRITER is None")
+    a.run("state_db._COPY_ALONE.release()")
+    b.soon("ready()", within=20)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="elsewhere a lock is the process's own")
 def test_reading_the_file_of_locks_lets_go_of_none(two):
     a, b = two

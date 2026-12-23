@@ -1098,11 +1098,12 @@ def _let_go() -> None:
 def note(area: str, room_id: str = "", whole: bool = False) -> None:
     """A record was saved or deleted. ``whole``: a log was written again, not
     only added to. Never raises, never waits for the database."""
-    w = _WRITER
-    if w is None:
+    starting, w = _COPYING, _WRITER
+    if w is None and starting is None:
         return
-    try:
-        w.note(area, room_id, whole)
+    try:                        # none yet: it reads every file when it starts, but another copy may write already
+        if w is not None:
+            w.note(area, room_id, whole)
     except Exception as e:      # noqa: BLE001 — a save never fails for the database
         _stopped(w, f"{type(e).__name__}: {e}")
     _SAVES.touch(f"{area}|{room_id}|{int(whole)}")
@@ -1111,9 +1112,10 @@ def note(area: str, room_id: str = "", whole: bool = False) -> None:
 def note_projects() -> None:
     """A project.json was written, made or removed (they lie outside the
     state folder). Never raises."""
-    w = _WRITER
+    starting, w = _COPYING, _WRITER
     if w is not None:
         w.note_projects()
+    if w is not None or starting is not None:
         _SAVES.touch("||0")
 
 

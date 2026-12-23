@@ -82,3 +82,5 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
 - **An error of the sharing** never stops the hub's own work. It is printed once
   for each place, as `[copies] ...`.
 - `/api/health` has `copies` while it is on: how many run, and whether the one that answered leads.
+  Its `scheduler` and `indexer` speak of the copy that answered: only the lead has these
+  helpers, so another copy says `off`.
