@@ -19,6 +19,8 @@ import re
 import socket
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import copies
+
 _d = None       # the dashboard module, for the room and card lookups
 
 QUESTION_MAX = 60
@@ -58,6 +60,7 @@ def _own_names() -> frozenset[str]:
 # (_announce_remote), and what tailscale itself says serves the hub
 # (learn_tailscale). Never a host a request merely claims.
 _SEEN: set[tuple[str, int]] = set()
+copies.share("hub_links.seen", None, _SEEN)
 # This machine's tailnet names (MagicDNS), from `tailscale status`.
 _TS_NAMES: set[str] = set()
 # The https addresses tailscale serve gives the hub, as (host, port), in the

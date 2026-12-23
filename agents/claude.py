@@ -15,9 +15,13 @@ import os
 import shutil
 from pathlib import Path
 
+import copies
 from backends.shared import claude_cmd_args
 
 from .base import AgentSession, AgentType
+
+
+_TRUST_LOCK = copies.Lock("claude trust")
 
 
 class ClaudeAgent(AgentType):
@@ -47,6 +51,11 @@ class ClaudeAgent(AgentType):
             k = k.replace("\\", "/")
             if k not in keys:
                 keys.append(k)
+        with _TRUST_LOCK:               # read, changed and written whole: one launch at a time
+            return self._trust(cfg, keys)
+
+    @staticmethod
+    def _trust(cfg: Path, keys: list[str]) -> bool:
         try:
             data = json.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else {}
         except (json.JSONDecodeError, OSError):

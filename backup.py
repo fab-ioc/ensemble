@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import copies
 import threading
 import time
 from pathlib import Path
@@ -43,9 +44,10 @@ AGAIN_S = 24 * 3600     # told again this often while it lasts
 
 _OWN_EMAIL = "backup@ensemble.local"
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("backup", long=True)
 _STATE = {
     "running": False,
+    "by": "",              # the copy of the hub that runs it ("" alone)
     "lastRun": 0.0,        # epoch of the last attempt
     "lastOk": None,        # True/False/None (never ran)
     "lastMsg": "",
@@ -56,6 +58,8 @@ _STATE = {
 # the last good one, the failures in a row and when the person or PO was told.
 _KEPT = ("lastRun", "lastOk", "lastMsg", "lastGood")
 _HISTORY: dict = {}        # fails, failingSince, toldAt, notice (the teller's own record)
+copies.share("backup.state", _LOCK, _STATE)
+copies.share("backup.history", _LOCK, _HISTORY)
 _FILE: Path | None = None
 _TELL = None
 
@@ -67,6 +71,8 @@ def configure(state_file: Path, tell=None) -> None:
     ``text`` is for the PO who works on Ensemble, ``plain`` for a person."""
     global _FILE, _TELL
     _FILE, _TELL = Path(state_file), tell
+    if not copies.lead():
+        return                  # the copy that backs up has read it, and shares it
     kept = durable.read_json(_FILE)
     kept = kept if isinstance(kept, dict) else {}
     past = kept.get("history") if isinstance(kept.get("history"), dict) else {}
@@ -397,7 +403,7 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
     if not _LOCK.acquire(blocking=False):
         return {"ok": False, "msg": "a backup is already running", "committed": False,
                 "pushed": False, "exported": 0}
-    _STATE["running"] = True
+    _STATE.update(running=True, by=copies.me())
     _STATE["lastRun"] = time.time()
     result = {"ok": False, "msg": "", "committed": False, "pushed": False, "exported": 0,
               "skipped": 0}
@@ -494,8 +500,14 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
             _LOCK.release()
 
 
+def _running() -> bool:
+    """A copy of the hub that ended during a backup is not running one."""
+    return _STATE["running"] and (not _STATE["by"] or copies.lives(_STATE["by"]))
+
+
 def status() -> dict:
-    return {**_STATE, "lastGoodText": last_good_text()}
+    return {**{k: v for k, v in _STATE.items() if k != "by"}, "running": _running(),
+            "lastGoodText": last_good_text()}
 
 
 def start_scheduler(get_config, export_hook=None, first_delay_s: int = 120) -> None:
@@ -514,7 +526,7 @@ def start_scheduler(get_config, export_hook=None, first_delay_s: int = 120) -> N
                 else:
                     if _STATE["nextRun"] <= 0:               # (re)enabled → schedule soon
                         _STATE["nextRun"] = time.time() + 30
-                    if time.time() >= _STATE["nextRun"] and not _STATE["running"]:
+                    if time.time() >= _STATE["nextRun"] and not _running():
                         run_backup(Path(root), remote, export_hook)
                         _STATE["nextRun"] = time.time() + interval_s
             except Exception as e:                          # keep the loop alive

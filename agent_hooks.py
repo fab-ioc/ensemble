@@ -49,6 +49,7 @@ from __future__ import annotations
 import collections
 import re
 import changes
+import copies
 import threading
 import time
 
@@ -88,11 +89,12 @@ _MAX_TODO = 100
 
 _MAX_AGENTS = 500
 _MAX_WAITS = 50
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("agent hooks")
 # ptyId -> {room, identity, sessionId, base, waits}. ``base`` is what the agent
 # itself last said, {state, detail, event, at, stale}; ``waits`` the open asks,
 # [{agent, toolUseId, tool, detail, event, at}].
 _STATES: dict[str, dict] = {}
+copies.share("agent_hooks.states", _LOCK, _STATES)
 _RECENT: collections.deque = collections.deque(maxlen=200)   # newest events, for /api/agent/hooks
 
 

@@ -84,7 +84,9 @@ class NoConsoleWindow(unittest.TestCase):
         src = inspect.getsource(dashboard.main)
         at = src.index("ptyrun.ensure_windows_console()")
         self.assertLess(at, src.index("_detect_tailscale_ip()"))
-        self.assertLess(at, src.index("backup.ensure_repo("))
+        # The first git call is in the steps for one copy of the hub.
+        self.assertIn("backup.ensure_repo(", inspect.getsource(dashboard._start_once))
+        self.assertLess(at, src.index("_start_once()"))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows console")
     def test_ensure_windows_console_attaches_one_and_is_idempotent(self):

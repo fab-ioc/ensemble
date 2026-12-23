@@ -5,8 +5,11 @@ import time
 import json
 from pathlib import Path
 
-_lock = threading.Lock()
+import copies
+
+_lock = copies.Lock("progress")
 _work: dict[str, dict] = {}
+copies.share("progress.work", _lock, _work, own=True)
 
 
 def set_progress(key: str, phase: str, done: int = 0, total: int = 0,

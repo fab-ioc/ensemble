@@ -48,9 +48,9 @@ import time.
 """
 from __future__ import annotations
 
+import copies
 import json
 import re
-import threading
 import time
 
 import bounded
@@ -76,7 +76,7 @@ PREFIX = "[due] "           # how the typed line starts (HUB_INPUT_KINDS)
 _WHAT_MAX = 240             # one item's words in the typed line
 _WAKE_MAX = 900             # the whole line: a TUI takes one line, not a paste
 
-_LOCK = threading.Lock()    # one look at a time
+_LOCK = copies.Lock("due")    # one look at a time
 _PARSED: dict[str, tuple] = bounded.BoundedDict(20_000, name="due.parsed")     # #485; path -> ((mtime, size), items)
 _OWNER_PATHS: dict[tuple, Path] = {}   # (roomId, identity) -> its handover
 _LAST = 0.0                 # when tick last ran (maybe_tick)

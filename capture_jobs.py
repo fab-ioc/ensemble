@@ -23,6 +23,7 @@ from pathlib import Path
 import app_version
 import capture_tools
 import captures
+import copies
 import state_db
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,12 @@ WORKER = HERE / "capture_worker.py"
 HUB = False                 # a hub's main sets it: a test's hub starts nothing
 LOOK_S = 60.0               # nobody woke it: looked at again after this
 NOTE_S = 5.0                # how often what a program says is written down
+# Shared between copies of the hub: one of them reads, any may be asked to delete.
+_WORK = copies.Lock("capture_jobs")
+_AWAY: set[str] = set()     # captures being deleted just now
+_READING: dict[str, str] = {}   # the copy that reads (copies.me) -> the capture
+copies.share("capture_jobs.away", _WORK, _AWAY, own=True)
+copies.share("capture_jobs.reading", _WORK, _READING, own=True)
 SILENT_S = 1800.0           # a program that says nothing for this long hangs
 END_S = 3.0
 STARTS_MAX = 6              # so many starts without getting anywhere: it stops trying
@@ -45,10 +52,8 @@ class _Jobs:
         self.dir = Path(state_dir)
         self.stop = threading.Event()
         self.wake = threading.Event()
-        self.lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self.cid = ""                           # the capture being read
-        self.away: set[str] = set()             # captures being deleted just now
         self.thread = threading.Thread(target=self.watch, name="capture-jobs", daemon=True)
 
     def watch(self) -> None:
@@ -66,7 +71,7 @@ class _Jobs:
         if capture_tools.asked(self.dir):
             work = self.set_up
         elif capture_tools.ready(self.dir):
-            cid = next((c for c in captures.unread(self.dir) if c not in self.away), "")
+            cid = next((c for c in captures.unread(self.dir) if c not in _AWAY), "")
             if not cid:
                 return False
             work = lambda: self.read(cid)       # noqa: E731
@@ -116,7 +121,7 @@ class _Jobs:
         last: dict = {}
 
         def note(said: dict) -> bool:
-            if cid in self.away:
+            if cid in _AWAY:
                 return False
             try:
                 captures.note_reading(self.dir, cid, state="working", step=said.get("step") or "pictures",
@@ -127,18 +132,19 @@ class _Jobs:
         n = threads()
         env = capture_tools.outside_env("PYTHON", "HF_", "CT2_")
         env.update(OMP_NUM_THREADS=str(n), HF_HUB_OFFLINE="1", OMP_WAIT_POLICY="PASSIVE", KMP_BLOCKTIME="0")
-        with self.lock:
-            if cid in self.away:
+        with _WORK:
+            if cid in _AWAY:
                 return True
-            self.cid = cid
+            self.cid = _READING[copies.me()] = cid
         try:
             code = self.run([str(capture_tools.python(self.dir)), "-I", "-X", "utf8", str(WORKER),
                              str(self.dir / captures.FOLDER / cid), video, str(capture_tools.model(self.dir)), str(n)],
                             note, last, env)
         finally:
-            with self.lock:
+            with _WORK:
                 self.cid = ""
-        if self.stop.is_set() or cid in self.away:
+                _READING.pop(copies.me(), None)
+        if self.stop.is_set() or cid in _AWAY:
             return True
         with contextlib.suppress(captures.Refused):
             # Broken tools are not the recording's failure: it waits for them.
@@ -195,7 +201,7 @@ class _Jobs:
                     noted = time.monotonic()
                     if not note({**said, "saved": saved[0]}):
                         break
-                if self.stop.wait(.25):
+                if self.stop.wait(.25) or self.cid and self.cid in _AWAY:
                     break
         finally:
             _end(proc)
@@ -270,24 +276,27 @@ def let_go(cid):
     """Hold the program off one capture while it is deleted: ended first, so no
     file of it is open (Windows would refuse)."""
     j = _JOBS
-    if j is None or not isinstance(cid, str):
+    if j is None and not copies.on() or not isinstance(cid, str):
         yield
         return
-    with j.lock:
-        j.away.add(cid)
-        mine = j.cid == cid
+    with _WORK:
+        _AWAY.add(cid)
+        read = cid in _READING.values()
     try:
         end = time.monotonic() + 2 * NOTE_S + 3 * END_S
-        proc = j.proc
-        if mine and proc is not None:
+        proc = j.proc if j is not None and j.cid == cid else None
+        if proc is not None:
             _end(proc)
-        while mine and j.cid == cid and time.monotonic() < end:
-            time.sleep(.05)
+        while read and time.monotonic() < end:
+            with _WORK:
+                read = cid in _READING.values()
+            if read:
+                time.sleep(.05)
         yield
     finally:
-        with j.lock:
-            j.away.discard(cid)
-        j.wake.set()
+        with _WORK:
+            _AWAY.discard(cid)
+        look()
 
 
 def shown(state_dir, res, tools: dict | None = None):

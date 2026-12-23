@@ -27,7 +27,7 @@ import json
 import os
 import re
 import tempfile
-import threading
+import copies
 import time
 from pathlib import Path
 
@@ -68,11 +68,15 @@ class Notes:
 
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
-        self.lock = threading.Lock()
+        self.lock = copies.Lock(f"names:{self.path}", forget=self._read)
         self.since = 0.0
         self.known: set[str] = set()
         self.pending: set[str] = set()   # in a note not yet typed (not saved)
         self.fresh = True           # no state yet: the first run makes the baseline
+        self._read()
+
+    def _read(self) -> None:
+        """The file, at the start and after another copy of the hub held the lock."""
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
             self.since = float(d.get("since") or 0)

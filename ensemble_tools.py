@@ -24,6 +24,7 @@ primitives live in ``dashboard.py``, which registers itself via :func:`bind`
 """
 from __future__ import annotations
 
+import copies
 import collections
 import json
 import re
@@ -1570,6 +1571,8 @@ def _report(ctx, args, handler, *, structured_asks=None):
 _ASK_LOCKS: dict[str, threading.Lock] = {}
 _ASK_LOCKS_GUARD = threading.Lock()
 _ASK_RECENT: dict[tuple, tuple] = {}    # (room id, identity, args) → (when, result) (P325)
+_ASK_KEPT = copies.Lock("asks kept")    # over _ASK_RECENT, for a moment only
+copies.share("ensemble_tools.asks", _ASK_KEPT, _ASK_RECENT)
 ASK_RETRY_S = 60.0
 
 
@@ -1584,17 +1587,19 @@ def _ask(ctx, args, handler):
     except (TypeError, ValueError):
         key = None
     with _ASK_LOCKS_GUARD:
-        lock = _ASK_LOCKS.setdefault(rid, threading.Lock())
+        lock = _ASK_LOCKS.get(rid) or _ASK_LOCKS.setdefault(rid, copies.Lock(f"ask:{rid}"))
     with lock:
         now = time.time()
-        for k in [k for k, (at, _r) in _ASK_RECENT.items() if now - at > ASK_RETRY_S]:
-            _ASK_RECENT.pop(k, None)
-        hit = _ASK_RECENT.get(key) if key else None
+        with _ASK_KEPT:
+            for k in [k for k, (at, _r) in _ASK_RECENT.items() if now - at > ASK_RETRY_S]:
+                _ASK_RECENT.pop(k, None)
+            hit = _ASK_RECENT.get(key) if key else None
         if hit is not None:
             return {**hit[1], "repeated": True}
         result = _ask_once(ctx, args, handler)
         if key:
-            _ASK_RECENT[key] = (time.time(), result)
+            with _ASK_KEPT:
+                _ASK_RECENT[key] = (time.time(), result)
         return result
 
 
