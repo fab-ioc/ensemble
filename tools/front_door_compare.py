@@ -31,6 +31,7 @@ import http.client
 import json
 import os
 import queue
+import re
 import runpy
 import subprocess
 import sys
@@ -99,6 +100,8 @@ def parts(answer) -> dict:
     """An answer as named values, to say which of them differ."""
     status, headers, body = answer
     out = {"status": status, **{f"header {k}": v for k, v in headers.items() if k not in HOP}}
+    if "header set-cookie" in out:      # the hub's cookies are named by the port: today's server has its own here
+        out["header set-cookie"] = re.sub(r"^(ensemble_\w+_)\d+=", r"\1PORT=", out["header set-cookie"])
     try:
         return {**out, **{f"body{k}": v for k, v in flat(json.loads(body)).items()}}
     except ValueError:
