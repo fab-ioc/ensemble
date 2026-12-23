@@ -250,7 +250,9 @@ A chat's messages then stay in its log (`<room>.messages.jsonl`). The hub knows
 where each line begins, and where its notices, cards and reports are, and reads
 the lines it needs (`chat_log.py`). It is the log and not the database that a
 change to a chat goes by, because the database can be a moment behind. A chat
-whose log cannot be used is held whole.
+whose log cannot be used when it is first read is held whole. When a log cannot
+be read later on, the hub tries three times and then fails that one request; the
+log on the disk is left as it is, and the next read tries again.
 
 What stays is each chat's head and card, the points' ledgers, the Inbox's rows, and the
 threads of the chats that were opened, with their sessions' balloons
