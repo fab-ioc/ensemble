@@ -5,8 +5,8 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 - **today's server alone** (the default): Python's own threaded HTTP server in
   `dashboard.py`;
 - **the front door**: Starlette on uvicorn (`front_door_app.py`), with today's
-  server behind it in the same process. It answers a few routes itself and
-  passes every other request on unchanged. Later steps move more routes over.
+  server behind it in the same process. It answers every read itself and
+  passes every other request on unchanged. Later steps move the rest over.
 
 ## Turn it on
 
@@ -34,10 +34,28 @@ is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
-A `GET` of exactly `/api/health`, `/api/metrics`, `/api/changes` or
-`/api/events`. Any other method or spelling goes to today's server. These routes
-run today's own access check and startup answer, so there is one set of rules.
-A live line (`/api/events`) holds no thread.
+Every read: the pages and their files, the lists, chats, files, git and settings
+([the whole list](requests.md), from `request_kinds.py`), and the live line.
+Writes, terminals' streams, downloads and captures' videos pass through.
+
+There is no second copy of an answer's code. The front door gives the request to
+today's own `Handler`, without a socket: it runs its access check, its startup
+answer and its `do_GET`, and what it writes is kept in memory and sent. So both
+servers have one set of rules and one answer.
+
+- `/api/changes` and `/api/events` are answered on the front door's own thread;
+  an open live line holds no thread.
+- Every other read runs on a thread of its own, because it may wait for a file,
+  git or a lock. A free one is used again and ends after 15 idle seconds. There
+  is no limit, so a stuck read holds up no other.
+- A read that fails ends the client's connection with no answer and leaves its
+  traceback in the log, as on today's server.
+- `/api/metrics`, the `[slow]` lines and a read that stops because its client
+  left work as on today's server.
+
+A few reads still pass through: one that comes with a body it should not have, a
+question (`POST`) without a length or longer than 1 MiB, and a target that is not
+a plain path (`http://host/…`, `//…`).
 
 ## How a request passes through
 
