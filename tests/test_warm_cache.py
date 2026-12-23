@@ -211,12 +211,14 @@ class WarmCacheTest(unittest.TestCase):
              mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_SAVED", {}), \
              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", ("", 0.0, {})), \
              mock.patch.object(threads, "_INDEX", {}), mock.patch.object(threads, "SAVES", {}), \
+             mock.patch.object(threads, "_SAVED", {}) as marked, \
              mock.patch.object(points, "SAVES", {}), mock.patch.object(dashboard, "_restart_log") as log:
             with mock.patch.object(warm_cache, "_code_version", return_value="before"):
                 warm_cache.save(dashboard.HOME, dashboard.DASHBOARD_DIR, sessions or {}, {},
                                 {"index": {"room-one": ((1,), idx)}, "threadSaves": {}, "pointSaves": {}})
             with mock.patch.object(warm_cache, "_code_version", return_value=code_after):
                 dashboard.load_restart_caches()
+            self.assertEqual(marked, {"room-one": True}, "an earlier hub's: its newest messages are added")
             return dict(threads._INDEX), dict(dashboard._SESS_SAVED), log.call_args.args[0]
 
     def test_a_start_with_new_code_shows_the_saved_threads_and_builds_them_again(self):

@@ -18533,6 +18533,7 @@ def _load_restart_caches() -> None:
                  for rid, (sig, idx) in index.items()}
     with threads._LOCK:
         threads._INDEX.update(index)
+        threads._SAVED.update(dict.fromkeys(index, True))
         threads.SAVES.update(thread_cache.get("threadSaves", {}))
     points.SAVES.update(thread_cache.get("pointSaves", {}))
     _restart_log(f"warm caches loaded: {len(_SESS_SAVED)} session lists, "

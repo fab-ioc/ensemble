@@ -37,7 +37,7 @@ class RebuildGap(unittest.TestCase):
         self.assertEqual(threads._rebuild_gap(1000.0), threads.REBUILD_GAP_MAX_S)
 
 
-class BusyChat(tp._World):
+class _Busy(tp._World):
     def setUp(self):
         super().setUp()
         threads.forget()
@@ -59,6 +59,8 @@ class BusyChat(tp._World):
             time.sleep(0.01)
         self.fail("the build did not end")
 
+
+class BusyChat(_Busy):
     def test_a_slow_chat_is_built_again_only_after_its_gap(self):
         room = chatroom.get_room(self.rid)
         first = threads.ready(self.rid, room)
@@ -166,6 +168,131 @@ class BusyChat(tp._World):
         self.add("sid-1", tp.turn("assistant", "Move this one.", asked))
         with mock.patch.object(threads, "ready", return_value=None):
             self.assertIsNone(threads.index_after(self.rid, asked, wait_s=0.3))
+
+
+class SavedByAnEarlierHub(_Busy):
+    """ED-523: just after a start a chat is shown by the threads the last hub
+    saved, seconds to a minute before they are read again. What was said since
+    is shown at once at the end, as with no saved threads at all."""
+
+    def restart(self):
+        """The index as dashboard._load_restart_caches restores one of earlier code."""
+        with threads._LOCK:
+            sig, idx = threads._INDEX[self.rid]
+            sig = ("earlier code", sig)
+            threads.forget()
+            threads._INDEX[self.rid] = (sig, {**idx, "sig": sig})
+            getattr(threads, "_SAVED", {})[self.rid] = True     # absent: the code before it
+
+    def view(self, **kw):
+        return threads.channel_view(self.rid, dashboard.chatroom.get_room(self.rid), 40, **kw)
+
+    def no_build(self):
+        """The builds do not come to their end till the test lets them."""
+        go, real = threading.Event(), threads._build
+        self.addCleanup(self.settle)
+        self.addCleanup(go.set)
+        p = mock.patch.object(threads, "_build", lambda *a: go.wait(20) and real(*a))
+        p.start()
+        self.addCleanup(p.stop)
+        return go
+
+    def texts(self, view):
+        return [t["text"] for t in view["items"]]
+
+    def shown_twice_never(self, view):
+        mids = [t["mid"] for t in view["items"]]
+        steps = [s["mid"] for t in view["items"] for s in t.get("steps") or []]
+        self.assertEqual(len(mids + steps), len(set(mids + steps)))
+        self.assertEqual((view["n"], view["latestMid"]), (len(mids), mids[-1]))
+
+    def test_new_messages_show_at_once_and_once_and_stay_where_they_are(self):
+        before = self.view()
+        self.restart()
+        go = self.no_build()
+        self.assertEqual(self.view()["items"], before["items"], "nothing new: the saved view as it is")
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 5),
+                 tp.turn("assistant", "The legend is below now.", self.t0 + 6))
+        now = self.view()
+        self.assertEqual(self.texts(now), self.texts(before) + ["And the legend?", "The legend is below now."])
+        self.shown_twice_never(now)
+        self.assertEqual(now["latestAnyMid"], now["latestMid"])
+        self.assertEqual(now["threads"], before["threads"], "the thread lines stay")
+        self.assertEqual(self.view(frm=before["items"][0]["mid"])["items"], now["items"], "a page's poll")
+        self.assertEqual(self.view(upto=now["latestMid"])["uptoAt"], "balloon")
+        self.assertNotIn("The legend is below now.", self.texts(self.view(before=before["items"][-1]["mid"])))
+        self.assertNotIn("The legend is below now.",
+                         self.texts(self.view(frm=before["items"][0]["mid"], to=before["items"][-1]["mid"])))
+        go.set()
+        self.settle()
+        built = self.view()
+        self.assertEqual([t["mid"] for t in built["items"]], [t["mid"] for t in now["items"]])
+        self.shown_twice_never(built)
+        self.settle()
+        self.view()
+        self.assertNotIn(self.rid, threads._SAVED, "current again: nothing is added any more")
+
+    def test_said_while_the_first_build_reads_it_does_not_go_away_again(self):
+        self.restart()
+        go, real = threading.Event(), threads.assign
+        self.addCleanup(go.set)
+        read = threading.Event()
+
+        def assign(*a, **kw):
+            read.set()
+            go.wait(20)
+            return real(*a, **kw)
+        with mock.patch.object(threads, "assign", assign), \
+                mock.patch.object(threads, "_rebuild_gap", lambda took: 60.0):
+            self.view()
+            self.assertTrue(read.wait(20))
+            self.add("sid-1", tp.turn("assistant", "Said meanwhile.", self.t0 + 7))
+            self.assertEqual(self.texts(self.view())[-1], "Said meanwhile.")
+            go.set()
+            self.settle()
+            after = self.view()     # built without it, and the next build held back
+        self.assertEqual(self.texts(after)[-1], "Said meanwhile.")
+        self.shown_twice_never(after)
+
+    def test_a_mid_turn_line_held_is_a_step_of_the_new_reply_only(self):
+        line = {**tp.turn("assistant", "Checking the hub log", self.t0 + 4), "interim": True}
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 3), line)
+        threads.build(self.rid)
+        self.assertEqual(self.texts(self.view())[-1], "Checking the hub log")
+        self.restart()
+        go = self.no_build()
+        self.add("sid-1", tp.turn("assistant", "The legend is below now.", self.t0 + 6))
+        now = self.view()
+        self.assertEqual(self.texts(now)[-2:], ["And the legend?", "The legend is below now."])
+        self.assertEqual([s["text"] for s in now["items"][-1]["steps"]], ["Checking the hub log"])
+        self.shown_twice_never(now)
+        go.set()
+        self.settle()
+        self.assertEqual([t["mid"] for t in self.view()["items"]], [t["mid"] for t in now["items"]])
+
+    def test_the_transcript_is_read_once_for_all_polls(self):
+        self.restart()
+        self.no_build()
+        self.add("sid-1", tp.turn("assistant", "One more.", self.t0 + 6))
+        with mock.patch.object(threads, "_quick_read", side_effect=threads._quick_read) as read:
+            for _ in range(5):
+                view = self.view()
+                view["items"][-1]["text"] = "written into by the caller"
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.texts(self.view())[-1], "One more.")
+
+    def test_its_first_build_takes_no_turn(self):
+        threads._INDEX[self.rid][1]["took"] = 99.0      # a long one last time
+        self.restart()
+        threads._GOING[:] = [1, time.monotonic()]       # another chat's has the turn
+        self.addCleanup(threads._GOING.__setitem__, slice(None), [0, 0.0])
+        me = threading.current_thread()
+        with mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is me):
+            t = time.monotonic()
+            self.view()
+            self.settle()
+        self.assertLess(time.monotonic() - t, threads.GATE_WAIT_S / 2)
+        self.assertIs(threads._SAVED[self.rid], False)
 
 
 class OneBuildAtATime(tp._World):

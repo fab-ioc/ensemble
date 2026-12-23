@@ -177,6 +177,7 @@ _NOT_TYPED: dict[tuple[str, str], None] = {}    # #482: notices refused once (lo
 _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
 copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
 copies.share("threads.typing", _LOCK, _TYPING, own=True)
+_SAVED: dict[str, bool] = {}        # room id -> its index is an earlier hub's still; False: built since, not current yet (ED-523)
 _BUILDING: set = set()
 _TURNS = threading.Condition()      # the long builds in the background take turns (ED-523):
 _QUEUE: list = []                   # … those waiting, first come first
@@ -187,6 +188,7 @@ _TURN = threading.local()           # mine: this thread builds in its turn
 _RUNS: dict[str, "_Run"] = {}       # room id -> the build going on now, whoever asked for it (ED-522)
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
+_NEWER: dict[str, tuple] = bounded.BoundedDict(200, name="threads.newer")     # room id -> (what it was made from, :func:`_newer`'s answer) (ED-523)
 _HELD: set = set()          # rooms whose pages are told when the gap after a build is over (#490)
 _KEPT_FROM: dict[str, float] = {}    # room id -> when the read of its kept index began (#484 review 1)
 
@@ -2395,6 +2397,8 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
     if keep:
         with _LOCK:
             _INDEX[room_id] = (sig, idx)
+            if room_id in _SAVED:
+                _SAVED[room_id] = False
         progress.clear(key)     # a look only does not end the line: it may be another build's; who waits to see it builds next, and ends it
     if idx["took"] + waited[0] >= SLOW_BUILD_S:
         _log(f"{room_id}: built in {idx['took'] + waited[0]:.1f} s ({waited[0]:.1f} s standing aside)"
@@ -2851,7 +2855,8 @@ def ready(room_id: str, room: dict, hold: bool = True, shown: bool = False) -> d
     ``hold`` False starts the build at once, without the gap after the last
     one (#484 review 1: wakes and tools, which are rare, are not held back).
     ``shown``: a page shows the chat by it: its build goes before the others'
-    that wait for a turn (ED-523)."""
+    that wait for a turn, and the first one of a start, the index still an
+    earlier hub's, takes no turn (ED-523)."""
     lsig = _led_sig(room_id)
     try:
         sig = _signature(room_id, room, lsig)
@@ -2861,9 +2866,12 @@ def ready(room_id: str, room: dict, hold: bool = True, shown: bool = False) -> d
     with _LOCK:
         hit = _INDEX.get(room_id)
         if hit is not None and hit[0] == sig:
+            if _SAVED.get(room_id) is False:
+                del _SAVED[room_id]
             return hit[1]
-        opening = hit is None and _d.answering()    # a page has nothing to show till it is built (ED-523)
         shown = shown and _d.answering()
+        # A page has nothing to show till it is built, or what an earlier hub saved (ED-523).
+        opening = hit is None and _d.answering() or shown and _SAVED.get(room_id, False)
         if room_id in _BUILDING:
             going = _RUNS.get(room_id)
             if shown:       # kept for the chat's own build too, which may wait for a look going on (review 3)
@@ -3209,6 +3217,10 @@ def channel_view(room_id: str, room: dict, n: int = CHANNEL_MAX, upto: str = "",
                     upto_at = "thread"      # a card in a thread (#379): the page opens it there
     start, end = _span(idx, ch, n, upto, before, frm, after, to, upto_ts)
     shown = ch[start:end]
+    # Just after a start, at the end of the chat: what was said since the index.
+    newer = None
+    if end == len(ch) and not (before or after or to or threads_only):
+        newer = _newer(room_id, room, idx)
     tids = {t for m in shown for t in (idx["parent"].get(m) or [])}
     # A reply also in the chat names its thread ("replied to a thread: …").
     tids |= {t for m in shown if m in idx["also"] for t in idx["of"].get(m) or []}
@@ -3267,6 +3279,8 @@ def channel_view(room_id: str, room: dict, n: int = CHANNEL_MAX, upto: str = "",
         out["uptoAt"] = upto_at     # "balloon", "room" (a room message), "" (not in this chat)
         if step:
             out["uptoStep"] = {"mid": step, "owner": upto}     # #402: its steps open on it
+    if newer:
+        _add_newer(out, *newer, upto)
     if before or after:
         return out      # a page above or below: the rest the reader holds already
     out["activity"] = _meta(idx["threads"]["team:activity"]) if "team:activity" in idx["threads"] else None
@@ -3285,6 +3299,107 @@ def channel_view(room_id: str, room: dict, n: int = CHANNEL_MAX, upto: str = "",
 
 
 QUICK_BYTES = 80_000       # a first page's balloons, before the threads are known
+
+
+def _quick_read(room_id: str, room: dict, n: int, sids: list[str], live_stat: dict,
+                since: float = 0.0) -> tuple[list[tuple[str, dict]], dict, str]:
+    """The balloons :func:`_quick_channel` picks from, read of the transcripts
+    themselves, newest written first (``since``: only those written after it):
+    ``(mid, turn)`` in order, the mid-turn lines folded into a reply
+    (turn_steps.fold's ``step_of``) and the one whose turn may still run."""
+    stat = {sid: live_stat[sid] if sid in live_stat else points._session_stat(sid, ended=True) for sid in sids}
+    per, held = [], 0
+    for sid in sorted(sids, key=lambda s: -(stat[s] or [0, 0.0])[1]):
+        if since and (stat[sid] or [0, 0.0])[1] < since:
+            break
+        if held >= n and per and stat[sid] and stat[sid][1] < min((f for f, _s, _e in per if f), default=0.0):
+            break
+        _d.hub_metrics.checkpoint()     # #485: a page that left stops this read
+        entries = [(mid, t) for mid, t in _d.page_turn_ids(sid, _d.read_session_turns(sid) or [])]
+        if entries:
+            per.append((next((_d._turn_epoch(t.get("timestamp")) for _m, t in entries
+                               if t.get("timestamp")), 0.0), sid, entries))
+            held += sum(1 for _m, t in entries if t.get("role") != "user" or _told(t)[1] == "human")
+    # A deleted thread's balloons (#319) stay out while the threads are read.
+    try:
+        side = load_side(room_id)
+    except ValueError:
+        side = _empty_side()
+    gone = {m for rec in side["deleted"].values() for m in rec.get("mids") or []}
+    # #402: mid-turn lines folded into their replies, as the index does.
+    recs = [_rec(sid, mid, t) if t.get("interim") and t.get("role") != "user"
+            else {"mid": mid, "sid": sid, "role": "user" if t.get("role") == "user" else "agent", "turn": t}
+            for _f, sid, entries in sorted(per, key=lambda x: (x[0], x[1])) for mid, t in entries
+            if not t.get("hidden")]
+    recs, step_of, open_mid = turn_steps.fold(recs, current_session(room), turn_steps.chosen_mids(side))
+    shown = [(r["mid"], {**r["turn"], "open": True} if r["mid"] == open_mid else r["turn"]) for r in recs
+             if (r["turn"].get("role") != "user" or _told(r["turn"])[1] == "human") and r["mid"] not in gone]
+    return shown, step_of, open_mid
+
+
+def _quick_items(shown: list[tuple[str, dict]], n: int) -> list[dict]:
+    """The newest ``n`` of ``shown`` as a page gets them, QUICK_BYTES at most."""
+    items, size = [], 0
+    for mid, t in reversed(shown[-n:] if n else []):
+        item = {**t, "mid": mid}
+        size += len(json.dumps(item))
+        if items and size > QUICK_BYTES:
+            break
+        items.append(item)
+    items.reverse()
+    return items
+
+
+def _newer(room_id: str, room: dict, idx: dict) -> tuple[list[dict], dict, str] | None:
+    """What was said after ``idx``, for a chat shown by an index an earlier hub
+    saved, until it has a current one of this hub's (ED-523): the build takes
+    seconds to a minute then, and with no index at all the page had the newest
+    messages at once (:func:`_quick_channel`, whose reading and limits these
+    are). Only messages later than all the index holds, so each goes at the
+    end. ``(items, step_of, open_mid)``; None when there are none."""
+    with _LOCK:
+        if room_id not in _SAVED:
+            return None
+        hit = _NEWER.get(room_id)
+    try:
+        live_stat = {sid: points._session_stat(sid) for sid in sorted(_live_sessions(room))}
+        key = (idx["sig"], tuple((sid, tuple(st or ())) for sid, st in live_stat.items()))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        last = max((_num(r.get("ts")) for r in idx["recs"]), default=0.0)
+        shown, step_of, open_mid = _quick_read(room_id, room, CHANNEL_MAX, _sessions(room, points.load(room_id, shared=True)),
+                                               live_stat, last)
+    except (OSError, ValueError) as e:      # the page shows what the index holds
+        _log(f"{room_id}: its newest messages not read: {e!r}")
+        return None
+    held, steps = idx["by_mid"], idx.get("stepOf") or {}
+    items = _quick_items([(mid, t) for mid, t in shown if mid not in held and mid not in steps
+                          and _d._turn_epoch(t.get("timestamp")) > last], CHANNEL_MAX)
+    out = (items, step_of, open_mid) if items else None
+    with _LOCK:
+        _NEWER[room_id] = (key, out)
+    return out
+
+
+def _add_newer(out: dict, items: list[dict], step_of: dict, open_mid: str, upto: str = "") -> None:
+    """:func:`_newer`'s messages at the end of a channel view, as the next
+    build puts them there, their threads aside. A mid-turn line the view shows
+    that is a step of one of them by now is only that (#402)."""
+    new = {t["mid"] for t in items}
+    kept = [t for t in out["items"] if step_of.get(t["mid"]) not in new]
+    gone = len(out["items"]) - len(kept)
+    for t in kept:
+        if t["mid"] != open_mid:
+            t.pop("open", None)     # its turn went on (_turn's own copy)
+    last = items[-1]
+    # Copies: the caller writes into what it gets, never into the memo.
+    out.update(items=kept + [{**t} for t in items], n=out["n"] - gone + len(items),
+               balloons=out["balloons"] - gone + len(items), channel=out["channel"] - gone + len(items),
+               latestMid=last["mid"], latestAnyMid=last["mid"], latestAnyThread="",
+               latestAnyRole="user" if last.get("role") == "user" else "agent",
+               latestAnyAt=_d._turn_epoch(last.get("timestamp")))
+    if upto in new:
+        out["uptoAt"] = "balloon"       # a link to one of them
 
 
 def _quick_channel(room_id: str, room: dict, n: int) -> dict:
@@ -3310,39 +3425,8 @@ def _quick_channel(room_id: str, room: dict, n: int) -> dict:
         hit = _QUICK.get(room_id)
         if hit is not None and hit[0] == key and time.time() - hit[2] < QUICK_FRESH_S:
             return {**hit[1], "progress": progress.snapshot().get("thread:" + room_id)}
-    stat = {sid: live_stat[sid] if sid in live_stat else points._session_stat(sid, ended=True) for sid in sids}
-    per, held = [], 0
-    for sid in sorted(sids, key=lambda s: -(stat[s] or [0, 0.0])[1]):
-        if held >= n and per and stat[sid] and stat[sid][1] < min((f for f, _s, _e in per if f), default=0.0):
-            break
-        _d.hub_metrics.checkpoint()     # #485: a page that left stops this read
-        entries = [(mid, t) for mid, t in _d.page_turn_ids(sid, _d.read_session_turns(sid) or [])]
-        if entries:
-            per.append((next((_d._turn_epoch(t.get("timestamp")) for _m, t in entries
-                               if t.get("timestamp")), 0.0), sid, entries))
-            held += sum(1 for _m, t in entries if t.get("role") != "user" or _told(t)[1] == "human")
-    # A deleted thread's balloons (#319) stay out while the threads are read.
-    try:
-        side = load_side(room_id)
-    except ValueError:
-        side = _empty_side()
-    gone = {m for rec in side["deleted"].values() for m in rec.get("mids") or []}
-    # #402: mid-turn lines folded into their replies, as the index does.
-    recs = [_rec(sid, mid, t) if t.get("interim") and t.get("role") != "user"
-            else {"mid": mid, "sid": sid, "role": "user" if t.get("role") == "user" else "agent", "turn": t}
-            for _f, sid, entries in sorted(per, key=lambda x: (x[0], x[1])) for mid, t in entries
-            if not t.get("hidden")]
-    recs, _step_of, open_mid = turn_steps.fold(recs, current_session(room), turn_steps.chosen_mids(side))
-    shown = [(r["mid"], {**r["turn"], "open": True} if r["mid"] == open_mid else r["turn"]) for r in recs
-             if (r["turn"].get("role") != "user" or _told(r["turn"])[1] == "human") and r["mid"] not in gone]
-    items, size = [], 0
-    for mid, t in reversed(shown[-n:] if n else []):
-        item = {**t, "mid": mid}
-        size += len(json.dumps(item))
-        if items and size > QUICK_BYTES:
-            break
-        items.append(item)
-    items.reverse()
+    shown, _step_of, _open = _quick_read(room_id, room, n, sids, live_stat)
+    items = _quick_items(shown, n)
     start = len(shown) - len(items)
     out = {"sig": "quick:" + str(len(shown)), "quick": True,
            "latestMid": shown[-1][0] if shown else "",
@@ -3782,6 +3866,8 @@ def forget(room_id: str | None = None) -> None:
             _BUILT.clear()
             _QUICK.clear()
             _KEPT_FROM.clear()
+            _NEWER.clear()
+            _SAVED.clear()
         else:
-            for d in (_INDEX, _SIDE, _SIDS, _OLD, _BUILT, _QUICK, _KEPT_FROM):
+            for d in (_INDEX, _SIDE, _SIDS, _OLD, _BUILT, _QUICK, _KEPT_FROM, _NEWER, _SAVED):
                 d.pop(room_id, None)
