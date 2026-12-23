@@ -40,6 +40,7 @@ routes, the access checks and the Experimental switch are dashboard.py's.
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import errno
 import functools
@@ -52,6 +53,7 @@ import time
 from pathlib import Path
 from typing import Callable, Collection, Iterator
 
+import capture_page
 import durable
 import fslinks
 import state_db
@@ -314,7 +316,7 @@ def _row(state_dir, d: Path, projects: Collection[str], pieces: dict | None = No
             "lengthAbout": length is None or bool(meta.get("lengthAbout")),
             "state": state, "size": sum(sizes.values()), "sizes": sizes,
             "hasVideo": state == "done" and _video(d, meta).is_file(),
-            "reading": _reading(d, meta),
+            "reading": _reading(d, meta), "page": _page(meta),
             "lost": len(meta.get("lost") or [])}
 
 
@@ -377,6 +379,123 @@ def transcript(state_dir, cid) -> dict:
               "text": x["text"]} for x in t["lines"] if isinstance(x, dict) and isinstance(x.get("text"), str)]
     return {"ok": True, "id": cid, "name": _text(_meta(d).get("name"), NAME_MAX) or DEFAULT_NAME,
             "language": _text(t.get("language"), 20), "lines": lines}
+
+
+def pictures(state_dir, cid) -> list[dict]:
+    """Its pictures, in order: ``file``, ``time``, ``again`` in seconds, and ``path``."""
+    d = _folder(state_dir, cid) / "pictures"
+    got = durable.read_json(d / "pictures.json")
+    out = []
+    for x in (got.get("pictures") if isinstance(got, dict) else None) or []:
+        name = x.get("file") if isinstance(x, dict) else None
+        if isinstance(name, str) and _PICTURE.fullmatch(name) and not fslinks.is_link(d / name) and (d / name).is_file():
+            again = x.get("again") if isinstance(x.get("again"), list) else []
+            out.append({"file": name, "time": _seconds(x.get("time")) or 0,
+                        "again": [a for a in map(_seconds, again) if a is not None], "path": str(d / name)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The page made from it (#513): asked for, made or refused, and then the video goes
+# ---------------------------------------------------------------------------
+
+PAGE_MAX = 48 * 1024 * 1024
+_PICTURE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,99}\.(jpg|jpeg|png|webp)")
+
+
+def _page(meta: dict) -> dict:
+    """``state``: none; asked (``to``, ``at``); failed (``reason``); made
+    (``path``, ``name``, and ``reason`` when its video could not be deleted);
+    gone: it was made, and its file is no longer there."""
+    p = meta.get("page")
+    if not isinstance(p, dict):
+        return {"state": "none"}
+    if p.get("state") == "made" and not os.path.isfile(str(p.get("path") or "")):
+        return {**p, "state": "gone"}
+    return p
+
+
+def page_asked(state_dir, cid, projects: Collection[str], to: str, room_id: str) -> dict:
+    """Write down who was asked for the page. A page that is there stays the capture's page."""
+    with _locked(state_dir, cid) as d:
+        meta = _known(d)
+        if _page(meta)["state"] != "made":
+            meta["page"] = {"state": "asked", "to": _text(to, 80), "room": room_id, "at": time.time()}
+            _save(d, meta)
+    return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
+
+
+def _page_file(documents, path) -> Path:
+    """The page's real path, inside the Documents folder."""
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
+        raise capture_page.Wrong("Say the page's path.")
+    top = os.path.realpath(documents)
+    f = os.path.realpath(os.path.join(top, path.strip()))
+    try:
+        inside = os.path.commonpath([top, f]) == top and f != top
+    except ValueError:                  # Windows: another drive
+        inside = False
+    if not inside:
+        raise capture_page.Wrong(f"The page is not in the project's Documents folder ({top}).")
+    if not os.path.isfile(f):
+        raise capture_page.Wrong("There is no such file in the project's Documents folder.")
+    if not f.lower().endswith((".html", ".htm")):
+        raise capture_page.Wrong("The page is not an .html file.")
+    return Path(f)
+
+
+def _page_text(f: Path) -> str:
+    try:
+        if f.stat().st_size > PAGE_MAX:
+            raise capture_page.Wrong(f"The page is larger than {PAGE_MAX // 1048576} MB. Use fewer pictures.")
+        return f.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise capture_page.Wrong("The page does not open: it is not UTF-8 text.")
+    except OSError as e:
+        raise capture_page.Wrong(f"The page does not open ({e.strerror or e}).")
+
+
+@_told("changed")
+def page_made(state_dir, cid, projects: Collection[str], project: str, documents, path) -> dict:
+    """An agent of ``project`` says this file is the capture's page. The hub
+    puts the transcript and the pictures in where the page names them, checks
+    the file as it then is on the disk, and only after that deletes the video.
+    A page that is refused changes nothing but the reason the capture shows.
+    The row, with ``pictures``: how many the page holds."""
+    with _locked(state_dir, cid) as d:
+        meta = _known(d)
+        if not project or project not in projects or meta.get("project") != project:
+            raise _gone()               # moved meanwhile
+        lines = transcript(state_dir, cid)["lines"]
+        have = {x["file"]: x["path"] for x in pictures(state_dir, cid)}
+
+        def picture(name):
+            if name not in have:
+                return None
+            kind = name.rsplit(".", 1)[1].replace("jpg", "jpeg")
+            return f"data:image/{kind};base64," + base64.b64encode(Path(have[name]).read_bytes()).decode()
+        try:
+            f = _page_file(documents, path)
+            text = capture_page.fill(_page_text(f), lines, picture)
+            held = capture_page.check(text, lines)
+            if len(text.encode("utf-8")) > PAGE_MAX:
+                raise capture_page.Wrong(f"With its pictures the page is larger than {PAGE_MAX // 1048576} MB. "
+                                         "Use fewer pictures.")
+            durable.write_text(f, text)     # also unchanged: on the disk for sure before the video goes
+            capture_page.check(_page_text(f), lines)
+        except capture_page.Wrong as e:
+            if _page(meta)["state"] != "made":
+                meta["page"] = {"state": "failed", "reason": str(e), "at": time.time()}
+                _save(d, meta)
+            raise Refused(409, "page_refused", str(e))
+        meta["page"] = {"state": "made", "path": str(f), "name": f.name, "at": time.time()}
+        _save(d, meta)                  # first: a stop here leaves a video, never a capture without either
+        try:
+            _remove_video(d, meta)
+        except OSError as e:
+            meta["page"]["reason"] = f"The video could not be deleted ({e.strerror or e})."
+            _save(d, meta)
+    return {**_row(state_dir, _folder(state_dir, cid), projects, meta=meta), "pictures": held}
 
 
 def reading_starts(state_dir, cid) -> int:
@@ -684,7 +803,10 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
     with _locked(state_dir, cid) as d:
         meta = _known(d)
         if "project" in to:
-            meta["project"] = _project(to["project"], projects)
+            pid = _project(to["project"], projects)
+            if pid != meta.get("project") and _page(meta)["state"] in ("asked", "failed"):
+                del meta["page"]        # that was the other project's
+            meta["project"] = pid
         if "name" in to:
             name = _text(to["name"], NAME_MAX)
             if not name:
@@ -692,6 +814,11 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
             meta["name"] = name
         _save(d, meta)
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
+
+
+def _remove_video(d: Path, meta: dict) -> None:
+    for p in (d / "transcript-work", d / READING, _video(d, meta)):
+        fslinks.remove_tree(p)
 
 
 @_told("deleted")
@@ -703,8 +830,7 @@ def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
         if meta.get("state") != "done":
             raise Refused(409, "not_finished", "This recording is not finished: finish it first, or delete all of it.")
         try:
-            for p in (d / "transcript-work", d / READING, _video(d, meta)):
-                fslinks.remove_tree(p)
+            _remove_video(d, meta)
         except OSError as e:
             raise Refused(409, "not_deleted", f"The video could not be deleted ({e.strerror or e}). Try again.")
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
