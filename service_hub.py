@@ -63,6 +63,7 @@ Bound to the dashboard module like ``slack_channel``: nothing here reads
 """
 from __future__ import annotations
 
+import copies
 import importlib.util
 import json
 import os
@@ -104,9 +105,10 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
-_LOCK = threading.RLock()       # the hub's files of every Service
-_RUN_LOCK = threading.Lock()
+_LOCK = copies.RLock("services")       # the hub's files of every Service
+_RUN_LOCK = copies.Lock("service checks")
 _RUNNING: set[str] = set()      # Services whose check is running now
+copies.share("service_hub.running", _RUN_LOCK, _RUNNING, own=True)
 _LAST_TICK = 0.0
 _MODULES: dict = {}             # check.py loaded, by path: (mtime, module)
 

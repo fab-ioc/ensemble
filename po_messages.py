@@ -68,6 +68,7 @@ import time
 import uuid
 from pathlib import Path
 import chat_store
+import copies
 
 _d = None  # the dashboard module, set by bind()
 
@@ -91,7 +92,7 @@ _WHO_MAX = 60                       # a project's name in a message's name and l
 KIND = "pomsg"                      # the chat message's kind
 TOOL_HINT = "ensemble_read_message id="
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("po_messages")
 _LAST = 0.0
 
 

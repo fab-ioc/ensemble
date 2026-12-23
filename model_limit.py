@@ -35,9 +35,9 @@ What this module holds:
 """
 from __future__ import annotations
 
+import copies
 import json
 import re
-import threading
 import time
 from pathlib import Path
 import changes
@@ -68,7 +68,7 @@ _RESET = re.compile(r"resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?
 # The transcript's mark of a model at its limit (seen 2026-10-01).
 API_ERRORS = ("model_requires_usage_credits",)
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("model limit")
 
 
 # ---------------------------------------------------------------------------

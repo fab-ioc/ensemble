@@ -42,6 +42,7 @@ Everything here is behind Experimental, like #434.
 """
 from __future__ import annotations
 
+import copies
 import base64
 import copy
 import json
@@ -71,9 +72,8 @@ DOC_EXTS = (".md", ".markdown")
 KEEP_DONE_S = 30 * 86400    # an answered or withdrawn request is kept this long
 JOIN_READ_S = 5 * 60        # a waiting request's thread is read this often (#439: was the channels' interval)
 
-_JLOCK = threading.Lock()   # joins.json
-_RJ = threading.Lock()      # one read of the requests' threads at a time (a Let in sets up once)
-_SENDING: set[str] = set()  # answers being sent: (project id, req)
+_JLOCK = copies.Lock("slack joins")   # joins.json
+_RJ = copies.Lock("slack join requests")      # one read of the requests' threads at a time (a Let in sets up once)
 
 
 def _d():
@@ -307,7 +307,8 @@ def _settle(jid: str, **fields) -> dict | None:
         return copy.deepcopy(r)
 
 
-_REQ_SENDING: set[str] = set()  # requests whose send runs now in this process (under _JLOCK)
+_REQ_SENDING: set[str] = set()  # requests whose send runs now, in any copy of the hub (under _JLOCK)
+copies.share("slack_join.sending", _JLOCK, _REQ_SENDING, own=True)
 
 
 def _send_request(jid: str, now: float) -> None:
@@ -612,7 +613,7 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=No
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if os.path.commonpath([root, os.path.realpath(os.path.dirname(path))]) != root:
                 continue
-            tmp = path + ".tmp"
+            tmp = f"{path}.{os.getpid()}.tmp"       # no lock is held, and another copy of the hub may write it too
             durable.write_tmp(tmp, body if body.endswith("\n") else body + "\n")
             os.replace(tmp, path)
             arrived.append(rel)

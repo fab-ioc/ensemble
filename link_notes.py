@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import threading
+import copies
 import time
 from pathlib import Path
 
@@ -52,8 +52,12 @@ class Notes:
 
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
-        self.lock = threading.Lock()
+        self.lock = copies.Lock(f"links:{self.path}", forget=self._read)
         self.rooms: dict[str, dict] = {}
+        self._read()
+
+    def _read(self) -> None:
+        """The file, at the start and after another copy of the hub held the lock."""
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
             rooms = d.get("rooms") if isinstance(d, dict) else None

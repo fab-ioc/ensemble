@@ -33,6 +33,7 @@ host: it neither reads nor writes it.
 """
 from __future__ import annotations
 
+import copies
 import json
 import os
 import changes
@@ -45,7 +46,7 @@ NAME = "running-rooms.json"
 REFRESH_S = 30.0
 MAX_AGE_S = 24 * 3600.0     # not seen running for longer: left stopped
 SEEN_EVERY_S = 600.0        # how often a running room's "seen" is written down
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("running rooms")
 
 
 def bind(dashboard_module) -> None:

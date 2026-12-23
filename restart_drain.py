@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import copies
 import threading
 import time
 import uuid
@@ -304,12 +305,26 @@ def view(st: dict | None, now: float) -> dict:
 # The file, and the one copy in memory everything reads
 # ---------------------------------------------------------------------------
 
-LOCK = threading.RLock()
+LOCK = copies.RLock("restart drain", forget=lambda: _forget())
 _CACHE: tuple[str, dict | None] | None = None
-# hids of the held items a thread of this process is letting go (or waits
+# hids of the held items a thread of the hub is letting go (or waits
 # to try again): a later drain that carried them leaves them to it.
 _INFLIGHT: set[str] = set()
+copies.share("restart_drain.inflight", LOCK, _INFLIGHT, own=True)
 WAKE = threading.Event()        # a request or a ready: tick now, not in 2 s
+_WOKEN = copies.Signal("restart_drain.wake", (), lambda _key: WAKE.set())
+
+
+def _wake() -> None:
+    """In this copy and the others: the monitor runs in one of them."""
+    WAKE.set()
+    _WOKEN.touch("")
+
+
+def _forget() -> None:
+    """Another copy of the hub may have written the file."""
+    global _CACHE
+    _CACHE = None
 
 
 def _path() -> Path:
@@ -681,7 +696,7 @@ def request_restart(reason: str, by: dict, action: str = "restart",
         save(st)
     _log(("joined the drain under way" if merged else "started")
          + f" by {by.get('label') or 'someone'}: {reason or '(no reason)'} ({st['action']})")
-    WAKE.set()
+    _wake()
     mins = max(1, int(round((float(st["deadline"]) - now) / 60)))
     return {"status": 202, "started": True, "draining": True, "merged": merged,
             "drain": view(st, now),
@@ -710,7 +725,7 @@ def agent_ready(room_id: str, identity: str, next_step: str) -> dict | None:
                   prior.get("kind") or kind)
         save(st)
     _log(f"{a['label']} ready; next: {a['next'] or '(nothing said)'}")
-    WAKE.set()
+    _wake()
     return a
 
 
@@ -724,18 +739,17 @@ def force_drain(by: str, stop_foreign: bool = False) -> dict:
             save(st)
     if ok:
         _log(f"forced by {by}")
-        WAKE.set()
+        _wake()
     return {"ok": ok, "drain": view(current(), time.time()),
             **({} if ok else {"error": "no drain is waiting"})}
 
 
 def cancel_drain(by: str) -> dict:
-    st = current()
-    if not st or st.get("state") != "draining":
+    if not end_drain("cancelled", f"cancelled by {by}", only=lambda st: st["state"] == "draining"):
+        st = current()
         return {"ok": False, "drain": view(st, time.time()),
                 "error": ("the restart has already started" if st and st.get("state") == "restarting"
                           else "no drain to cancel")}
-    end_drain("cancelled", f"cancelled by {by}")
     return {"ok": True, "drain": view(current(), time.time())}
 
 
@@ -924,15 +938,16 @@ def _preflight_why() -> str:
     return "the preflight failed: the code on disk did not serve on the spare port (see restart.log)"
 
 
-def end_drain(state: str, why: str, tell: bool = True, after_s: float = 0.0) -> None:
+def end_drain(state: str, why: str, tell: bool = True, after_s: float = 0.0, only=None) -> bool:
     """Call a drain off (cancelled | failed) or close it (done) when nothing
     restarted: let go of what it held, tell the agents it told, tell the PO
     that asked. The drain ends at once; ``after_s``: the lines and what was
-    held wait that long (a hub just back, its rooms still coming up)."""
+    held wait that long (a hub just back, its rooms still coming up).
+    ``only(st)``: a drain it says no to goes on. True: it was ended here."""
     with LOCK:
         st = current()
-        if not st or st.get("state") not in HOLDING:
-            return
+        if not st or st.get("state") not in HOLDING or only is not None and not only(st):
+            return False
         held = end(st, state, why, time.time())
         save(st)
     _log(f"{state}: {why}; {len(held)} held item(s) let go")
@@ -943,6 +958,7 @@ def end_drain(state: str, why: str, tell: bool = True, after_s: float = 0.0) -> 
         threading.Thread(target=later, daemon=True, name="restart-drain-end").start()
     else:
         _after_end(st, held, why, tell)
+    return True
 
 
 def _after_end(st: dict, held: list, why: str, tell: bool) -> None:
@@ -1131,10 +1147,9 @@ def not_restarted(lease: str) -> None:
     """The helper is through but this hub process is still the one that
     drained (it could not be stopped): nothing restarted, so call the drain
     off and let go of what it held instead of holding it for good."""
-    st = current()
-    if st and st.get("state") == "restarting" and lease and st.get("lease") == lease \
-            and st.get("hubPid") == os.getpid():
-        end_drain("failed", "the hub could not be stopped, so it did not restart")
+    end_drain("failed", "the hub could not be stopped, so it did not restart",
+              only=lambda st: st["state"] == "restarting" and lease and st.get("lease") == lease
+              and st.get("hubPid") == os.getpid())
 
 
 def restore_notes(lease: str) -> tuple[dict | None, dict]:

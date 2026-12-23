@@ -70,6 +70,7 @@ import re
 import shutil
 import signal
 import subprocess
+import copies
 import threading
 import time
 from datetime import datetime, timezone
@@ -181,7 +182,7 @@ _CODEX_KINDS = {
     10080: ("seven_day", "7d"),
 }
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("usage")
 _STATE: dict = {
     "state": "loading",     # loading | ready
     "checkedAt": 0.0,
@@ -1276,12 +1277,15 @@ def _read_codex_pools(now: float, files, app_server) -> dict:
 # Coding agents is not read (no CLI is started for it) and not shown. The
 # dashboard sets it to agent_switch.is_on; on its own, every kind is on.
 kind_on = lambda kind: True                                  # noqa: E731
+copies.share("usage.state", _LOCK, _STATE)
 _WAKE = threading.Event()
+_WOKEN = copies.Signal("usage.wake", (), lambda _key: _WAKE.set())       # one copy alone reads
 
 
 def wake() -> None:
     """Read again now, not at the next interval: a kind was switched on or off."""
     _WAKE.set()
+    _WOKEN.touch("")
 
 
 def refresh() -> dict:

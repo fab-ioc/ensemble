@@ -716,5 +716,21 @@ class RealHub(unittest.TestCase):
         self.assertLess(max(grew), 60 if self.MB < 200 else self.MB / 4, said)
 
 
+class Copies(unittest.TestCase):
+    def test_all_copies_of_the_hub_know_one_pass(self):
+        """A browser one copy looked up is not looked up again by the next (docs/copies.md)."""
+        keys = ("_UI_KEY", "_UI_PORT", "_FILE_DRAG_TOKEN", "_CAPTURE_PASS")
+        first = dict(zip(("ui", "port", "drag", "captures"), ("a", 7, "c", "the first copy's")))
+        with mock.patch.multiple(dashboard, **{k: getattr(dashboard, k) for k in keys}), \
+                mock.patch.dict(dashboard._PAGE_KEYS, first, clear=True), \
+                mock.patch.object(dashboard.copies, "wanted", lambda s: True), \
+                mock.patch.object(dashboard.copies, "start", lambda *a: 2):
+            dashboard.share_state(8)
+            self.assertEqual([getattr(dashboard, k) for k in keys], ["a", 7, "c", "the first copy's"])
+            h = dashboard.Handler.__new__(dashboard.Handler)
+            h._cookie = {"ensemble_captures_7": "the first copy's"}.get
+            self.assertTrue(h._capture_pass_ok())
+
+
 if __name__ == "__main__":
     unittest.main()

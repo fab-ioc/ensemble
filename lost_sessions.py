@@ -33,6 +33,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import copies
+
 _d = None  # the dashboard module, set by bind()
 
 
@@ -67,6 +69,8 @@ def screen_says_gone(tail: str) -> bool:
 
 
 _RETRIED: set[tuple[str, str, str]] = set()     # (room, identity, sid) retried once
+_RETRIED_LOCK = copies.Lock("lost sessions")
+copies.share("lost_sessions.retried", _RETRIED_LOCK, _RETRIED)
 _RETRY_WAIT = 90.0                              # seconds a resume may take to settle
 
 
@@ -99,9 +103,10 @@ def on_death(rec: dict, wait: float = _RETRY_WAIT, background: bool = True) -> b
     if not _d.chatroom.mark_conversation_gone(rid, ident, sid):
         return False
     key = (rid, ident, sid)
-    if key in _RETRIED:
-        return False
-    _RETRIED.add(key)
+    with _RETRIED_LOCK:
+        if key in _RETRIED:
+            return False
+        _RETRIED.add(key)
     print(f"[lost] {rid}/{ident}: the CLI found no conversation {sid} — rotating and "
           f"starting it again", flush=True)
     if background:

@@ -143,9 +143,11 @@ class LoadingTheToken(unittest.TestCase):
 
     def test_main_loads_it_at_every_start(self):
         src = inspect.getsource(dashboard.main)
-        line = next(l for l in src.splitlines() if "ACCESS_TOKEN = " in l)
-        self.assertEqual(line, "    ACCESS_TOKEN = _load_access_token()",
-                         "at the top level of main, under no condition")
+        lines = src.splitlines()
+        at = next(i for i, l in enumerate(lines) if "ACCESS_TOKEN = " in l)
+        self.assertEqual(lines[at], "        ACCESS_TOKEN = _load_access_token()")
+        self.assertTrue(lines[at - 1].startswith('    with copies.Lock("start"):'),
+                        "at the top level of main, under no condition but the lock")
         self.assertNotIn("want_remote", src)
 
 

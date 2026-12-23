@@ -59,6 +59,7 @@ import os
 import re
 import subprocess
 import sys
+import copies
 import threading
 import time
 from pathlib import Path
@@ -121,7 +122,7 @@ DEVICES_MAX = 20
 KIND_WORDS = {"question": "Question", "points": "Answers to check", "reported": "Ready for your check",
               "could_not_start": "Could not start", "waiting": "Waiting on you"}
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("notify")
 _VAPID = None
 _UNAVAILABLE = ""
 _STARTED = 0.0
@@ -129,8 +130,19 @@ _FRONT: dict[str, float] = {}   # device id → in front until
 _BURSTS: dict[str, dict] = {}   # project id → {start, tag, count, name}
 _PO_SEEN: dict[str, dict] = bounded.BoundedDict(4000, name="notify.poSeen")  # PO room → {sig, changedAt, readAt}: when to read its transcript
 _ABSENT: dict[str, float] = {}  # waiting row key → first whole look of this process without it
+copies.share("notify.front", _LOCK, _FRONT)
+copies.share("notify.bursts", _LOCK, _BURSTS)
+copies.share("notify.absent", _LOCK, _ABSENT)
 _POOL = None
 _RESEED = False                 # no device at the last look: the next one only takes note
+
+
+def _reseed(_key: str = "") -> None:
+    global _RESEED
+    _RESEED = True
+
+
+_FIRST_DEVICE = copies.Signal("notify.first_device", _LOCK, _reseed)     # subscribed at a copy that does not look
 _sender = None                  # webpush.send; tests put a fake here
 
 
@@ -190,7 +202,8 @@ def _write(name: str, data, private: bool = False) -> None:
 
 RELOAD_EVERY_S = 30.0
 INSTALL_TIMEOUT_S = 600.0
-_INSTALL = {"state": "", "detail": ""}  # state: "" | running | failed | done
+_INSTALL: dict[str, str] = {}   # state: running | failed | done, detail; empty: none yet
+copies.share("notify.install", _LOCK, _INSTALL, own=True)       # gone with the copy that installs
 _RELOAD_AT = 0.0
 
 
@@ -270,7 +283,7 @@ def auto_install() -> bool:
     if os.environ.get("ENSEMBLE_NO_AUTO_INSTALL"):
         return False
     with _LOCK:
-        if _INSTALL["state"]:
+        if _INSTALL.get("state"):
             return False
         _INSTALL["state"] = "running"
     threading.Thread(target=_install, daemon=True, name="notify-install").start()
@@ -299,7 +312,7 @@ def _help() -> str:
     if not _MISSING:
         return ("The hub's notification part did not start: restart the hub, and if this stays, "
                 "use Send feedback in your menu.")
-    if _INSTALL["state"] == "running":
+    if _INSTALL.get("state") == "running":
         return ("The hub is installing the package that notifications need; this takes a minute, "
                 "and this section updates when it is done.")
     where = "PowerShell" if os.name == "nt" else "Terminal" if sys.platform == "darwin" else "a terminal"
@@ -321,7 +334,7 @@ def _vapid():
             return _VAPID
         if webpush is None:
             now = time.time()
-            if _MISSING and _INSTALL["state"] != "running" and now - _RELOAD_AT >= RELOAD_EVERY_S:
+            if _MISSING and _INSTALL.get("state") != "running" and now - _RELOAD_AT >= RELOAD_EVERY_S:
                 _RELOAD_AT = now
                 _reload()
         if webpush is None:
@@ -358,7 +371,7 @@ def status(endpoint=None) -> dict:
     here = device_id(endpoint) if isinstance(endpoint, str) and endpoint else ""
     return {"available": v is not None, "reason": "" if v else _UNAVAILABLE,
             "help": "" if v else _help(),
-            "installing": v is None and _INSTALL["state"] == "running",
+            "installing": v is None and _INSTALL.get("state") == "running",
             "publicKey": v.public_b64 if v else "", "devices": devs,
             "here": here if any(x["id"] == here for x in devs) else "",
             "frontEvery": FRONT_EVERY_S}
@@ -427,6 +440,7 @@ def subscribe(sub, label: str = "") -> tuple[dict | None, str]:
             # The first device of a hub that had none (however quickly after
             # the last one went): its first look only takes note, no backlog.
             _RESEED = True
+            _FIRST_DEVICE.touch("")
         rec = {"id": did, "endpoint": endpoint,
                "keys": {"p256dh": str(keys["p256dh"]), "auth": str(keys["auth"])},
                "label": label, "createdAt": (old or {}).get("createdAt") or time.time()}

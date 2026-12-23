@@ -44,6 +44,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import copies
 import durable
 
 DB_NAME = "state.sqlite3"
@@ -690,6 +691,7 @@ class Writer:
     def settle(self, timeout: float) -> bool:
         """Wait until every save told before now is in: a list read after a save shows it.
         Once one waited in vain (a long check), nobody waits again until those saves are in."""
+        _SAVES.now()
         with self.cond:
             told = self.told
             if self.taken < told:
@@ -715,8 +717,10 @@ class Writer:
             if self.before:
                 self.before.join()          # one writer at a time
                 self.before = None
-            self.store = Store(self.dir / DB_NAME)
-            self._catch_up()
+            with _alone(lambda: self.closing):      # a new database is made by one copy of the hub
+                self.store = Store(self.dir / DB_NAME)
+                if not self.closing:
+                    self._catch_up()
             if self._unchecked():
                 self.want_check = True      # the past history is in: compare all of it now, not tonight
             while not self.closing:
@@ -732,7 +736,9 @@ class Writer:
                 if not self.closing and time.monotonic() - self.looked >= LOOK_S:
                     self._look()
                 if self.want_check and not self.closing:
-                    self._check()
+                    with _alone(lambda: self.closing):
+                        if not self.closing:
+                            self._check()
                     self.want_check = False
         except Exception as e:      # noqa: BLE001 — whatever it is, the files carry on without the database
             _stopped(self, str(e) if isinstance(e, LostFiles) else f"{type(e).__name__}: {e}",
@@ -945,6 +951,7 @@ class Writer:
             if self.closing:
                 return                      # maybe not put right
             _REPAIRS += 1
+            _REPAIRED.touch("")
             told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}; all of them are in "
@@ -1002,7 +1009,7 @@ class Writer:
 # The status, kept across restarts
 # ---------------------------------------------------------------------------
 
-_STATUS_LOCK = threading.Lock()
+_STATUS_LOCK = copies.Lock("state_db.status")
 
 
 def read_status(state_dir: Path) -> dict:
@@ -1091,21 +1098,25 @@ def _let_go() -> None:
 def note(area: str, room_id: str = "", whole: bool = False) -> None:
     """A record was saved or deleted. ``whole``: a log was written again, not
     only added to. Never raises, never waits for the database."""
-    w = _WRITER
-    if w is None:
+    starting, w = _COPYING, _WRITER
+    if w is None and starting is None:
         return
-    try:
-        w.note(area, room_id, whole)
+    try:                        # none yet: it reads every file when it starts, but another copy may write already
+        if w is not None:
+            w.note(area, room_id, whole)
     except Exception as e:      # noqa: BLE001 — a save never fails for the database
         _stopped(w, f"{type(e).__name__}: {e}")
+    _SAVES.touch(f"{area}|{room_id}|{int(whole)}")
 
 
 def note_projects() -> None:
     """A project.json was written, made or removed (they lie outside the
     state folder). Never raises."""
-    w = _WRITER
+    starting, w = _COPYING, _WRITER
     if w is not None:
         w.note_projects()
+    if w is not None or starting is not None:
+        _SAVES.touch("||0")
 
 
 def reader(settle_s: float = 0.0) -> tuple[object, "Path"] | None:
@@ -1124,6 +1135,72 @@ def folder() -> "Path | None":
 
 
 _REPAIRS = 0
+
+
+def _repaired_elsewhere(_key: str) -> None:
+    global _REPAIRS
+    _REPAIRS += 1
+
+
+# What the other copies of the hub on this state tell each other (copies.py).
+# Each has its own writer; a record two of them read is the same twice.
+_SAVES = copies.Signal("state_db.saves", (), lambda key: _saved_elsewhere(key))
+_REPAIRED = copies.Signal("state_db.repaired", (), _repaired_elsewhere)
+# One catch-up or check at a time among the copies, and one full copy of the state.
+_ALONE = copies.Lock("state_db.alone", long=True)
+_COPY_ALONE = copies.Lock("state_db.copy", long=True)
+
+
+@contextlib.contextmanager
+def _alone(over, lock=_ALONE):
+    """Holds ``lock``; one told to end meanwhile (``over()``) stops waiting for it."""
+    held = False
+    while not held and not over():
+        held = lock.acquire(timeout=0.5)
+    try:
+        yield
+    finally:
+        if held:
+            lock.release()
+
+
+AGAIN: list = []                # called when another copy started the writing again: the hub's own switch
+
+
+def _state_elsewhere(what: str) -> None:
+    """Another copy stopped the writing (its failure is everybody's: the
+    database may be put aside), or a person started it again there."""
+    global _WRITER, _STOP
+    if what == "stopped":
+        with _LOCK:
+            w = _WRITER
+            if w is None or not read_status(w.dir).get("stopped"):
+                return
+            _WRITER = None
+        w.close()
+        _let_go()
+    else:
+        with _LOCK:
+            _STOP = None
+        for start in AGAIN:
+            start()
+
+
+# On a thread: closing a writer waits for it.
+_STATE = copies.Signal("state_db.state", (), lambda what: threading.Thread(
+    target=_state_elsewhere, args=(what,), name="state-database-elsewhere", daemon=True).start())
+
+
+def _saved_elsewhere(key: str) -> None:
+    w = _WRITER
+    if w is None:
+        return
+    area, _, rest = key.partition("|")
+    room_id, _, whole = rest.rpartition("|")
+    if area:
+        w.note(area, room_id, whole == "1")
+    else:
+        w.note_projects()
 
 
 def repairs() -> int:
@@ -1189,6 +1266,7 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
         w.cond.notify_all()
     try:
         update_status(w.dir, stopped=stop, cleanSince=None)
+        _STATE.touch("stopped")
     except OSError as e:
         print(f"[database] the status was not written: {e!r}", flush=True)
     text = (f"The hub's own files look lost or damaged: {reason}. The database still holds them as they were, so "
@@ -1235,6 +1313,7 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
                 return
             update_status(state_dir, stopped=None, cleanSince=None, startedAgain=time.time())
             _STOP = None
+            _STATE.touch("again")
         mark = _COPYING = object()
     threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right), name="state-database-start", daemon=True).start()
 
@@ -1243,19 +1322,22 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
     global _WRITER, _COPYING, _LAST
     w = Writer(state_dir, tell, files_right)
     try:
-        status = read_status(state_dir)
-        copy = status.get("copy")
-        if not _all_in(state_dir, status):
-            if copy and not Path(copy["path"]).is_file():
-                copy = None             # no import without its full copy
-            _room_for_import(state_dir, copying=not copy)
-        if not copy:
-            made = full_copy(state_dir)
-            print(f"[database] full copy of the hub's files: {made}", flush=True)
-            with _LOCK:
-                if _COPYING is not mark:
-                    return          # switched off meanwhile: the next switch-on makes its own copy
-                update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+        with _alone(lambda: _COPYING is not mark, _COPY_ALONE):      # another copy of the hub may be making it now
+            if _COPYING is not mark:
+                return
+            status = read_status(state_dir)
+            copy = status.get("copy")
+            if not _all_in(state_dir, status):
+                if copy and not Path(copy["path"]).is_file():
+                    copy = None             # no import without its full copy
+                _room_for_import(state_dir, copying=not copy)
+            if not copy:
+                made = full_copy(state_dir)
+                print(f"[database] full copy of the hub's files: {made}", flush=True)
+                with _LOCK:
+                    if _COPYING is not mark:
+                        return          # switched off meanwhile: the next switch-on makes its own copy
+                    update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
         with _LOCK:
             if _COPYING is not mark:
                 return
@@ -1400,7 +1482,8 @@ def health(state_dir: Path) -> dict:
 # Not state: logs, caches, what is made again at a start, the copies
 # themselves, and the code of an Ensemble installed in the state folder. Nor the
 # video captures (#510): one that is deleted must be nowhere, and each is large; nor what reads them.
-COPY_SKIP = {"captures", "capture-tools", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
+# Nor what the copies of the hub share (copies.py): reading its file of locks lets go of every lock this copy holds.
+COPY_SKIP = {copies.FOLDER, "captures", "capture-tools", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
              "agents", "backends", "docs", "hooks", "packaging", "relay", "skills", "static", "tests", "tools"}
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 

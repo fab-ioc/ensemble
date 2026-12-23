@@ -13,16 +13,16 @@ before anyone looked still shows it.
 """
 from __future__ import annotations
 
+import copies
 import json
 import os
 import changes
-import threading
 import time
 from pathlib import Path
 
 _d = None  # the dashboard module, set by bind()
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("restore problems")
 
 
 def bind(dashboard_module) -> None:
