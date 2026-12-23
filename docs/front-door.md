@@ -50,6 +50,10 @@ servers have one set of rules and one answer.
   is no limit, so a stuck read holds up no other.
 - A read that fails ends the client's connection with no answer and leaves its
   traceback in the log, as on today's server.
+- A question (`POST`) from a client without access is refused at once, without
+  waiting for its body; today's server waits up to 10 seconds for it first. A
+  client with access has 30 seconds to send the whole body, then its connection
+  ends without an answer; today's server waits without a limit.
 - `/api/metrics`, the `[slow]` lines and a read that stops because its client
   left work as on today's server.
 

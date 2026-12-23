@@ -603,6 +603,79 @@ class FrontDoorTests(unittest.TestCase):
             self.assertTrue(wait(lambda: record.called))
         self.assertEqual([(c.args[0], c.args[2]) for c in record.call_args_list], [("POST /api/links/check", True)])
 
+    QUESTIONS = ("/api/links/check", "/api/notify/status", "/api/agent/artifact-check")
+
+    @staticmethod
+    def question(path, length, *headers):
+        return "\r\n".join((f"POST {path} HTTP/1.1", "Host: 127.0.0.1", f"Content-Length: {length}",
+                            *headers, "", "")).encode()
+
+    def ended_after(self, c, byte_every=None, most=8) -> float:
+        """Seconds until the server ends the connection, sent a byte now and then."""
+        began, got = time.monotonic(), b""
+        c.settimeout(byte_every or most)
+        while time.monotonic() - began < most:
+            try:
+                if byte_every:
+                    c.sendall(b"x")
+                data = c.recv(4096)
+                if not data:
+                    break
+                got += data
+            except socket.timeout:
+                pass
+            except OSError:
+                break
+        self.assertEqual(got, b"")
+        return time.monotonic() - began
+
+    def test_a_question_without_access_is_refused_without_its_body(self):
+        with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.6), serving(self.door, TAILNET) as s:
+            for path, code in zip(self.QUESTIONS, (b"401", b"401", b"403")):
+                for every in (None, 0.1):
+                    with self.subTest(path, every=every), \
+                            socket.create_connection(s.server_address[:2], timeout=3) as c:
+                        c.sendall(self.question(path, 1 << 20))
+                        head, _, body = c.recv(65536).partition(b"\r\n\r\n")
+                        self.assertEqual(head.split(b" ")[1], code)
+                        if not body:
+                            c.recv(65536)
+                        self.assertLess(self.ended_after(c, every), 3)
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=3) as c:
+            c.sendall(self.question(self.QUESTIONS[2], 50, "Origin: https://evil.example"))
+            self.assertIn(b" 403 ", c.recv(65536).split(b"\r\n")[0])
+
+    def test_a_question_with_access_that_stalls_is_ended(self):
+        for peer, paths in ((TAILNET, self.QUESTIONS[:2]), (None, self.QUESTIONS[2:])):
+            with mock.patch.object(front_door_app, "BODY_S", 0.6), serving(self.door, peer) as s:
+                for path in paths:
+                    for every in (None, 0.1):
+                        with self.subTest(path, every=every), \
+                                mock.patch.object(dashboard.hub_metrics, "record") as record, \
+                                socket.create_connection(s.server_address[:2], timeout=5) as c:
+                            c.sendall(self.question(path, 5000, f"X-Ensemble-Token: {TOKEN}"))
+                            took = self.ended_after(c, every)
+                            self.assertGreater(took, 0.4)
+                            self.assertLess(took, 3)
+                            self.assertTrue(wait(lambda: record.called))
+                            self.assertEqual([(r.args[0], r.args[2]) for r in record.call_args_list],
+                                             [("POST " + path, True)])
+
+    def test_a_refused_question_with_its_body_is_as_today(self):
+        """Its connection goes on, also after a long body nobody read."""
+        asks = [("POST", p, h, b) for p in self.QUESTIONS for b in (b"{}", b"x" * 900_000)
+                for h in ({}, {"X-Ensemble-Token": TOKEN + "x"})]
+        for ask_, a, b in self.both(*asks, peer=TAILNET):
+            with self.subTest(ask_[:3]):
+                self.assertEqual((a[0], a), (403 if "agent" in ask_[1] else 401, b))
+        with mock.patch.object(dashboard.hub_metrics, "record") as record, serving(self.door, TAILNET) as s:
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+            for _, path, headers, body in asks:
+                self.assertIn(ask(s, "POST", path, headers, body, conn=c)[0], (401, 403))
+            c.close()
+            self.assertTrue(wait(lambda: record.call_count >= len(asks)))
+            self.assertEqual(record.call_count, len(asks))
+
     def test_an_unchanged_page_is_a_304(self):
         with serving(self.door) as s:
             for path in ("/", "/static/hub-line.js"):

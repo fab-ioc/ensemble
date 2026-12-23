@@ -55,6 +55,7 @@ PIECE = 1 << 20
 STOP_S = 2.0                    # a stopping server waits this long for answers being sent
 LINE_MAX = 1 << 16              # http.server's own limit of a request line
 BODY_MAX = 1 << 20              # a question's body, held here; a longer one passes through
+BODY_S = 30.0                   # and it has to be here, whole, this long after its headers
 # Answered on the event loop, only as a GET of exactly this path; anything else
 # about them (a HEAD, an escaped spelling) goes the way of every other request.
 NATIVE = ("/api/changes", "/api/events")
@@ -463,6 +464,18 @@ def _body_length(scope) -> int | None:
     return int(raw) if raw.isdigit() and b"transfer-encoding" not in sent else None
 
 
+async def _whole_body(receive) -> bytes | None:
+    """A request's body; None when its client left before the end of it."""
+    pieces, more = [], True
+    while more:
+        msg = await receive()
+        if msg["type"] != "http.request":
+            return None
+        pieces.append(msg["body"])
+        more = msg["more_body"]
+    return b"".join(pieces)
+
+
 class Reads:
     """Every request without a route of its own: a read (request_kinds.moved)
     is answered here, by today's Handler on a thread; the rest passes through."""
@@ -479,6 +492,13 @@ class Reads:
         length = _body_length(scope)
         return length is not None and length <= (BODY_MAX if scope["method"] == "POST" else 0)
 
+    def _let_in(self, scope) -> bool:
+        """The access check alone, on a Handler of its own: what it writes is dropped."""
+        try:
+            return _Asked(self.front, scope).h.lets_in_post()
+        except BrokenPipeError:     # refused, and the client has left
+            return False
+
     async def __call__(self, scope, receive, send) -> None:
         if not self.takes(scope):
             await pass_through(scope, receive, send)
@@ -489,17 +509,19 @@ class Reads:
         except http.client.HTTPException:   # too many headers, or too long: a 431
             await pass_through(scope, receive, send)
             return
-        if scope["method"] == "POST":
-            body, more = b"", True
-            while more:
-                msg = await receive()
-                if msg["type"] != "http.request":   # the client left before it had asked
-                    hub_metrics.record(hub_metrics.route_of("POST", asked.h.path), time.monotonic() - began, True)
-                    return
-                body += msg["body"]
-                more = msg["more_body"]
-            asked.has_body(body)
         conn: Connection = scope["state"]["connection"]
+        # Who has no access is refused without waiting for the body, by the
+        # answer below: the same checks refuse there before they read it.
+        if scope["method"] == "POST" and self._let_in(scope):
+            try:
+                body = await asyncio.wait_for(_whole_body(receive), BODY_S)
+            except asyncio.TimeoutError:
+                body = None
+                await conn.hang_up()
+            if body is None:        # the client left, or stalled, before it had asked
+                hub_metrics.record(hub_metrics.route_of("POST", asked.h.path), time.monotonic() - began, True)
+                return
+            asked.has_body(body)
         try:
             if await self.workers.run(asked.h.answer_in_memory):
                 await asked.send(send)

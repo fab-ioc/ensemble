@@ -26623,15 +26623,28 @@ class Handler(BaseHTTPRequestHandler):
             # already kept, and a traceback per hook would only fill the log.
             self.close_connection = True
 
-    def _agent_hook_body(self) -> tuple[bool, object]:
-        """``(ok, payload)`` of a hook script's post: this machine only, never
-        from a page on another site, a short JSON body. When not ok, the
-        refusal has been answered."""
+    def _hook_gate(self) -> bool:
+        """Whether a hook script's post may proceed: this machine only, never
+        from a page on another site. When not, the refusal has been answered."""
         if not self._is_local():
             self._send_json(403, {"error": "loopback_only"})
-            return False, None
+            return False
         if self.headers.get("Origin") and not self._same_origin_request():
             self._send_json(403, {"error": "cross_origin"})
+            return False
+        return True
+
+    def lets_in_post(self) -> bool:
+        """The access check do_POST makes before it reads the body of one of
+        the reads that are POSTs, by itself (front_door_app.Reads)."""
+        if urlparse(self.path).path == ARTIFACT_CHECK_PATH:
+            return self._hook_gate()
+        return self._gate()
+
+    def _agent_hook_body(self) -> tuple[bool, object]:
+        """``(ok, payload)`` of a hook script's post (_hook_gate), a short
+        JSON body. When not ok, the refusal has been answered."""
+        if not self._hook_gate():
             return False, None
         raw = self.headers.get("Content-Length")
         try:                                # isdigit() also passes "²", int() does not
