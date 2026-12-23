@@ -357,8 +357,8 @@ if os.environ.get("PERF_SAMPLE") == "1":
 def _after_boot() -> None:
     # Started (begin() ran), then ready: the first task list is read, as on
     # a hub the CEO has had open a while.
-    while D.startup.is_ready():
-        time.sleep(0.05)
+    while not D.startup._state["readyAt"] and D.startup.is_ready():
+        time.sleep(0.05)        # before begin(); a small state can be ready between two looks
     while not D.startup.is_ready():
         time.sleep(0.2)
     for rid in filter(None, args.live.split(",")):
