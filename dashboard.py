@@ -21266,15 +21266,16 @@ def holds_a_lock() -> bool:
     return bool(getattr(_HOLDING, "n", 0))
 
 
-def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0, answer_s: float | None = None) -> None:
+def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0, answer_s: float | None = None, until=None) -> None:
     """A read the hub does behind the pages (a chat read ahead, a thread
     build) stands aside while a page's request is being answered: both need
     the one interpreter, and a one-agent chat opened while the hub just
     started read its chats ahead took ~2.6 s for ~0.17 s of work (#247).
     ``quiet_s``: and until no page asked for that long (a page opening asks
     several things in a row). ``answer_s``: for a request up to this old
-    (PAGE_ANSWER_S): one already slow needs it most (ED-523). Never waits on a
-    request thread, nor for more than ``most_s``."""
+    (PAGE_ANSWER_S): one already slow needs it most (ED-523). ``until``: ends
+    as soon as it says so. Never waits on a request thread, nor for more than
+    ``most_s``."""
     answer_s = PAGE_ANSWER_S if answer_s is None else answer_s
     me = threading.get_ident()
     if me in _ANSWERING or holds_a_lock():
@@ -21282,7 +21283,7 @@ def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0, answer_s: float | 
     end = time.monotonic() + most_s
     while True:
         now = time.monotonic()
-        if now >= end or (not any(now - t < answer_s for i, t in list(_ANSWERING.items()) if i not in _LONG)
+        if now >= end or (until is not None and until()) or (not any(now - t < answer_s for i, t in list(_ANSWERING.items()) if i not in _LONG)
                           and now - _ANSWERED[0] >= quiet_s):
             return
         time.sleep(0.005)

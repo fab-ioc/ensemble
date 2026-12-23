@@ -27,6 +27,8 @@ IDX_FIELDS = sorted("""also answered builtAt by_mid cards channel checks hidden 
 THREAD_FIELDS = sorted("""autoTitle chosen id lastAt lastMid lastPoAt lastPoMid lastWho members named openPoints
     openQuestions poUnread points replies root rootTs rootWho state task title unread updatedAt who whoLabels
     workCount workLastMid""".split())
+REC_FIELDS = {"user": sorted("kind mid pts re role sid ts turn words".split()),
+              "agent": sorted("ask live mid re role sid ts turn".split())}
 
 
 class FileThreads(tp._World):
@@ -158,12 +160,37 @@ class FileThreads(tp._World):
         self.building()
         self.went_on()
         threads.archive(self.rid, ["P1"], now=time.time())
-        for q in ({"thread": "P9"}, {"pick": "m:new"}, {"thread": "P1"}):
+        for q in ({"thread": "P9"}, {"pick": "m:new"}):
             status, j = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}"
                                  + "".join(f"&{k}={v}" for k, v in q.items()))
             self.assertEqual((status, j), (503, {"error": "threads_not_read"}), q)
         j = self.owner(room=self.rid)
         self.assertNotIn("P1", [c.get("thread") for c in j["choices"]], "put away since: not offered")
+
+    def test_a_thread_put_away_or_deleted_is_said_while_the_chat_stays_busy(self):
+        # Review 1: each ask failed for as long as the chat went on.
+        threads.archive(self.rid, ["P1"], now=time.time())
+        threads.delete(self.rid, chatroom.get_room(self.rid, public=False), ["P2"], now=time.time())
+        self.building()
+        self.went_on()
+        j = self.owner(room=self.rid, thread="P1", pick="P2")
+        self.assertEqual({g["id"]: g["why"] for g in j["gone"]}, {"P1": "closed", "P2": "gone"})
+        self.assertEqual((j["room"], j["thread"]), (self.rid, ""), "its main chat stands in")
+
+    def test_a_deleted_thread_a_later_message_started_again_is_offered(self):
+        threads.delete(self.rid, chatroom.get_room(self.rid, public=False), ["P2"], now=self.t0 + 600)
+        self.add("sid-1", tp.turn("assistant", "Re P2: one more thing.", self.t0 + 700))
+        idx = self.rebuild() or threads.build(self.rid)
+        self.assertIn("P2", idx["threads"])
+        j = self.owner(room=self.rid, thread="P2")
+        self.assertEqual(self.places(j)[0], ("thread", "P2", "opener"))
+        self.assertIn("P2", [m["id"] for m in threads.file_places(self.rid, None)["listed"]])
+
+    def test_a_message_never_threaded_and_put_away_is_closed(self):
+        idx = {"threads": {}, "by_mid": {"s:1": {"ts": 5.0}}, "hidden": set()}
+        side = {"deleted": {}, "archived": {}}
+        self.assertEqual(threads._place_now(idx, side, "m:s:1"), "live")
+        self.assertEqual(threads._place_now(idx, {**side, "archived": {"m:s:1": 9.0}}, "m:s:1"), "closed")
 
     def test_a_chat_never_read_offers_its_main_chat_and_no_thread(self):
         self.building()
@@ -180,6 +207,9 @@ class FileThreads(tp._World):
         self.assertEqual(warm_cache.THREADS_FORMAT, 1)
         self.assertEqual(sorted(idx), IDX_FIELDS)
         self.assertEqual(sorted(idx["threads"]["P2"]), THREAD_FIELDS)
+        for r in idx["recs"]:
+            self.assertEqual(sorted(r), REC_FIELDS[r["role"]])
+        self.assertTrue(all(isinstance(m, str) for m in idx["channel"]))
 
     # ---- a thread gone since ---------------------------------------------
 

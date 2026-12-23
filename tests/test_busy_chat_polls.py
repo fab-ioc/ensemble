@@ -247,10 +247,14 @@ class OneBuildAtATime(tp._World):
         self.assertEqual(self.keeps, [True])
         self.assertEqual({id(x) for x in got + seen}, {id(out[0])})
 
+    def another_is_going_on(self):
+        """Another chat's long build has the turn until the test ends."""
+        threads._GOING[:] = [1, time.monotonic()]
+        self.addCleanup(threads._GOING.__setitem__, slice(None), [0, 0.0])
+
     def test_long_builds_behind_the_pages_take_turns_and_a_page_takes_none(self):
         # ED-523: some ten side by side after a start, each request queueing behind all.
-        self.assertTrue(threads._GATE.acquire(timeout=1))       # another chat's build is going on
-        self.addCleanup(lambda: threads._GATE.release() if threads._GATE._is_owned() else None)
+        self.another_is_going_on()
         self.go.set()
         ts, out = self.ask()
         self.waiting(ts)
@@ -264,18 +268,52 @@ class OneBuildAtATime(tp._World):
             more, got = self.ask()              # it took no time last: it takes no turn
             more[0].join(5)
         self.assertEqual(len(got), 1)
-        threads.forget(self.rid)
-        with mock.patch.object(threads, "GATE_WAIT_S", 0.5):
-            more, got = self.ask()              # nor does it wait for ever
-            more[0].join(5)
-        self.assertEqual(len(got), 1)
 
-    def test_a_build_ends_under_a_steady_stream_of_requests(self):
-        # #266: one that always stood aside left the chat minutes old.
+    def test_builds_longer_than_the_wait_never_all_go_together(self):
+        going, most, lock, done = [0], [0], threading.Lock(), []
+
+        def one():
+            run = threads._Run((), True, False, 0)
+            with threads._turn_to_build(None, run):
+                with lock:
+                    going[0] += 1
+                    most[0] = max(most[0], going[0])
+                time.sleep(0.3)
+                with lock:
+                    going[0] -= 1
+            done.append(1)
+        with mock.patch.object(threads, "GATE_WAIT_S", 0.2):
+            ts = [threading.Thread(target=one, daemon=True) for _ in range(10)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(10)
+        self.assertEqual(len(done), 10, "each has its turn")
+        self.assertLessEqual(most[0], 3)
+        self.assertEqual((threads._QUEUE, threads._GOING[0]), ([], 0))
+
+    def test_a_build_that_waited_is_made_of_the_chat_as_it_is_then(self):
+        self.another_is_going_on()
         self.go.set()
-        dashboard._ANSWERING[-523] = time.monotonic() + 3600      # always one being answered
-        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
-        work, steps = 0.004, 100
+        ts, out = self.ask()
+        self.waiting(ts)
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 5))
+        with threads._TURNS:
+            threads._GOING[0] = 0
+        ts[0].join(10)
+        self.assertTrue(any("legend" in r["turn"].get("text", "") for r in out[0]["recs"]))
+        self.assertIs(threads.build(self.rid), out[0], "and kept as what it is made of")
+
+    def test_a_chat_opened_with_nothing_to_show_takes_no_turn(self):
+        self.another_is_going_on()
+        self.go.set()
+        with mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is me):
+            me = threading.current_thread()
+            self.assertIsNone(threads.ready(self.rid, dashboard.chatroom.get_room(self.rid)))
+            self.assertTrue(self.began.wait(5))
+
+    def slow_balloons(self, work=0.004, steps=100):
+        real = threads.balloons
 
         def slow(room, led, on_session=None, on_turn=None):
             for i in range(steps):
@@ -284,8 +322,38 @@ class OneBuildAtATime(tp._World):
                     pass
                 on_session(i + 1, steps)
             return real(room, led)
-        real = threads.balloons
-        with mock.patch.object(threads, "balloons", slow), mock.patch.object(threads, "YIELD_BUDGET_S", 0.1):
+        return mock.patch.object(threads, "balloons", slow)
+
+    def test_a_build_does_not_stand_aside_for_the_request_that_waits_for_it(self):
+        # Review 1: 2 s of work took a real waiting request 4.9 s.
+        self.go.set()
+        took = []
+
+        def request():
+            dashboard._ANSWERING[threading.get_ident()] = time.monotonic()
+            try:
+                t = time.monotonic()
+                threads.build(self.rid)
+                took.append(time.monotonic() - t)
+            finally:
+                dashboard._ANSWERING.pop(threading.get_ident(), None)
+        with self.slow_balloons():
+            ts, _out = self.ask()               # built in the background
+            self.assertTrue(self.began.wait(5))
+            r = threading.Thread(target=request, daemon=True)
+            r.start()
+            r.join(20)
+            ts[0].join(20)
+        self.assertLess(took[0], 0.4 + 0.3, "its work, nothing on top")
+
+    def test_a_build_ends_under_a_steady_stream_of_requests(self):
+        # #266: one that always stood aside left the chat minutes old.
+        self.go.set()
+        dashboard._ANSWERING[-523] = time.monotonic() + 3600      # always one being answered
+        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
+        work, steps = 0.004, 100
+        slow = self.slow_balloons
+        with slow(), mock.patch.object(threads, "YIELD_BUDGET_S", 0.1):
             t = time.monotonic()
             ts, out = self.ask()
             ts[0].join(20)
@@ -293,7 +361,7 @@ class OneBuildAtATime(tp._World):
         self.assertEqual(len(out), 1)
         self.assertGreater(took, 1.5 * work * steps, "it does stand aside")
         self.assertLess(took, 4 * work * steps + 0.5, "about twice its work, no more")
-        with mock.patch.object(threads, "balloons", slow), mock.patch.object(threads, "YIELD_MAX_S", 0.05):
+        with slow(), mock.patch.object(threads, "YIELD_MAX_S", 0.05):
             threads.forget(self.rid)
             t = time.monotonic()
             ts, out = self.ask()
@@ -305,8 +373,7 @@ class OneBuildAtATime(tp._World):
         self.go.set()
         dashboard._ANSWERING[-523] = time.monotonic() + 3600
         self.addCleanup(dashboard._ANSWERING.pop, -523, None)
-        self.assertTrue(threads._GATE.acquire(timeout=1))
-        self.addCleanup(threads._GATE.release)
+        self.another_is_going_on()
         with mock.patch.object(threads, "GATE_WAIT_S", 1.0), mock.patch.object(threads, "YIELD_BUDGET_S", 0.5):
             t = time.monotonic()
             threads.ready(self.rid, dashboard.chatroom.get_room(self.rid))
@@ -317,8 +384,7 @@ class OneBuildAtATime(tp._World):
 
     def test_a_build_a_page_may_be_locked_out_by_takes_no_turn(self):
         self.go.set()
-        self.assertTrue(threads._GATE.acquire(timeout=1))
-        self.addCleanup(threads._GATE.release)
+        self.another_is_going_on()
         with mock.patch.object(dashboard, "holds_a_lock", lambda: True):
             ts, out = self.ask()
             ts[0].join(5)

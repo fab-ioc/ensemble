@@ -28,7 +28,7 @@ FORMAT = 4
 # even until it is made again: this code cannot read it (its shape), or the
 # rules it was made by put things where they must no longer be seen. A thread
 # build's fields are pinned by tests/test_file_threads.py; a task list row
-# needs none: every reader copes with a row that lacks a field.
+# is pinned by none: raise ROWS_FORMAT when a reader needs a field it had not.
 ROWS_FORMAT = 1
 THREADS_FORMAT = 1
 _CODE_VERSION = ""

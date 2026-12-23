@@ -139,7 +139,7 @@ YIELD_MAX_S = 20.0              # … and at most this in all: a build always en
 YIELD_STEP_S = 0.02             # … never for less than this at a time
 YIELD_ANSWER_S = 20.0           # … for a page's request up to this old
 GATE_FROM_S = 1.0               # a build in the background expected to take this long waits its turn (ED-523)
-GATE_WAIT_S = 15.0              # … for at most this long, then goes on beside the other
+GATE_WAIT_S = 15.0              # … beside one that takes longer, one more goes each time this has passed
 SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
 # #484: a big PO chat (15,000 messages, 500 sessions) takes seconds to build,
 # and while its PO works it changes every few seconds: built again at once on
@@ -177,7 +177,10 @@ _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed
 copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
 copies.share("threads.typing", _LOCK, _TYPING, own=True)
 _BUILDING: set = set()
-_GATE = threading.RLock()           # the long build in the background going on now (ED-523)
+_TURNS = threading.Condition()      # the long builds in the background take turns (ED-523):
+_QUEUE: list = []                   # … those waiting, first come first
+_GOING: list = [0, 0.0]             # … how many have a turn, and when the last one got it
+_TURN = threading.local()           # mine: this thread builds in its turn
 _RUNS: dict[str, "_Run"] = {}       # room id -> the build going on now, whoever asked for it (ED-522)
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
@@ -2095,12 +2098,13 @@ class _Run:
 
 
 def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
-          keep: bool = True) -> dict | None:
+          keep: bool = True, wanted: bool = False) -> dict | None:
     """The chat's threads, worked out again only when one of its transcripts,
     its ledger or its record changed. None for a chat that is not threaded.
     ``keep=False`` (the inbox, #302): a look only — the record is not written
     (no ``since``, no replies paired for good) and the index is not kept for
-    the chat's own view, whose first build still does both.
+    the chat's own view, whose first build still does both. ``wanted``:
+    somebody waits for it though this thread answers no request.
 
     A chat is built once at a time (ED-522: after a start the page, the inbox
     and a file's owner each built the largest one side by side, 40 to 80 s).
@@ -2128,9 +2132,11 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
             run = _RUNS.get(room_id)
             if run is None:
                 mine = _RUNS[room_id] = _Run(sig, keep, show_progress, rows)
+                mine.wanted = mine.wanted or wanted
                 break
             run.show = run.show or show_progress
-            run.wanted = run.wanted or _d.answering()
+            # One with a turn waits for one that may still queue: it goes at once.
+            run.wanted = run.wanted or wanted or _d.answering() or getattr(_TURN, "mine", False)
         if run.thread == threading.get_ident():     # a build that asks for its own chat: never wait on oneself
             return _build(room_id, room, sig, keep, _Run(sig, keep, False, rows))
         if not run.done.wait(RUN_WAIT_S):
@@ -2144,7 +2150,14 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         now = _d.chatroom.get_room(room_id)
         room = _d.chatroom.read_once(now) if now is not None else room
     try:
-        with _turn_to_build(hit[1] if hit is not None else None, mine):
+        with _turn_to_build(hit[1] if hit is not None else None, mine) as waited:
+            if waited:      # the chat may have gone on: made of what it is now
+                mine.began = time.monotonic()
+                now = _d.chatroom.get_room(room_id)
+                room = _d.chatroom.read_once(now) if now is not None else room
+                sig, rows = _signature(room_id, room, _led_sig(room_id)), len(room.get("messages") or [])
+                with _LOCK:
+                    mine.sig, mine.rows = sig, rows
             mine.idx = _build(room_id, room, sig, keep, mine)
         return mine.idx
     except BaseException as e:
@@ -2160,20 +2173,39 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
 def _turn_to_build(last: dict | None, run: _Run):
     """Long builds in the background go one after the other (ED-523): after a
     start some ten ran side by side, and at each file a page's request looked
-    at, it queued behind all of them for the interpreter. A build a request
-    waits for, one that took under GATE_FROM_S last time, and one made under a
-    lock a page may wait on go at once; the others wait GATE_WAIT_S at most."""
-    if (last is not None and _num(last.get("took")) < GATE_FROM_S) or _d.holds_a_lock():
-        yield
+    at, it queued behind all of them for the interpreter. A build somebody
+    waits for, one that took under GATE_FROM_S last time, one made within
+    another's turn and one made under a lock a page may wait on go at once.
+    The others go in the order they came, the first of them after GATE_WAIT_S
+    beside one that takes longer: one more at a time, never all together.
+    Gives whether it had to wait."""
+    if (run.wanted or getattr(_TURN, "mine", False) or _d.holds_a_lock()
+            or (last is not None and _num(last.get("took")) < GATE_FROM_S)):
+        yield False
         return
-    end, held = time.monotonic() + GATE_WAIT_S, False
-    while not (held or run.wanted or time.monotonic() >= end):
-        held = _GATE.acquire(timeout=0.1)
+    me, held, waited = object(), False, False
+    with _TURNS:
+        _QUEUE.append(me)
+        try:
+            while not run.wanted:
+                if _QUEUE[0] is me and (not _GOING[0] or time.monotonic() - _GOING[1] >= GATE_WAIT_S):
+                    held = True
+                    _GOING[:] = [_GOING[0] + 1, time.monotonic()]
+                    break
+                waited = True
+                _TURNS.wait(0.1)
+        finally:
+            _QUEUE.remove(me)
+            _TURNS.notify_all()
+    _TURN.mine = held
     try:
-        yield
+        yield waited
     finally:
+        _TURN.mine = False
         if held:
-            _GATE.release()
+            with _TURNS:
+                _GOING[0] -= 1
+                _TURNS.notify_all()
 
 
 def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
@@ -2198,8 +2230,9 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
         w0 = time.monotonic()
         worked = w0 - began - waited[0]
         left = min(YIELD_MAX_S, YIELD_BUDGET_S + YIELD_SHARE * worked) - waited[0]
-        if left >= YIELD_STEP_S:
-            _d.yield_to_pages(most_s=min(1.0, left), answer_s=YIELD_ANSWER_S)
+        if left >= YIELD_STEP_S and not run.wanted:      # never for the one that waits for it,
+            _d.yield_to_pages(most_s=min(1.0, left), answer_s=YIELD_ANSWER_S,       # … nor on, once it does
+                              until=lambda: run.wanted)
             waited[0] += time.monotonic() - w0
         if run.show:
             progress.set_progress(key, phase, done, total)
@@ -2526,8 +2559,8 @@ def index_after(room_id: str, since: float, wait_s: float | None = None) -> dict
             hit = _INDEX.get(room_id)
             began = _KEPT_FROM.get(room_id, 0.0)
             run = _RUNS.get(room_id)
-            if run is not None and _d.answering():
-                run.wanted = True       # a request waits for it: it takes no turn
+            if run is not None:
+                run.wanted = True       # waited for here: it takes no turn and stands aside for nobody
         if hit is not None and (hit[0] == sig or began >= since):
             return _names_now(room_id, hit[1])
         if time.time() >= end:
@@ -2792,7 +2825,10 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
         hit = _INDEX.get(room_id)
         if hit is not None and hit[0] == sig:
             return hit[1]
+        opening = hit is None and _d.answering()    # a page has nothing to show till it is built (ED-523)
         if room_id in _BUILDING:
+            if opening and room_id in _RUNS:
+                _RUNS[room_id].wanted = True
             return _names_now(room_id, hit[1]) if hit is not None else None
         last = _BUILT.get(room_id)
         if hold and hit is not None and last is not None and time.time() < last[0] + _rebuild_gap(last[1]):
@@ -2811,7 +2847,7 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     def run():
         t0, made = time.time(), None
         try:
-            made = build(room_id, _d.chatroom.read_once(room), show_progress=hit is None)
+            made = build(room_id, _d.chatroom.read_once(room), show_progress=hit is None, **({"wanted": True} if opening else {}))
             with _LOCK:
                 _KEPT_FROM[room_id] = t0
         except Exception as e:      # noqa: BLE001 — the next poll tries again
@@ -2979,34 +3015,50 @@ class NotRead(Exception):
     """The chat's threads are not read yet, or not since a thread asked for changed."""
 
 
-def _surely_live(idx: dict, side: dict, tid: str) -> bool:
-    """Whether a thread is live by an index that may be from before the chat's
-    latest messages: it is there, and nobody put it away or deleted it since."""
-    if tid in side["deleted"]:
-        return False
-    th = idx["threads"].get(tid)
-    if th is None:
-        return tid.startswith("m:") and tid[2:] in idx["by_mid"] and tid[2:] not in idx.get("hidden", ())
-    put = _num(side["archived"].get(tid))
-    return not th.get("archived") and not (put and _num(th.get("updatedAt")) <= put)
+def _place_now(idx: dict, side: dict, tid: str) -> str:
+    """What an index and the record as it is now say of a thread: "live",
+    "closed" (put away, nothing after it), "gone" (deleted, nothing after
+    it), or "" for one the index does not know: of a current index that is
+    gone, of an older one it may be new."""
+    if _deleted_since(idx, tid, side["deleted"].get(tid)):
+        return "gone"
+    put, th = _num(side["archived"].get(tid)), idx["threads"].get(tid)
+    if th is not None:
+        return "closed" if put and _num(th.get("updatedAt")) <= put else "live"
+    r = idx["by_mid"].get(tid[2:]) if tid.startswith("m:") else None
+    if r is None:
+        return ""
+    if put and _num(r.get("ts")) <= put:
+        return "closed"
+    return "" if tid[2:] in idx.get("hidden", ()) else "live"
 
 
 def _places_index(room_id: str, room: dict, asked: list[str], wait_s: float) -> dict:
     """The index :func:`file_places` answers from without waiting for a build
-    (ED-523): the last one, a new one started behind it. It is believed about a
-    thread asked for only when that is live in it; that one is closed, gone or
-    not there yet is for a current index to say, waited for ``wait_s`` at
-    most. :class:`NotRead` when it did not come."""
+    (ED-523): the last one, a new one started behind it, when each thread
+    asked for is live by it. Else a newer one is waited for, ``wait_s`` at
+    most: a message since may have opened a closed thread again. With none by
+    then, the last one still says closed or gone where the record does (true
+    when it was read; the page says so, and the main chat stands in).
+    :class:`NotRead` for a thread it does not know, or a chat never read."""
     since = time.time()
-    idx = ready(room_id, room, hold=False)
-    if idx is not None:
-        side = load_side(room_id)
-        if all(_surely_live(idx, side, t) for t in asked):
+    end = since + wait_s
+    while True:
+        idx = ready(room_id, room, hold=False)
+        said = set()
+        if idx is not None:
+            side = load_side(room_id)
+            said = {_place_now(idx, side, t) for t in asked}
+            if said <= {"live"}:
+                return idx
+        now = index_after(room_id, since, min(0.2, max(0.0, end - time.time())))
+        if now is not None:
+            return now
+        if time.time() >= end:
+            if idx is None or "" in said:
+                raise NotRead(room_id)
             return idx
-    idx = index_after(room_id, since, wait_s)
-    if idx is None:
-        raise NotRead(room_id)
-    return idx
+        room = _d.chatroom.get_room(room_id) or room
 
 
 def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS,
@@ -3034,10 +3086,15 @@ def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS
     idx = _names_now(room_id, idx) or idx
     names = None
     out: dict = {}
+    side = load_side(room_id)
     for tid in asked:
-        th = idx["threads"].get(tid)
-        if th is not None:
-            out[tid] = {"gone": "closed", "title": th.get("title") or ""} if th.get("archived") else _meta(th)
+        th, at = idx["threads"].get(tid), _place_now(idx, side, tid)
+        if at == "closed":
+            out[tid] = {"gone": "closed", "title": (th or {}).get("title") or ""}
+        elif at == "gone":
+            out[tid] = {"gone": "gone"}
+        elif th is not None:
+            out[tid] = _meta(th)
         elif tid.startswith("m:") and tid[2:] in idx["by_mid"] and tid[2:] not in idx.get("hidden", ()):
             r = idx["by_mid"][tid[2:]]
             if names is None:
@@ -3046,8 +3103,7 @@ def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS
                         "points": [], "updatedAt": r["ts"], "new": True}
         else:
             out[tid] = {"gone": "gone"}
-    side = load_side(room_id)
-    listed = [m for m in _listed(idx, _replied(idx)) if _surely_live(idx, side, m["id"])]
+    listed = [m for m in _listed(idx, _replied(idx)) if _place_now(idx, side, m["id"]) == "live"]
     return {"listed": listed[:max(0, n)], "asked": out}
 
 
