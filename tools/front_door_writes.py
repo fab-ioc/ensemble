@@ -79,6 +79,8 @@ def look(room, keep):
 
 ONE = [{"agent": "claude", "model": "", "role": "engineer"}]
 CAP = {"id": "<cap>"}
+LARGE = b"large   " * 400_000      # 3.2 MB
+
 WRITES = [
     # projects
     W("/api/projects/new", {"name": "Replay <n>", "kind": "documents", "path": "<home>/EnsembleProjects/replay-<n>", "makeFolder": True},
@@ -163,6 +165,11 @@ WRITES = [
     W("/api/files/mkdir", {"project": "<project>", "path": "notes"}),
     W("/api/files/upload?project=<project>&path=notes/a%20b.bin", raw=bytes(range(256)) * 1200),
     W("/api/files/upload?project=<project>&path=../out.txt", raw=b"no"),
+    # refused while most of the body is still to come (dashboard.BODY_DRAIN_MAX)
+    W("/api/files/upload?project=<project>&path=notes/a%20b.bin", raw=LARGE),
+    W("/api/files/upload?project=none&path=a.bin", raw=LARGE),
+    W("/api/room/attachment?room=room-none&name=a.bin", raw=LARGE),
+    W("/api/projects/icon", raw=LARGE),
     W("/api/files/move", {"project": "<project>", "from": "notes/a b.bin", "to": "notes/c.bin", "overwrite": False}),
     W("/api/files/mkdir", {"project": "<project>", "path": "gone"}),
     W("/api/files/delete", {"project": "<project>", "path": "gone"}),
@@ -417,7 +424,7 @@ class Hub:
     # What a hub makes up: an id is named by when it was first seen, a time by being one.
     ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
                     r"|(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])|(?<![0-9A-Za-z])[0-9a-f]{32}(?![0-9A-Za-z])"
-                    r"|(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{8,24}(?![0-9A-Za-z])"
+                    r"|(?<![0-9A-Za-z])[0-9a-f]{8,24}(?![0-9A-Za-z])"
                     r"|(?<=ensemble_captures_PORT=)[\w-]{43}(?=;)")
     WHEN = re.compile(r"\b20\d\d-\d\d-\d\d[T ]\d\d[:.]\d\d([:.]\d\d)?([.,]\d+)?(Z|[+-]\d\d:?\d\d)?")
 
@@ -458,7 +465,7 @@ class Hub:
     # --- what it saved ---------------------------------------------------------
     # Its own process's, or measurements of it: not what a write saved.
     OWN = re.compile(r"^\.ensemble/(logs|cache|usage|update|pace-history\.json|geometries\.json|editors\.json"
-                     r"|access-token\.txt|hub\.lock|restart-drain\.json)(/|$)|/\.(git|history)/|-(wal|shm|journal)$|\.lock$|\.tmp$")
+                     r"|access-token\.txt|hub\.lock)(/|$)|/\.(git|history)/|-(wal|shm|journal)$|\.lock$|\.tmp$")
 
     def files(self) -> dict:
         return {str(f.relative_to(self.home)): f for d in (self.home / x for x in os.listdir(self.home)) if not d.is_symlink()
@@ -503,6 +510,7 @@ class Hub:
                 log = git.stdout or f"none: {git.returncode}"       # 128: nothing committed yet
                 out["history of " + self.plain(str(d.parent.relative_to(self.home)))] = [
                     sorted(c.splitlines()) for c in self.plain(log).split("commit ")]
+        out["(uploads left unfinished)"] = len(list(self.home.rglob("*.upload.tmp")))
         out["(gone)"] = sorted(self.plain(n) for n in before if n not in files)
         return out
 
@@ -536,8 +544,9 @@ CHANCE = [(re.compile(where), re.compile(name)) for where, name in (
 def unlike(where: str, a, b) -> dict:
     """{its name: [today's, the front door's]} of the values that differ."""
     a, b = flat(a), flat(b)
-    if " /api/room" in where and any(v is True and k.endswith(".needs.pending") for x in (a, b) for k, v in x.items()):
+    if " /api/room" in where and len({any(v is True and k.endswith(".needs.pending") for k, v in x.items()) for x in (a, b)}) == 2:
         # A chat's open cards are read in the background; until then a hub answers the last list it had, and says so.
+        # When only one of the two still says so, their lists are of two moments.
         a, b = ({k: v for k, v in x.items() if ".needs." not in k} for x in (a, b))
     return {k: [a.get(k, "(none)"), b.get(k, "(none)")] for k in sorted(differs(a, b))
             if not any(w.search(where) and n.search(k) for w, n in CHANCE)}

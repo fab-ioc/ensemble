@@ -55,6 +55,17 @@ class Replay(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
 
+    def test_an_id_of_letters_alone_is_an_id(self):
+        self.assertEqual(fw.Hub.ID.sub("ID", "room-bceabbab room-12345678 a word"), "room-ID room-ID a word")
+
+    def test_an_upload_left_unfinished_is_seen(self):
+        hub = fw.Hub.__new__(fw.Hub)
+        hub.home, hub.port, hub.ids = self.dir, 1, {}
+        self.assertEqual(hub.state({})["(uploads left unfinished)"], 0)
+        (self.dir / "a").mkdir()
+        (self.dir / "a" / ".b.x.upload.tmp").write_bytes(b"1")
+        self.assertEqual(hub.state({})["(uploads left unfinished)"], 1)
+
     def test_nothing_differs(self):
         out = self.dir / "result.json"
         done = subprocess.run([sys.executable, str(ROOT / "tools" / "front_door_writes.py"), "--out", str(out)],

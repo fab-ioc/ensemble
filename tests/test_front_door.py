@@ -977,7 +977,70 @@ class FrontDoorTests(unittest.TestCase):
             self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"2", conn=c)[0], 200)
             self.assertTrue(wait(lambda: len(order) == 2))
             self.assertEqual(order, [b"1", b"2"])
+            # Also one that is answered on the event loop (Native).
+            go.clear()
+            order.clear()
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1", conn=c)[0], 200)
+            threading.Timer(0.3, go.set).start()
+            self.assertEqual(ask(s, "GET", "/api/changes", conn=c)[0], 200)
+            self.assertEqual(order, [b"1"])
             c.close()
+
+    def test_a_refused_upload_gets_its_answer(self):
+        """Also when most of its body is still to come: today's server reads
+        and drops the rest, so the client is not reset before it has read why."""
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.realpath(d)
+            Path(home, "there.bin").write_bytes(b"x")
+            with mock.patch.object(dashboard, "files_target", lambda p: ({"id": "p"}, home)):
+                for size in (3_000_000, 30_000_000):
+                    body = b"x" * size
+                    for path, code in (("/api/files/upload?project=p&path=there.bin", 409),
+                                       ("/api/files/upload?project=p&path=../out.bin", 400),
+                                       ("/api/room/attachment?room=room-none&name=a.bin", 404),
+                                       ("/api/projects/icon", 413)):
+                        for _ in range(3):
+                            with self.subTest(path, size=size):
+                                a, b = self.codes("POST", path, body, page=True)
+                                self.assertEqual(a, b)
+                                self.assertEqual(a[0], code, a[1][:200])
+            self.assertEqual(os.listdir(home), ["there.bin"])
+
+    def test_a_refused_upload_that_stalls_is_ended(self):
+        def what(h, body):
+            h._send_json(409, {"error": "exists"})
+            h._files_drain(h.rfile.left)
+        with mock.patch.object(Echo, "do_POST", lambda h: what(h, b"")), serving(self.door) as s, \
+                mock.patch.object(front_door_app, "STALL_S", 0.4), \
+                socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(self.question("/api/files/upload?project=p&path=a", 3_000_000) + b"some")
+            got = b""
+            while not got.endswith(b"}"):
+                got += c.recv(65536) or self.fail(f"ended early: {got!r}")
+            self.assertEqual(got.split(b" ")[1], b"409")
+            self.assertLess(self.ended_after(c), 3)
+
+    def test_an_answer_that_does_not_say_its_length_is_whole(self):
+        """Not even when its text looks like a head."""
+        def what(h, body):
+            h.send_response(200)
+            h.send_header("Connection", "close")
+            h.end_headers()
+            h.wfile.write(b"a\r\nContent-Length: 1\r\n\r\nb")
+            h.wfile.write(b"the end")
+        with self.writes_do(what), serving(self.door) as s:
+            self.assertTrue(ask(s, "POST", "/api/page-log", {}, b"1")[2].endswith(b"bthe end"))
+
+    def test_a_stop_while_a_write_runs_is_quiet(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def what(h, body):
+            h._send_json(200, {"ok": True})
+            go.wait(10)
+        with mock.patch.object(front_door_app, "STOP_S", 0.2), self.assertNoLogs("uvicorn.error", "ERROR"), \
+                self.writes_do(what), serving(self.door) as s:
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1")[0], 200)
 
     def test_a_large_file_is_not_held_whole(self):
         most, sizes = [0], []

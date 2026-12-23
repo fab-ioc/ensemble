@@ -168,6 +168,12 @@ class Connection(H11Protocol):
             if self.lost:
                 self.drop_link()
 
+    async def written(self) -> None:
+        """One request of a connection at a time, as today: the one before may
+        be a write whose handler still runs."""
+        if self.writing is not None:
+            await asyncio.wait({self.writing})
+
     def drop_link(self) -> None:
         link, self.link = self.link, None
         if link is not None:
@@ -385,7 +391,7 @@ class _Sink:
 
     def __init__(self, conn: Connection):
         self.conn, self.pieces = conn, []
-        self.whole, self.left, self.sent = None, None, False
+        self.whole, self.headed, self.left, self.sent = None, False, None, False
 
     def write(self, data) -> int:
         if self.conn.lost and self.whole is None:
@@ -398,12 +404,13 @@ class _Sink:
         return len(data)
 
     def _count(self, data) -> None:
-        if self.left is None:
+        if not self.headed:             # the head is one write
+            self.headed = True
             head, _, data = data.partition(b"\r\n\r\n")
             found = re.search(rb"(?mi)^content-length: *(\d+)\r?$", head)
-            if not found:
-                return                  # it ends with its handler
-            self.left = int(found[1])
+            self.left = int(found[1]) if found else None
+        if self.left is None:
+            return                      # it ends with its handler
         self.left -= len(data)
         if self.left <= 0:
             self.sent = True
@@ -569,8 +576,7 @@ class Answers:
     async def __call__(self, scope, receive, send) -> None:
         conn: Connection = scope["state"]["connection"]
         cycle = conn.cycle
-        if conn.writing is not None:    # one request of a connection at a time, as today
-            await asyncio.wait({conn.writing})
+        await conn.written()
         kind = self.takes(scope)
         if not kind:
             await pass_through(scope, receive, send)
@@ -606,7 +612,6 @@ class Answers:
         finally:
             _answered(scope, began)
 
-
     async def _write(self, asked, scope, receive, send, conn, cycle, began) -> None:
         length = _body_length(scope)
         if cycle.more_body and not self._let_in(scope):
@@ -624,20 +629,31 @@ class Answers:
         asked.out.whole = tell
         ran = conn.writing = asyncio.ensure_future(self.workers.run(asked.h.answer_in_memory))
         complete = asyncio.ensure_future(whole.wait())
+        open_ = False
         try:
-            await asyncio.wait({ran, complete}, return_when=asyncio.FIRST_COMPLETED)
-            if asked.out.sent or ran.result():
-                await asked.send(send)
-            else:
+            try:
+                await asyncio.wait({ran, complete}, return_when=asyncio.FIRST_COMPLETED)
+                if asked.out.sent or ran.result():
+                    # A refusal may come before the end of the body. The client
+                    # has it whole now, but uvicorn is not told that it ended:
+                    # it would close at once, and a client still sending loses
+                    # the answer. The handler reads the rest first (_files_drain).
+                    open_ = asked.out.sent and cycle.more_body
+                    await asked.send(send, more_body=open_)
+                else:
+                    await conn.hang_up()
+            except BadHead:
                 await conn.hang_up()
-        except BadHead:
-            await conn.hang_up()
-        finally:
-            complete.cancel()
-            _answered(scope, began)
-        await asyncio.wait({ran})       # what it does after its answer
-        if conn.writing is ran:
-            conn.writing = None
+            finally:
+                complete.cancel()
+                _answered(scope, began)
+            await asyncio.wait({ran})       # what it does after its answer
+            if open_:
+                await send({"type": "http.response.body", "body": b""})
+            if conn.writing is ran:
+                conn.writing = None
+        except asyncio.CancelledError:
+            pass                    # the server stops, and has ended the connection
 
 
 class Native:
@@ -651,6 +667,7 @@ class Native:
                 or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
             await self.otherwise(scope, receive, send)
             return
+        await scope["state"]["connection"].written()
         began = time.monotonic()
         try:
             asked = _Asked(self.front, scope)

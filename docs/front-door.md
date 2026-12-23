@@ -71,6 +71,9 @@ Writes, beside that:
   that did not arrive; today's server waits without a limit.
 - Its answer leaves as soon as it is complete. The next request of the same
   connection waits until the write's handler has ended, as on today's server.
+- An upload refused before all of it came gets its answer at once; the rest is
+  read and dropped before the connection ends, within today's limits, so the
+  answer is not lost to a reset connection.
 - A write without access is refused without waiting for its body.
 
 A chunked body passes through (today's server refuses it). A few reads do too: one that comes with a body it should not have, a
