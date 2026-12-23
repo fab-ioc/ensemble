@@ -439,6 +439,30 @@ class OneBuildAtATime(tp._World):
             self.assertIsNone(threads.ready(self.rid, dashboard.chatroom.get_room(self.rid)))
             self.assertTrue(self.began.wait(5))
 
+    def opened_by_a_page(self):
+        me = threading.current_thread()
+        with mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is me):
+            self.assertIsNone(threads.ready(self.rid, dashboard.chatroom.get_room(self.rid)))
+
+    def test_a_page_that_opens_a_chat_queued_already_ends_its_wait(self):
+        # Review 5: the build queued behind the pages, by ready() or by build() alone.
+        for by in ("ready", "build"):
+            with self.subTest(queued_by=by):
+                threads.forget(self.rid)
+                self.began.clear()
+                self.go.set()
+                self.another_is_going_on()
+                if by == "ready":
+                    self.assertIsNone(threads.ready(self.rid, dashboard.chatroom.get_room(self.rid)))
+                else:
+                    self.ask()
+                self.assertFalse(self.began.wait(0.5), "it waits for its turn")
+                self.opened_by_a_page()
+                self.assertTrue(self.began.wait(5), "well before GATE_WAIT_S")
+                end = time.monotonic() + 5
+                while (self.rid in threads._BUILDING or self.rid in threads._RUNS) and time.monotonic() < end:
+                    time.sleep(0.01)
+
     def slow_balloons(self, work=0.004, steps=100):
         real = threads.balloons
 
