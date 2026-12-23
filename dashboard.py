@@ -10733,7 +10733,11 @@ def _task_index() -> list[dict]:
             return _read_task_index()
     try:
         with hub_metrics.shared():      # kept for every reader: never cut short
-            return _read_task_index()
+            first, t0 = not _TASK_INDEX_LIST[0], time.monotonic()
+            got = _read_task_index()
+            if first and got:       # near TASK_INDEX_FIRST_WAIT_S those who wait would each read too
+                _restart_log(f"first task index: {len(got)} tasks in {time.monotonic() - t0:.1f}s")
+            return got
     finally:
         _TASK_INDEX_FIRST.release()
 
@@ -14740,7 +14744,7 @@ def _find_session_rows() -> list[dict]:
     for at, _gen, rows in list(_SESS_CACHE.values()):
         if best is None or at > best[0]:
             best = (at, rows)
-    return best[1] if best else next(iter(list(_SESS_SAVED.values())), [])     # a search shows them only
+    return best[1] if best else next((rows for _, rows in list(_SESS_SAVED.values())), [])     # a search shows them only
 
 
 def _find_files() -> list[list[str]]:
@@ -15068,6 +15072,8 @@ def delete_session(sid: str) -> dict:
     """Remove a session's JSONL transcript and all sidecar entries
     (labels, parents, geometries, archive). Does not touch the cwd."""
     deleted: dict = {"sessionId": sid, "files": []}
+    for n, (at, rows) in list(_SESS_SAVED.items()):     # nor in the list the last hub saved
+        _SESS_SAVED[n] = (at, [r for r in rows if r.get("sessionId") != sid])
     for jsonl in PROJ_DIR.glob(f"*/{sid}.jsonl"):
         try:
             jsonl.unlink()
@@ -15778,7 +15784,9 @@ _SESS_FIRST_SAVED = False
 # The lists the hub before this one saved (ED-523), kept apart from
 # _SESS_CACHE: load_sessions, which all that acts reads, never gives one. Only
 # shown_sessions does, to a page, until this hub has read its own.
-_SESS_SAVED: dict[int, list] = {}
+_SESS_SAVED: dict[int, tuple[float, list]] = {}     # n -> (when that hub read it, its rows)
+SAVED_NS = (300, 500)           # the lists read at each start (_warm_first_lists): no other is saved
+SAVED_LIST_OLDEST_S = 3600.0    # one read longer ago says too little of now
 _SESS_SAVED_AT = [0.0]          # when they were loaded (monotonic)
 SAVED_LIST_MOST_S = 180.0       # shown no longer than this: a list that cannot be read must say so
 
@@ -16412,6 +16420,42 @@ def load_sessions(n: int = 200) -> list[dict]:
     return [dict(r) for r in rows]      # callers may annotate rows; never the cached ones
 
 
+def _loose_running(rows: list) -> dict[str, int | None] | None:
+    """Which conversations no task holds run now, of ``rows``: {session: its
+    process}. Claude's by its session files, Codex's by its launch record: the
+    newest conversation of that folder, as the list itself tells it. None: not
+    to be told."""
+    try:
+        out = {d.get("sessionId", ""): d.get("pid") for d in _read_session_files()}
+        folder = lambda cwd: os.path.normcase(os.path.normpath(cwd)) if cwd else ""     # noqa: E731
+        codex = {folder(d.get("cwd", "")): d.get("pid") for d in sorted(
+            (d for d in _read_agent_session_files() if d.get("agent") == "codex"),
+            key=lambda d: d.get("startedAt") or 0)}
+        codex.pop("", None)
+        for r in sorted((r for r in rows if r.get("agent") == "codex" and not r.get("roomId")),
+                        key=lambda r: -(r.get("updatedAt") or 0)):
+            at = folder(r.get("cwd") or "")
+            if at in codex:
+                out[r.get("sessionId", "")] = codex.pop(at)
+        return out
+    except Exception as e:      # noqa: BLE001 — not known is not "not running"
+        print(f"[sessions] what runs was not read: {e!r}", flush=True)
+        return None
+
+
+def _task_made_since(at: float, listed: set, files: dict) -> bool:
+    """Whether a task not ``listed`` was made since ``at`` (less the time a
+    list takes to be read)."""
+    since = at - 120
+    for name, sig in files.items():
+        rid = filetable.as_path(name).stem
+        if rid not in listed and sig[2] / 1e9 >= since:
+            room = chatroom.get_room(rid, copy_room=False, messages=False)
+            if room and (room.get("createdAt") or 0) >= since:
+                return True
+    return False
+
+
 # What a row says of this moment, as it is for a task nothing runs in.
 _SAVED_ROW_NOW = {"isLive": False, "pid": None, "idleSeconds": None, "currentTheme": "",
                   "runSince": None, "doing": None, "idleSince": None, "resuming": False}
@@ -16422,14 +16466,16 @@ def saved_sessions(n: int) -> list[dict] | None:
     its own; None once that is there (or none was saved). Never for anything
     that acts: it asks load_sessions, which waits.
 
-    Whether a task's agents run is read now, and none is shown as working. A
-    task deleted since is left out, a session archived since is marked so, and
-    a task the hub has in memory shows its column, priority and title of now:
-    a card a person just moved does not jump back."""
-    rows = _SESS_SAVED.get(n)
+    Whether a task's agents or a person's own conversation run is read now
+    (not to be told: it counts as running, so the page offers neither Open nor
+    Delete), and none is shown as working. What was deleted since is left out,
+    archived is as of now, and a task the hub has in memory shows its column,
+    priority, title and whether it started as of now: a card a person just
+    moved does not jump back. A task made since is not in it: None then."""
+    at, rows = _SESS_SAVED.get(n) or (0.0, None)
     if rows is None or n in _SESS_CACHE:
         return None
-    if time.monotonic() - _SESS_SAVED_AT[0] >= SAVED_LIST_MOST_S:
+    if time.monotonic() - _SESS_SAVED_AT[0] >= SAVED_LIST_MOST_S or time.time() - at >= SAVED_LIST_OLDEST_S:
         _SESS_SAVED.pop(n, None)
         return None
     if startup.lists_tried():
@@ -16437,12 +16483,15 @@ def saved_sessions(n: int) -> list[dict] | None:
         lock = _SESS_LOCKS.setdefault(n, threading.Lock())
         if lock.acquire(blocking=False):
             threading.Thread(target=_refresh_sessions, args=(n, lock), name=f"sessions-{n}", daemon=True).start()
-    there = {filetable.as_path(name).stem for name in chatroom.ROOM_FILES.files(fresh_s=TASK_INDEX_FRESH_S)}
+    files = chatroom.ROOM_FILES.files(fresh_s=TASK_INDEX_FRESH_S)
+    there = {filetable.as_path(name).stem for name in files}
+    if _task_made_since(at, {r.get("roomId") for r in rows}, files):
+        return None
     try:
         running = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")}
     except Exception:       # noqa: BLE001 — the terminal host is away: the list still comes
         running = set()
-    labels, archived = load_labels(), load_archived()
+    labels, archived, loose = load_labels(), load_archived(), _loose_running(rows)
     out = []
     for r in rows:
         rid = r.get("roomId") or ""
@@ -16460,9 +16509,12 @@ def saved_sessions(n: int) -> list[dict] | None:
             if room is not None:
                 r.update(label=labels.get(rid) or room.get("title", ""), workflow=workflow_of(room),
                          workflowName=WORKFLOW_LABELS[workflow_of(room)], priority=priority_of(room),
-                         priorityName=PRIORITY_NAMES[priority_of(room)])
-        elif r.get("sessionId") in archived:
-            r["archived"] = True
+                         priorityName=PRIORITY_NAMES[priority_of(room)],
+                         draft=not room.get("launched", True), roomStatus=room.get("status", ""),
+                         stoppedAt=None if r["isLive"] else (room.get("stoppedAt") or None))
+        else:
+            sid = r.get("sessionId")
+            r.update(archived=sid in archived, isLive=loose is None or sid in loose, pid=(loose or {}).get(sid))
         out.append(r)
     return _without_closed(out)
 
@@ -17974,9 +18026,11 @@ def _warm_lists() -> tuple[dict, dict]:
     # Also a list something changed since (ED-523: any request that is not a
     # read does, so hardly a save had a current one): it is only ever shown,
     # and saved_sessions takes out of it what must not be. One this hub has not
-    # read yet is the last hub's, kept on.
-    sessions = {str(n): [dict(r) for r in rows] for n, rows in
-                [*list(_SESS_SAVED.items()), *((n, hit[2]) for n, hit in list(_SESS_CACHE.items()))]}
+    # read yet is the last hub's, kept on. Each with when it was read: too old,
+    # it is not shown.
+    held = {**_SESS_SAVED, **{n: (hit[0], hit[2]) for n, hit in list(_SESS_CACHE.items())}}
+    sessions = {str(n): {"at": held[n][0], "rows": [dict(r) for r in held[n][1]]}
+                for n in SAVED_NS if n in held and time.time() - held[n][0] < SAVED_LIST_OLDEST_S}
     # Copies under their owners' locks: the save walks them unlocked while
     # the hub keeps changing the originals.
     with _TRANSCRIPT_INDEX_LOCK:
@@ -18017,8 +18071,10 @@ def _warm_sig(sessions: dict, transcript: dict, thread_cache: dict, builds: int 
     again: the rows (a label or an archive too), the index's size, and the
     signature each thread build was made from (``builds`` when already
     taken from the live index)."""
-    rows = tuple(sorted((n, hash(repr([{k: v for k, v in x.items() if k not in _WARM_SIG_SKIP}
-                                       for x in r])))
+    # A list read again counts each half hour, so its time on the disk is never
+    # SAVED_LIST_OLDEST_S behind while it stays the same.
+    rows = tuple(sorted((n, int(r["at"] // 1800), hash(repr([{k: v for k, v in x.items() if k not in _WARM_SIG_SKIP}
+                                                             for x in r["rows"]])))
                         for n, r in sessions.items()))
     if builds is None:
         builds = _builds_sig(thread_cache["index"])
@@ -18461,11 +18517,10 @@ def _load_restart_caches() -> None:
     if cached is None:
         _restart_log("warm caches invalid or absent; reading current files")
         return
-    for key, rows in cached["sessions"].items():
+    for key, saved in cached["sessions"].items():
         n = int(key)
-        if n not in SESSIONS_NS:
-            continue        # an earlier hub's list for an n no longer kept (#485)
-        _SESS_SAVED[n] = rows
+        if n in SAVED_NS and time.time() - saved["at"] < SAVED_LIST_OLDEST_S:
+            _SESS_SAVED[n] = (saved["at"], saved["rows"])
     _SESS_SAVED_AT[0] = time.monotonic()
     with _TRANSCRIPT_INDEX_LOCK:
         # Listed again on its first miss: it may predate files made since.

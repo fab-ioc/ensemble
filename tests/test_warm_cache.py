@@ -1,6 +1,7 @@
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import tempfile
+import time
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -64,10 +65,11 @@ class WarmCacheTest(unittest.TestCase):
 
     def test_save_from_memory_reads_nothing_again(self):
         gen = dashboard._SESS_GEN
-        old = {300: (0, gen, [{"id": "held"}])}
+        now = time.time()
+        old = {300: (now, gen, [{"id": "held"}])}
         thread = {"room-one": ((1,), {"items": ["held"]})}
         with mock.patch.object(dashboard, "_SESS_CACHE", old), \
-             mock.patch.object(dashboard, "_SESS_SAVED", {300: [{"id": "old"}], 500: [{"id": "last hub"}]}), \
+             mock.patch.object(dashboard, "_SESS_SAVED", {300: (now - 9, [{"id": "old"}]), 500: (now - 5, [{"id": "last hub"}])}), \
              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None), \
              mock.patch.object(dashboard, "_load_sessions_uncached") as sessions, \
              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {"s": Path("s.jsonl")})), \
@@ -83,7 +85,8 @@ class WarmCacheTest(unittest.TestCase):
         sessions.assert_not_called()
         build.assert_not_called()
         # A list this hub has not read yet is kept on as the last hub saved it.
-        self.assertEqual(save.call_args.args[2], {"300": [{"id": "held"}], "500": [{"id": "last hub"}]})
+        self.assertEqual(save.call_args.args[2], {"300": {"at": now, "rows": [{"id": "held"}]},
+                                                  "500": {"at": now - 5, "rows": [{"id": "last hub"}]}})
         self.assertEqual(save.call_args.args[3], {"s": Path("s.jsonl")})
         self.assertEqual(save.call_args.args[4]["index"]["room-one"][1]["items"], ["held"])
 
@@ -104,15 +107,25 @@ class WarmCacheTest(unittest.TestCase):
 
     def test_a_list_is_saved_although_something_changed_since(self):
         # ED-523: every request that is not a read bumps the count, so hardly a
-        # save held a list. It is only ever shown (tests/test_saved_list.py).
-        gen = dashboard._SESS_GEN
-        ok, save, _ = self.parts_saved({300: (0, gen, [{"id": "now"}]),
-                                        500: (0, gen - 1, [{"id": "before an archive"}])})
+        # save held a list. It is only ever shown (tests/test_first_lists.py).
+        gen, now = dashboard._SESS_GEN, time.time()
+        ok, save, _ = self.parts_saved({300: (now, gen, [{"id": "now"}]),
+                                        500: (now, gen - 1, [{"id": "before an archive"}])})
         self.assertTrue(ok)
-        self.assertEqual(save.call_args.args[2], {"300": [{"id": "now"}], "500": [{"id": "before an archive"}]})
+        self.assertEqual(save.call_args.args[2], {"300": {"at": now, "rows": [{"id": "now"}]},
+                                                  "500": {"at": now, "rows": [{"id": "before an archive"}]}})
+
+    def test_only_the_two_lists_of_a_start_are_saved_and_none_an_hour_old(self):
+        gen, now = dashboard._SESS_GEN, time.time()
+        cache = {n: (now, gen, [{"id": str(n)}]) for n in dashboard.SESSIONS_NS}
+        _, save, _ = self.parts_saved(cache)
+        self.assertEqual(set(save.call_args.args[2]), {"300", "500"})
+        cache[500] = (now - dashboard.SAVED_LIST_OLDEST_S, gen, [{"id": "500"}])
+        _, save, _ = self.parts_saved(cache)
+        self.assertEqual(set(save.call_args.args[2]), {"300"})
 
     def test_any_error_in_a_save_is_logged_not_raised(self):
-        ok, _, log = self.parts_saved({300: (0, dashboard._SESS_GEN, [{"id": "a"}])},
+        ok, _, log = self.parts_saved({300: (time.time(), dashboard._SESS_GEN, [{"id": "a"}])},
                                       side_effect=RuntimeError("dictionary changed size during iteration"))
         self.assertFalse(ok)
         self.assertIn("dictionary changed size", log.call_args.args[0])
@@ -158,7 +171,7 @@ class WarmCacheTest(unittest.TestCase):
     def test_unchanged_periodic_save_copies_no_thread_builds(self):
         # PO item 4: the 20 MB deep copy only for a save that is written.
         gen = dashboard._SESS_GEN
-        with mock.patch.object(dashboard, "_SESS_CACHE", {300: (0, gen, [{"id": "a"}])}), \
+        with mock.patch.object(dashboard, "_SESS_CACHE", {300: (time.time(), gen, [{"id": "a"}])}), \
              mock.patch.object(dashboard, "_SESS_SAVED", {}), \
              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None), \
              mock.patch.object(dashboard.threads, "_INDEX", {"room-one": ((1,), {"items": []})}), \
@@ -187,7 +200,7 @@ class WarmCacheTest(unittest.TestCase):
                 self.assertEqual(set(got["threads"]["index"]), {"room-one"})
                 self.assertEqual(got["transcripts"], {"s": home / "s.jsonl"})
 
-    def start_from(self, code_after):
+    def start_from(self, code_after, sessions=None):
         """A hub's save, then the next hub's load with ``code_after`` running."""
         import points
         import threads
@@ -200,7 +213,7 @@ class WarmCacheTest(unittest.TestCase):
              mock.patch.object(threads, "_INDEX", {}), mock.patch.object(threads, "SAVES", {}), \
              mock.patch.object(points, "SAVES", {}), mock.patch.object(dashboard, "_restart_log") as log:
             with mock.patch.object(warm_cache, "_code_version", return_value="before"):
-                warm_cache.save(dashboard.HOME, dashboard.DASHBOARD_DIR, {"300": [{"id": "one"}]}, {},
+                warm_cache.save(dashboard.HOME, dashboard.DASHBOARD_DIR, sessions or {}, {},
                                 {"index": {"room-one": ((1,), idx)}, "threadSaves": {}, "pointSaves": {}})
             with mock.patch.object(warm_cache, "_code_version", return_value=code_after):
                 dashboard.load_restart_caches()
@@ -208,8 +221,8 @@ class WarmCacheTest(unittest.TestCase):
 
     def test_a_start_with_new_code_shows_the_saved_threads_and_builds_them_again(self):
         # ED-523: 25 starts in a row, each with a merge, read everything anew.
-        index, lists, said = self.start_from("after")
-        self.assertEqual(lists[300], [{"id": "one"}])
+        index, lists, said = self.start_from("after", {"300": {"at": (at := time.time()), "rows": [{"id": "one"}]}})
+        self.assertEqual(lists[300], (at, [{"id": "one"}]))
         sig, idx = index["room-one"]
         self.assertNotEqual(sig, (1,), "never taken for current")
         self.assertEqual(idx["sig"], sig, "a page asks again once the new build is there")
@@ -219,6 +232,12 @@ class WarmCacheTest(unittest.TestCase):
         index, _lists, said = self.start_from("before")
         self.assertEqual(index["room-one"][0], (1,))
         self.assertNotIn("earlier code", said)
+
+    def test_a_start_takes_no_list_an_hour_old_and_no_other_than_the_two(self):
+        now = time.time()
+        saved = {"300": {"at": now - dashboard.SAVED_LIST_OLDEST_S, "rows": []}, "500": {"at": now, "rows": []},
+                 "200": {"at": now, "rows": []}}
+        self.assertEqual(self.start_from("before", saved)[1], {500: (now, [])})
 
     def test_a_bad_cache_never_stops_the_start(self):
         # PO item 3: a .py locked while the code hash is read, or anything
@@ -235,10 +254,15 @@ class WarmCacheTest(unittest.TestCase):
 
     def test_signature_leaves_out_what_changes_by_itself(self):
         row = {"id": "a", "label": "x", "idleSeconds": 5, "isLive": True, "status": "busy", "pid": 1}
-        sig = dashboard._warm_sig({"300": [row]}, {}, {"index": {}})
-        ticked = {**row, "idleSeconds": 300, "isLive": False, "status": "idle", "pid": None}
-        self.assertEqual(dashboard._warm_sig({"300": [ticked]}, {}, {"index": {}}), sig)
-        self.assertNotEqual(dashboard._warm_sig({"300": [{**row, "label": "y"}]}, {}, {"index": {}}), sig)
+
+        def sig(at=0, **changed):
+            return dashboard._warm_sig({"300": {"at": at, "rows": [{**row, **changed}]}}, {}, {"index": {}})
+        self.assertEqual(sig(idleSeconds=300, isLive=False, status="idle", pid=None), sig())
+        self.assertNotEqual(sig(label="y"), sig())
+        # An unchanged list read again: written each half hour, or its time on
+        # the disk would fall an hour behind and the next start refuse it.
+        self.assertEqual(sig(at=1700), sig())
+        self.assertNotEqual(sig(at=1800), sig())
 
 
 if __name__ == "__main__":

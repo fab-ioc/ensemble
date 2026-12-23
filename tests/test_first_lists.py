@@ -63,6 +63,14 @@ class FirstTaskIndex(unittest.TestCase):
             self.assertRaises(OSError, dashboard._task_index)
         self.assertIn(self.room, [e["id"] for e in dashboard._task_index()])
 
+    def test_the_log_says_how_long_the_first_one_took(self):
+        with mock.patch.object(dashboard, "_restart_log") as log:
+            dashboard._task_index()
+            dashboard._task_index()
+        said = [c.args[0] for c in log.call_args_list if "task index" in c.args[0]]
+        self.assertEqual(len(said), 1, "the first one alone")
+        self.assertRegex(said[0], r"^first task index: \d+ tasks in \d+\.\ds$")
+
 
 class AfterTheFirstList(unittest.TestCase):
     def setUp(self):
@@ -180,10 +188,15 @@ class SavedList(unittest.TestCase):
                  "attention": {"kind": "ask"}, "members": [{"identity": "claude-2", "reviewing": True}]},
                 {"sessionId": "", "roomId": "room-0de1e7ed", "label": "Deleted"},
                 {"sessionId": "chat-1", "roomId": "", "label": "Chat", "archived": False, "isLive": True,
-                 "status": "busy"}]
-        self.saved = {self.N: rows, 500: rows}
+                 "status": "busy"},
+                {"sessionId": "codex-new", "roomId": "", "agent": "codex", "cwd": "/w/one", "updatedAt": 9},
+                {"sessionId": "codex-old", "roomId": "", "agent": "codex", "cwd": "/w/one", "updatedAt": 5}]
+        self.saved = {self.N: (time.time(), rows), 500: (time.time(), rows)}
+        self.claude, self.codex = [], []        # what runs now, by its files
         for name, new in (("_SESS_SAVED", self.saved), ("_SESS_SAVED_AT", [time.monotonic()]), ("_SESS_CACHE", {}),
                           ("_SESS_LOCKS", {}), ("_SESS_FIRST_SAVED", True), ("load_archived", lambda: {"chat-1"}),
+                          ("_read_session_files", lambda: self.claude),
+                          ("_read_agent_session_files", lambda: self.codex),
                           ("_load_sessions_uncached", mock.Mock(return_value=[{"sessionId": "fresh", "roomId": ""}]))):
             p = mock.patch.object(dashboard, name, new)
             p.start()
@@ -193,19 +206,23 @@ class SavedList(unittest.TestCase):
         self.addCleanup(startup.ready)
         self.addCleanup(startup.lists_over)
 
+    def loose(self):
+        """{conversation no task holds: (runs, its process)} as a page gets it."""
+        return {r["sessionId"]: (r["isLive"], r["pid"]) for r in dashboard.saved_sessions(self.N) if not r["roomId"]}
+
     def test_the_rows_are_true_now_where_that_is_cheap(self):
         room = chatroom.get_room(self.here, public=False)
         chatroom.update_room({**room, "workflow": "inreview"})
-        task, chat = dashboard.saved_sessions(self.N)
+        task, chat = dashboard.saved_sessions(self.N)[:2]
         self.assertEqual((task["roomId"], task["label"]), (self.here, "Name now"))
         self.assertEqual(task["workflow"], "inreview", "a card just moved does not jump back")
         self.assertTrue(chat["archived"])
-        self.assertEqual(self.saved[self.N][0]["label"], "Name then", "the saved rows stay as they are")
+        self.assertEqual(self.saved[self.N][1][0]["label"], "Name then", "the saved rows stay as they are")
 
     def test_no_agent_is_shown_as_working(self):
         with mock.patch.object(dashboard.ptyrun, "list_sessions",
                                return_value=[{"alive": True, "meta": {"room": self.here}}]):
-            task, chat = dashboard.saved_sessions(self.N)
+            task, chat = dashboard.saved_sessions(self.N)[:2]
         self.assertTrue(task["isLive"], "its agent's terminal is open")
         self.assertEqual((task["status"], task["pid"], task["runSince"], task["doing"], task["resuming"]),
                          ("idle", None, None, None, False))
@@ -215,11 +232,66 @@ class SavedList(unittest.TestCase):
         with mock.patch.object(dashboard.ptyrun, "list_sessions", side_effect=OSError("away")):
             self.assertFalse(dashboard.saved_sessions(self.N)[0]["isLive"])
 
+    def test_a_persons_own_conversation_says_whether_it_runs_now(self):
+        gone = (False, None)
+        self.assertEqual(self.loose(), {"chat-1": gone, "codex-new": gone, "codex-old": gone})
+        self.claude = [{"sessionId": "chat-1", "pid": 41}]
+        self.codex = [{"agent": "codex", "cwd": "/w/one", "pid": 42, "startedAt": 1}]
+        self.assertEqual(self.loose(), {"chat-1": (True, 41), "codex-new": (True, 42), "codex-old": gone})
+
+    def test_what_runs_cannot_be_told_counts_as_running(self):
+        # static/actions.js offers neither Open nor Delete then (test_session_actions).
+        for which in ("_read_session_files", "_read_agent_session_files"):
+            with mock.patch.object(dashboard, which, side_effect=OSError("disk")), mock.patch("builtins.print"):
+                self.assertEqual(set(self.loose().values()), {(True, None)}, which)
+
+    def test_with_a_task_made_since_the_real_list_is_awaited(self):
+        self.assertIsNotNone(dashboard.saved_sessions(self.N))
+        new = chatroom.create_room("Made since", [{"agent": "claude"}])["id"]
+        self.addCleanup(chatroom.delete_room, new)
+        chatroom.ROOM_FILES.files(fresh_s=0)
+        self.assertIsNone(dashboard.saved_sessions(self.N))
+        self.assertEqual([r["sessionId"] for r in dashboard.shown_sessions(self.N)], ["fresh"])
+
+    def test_an_older_task_not_in_the_list_keeps_nobody_waiting(self):
+        # The list has a limit: a task beyond it, changed since, is not a new one.
+        old = chatroom.create_room("Long ago", [{"agent": "claude"}])["id"]
+        self.addCleanup(chatroom.delete_room, old)
+        room = chatroom.get_room(old, public=False)
+        chatroom.update_room({**room, "createdAt": time.time() - 9000})
+        chatroom.ROOM_FILES.files(fresh_s=0)
+        self.assertIsNotNone(dashboard.saved_sessions(self.N))
+
+    def test_a_draft_started_since_is_no_draft(self):
+        rows = self.saved[self.N][1]
+        rows[0].update(draft=True, roomStatus="draft")
+        room = chatroom.get_room(self.here, public=False)
+        chatroom.update_room({**room, "launched": True, "status": "active"})
+        task = dashboard.saved_sessions(self.N)[0]
+        self.assertEqual((task["draft"], task["roomStatus"]), (False, "active"))
+
+    def test_a_conversation_taken_out_of_the_archive_is_out_of_it(self):
+        self.saved[self.N][1][1]["archived"] = True
+        with mock.patch.object(dashboard, "load_archived", lambda: set()):
+            self.assertFalse(dashboard.saved_sessions(self.N)[1]["archived"])
+
+    def test_a_deleted_conversation_is_gone(self):
+        dashboard.delete_session("chat-1")
+        self.assertEqual(set(self.loose()), {"codex-new", "codex-old"})
+        self.assertNotIn("chat-1", str(self.saved[500]))
+
+    def test_a_list_an_hour_old_is_not_shown(self):
+        at, rows = self.saved[self.N]
+        self.saved[self.N] = (at - dashboard.SAVED_LIST_OLDEST_S + 60, rows)
+        self.assertIsNotNone(dashboard.saved_sessions(self.N))
+        self.saved[self.N] = (at - dashboard.SAVED_LIST_OLDEST_S, rows)
+        self.assertIsNone(dashboard.saved_sessions(self.N))
+
     def test_what_acts_never_gets_it(self):
         self.assertEqual([r["sessionId"] for r in dashboard.load_sessions(self.N)], ["fresh"])
 
     def test_the_fresh_list_replaces_it_and_pages_ask_again(self):
-        self.assertEqual(len(dashboard.shown_sessions(self.N)), 2)
+        self.assertEqual(len(dashboard.shown_sessions(self.N)), 4)
         with mock.patch.object(dashboard.changes, "note") as note:
             dashboard.load_sessions(self.N)
         note.assert_any_call("tasks")

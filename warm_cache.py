@@ -29,7 +29,7 @@ FORMAT = 4
 # rules it was made by put things where they must no longer be seen. A thread
 # build's fields are pinned by tests/test_file_threads.py; a task list row
 # is pinned by none: raise ROWS_FORMAT when a reader needs a field it had not.
-ROWS_FORMAT = 1
+ROWS_FORMAT = 2         # 2: each list with when it was read (ED-523)
 THREADS_FORMAT = 1
 _CODE_VERSION = ""
 
