@@ -185,7 +185,8 @@ At the last one the hub (`capture_page.py`, `captures.page_made`):
    `{{picture:FILE}}` (an `<img>` address), so an agent copies neither;
 2. checks the page: an `.html` file really inside the project's Documents (links
    followed), at most 48 MB of UTF-8, that is a plain document (no script, frame,
-   jump to another page or `hidden` part), loads nothing from outside itself (only
+   jump to another page, `hidden` attribute or inline `display:none`; a style sheet
+   that hides something is not looked for), loads nothing from outside itself (only
    `data:` pictures and fonts) and holds every line of the transcript, in order,
    with its time;
 3. saves it, and only then deletes the video.

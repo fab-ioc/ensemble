@@ -457,6 +457,7 @@ class Page(Store):
                            (f"<iframe srcdoc='<img src={far}>'></iframe>", "<iframe>"), ("<iframe src='data:text/html,x'></iframe>", "<iframe>"),
                            (f"<script>fetch('{far}')</script>", "<script>"), ("<script/>", "<script>"), ("<object data='x'></object>", "<object>"),
                            ("<embed src='x'>", "<embed>"), ("<p onclick='x()'>", "onclick"), ("<p hidden>x</p>", "hidden part"),
+                           ("<div style='color:red; Display : none'>x</div>", "hidden part"), ("<p style=display:none!important>x</p>", "hidden part"),
                            (f"<svg><image><set attributeName='href' to='{far}'/></image></svg>", "changes by itself")):
             with self.subTest(extra):
                 self.assertIn(why, self.refused("page_refused", self.made, page=base.replace("<h1>", extra + "<h1>")).message)

@@ -27,6 +27,7 @@ _WORDS = {"alt", "title", "content", "placeholder", "label", "summary", "value"}
 _INSIDE = r"data:(?:image/|font/|application/(?:x-)?font)"
 _CSS_LOAD = re.compile(r"url\(\s*['\"]?\s*(?!" + _INSIDE + r"|#|[\s'\")])|@import|image-set\(|\bsrc\(", re.I)
 _CSS_ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})\s?|(.))", re.I | re.S)
+_NOT_SHOWN = re.compile(r"(?:^|;)\s*display\s*:\s*none\b")
 
 
 class Wrong(Exception):
@@ -96,8 +97,8 @@ class _Seen(HTMLParser):
         for k, v in attrs:
             v = (v or "").strip()
             low = v.lower()
-            if k == "hidden":
-                self.not_plain = self.not_plain or "a hidden part"
+            if k == "hidden" or k == "style" and _NOT_SHOWN.search(low):
+                self.not_plain = self.not_plain or "a hidden part (hidden, or display:none in its style)"
             elif k.startswith("on"):
                 self.not_plain = self.not_plain or f"a script ({k})"
             elif tag == "meta" and k == "http-equiv" and low == "refresh":
@@ -149,7 +150,7 @@ def check(page: str, lines: list[dict]) -> int:
     if not seen.tags & {"html", "body"}:
         raise Wrong("The file is not a web page: it has no <html> or <body>.")
     if seen.not_plain:
-        raise Wrong(f"The page has {seen.not_plain}. It must be a plain page, with nothing hidden and nothing that runs "
+        raise Wrong(f"The page has {seen.not_plain}. It must be a plain page, with no hidden part and nothing that runs "
                     "or shows another page.")
     if not seen.outside and _css_loads("".join(seen.styles)):
         seen.outside = "a style"

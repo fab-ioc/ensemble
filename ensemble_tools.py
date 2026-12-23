@@ -950,7 +950,7 @@ CAPTURE_TOOLS = [
         "name": "ensemble_capture_page",
         "description": "Say that a page in your project's Documents folder is made from a capture. The page is one "
                        "self-contained .html file; write {{transcript}} where the whole transcript goes and "
-                       "{{picture:<file>}} as an <img> src, and the hub puts them in. No scripts, frames or hidden parts, "
+                       "{{picture:<file>}} as an <img> src, and the hub puts them in. No scripts or frames, no `hidden` attribute or inline display:none, "
                        "and nothing loaded from outside. The hub then checks that the page opens and holds the whole transcript; if so it deletes the capture's video for good, "
                        "if not it answers why and the video stays.",
         "inputSchema": {"type": "object", "properties": {

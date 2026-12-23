@@ -14,6 +14,7 @@ import re
 import tempfile
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -314,6 +315,33 @@ class Panel(unittest.TestCase):
         self.b.ev(t, "document.querySelector('#vc-all').click()")
         self.until(t, f"{ROWS}(0).length === 0")
         self.assertTrue((docs / "call.html").is_file())
+
+    def test_only_a_pages_source_is_shortened(self):
+        """A long data: value stays whole in every file but an HTML one, when it opens and when it reloads."""
+        docs = Path(dashboard.project_documents_dir(next(p for p in dashboard.load_projects() if p["id"] == self.proj)))
+        docs.mkdir(parents=True, exist_ok=True)
+        svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><!--" + "x" * 3000 + "--></svg>"
+        data = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+        main = "document.querySelector('main')"
+        for name, text, whole in (("a.md", "# WORD\n\n![kite](DATA)\n", True), ("a.json", '{"WORD": "DATA"}\n', True),
+                                  ("a.csv", 'name,picture\nWORD,"DATA"\n', True),
+                                  ("a.html", "<html><body><h1>WORD</h1>\n<img src='DATA'></body></html>\n", False)):
+            with self.subTest(name):
+                f = docs / name
+                f.write_text(text.replace("DATA", data).replace("WORD", "before"), encoding="utf-8")
+                line = "" if whole else "&line=1"          # the source of a page
+                v = self.b.tab(f"http://127.0.0.1:{self.server.server_address[1]}/fileview?path={urllib.parse.quote(str(f))}{line}", size=(900, 700))
+                self.addCleanup(self.b.close, v)
+                for word in ("before", "after"):
+                    if word == "after":
+                        f.write_text(text.replace("DATA", data).replace("WORD", word), encoding="utf-8")
+                        self.assertIsNot(self.b.ev(v, "FV_RELOAD()"), False)
+                    self.b.until(v, f"{main}.textContent.includes('{word}')")
+                    if name == "a.md":
+                        self.b.until(v, f"{main}.querySelector('img')?.naturalWidth === 40")
+                        self.assertEqual(self.b.ev(v, f"{main}.querySelector('img').src"), data)
+                    else:
+                        self.assertEqual(data in self.b.ev(v, f"{main}.textContent"), whole)
 
     def test_the_tools_again_and_finish(self):
         self.made("Talk", self.proj)

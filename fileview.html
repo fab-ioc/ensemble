@@ -3805,7 +3805,9 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
                              'Use Raw to download it. You can still comment on it as a whole.']));
     return;
   }
-  let text = slimPage(res.text);      // res.text: with its pictures, for the frame
+  // Only a page has a frame that shows the whole of it; any other file's text stays whole.
+  const slim = t => ext === 'html' || ext === 'htm' ? slimPage(t) : t;
+  let text = slim(res.text);      // res.text: with its pictures, for the frame
   const notes = [];
   // Everything about size is counted in bytes: res.size is bytes, and a
   // character count would under-report any file that isn't pure ASCII. How much
@@ -4026,7 +4028,7 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
     if (!r.ok || r.binary) return false;
     const s = fvScrollOwner(main);
     const top = s ? Math.round(s.scrollTop) : 0;
-    res = r; text = slimPage(r.text);
+    res = r; text = slim(r.text);
     noteTruncated();
     laidOut = layOut();
     if (!!views !== !!viewsOf()) { views = viewsOf(); viewButtons(); }
