@@ -652,6 +652,19 @@ class FrontDoorTests(unittest.TestCase):
                 self.assertEqual(ask(s, "GET", "/api/changes")[0], 200)
                 self.assertEqual(dashboard.hub_metrics.snapshot()["open"], [])
 
+    def test_a_slow_read_says_what_it_waited_on(self):
+        """#522's [slow] line, for a read the front door answers on a thread of its own."""
+        def slow(h):
+            time.sleep(0.2)
+            h._send_json(200, {})
+        told = io.StringIO()
+        with self.reading(slow) as s, mock.patch.object(dashboard, "SLOW_REQUEST_S", 0.1), \
+                mock.patch.object(dashboard, "_SLOW", []), contextlib.redirect_stdout(told):
+            self.assertEqual(ask(s, "GET", "/api/version")[0], 200)
+            self.assertTrue(wait(lambda: "[slow] GET /api/version took" in told.getvalue(), 3), told.getvalue())
+        if dashboard.hub_metrics.resource is not None:
+            self.assertRegex(told.getvalue(), r"/api/version took \S+s \(computed 0\.\d s, waited 0\.\d s in \d+ waits")
+
     def test_stuck_reads_hold_up_no_other(self):
         go = threading.Event()
 
