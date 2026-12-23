@@ -631,6 +631,50 @@ class StoppedPo(_World):
             self.assertEqual(po_messages.tick(), [])
         self.assertEqual([p["id"] for p in self.queue()], waiting)
 
+    def unreadable(self):
+        real = chatroom.get_room
+        return mock.patch.object(chatroom, "get_room",
+                                 lambda rid, *a, **k: None if rid == self.dock else real(rid, *a, **k))
+
+    def look(self, times=1):
+        for _ in range(times):
+            self.now += po_messages.TICK_S
+            po_messages.tick()
+
+    def test_a_chat_that_stays_unreadable_is_flagged_and_told_once_when_it_is_back(self):
+        self.ptys.pop("pty-dock")
+        self.ok(self.opten, "ensemble_message_po", projectId="Dock", kind="bug", text="Crash.")
+        self.assertIn("no recorded conversation", self.queue()[0]["undelivered"]["why"])
+        self.ptys["pty-dock"] = _FakePty()
+        self.idle["pty-dock"] = False
+        with self.unreadable():
+            self.look(po_messages.UNREAD_LOOKS + 3)
+        [item] = self.queue()                               # kept
+        self.assertEqual(item["undelivered"]["why"], "the PO's chat cannot be read")
+        held = po_messages.held_by_room()[self.dock]
+        self.assertEqual(held["count"], 1)
+        self.assertEqual(held["reason"], "1 message from the opten PO not received: the PO's chat cannot be read")
+        self.assertEqual(len([c for c in po_messages._log.call_args_list if "cannot be read" in c.args[0]]), 1)
+        # Read again, the PO busy: no longer flagged; idle: told, once.
+        self.look()
+        self.assertNotIn("undelivered", self.queue()[0])
+        self.assertEqual(po_messages.held_by_room(), {})
+        self.idle["pty-dock"] = True
+        self.look(3)
+        self.assertEqual(self.queue(), [])
+        self.assertEqual(len(self.typed("pty-dock")), 1)
+
+    def test_a_chat_unreadable_for_a_moment_flags_nothing(self):
+        self.idle["pty-dock"] = False
+        self.ok(self.opten, "ensemble_message_po", projectId="Dock", kind="info", text="Fine.")
+        for _ in range(2):                                  # the count starts over once it is read
+            with self.unreadable():
+                self.look(po_messages.UNREAD_LOOKS - 1)
+                self.now += 8 * 3600                        # the computer slept: not a longer try
+            self.assertNotIn("undelivered", self.queue()[0])
+            self.look()
+        self.assertEqual(po_messages.held_by_room(), {})
+
     def test_a_po_room_that_is_gone_leaves_the_queue(self):
         self.ptys.pop("pty-dock")
         self.ok(self.opten, "ensemble_message_po", projectId="Dock", kind="bug", text="Crash.")

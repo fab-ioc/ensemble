@@ -7993,7 +7993,13 @@ def _project_files() -> list[Path]:
 state_db.PROJECT_FILES = _project_files
 
 
-_READ_FROM_WAS: dict[str, str] = {}     # setting -> what it said when it was last read
+_READ_FROM_WAS: dict[tuple, str] = {}   # _was_key(setting) -> what it said when it was last read
+
+
+def _was_key(setting: str) -> tuple:
+    """The last answer belongs to the settings and the status it came from:
+    another hub's folder never gets it (#520)."""
+    return (str(SETTINGS_FILE), str(DASHBOARD_DIR), setting)
 
 
 def _settings_now() -> dict | None:
@@ -8017,14 +8023,16 @@ def _read_from(setting: str, key: str, st: dict | None = None) -> str:
     files, the default."""
     st = _settings_now() if st is None else st
     if st is None:
-        return _READ_FROM_WAS.get(setting, "files")
+        return _READ_FROM_WAS.get(_was_key(setting), "files")
     mode = st.get(setting)
     if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled(st):
         mode = "files"
-    elif mode == "database" and not db_lists.switched(DASHBOARD_DIR, key):
-        # A status that cannot be read is empty; one that says no is not.
-        mode = "side" if state_db.read_status(DASHBOARD_DIR) else _READ_FROM_WAS.get(setting, "side")
-    _READ_FROM_WAS[setting] = mode
+    elif mode == "database":
+        # Read once (#520). A status that cannot be read is empty; one that says no is not.
+        status = state_db.read_status(DASHBOARD_DIR)
+        if not db_lists.switched(DASHBOARD_DIR, key, status):
+            mode = "side" if status else _READ_FROM_WAS.get(_was_key(setting), "side")
+    _READ_FROM_WAS[_was_key(setting)] = mode
     return mode
 
 
@@ -8057,7 +8065,7 @@ def chats_leave_memory() -> bool:
     when they cannot be read it is what it was (:func:`_read_from`)."""
     st = _settings_now()
     if st is None:
-        return all(_READ_FROM_WAS.get(s) == "database" for s, _key in _LEAVE_MEMORY)
+        return all(_READ_FROM_WAS.get(_was_key(s)) == "database" for s, _key in _LEAVE_MEMORY)
     return all([_read_from(s, key, st) == "database" for s, key in _LEAVE_MEMORY])    # each one is noted
 
 
