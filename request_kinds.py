@@ -13,7 +13,7 @@ from __future__ import annotations
 
 READ, WRITE, STREAM = "read", "write", "stream"
 # The steps that move them: B3 is #500, B5 #502, B6 #503, B7 #504.
-DONE = ("B3", "B5")
+DONE = ("B3", "B5", "B6")
 
 # (kind, batch, method, paths). READ: one answer, nothing the person or an
 # agent did is changed. It is not pure: the hub may keep something of its own on
@@ -83,6 +83,12 @@ _LIST = (
         /api/history/restore /api/checkpoints/restore /api/prune/scan /api/prune/run /api/prune/cancel
         /api/captures/start /api/captures/piece /api/captures/finish /api/captures/change
         /api/captures/delete /api/captures/read /api/captures/tools /api/captures/page"""),
+    # What surrounds a restart or an update: who may, the wait for a safe
+    # point, the helper's calls. The restart and the update themselves are B7.
+    (WRITE, "B6", "POST", """
+        /api/restart/drain /api/restart/snapshot /api/restart/restore /api/restart/prepare
+        /api/restart/host-stop /api/restart/external-drain /api/restart/external-cancel
+        /api/restart/typing-check"""),
     (WRITE, "B6", "PUT", "/api/settings /api/backup/now /api/label/* /api/jira-links/*"),
     (WRITE, "B6", "DELETE", "/mcp /api/label/* /api/session/*"),
 
@@ -90,10 +96,7 @@ _LIST = (
     (READ, "B7", "GET", "/mcp"),        # a 405: the hub offers agents no stream; moves with the streams
     (WRITE, "B7", "POST", """
         /api/pty/create /api/pty/input /api/pty/resize /api/pty/kill /api/feedback/preview
-        /api/feedback/send /api/update /api/update-skip /api/app/autostart /api/restart
-        /api/restart/drain /api/restart/snapshot /api/restart/restore /api/restart/prepare
-        /api/restart/host-stop /api/restart/external-drain /api/restart/external-cancel
-        /api/restart/typing-check"""),
+        /api/feedback/send /api/update /api/update-skip /api/app/autostart /api/restart"""),
 )
 
 KINDS = tuple((method, path, kind, batch) for kind, batch, method, paths in _LIST for path in paths.split())
@@ -112,9 +115,9 @@ def find(method: str, path: str) -> tuple[str, str] | None:
 
 
 def moved(method: str, path: str) -> bool:
-    """Whether the front door answers this read itself."""
+    """Whether the front door answers this read or write itself."""
     kind, batch = find(method, path) or ("", "")
-    return kind == READ and batch in DONE
+    return kind in (READ, WRITE) and batch in DONE
 
 
 def document() -> str:
@@ -139,7 +142,7 @@ every address that starts that way.
 - **write**: changes something, or makes the hub do something.
 - **stream**: sent in pieces, as they come or as the client takes them.
 """]
-    batches = (("B3", "#500, moved"), ("B5", "#502, moved"), ("B6", "#503"), ("B7", "#504"))
+    batches = (("B3", "#500, moved"), ("B5", "#502, moved"), ("B6", "#503, moved"), ("B7", "#504"))
     out.append("| Batch | Read | Write | Stream | All |\n|---|---|---|---|---|")
     for b, what in (*batches, ("", "all")):
         of = [k for _, _, k, x in KINDS if x == b or not b]

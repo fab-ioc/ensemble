@@ -1,9 +1,9 @@
 """The front door: Starlette on uvicorn, today's server behind it (ED-500).
 
 ``over(HubServer)`` is a HubServer whose ``serve_forever`` runs uvicorn on the
-listening socket. Every read (request_kinds.moved) is answered here: two on the
-event loop (NATIVE), the rest by today's Handler on a thread (Reads). Every
-other request goes to today's server, unchanged, over a *link*.
+listening socket. Every read and write (request_kinds.moved) is answered here:
+two on the event loop (NATIVE), the rest by today's Handler on a thread
+(Answers). Every other request goes to today's server, unchanged, over a *link*.
 
 A link is a socket pair, not a port. Today's server gets one end as if it had
 accepted it, with the client's own address and the address the client
@@ -15,11 +15,16 @@ one link, kept between its requests, and it ends with the connection.
 
 What is answered here is today's Handler's own answer, not a copy of its code: a
 Handler with no socket runs its own ``_gate``, ``_startup_hold`` and ``do_GET``
-and writes to memory (_Asked).
+(or ``do_POST``, ``do_PUT``, ``do_DELETE``) and writes to memory (_Asked).
+
+A write runs to its end, also when its client has left: what it was asked is
+done, and what it does after its answer too. Its body is read as it arrives
+(_Arriving), so a large file is never held whole; its answer leaves as soon as it is complete, before what comes after it.
 """
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import http.client
 import io
@@ -56,6 +61,7 @@ STOP_S = 2.0                    # a stopping server waits this long for answers 
 LINE_MAX = 1 << 16              # http.server's own limit of a request line
 BODY_MAX = 1 << 20              # a question's body, held here; a longer one passes through
 BODY_S = 30.0                   # and it has to be here, whole, this long after its headers
+STALL_S = 120.0                 # a write's body may take any time, but not this long without a byte
 # Answered on the event loop, only as a GET of exactly this path; anything else
 # about them (a HEAD, an escaped spelling) goes the way of every other request.
 NATIVE = ("/api/changes", "/api/events")
@@ -111,6 +117,7 @@ class Connection(H11Protocol):
         self.front = config.front
         self.timeout_keep_alive = self.front.idle_s()
         self.link: Link | None = None
+        self.writing: asyncio.Future | None = None  # a write answered here, until its handler ends
         self.pump: asyncio.Task | None = None   # a request's body on its way to the link
         self.lost = False
 
@@ -160,6 +167,17 @@ class Connection(H11Protocol):
             self.pump = None
             if self.lost:
                 self.drop_link()
+
+    async def written(self) -> bool:
+        """One request of a connection at a time, as today: the one before may
+        be a write whose handler still runs. False when the server stopped
+        meanwhile, and has ended the connection."""
+        try:
+            if self.writing is not None:
+                await asyncio.wait({self.writing})
+        except asyncio.CancelledError:
+            return False
+        return True
 
     def drop_link(self) -> None:
         link, self.link = self.link, None
@@ -322,11 +340,12 @@ def _timed(scope, began: float) -> None:
 
 
 class _Address:
-    """What a Handler asks of its connection here: the hub's own address, and
-    whether the client is still there (hub_metrics)."""
+    """What a Handler asks of its connection here: the hub's own address,
+    whether the client is still there (hub_metrics), and how long to wait for
+    more of a body (_Arriving)."""
 
     def __init__(self, conn: Connection):
-        self._conn = conn
+        self._conn, self.timeout = conn, None
 
     def getsockname(self):
         return self._conn.here
@@ -335,21 +354,72 @@ class _Address:
         return self._conn.lost
 
     def settimeout(self, seconds) -> None:
-        pass                        # a request's body is in memory: nothing to wait for
+        self.timeout = seconds
+
+
+class _Arriving:
+    """A write's body, read by its Handler's thread as the client sends it.
+    uvicorn stops reading the client while 64 KB wait here."""
+
+    def __init__(self, receive, cycle, address: _Address):
+        self._receive, self._cycle, self._address = receive, cycle, address
+        self._loop = asyncio.get_running_loop()
+        self._have, self._ended = bytearray(), False
+
+    async def _more(self) -> tuple[bytes, bool]:
+        """(what came, whether that was the last of it)."""
+        msg = await self._receive()
+        if msg["type"] == "http.request":
+            return msg["body"], not msg["more_body"]
+        return bytes(self._cycle.body), True    # the client left: what it sent first still counts
+
+    def read(self, n: int) -> bytes:
+        """``n`` bytes; fewer only when no more come."""
+        while len(self._have) < n and not self._ended:
+            coming = asyncio.run_coroutine_threadsafe(self._more(), self._loop)
+            try:
+                data, self._ended = coming.result(min(self._address.timeout or STALL_S, STALL_S))
+            except concurrent.futures.TimeoutError:
+                coming.cancel()
+                self._ended = True
+                raise TimeoutError("the rest of the body does not come") from None
+            self._have += data
+        data = bytes(self._have[:n])
+        del self._have[:n]
+        return data
 
 
 class _Sink:
     """What a Handler writes, kept as it wrote it: a list of ten megabytes is
-    not copied on its way out."""
+    not copied on its way out. A write's says when its answer is complete
+    (``whole``, called on the Handler's thread), and never that the client left."""
 
     def __init__(self, conn: Connection):
         self.conn, self.pieces = conn, []
+        self.whole, self.headed, self.left, self.sent = None, False, None, False
 
     def write(self, data) -> int:
-        if self.conn.lost:
+        if self.conn.lost and self.whole is None:
             raise BrokenPipeError("the client left")    # as its socket would say
+        if self.sent:
+            return len(data)            # past the end of its answer
         self.pieces.append(data)
+        if self.whole is not None:
+            self._count(data)
         return len(data)
+
+    def _count(self, data) -> None:
+        if not self.headed:             # the head is one write
+            self.headed = True
+            head, _, data = data.partition(b"\r\n\r\n")
+            found = re.search(rb"(?mi)^content-length: *(\d+)\r?$", head)
+            self.left = int(found[1]) if found else None
+        if self.left is None:
+            return                      # it ends with its handler
+        self.left -= len(data)
+        if self.left <= 0:
+            self.sent = True
+            self.whole()
 
     def flush(self) -> None:
         pass
@@ -375,13 +445,13 @@ class _Asked:
         h.request_version = "HTTP/" + scope["http_version"]
         h.requestline = f"{h.command} {h.path} {h.request_version}"
         h.headers = http.client.parse_headers(io.BytesIO(_head_lines(scope) + b"\r\n"))
-        self.has_body(b"")
+        self.has_body(io.BytesIO(), 0)
         # Kept here too: a HEAD puts a sink of its own over h.wfile.
         self.out = h.wfile = _Sink(conn)
         h.close_connection = False
 
-    def has_body(self, body: bytes) -> None:
-        self.h.rfile = self.h.server.hub._RequestBody(io.BytesIO(body), len(body))
+    def has_body(self, body, length: int) -> None:
+        self.h.rfile = self.h.server.hub._RequestBody(body, length)
 
     def let_in(self) -> bool:
         return self.h._gate() and not self.h._startup_hold()
@@ -413,7 +483,7 @@ class Workers:
                 self._free -= 1
                 self._jobs.put(job)
                 return
-        threading.Thread(target=self._run, args=(job,), name="front-door-read", daemon=True).start()
+        threading.Thread(target=self._run, args=(job,), name="front-door", daemon=True).start()
 
     def _run(self, job) -> None:
         while True:
@@ -460,7 +530,7 @@ class Workers:
 def _body_length(scope) -> int | None:
     """The length of a request's body; None when its headers do not say."""
     sent = {k: v for k, v in scope["headers"] if k in (b"content-length", b"transfer-encoding")}
-    raw = sent.get(b"content-length", b"" if scope["method"] == "POST" else b"0")
+    raw = sent.get(b"content-length", b"0")
     return int(raw) if raw.isdigit() and b"transfer-encoding" not in sent else None
 
 
@@ -476,21 +546,30 @@ async def _whole_body(receive) -> bytes | None:
     return b"".join(pieces)
 
 
-class Reads:
-    """Every request without a route of its own: a read (request_kinds.moved)
-    is answered here, by today's Handler on a thread; the rest passes through."""
+class Answers:
+    """Every request without a route of its own: a read or a write
+    (request_kinds.moved) is answered here, by today's Handler on a thread; the
+    rest passes through."""
 
     def __init__(self, front):
         self.front, self.workers = front, Workers()
 
-    def takes(self, scope) -> bool:
+    def takes(self, scope) -> str:
+        """The kind of a request answered here; "" for one that passes through."""
         raw = scope["raw_path"]
         if not raw.startswith(b"/") or raw.startswith(b"//") or _refused(scope):
-            return False            # today's server has its own reading of these
-        if not request_kinds.moved(scope["method"], urlparse(_target(scope)).path):
-            return False
+            return ""               # today's server has its own reading of these
+        method, path = scope["method"], urlparse(_target(scope)).path
         length = _body_length(scope)
-        return length is not None and length <= (BODY_MAX if scope["method"] == "POST" else 0)
+        if length is None or not request_kinds.moved(method, path):
+            return ""
+        kind = request_kinds.find(method, path)[0]
+        if kind == request_kinds.READ:
+            if length > (BODY_MAX if method == "POST" else 0):
+                return ""
+            if method == "POST" and b"content-length" not in dict(scope["headers"]):
+                return ""
+        return kind
 
     def _let_in(self, scope) -> bool:
         """The access check alone, on a Handler of its own: what it writes is dropped."""
@@ -500,7 +579,12 @@ class Reads:
             return False
 
     async def __call__(self, scope, receive, send) -> None:
-        if not self.takes(scope):
+        conn: Connection = scope["state"]["connection"]
+        cycle = conn.cycle
+        if not await conn.written():
+            return
+        kind = self.takes(scope)
+        if not kind:
             await pass_through(scope, receive, send)
             return
         began = time.monotonic()
@@ -509,7 +593,9 @@ class Reads:
         except http.client.HTTPException:   # too many headers, or too long: a 431
             await pass_through(scope, receive, send)
             return
-        conn: Connection = scope["state"]["connection"]
+        if kind == request_kinds.WRITE:
+            await self._write(asked, scope, receive, send, conn, cycle, began)
+            return
         # Who has no access is refused without waiting for the body, by the
         # answer below: the same checks refuse there before they read it.
         if scope["method"] == "POST" and self._let_in(scope):
@@ -521,7 +607,7 @@ class Reads:
             if body is None:        # the client left, or stalled, before it had asked
                 hub_metrics.record(hub_metrics.route_of("POST", asked.h.path), time.monotonic() - began, True)
                 return
-            asked.has_body(body)
+            asked.has_body(io.BytesIO(body), len(body))
         try:
             if await self.workers.run(asked.h.answer_in_memory):
                 await asked.send(send)
@@ -531,6 +617,52 @@ class Reads:
             await conn.hang_up()
         finally:
             _answered(scope, began)
+
+    async def _write(self, asked, scope, receive, send, conn, cycle, began) -> None:
+        length = _body_length(scope)
+        if cycle.more_body and not self._let_in(scope):
+            # Refused, by the same check, without waiting for its body. The
+            # answer says that the connection ends when today's would: its body
+            # is too long to be read and dropped.
+            asked.h.close_connection = length > self.front.hub.BODY_DRAIN_MAX
+        elif cycle.more_body:
+            asked.has_body(_Arriving(receive, cycle, asked.h.connection), length)
+        else:
+            asked.has_body(io.BytesIO(bytes(cycle.body)), length)
+        loop, whole = asyncio.get_running_loop(), asyncio.Event()
+
+        def tell() -> None:
+            with contextlib.suppress(RuntimeError):     # the loop has ended
+                loop.call_soon_threadsafe(whole.set)
+
+        asked.out.whole = tell
+        ran = conn.writing = asyncio.ensure_future(self.workers.run(asked.h.answer_in_memory))
+        complete = asyncio.ensure_future(whole.wait())
+        open_ = False
+        try:
+            try:
+                await asyncio.wait({ran, complete}, return_when=asyncio.FIRST_COMPLETED)
+                if asked.out.sent or ran.result():
+                    # A refusal may come before the end of the body. The client
+                    # has it whole now, but uvicorn is not told that it ended:
+                    # it would close at once, and a client still sending loses
+                    # the answer. The handler reads the rest first (_files_drain).
+                    open_ = asked.out.sent and cycle.more_body
+                    await asked.send(send, more_body=open_)
+                else:
+                    await conn.hang_up()
+            except BadHead:
+                await conn.hang_up()
+            finally:
+                complete.cancel()
+                _answered(scope, began)
+            await asyncio.wait({ran})       # what it does after its answer
+            if open_:
+                await send({"type": "http.response.body", "body": b""})
+            if conn.writing is ran:
+                conn.writing = None
+        except asyncio.CancelledError:
+            pass                    # the server stops, and has ended the connection
 
 
 class Native:
@@ -543,6 +675,8 @@ class Native:
         if (scope["method"] != "GET" or scope["raw_path"] != self.path or _refused(scope)
                 or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
             await self.otherwise(scope, receive, send)
+            return
+        if not await scope["state"]["connection"].written():
             return
         began = time.monotonic()
         try:
@@ -613,7 +747,7 @@ def make_app(front) -> Starlette:
     """What is answered here, then today's server for everything else."""
     routes, default = [], pass_through
     if issubclass(front.RequestHandlerClass, front.hub.Handler):
-        default = Reads(front)
+        default = Answers(front)
         for path, answer in zip(NATIVE, (_changes, _events)):
             routes.append(Route(path, Native(front, path, answer, default)))
     app = Starlette(routes=routes)
