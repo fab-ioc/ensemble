@@ -424,7 +424,7 @@ NOT_COUNTED = {
         state_db._mark_told""",
     "the backup's own history: Settings asks for it while it is open": "backup._record",
     "video captures (#510): a recording changes every second, so their panel asks by itself": """
-        captures._save captures.piece captures.note_reading capture_jobs._Jobs.alone capture_jobs._Jobs.run
+        captures._save captures.piece captures.note_reading captures.page_made capture_jobs._Jobs.alone capture_jobs._Jobs.run
         capture_tools.note capture_tools.fetch capture_tools._held capture_tools._uv capture_tools.make
         capture_worker.main capture_worker.sound capture_worker.write""",
     "logs": """

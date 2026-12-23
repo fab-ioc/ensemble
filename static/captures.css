@@ -8,6 +8,7 @@
 .vc-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s-100) var(--s-200); }
 .vc-top b { min-width: 0; overflow-wrap: anywhere; font-weight: 500; font-size: var(--fs-300); line-height: 20px; }
 .vc-top .loz { flex: none; align-self: center; white-space: nowrap; }
+.vc-top .loz.success { background: var(--c-success-bg); color: var(--c-success-fg); }
 .vc-meta { font-size: var(--fs-200); line-height: 16px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .vc-why { margin-top: var(--s-100); font-size: var(--fs-200); line-height: 16px; color: var(--fg-subtle); overflow-wrap: anywhere; }
 .vc-bar { height: 4px; margin-top: var(--s-200); border-radius: 2px; background: var(--c-neutral-bg); overflow: hidden; }
@@ -26,6 +27,17 @@
 .vc-fold b { font-weight: 600; }
 .vc-fold svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .vc-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+/* Make the page, and Delete, in the page's dialog. */
+.vc-ask { max-width: 100%; }
+.vc-ask p { margin: 0 0 var(--s-200); font-size: var(--fs-300); line-height: 20px; color: var(--fg-subtle); overflow-wrap: anywhere; }
+.vc-ask [hidden] { display: none; }
+.vc-ask .im-field label { white-space: normal; }
+.vc-ask .im-field select { width: 100%; min-height: 32px; }
+.vc-ask .actions { flex-wrap: wrap; justify-content: flex-end; margin: var(--s-300) 0 0; }
+.vc-ask .actions .vc-main { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.vc-ask .actions .vc-main:hover:not(:disabled) { background: var(--accent-hover); }
+.vc-ask .actions .vc-main:disabled { opacity: .5; cursor: default; }
+.vc-ask .actions .vc-gone { background: var(--c-danger-fg); color: var(--surface); }
 /* The transcript, in the page's dialog. */
 .vc-read { max-width: 100%; }
 .vc-read .actions { justify-content: flex-end; margin: 0; }
@@ -37,4 +49,5 @@
 @media (max-width: 640px), (max-width: 1024px) and (pointer: coarse) {
   .vc-btn { min-height: 44px; padding: 0 var(--s-300); font-size: var(--fs-300); }
   .vc-fold { min-height: 44px; }
+  .vc-ask .im-field select, .vc-ask .actions button { min-height: 44px; }
 }
