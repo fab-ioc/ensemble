@@ -277,6 +277,14 @@ class Panel(unittest.TestCase):
         self.assertNotEqual({r["name"]: r for r in captures.rows(self.state, self.pids)}["Held"]["state"], "done")
         self.b.ev(t, "letGo()")
         time.sleep(.3)
+        # What this browser kept cannot be read just now: Finish says that, and not that a window has it.
+        self.b.ev(t, "window.keysOf = IDBObjectStore.prototype.getAllKeys; IDBObjectStore.prototype.getAllKeys = () => { throw new DOMException('', 'UnknownError'); };"
+                     "document.querySelectorAll('.toast').forEach(x => x.remove())")
+        self.press(t, "Held", "Finish")
+        self.b.until(t, "document.body.innerText.includes('This browser could not look for what it still has of the recording')")
+        self.assertNotIn("Another window of this browser", self.b.ev(t, "document.body.innerText"))
+        self.assertNotEqual({r["name"]: r for r in captures.rows(self.state, self.pids)}["Held"]["state"], "done")
+        self.b.ev(t, "IDBObjectStore.prototype.getAllKeys = keysOf")
         self.b.ev(t, "[...PD.els.captures.querySelectorAll('.vc-btn')].filter(b => b.getAttribute('aria-label') === 'Finish: Held').forEach(b => b.click())")
         self.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures.every(c => c.state === 'done'))")
         got = {r["name"]: r for r in captures.rows(self.state, self.pids)}["Held"]

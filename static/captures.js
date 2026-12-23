@@ -17,6 +17,7 @@
   let timer = 0, loading = null, helped = false;
   let resumed = Promise.resolve();
   const resuming = new Map();     // capture id -> a promise: this page sends what the browser still had of it
+  let unread = new Set();         // ids whose pieces in this browser could not be read at the last look
   const heard = new Map();                  // id: what its recorder last said
   const marks = new Map();                  // id: how far its transcript was, and when
   const acting = new Set();                 // ids with a write under way
@@ -224,7 +225,9 @@
   const resume = () => (resumed = resumed.catch(() => {}).then(resumeNow));       // one after the other
   async function resumeNow() {
     await sendLib();
-    for (const { id, done } of await CaptureSend.resume()) {
+    const found = await CaptureSend.resume();
+    unread = new Set(found.filter(f => !f.done).map(f => f.id));
+    for (const { id, done } of found.filter(f => f.done)) {
       resuming.set(id, done.then(({ dropped }) => {
         const c = (rows || []).find(x => x.id === id);
         if (dropped) toast(`${many(dropped, 'second')} came too late${c ? ` for “${c.name}”` : ''}: the recording was already finished.`, 8000, 'err');
@@ -308,6 +311,7 @@
     let stop = '';
     try {
       await resume();
+      if (unread.has(c.id)) throw new Error('unread');
       const sent = resuming.get(c.id);
       if (sent) await sent;
       else if (await CaptureSend.held(c.id)) stop = 'Another window of this browser still has this recording, and sends it itself.';

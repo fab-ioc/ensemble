@@ -30,7 +30,8 @@ channel, the microphone on the right). **Mute** silences the microphone alone.
 - With the hub away it goes on recording and sends afterwards. A window closed too
   early leaves its pieces in that browser: the next recorder, or the panel, sends them.
 - **Finish** in the panel first sends what that browser still holds, and is refused while
-  another window of it still has the recording. A recording finished from another
+  another window of it still has the recording, or while that browser cannot read what it
+  kept (one whose storage never opens cannot finish at all: use another browser). A recording finished from another
   computer takes no more: its recorder stops, and says how much is not in the video.
 - A second that Chrome cannot hand over is counted as lost, and the recording goes on.
 - Closing or reloading asks first while something is recorded or still waits.

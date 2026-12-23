@@ -475,7 +475,8 @@ drawMic();
 draw();
 loadProjects();
 check();
-CaptureSend.resume().then(async rest => {
+CaptureSend.resume().then(async all => {
+  const rest = all.filter(r => r.done);
   if (!rest.length) return;
   earlier = rest.length;
   note('earlier', '', 'An earlier recording is still being sent.', 'Keep this window open.');

@@ -10,7 +10,8 @@
 //                            to the finished capture, or null when it is gone
 //   s.view()                 {made, sent, waiting, dropped, bytes, bytesSent, state, message, closed, unsafe}
 //   CaptureSend.resume()     sends what an earlier window left behind; resolves to a
-//                            list of {id, done}, done: a promise of {capture, dropped}
+//                            list of {id, done}, done: a promise of {capture, dropped},
+//                            or null: its pieces could not be read just now
 //   CaptureSend.held(id)     true while a window of this browser records or sends it
 //
 // state: 'ok', 'offline' (the hub does not answer), 'refused' (it answers, but
@@ -239,7 +240,7 @@
       navigator.locks.request(lockName(note.id), { ifAvailable: true }, async lock => {
         if (!lock) { ok(); return; }
         let keys;
-        try { keys = await store.numbers(note.id); } catch (e) { ok(); return; }      // unread is not empty: next time
+        try { keys = await store.numbers(note.id); } catch (e) { rest.push({ id: note.id, done: null }); ok(); return; }      // unread is not empty: next time
         const s = sender(note.id, 0, null, keys.map(k => ({ n: k[1], size: 0, stored: true })), note);
         const done = s.finish(null).then(capture => ({ capture, dropped: s.view().dropped }));
         rest.push({ id: note.id, done });
