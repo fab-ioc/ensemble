@@ -54,6 +54,7 @@ _ON: "_Shared | None" = None
 _LOCKS: "list[Lock]" = []               # those with tables or a forget: what the follower looks at
 _SIGNALS: "list[Signal]" = []
 _ERRORS: set = set()
+_GONE: list = []                        # see gone()
 
 
 def on() -> bool:
@@ -138,6 +139,8 @@ def merge(old, new):
             out.append(v if at is None else merge(left.pop(at), v))
         old[:] = out
         return old
+    if isinstance(old, (str, tuple)) and type(old) is type(new) and dumps(old) == dumps(new):
+        return old              # who asks "is this still the one I took?" by identity
     return new
 
 
@@ -295,8 +298,10 @@ def _me() -> _Thread:
 class Table:
     """A dict or set of a module, the same in every copy. See :func:`share`."""
 
-    def __init__(self, name, lock, data, encode, decode, own, loaded):
+    def __init__(self, name, lock, data, encode, decode, own, loaded, quiet):
         self.name, self.lock, self.data = name, lock, data
+        self.put, self.drop = (dict.__setitem__, dict.pop) if quiet else (type(data).__setitem__, type(data).pop) \
+            if isinstance(data, dict) else (None, None)
         self.encode, self.decode, self.own, self.loaded = encode, decode, own, loaded
         self.base: dict[str, str] = {}      # key -> value as text, as last read or handed on
         self.rev = 0
@@ -359,11 +364,11 @@ class Table:
             if not first and k in data and dumps(self.encode(data[k]) if self.encode else data[k]) != was:
                 return                      # changed here without the lock and not handed on yet: that is newer
             if text is None:
-                data.pop(k, None)
+                self.drop(data, k, None)
             elif self.decode:
-                data[k] = self.decode(loads(text), data.get(k))
+                self.put(data, k, self.decode(loads(text), data.get(k)))
             else:
-                data[k] = merge(data[k], loads(text)) if k in data else loads(text)
+                self.put(data, k, merge(data[k], loads(text)) if k in data else loads(text))
         if text is None:
             self.base.pop(key, None)
         else:
@@ -372,15 +377,18 @@ class Table:
             self.loaded(k)
 
 
-def share(name: str, lock: "Lock | None", data, *, encode=None, decode=None, own: bool = False, loaded=None) -> Table:
+def share(name: str, lock: "Lock | None", data, *, encode=None, decode=None, own=False, loaded=None,
+          quiet: bool = False) -> Table:
     """``data`` (a dict or set, changed under ``lock``) is the same in every
     copy. ``lock`` None: it is changed without one, and the follower alone
     hands it on. Values are JSON, tuples and sets; for others ``encode(value)`` and
     ``decode(plain, the value here or None)``. ``own``: a row speaks of work of
-    the copy that made it (whoever changed it since) and goes when that copy dies. ``loaded(key)`` is
-    called after another copy's change is in, under the lock."""
+    the copy that made it (whoever changed it since) and goes when that copy dies; a function: of the copy
+    whose name (:func:`me`) it gives for the value as text holds it. ``loaded(key)`` is called after another
+    copy's change is in, under the lock. ``quiet``: a dict that does more than keep what it is given does
+    not do so for another copy's change."""
     lock = lock or Lock("table:" + name)
-    t = Table(name, lock, data, encode, decode, own, loaded)
+    t = Table(name, lock, data, encode, decode, own, loaded, quiet)
     lock.tables.append(t)
     if lock not in _LOCKS:
         _LOCKS.append(lock)
@@ -628,14 +636,24 @@ class _Shared:
                     self.conn.execute("ROLLBACK")
                 raise
 
+    def _owner(self, table, text: str | None) -> int:
+        if not callable(table.own) or text is None:
+            return self.copy if table.own else 0
+        run_id, _, n = str(table.own(loads(text)) or "").rpartition("-")
+        # One that ended is buried already, perhaps: then nobody would take the row away.
+        return int(n) if run_id == self.run[0] and n.isdigit() and self.alive(int(n)) else self.copy
+
     def write(self, table, rows: list[tuple[str, str | None]]) -> bool:
+        owner = "excluded.owner" if callable(table.own) else \
+            "CASE WHEN value IS NULL THEN excluded.owner ELSE owner END"
         try:
+            rows = [(table.name, k, v, self.copy, self._owner(table, v)) for k, v in rows]
             with self._change() as c:
                 rev = self._next()
                 c.executemany("INSERT INTO shared VALUES(?,?,?,?,?,?) ON CONFLICT(name, key) DO UPDATE SET "
-                              "owner=CASE WHEN value IS NULL THEN excluded.owner ELSE owner END, "
+                              f"owner={owner}, "
                               "value=excluded.value, copy=excluded.copy, rev=excluded.rev",
-                              [(table.name, k, v, self.copy, self.copy if table.own else 0, rev) for k, v in rows])
+                              [(*row, rev) for row in rows])
             self.mark(table.slot, rev)      # after the commit: who sees it finds the rows
             return True
         except sqlite3.Error:
@@ -697,9 +715,11 @@ class _Shared:
                                                "AND value IS NOT NULL", (copy,))]
                 c.execute("UPDATE shared SET value=NULL, copy=0, rev=? WHERE owner=? AND value IS NOT NULL",
                           (rev, copy))
-                c.execute("DELETE FROM copies WHERE copy=?", (copy,))
+                buried = c.execute("DELETE FROM copies WHERE copy=?", (copy,)).rowcount
             for n in names:
                 self.mark(_slot("table:" + n), rev)
+            if buried and _GONE:            # by this copy, not by another that looked at the same time
+                threading.Thread(target=_after_death, name="copies-gone", daemon=True).start()
         with self._change() as c:
             c.execute("DELETE FROM changes WHERE rev < (SELECT max(rev) FROM changes) - ?", (CHANGES_KEPT,))
 
@@ -824,6 +844,20 @@ def me() -> str:
 def lives(name) -> bool:
     shared, (run_id, _, n) = _ON, str(name or "").rpartition("-")
     return shared is not None and run_id == shared.run[0] and n.isdigit() and shared.alive(int(n))
+
+
+def gone(fn) -> None:
+    """``fn()`` runs in one of the copies left when another ended, after what
+    that one said of its own work is taken away."""
+    _GONE.append(fn)
+
+
+def _after_death() -> None:
+    for fn in _GONE:
+        try:
+            fn()
+        except Exception:                   # noqa: BLE001
+            _failed("after a copy ended")
 
 
 def floor() -> int:

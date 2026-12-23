@@ -27,6 +27,16 @@ other = copies.Lock("t.other", forget=lambda: dropped.append(1))
 long = copies.RLock("t.long", long=True)
 slow = {}
 copies.share("t.slow", long, slow)
+turns, noted, ended = {}, [], []
+class Counted(dict):
+    def __setitem__(self, k, v):
+        super().__setitem__(k, v); noted.append(k)
+    def pop(self, k, *d):
+        noted.append("-" + k); return super().pop(k, *d)
+counted = Counted()
+copies.share("t.turns", lock, turns, own=lambda v: v["by"])
+copies.share("t.counted", lock, counted, quiet=True)
+copies.gone(lambda: ended.append(1))
 def put(d, k, v, by=lock):
     with by:
         d[k] = v
@@ -108,6 +118,30 @@ class TwoCopies(unittest.TestCase):
         self.a.kill()
         self.b.soon("sorted(work)", ["mine"], within=3)
         self.assertTrue(self.b("'stays' in table"))
+
+    def test_a_row_taken_over_stays_when_its_first_copy_ends(self):
+        self.a.run("put(turns, 'x', {'by': copies.me()}); put(turns, 'y', {'by': copies.me()})")
+        self.b.soon("len(turns)", 2)
+        self.b.run("with lock: turns['x']['by'] = copies.me()")
+        self.a.soon("turns['x']['by'] == copies.me()", False)
+        self.a.kill()
+        self.b.soon("list(turns)", ["x"], within=3)
+        self.b.soon("ended", [1])
+
+    def test_another_copys_change_is_not_noted_again(self):
+        self.a.run("put(counted, 'k', 1)")
+        self.b.soon("counted.get('k')", 1)
+        self.a.run("with lock: counted.pop('k')")
+        self.b.soon("'k' in counted", False)
+        self.assertEqual((self.a("noted"), self.b("noted")), (["k", "-k"], []))
+
+    def test_an_item_that_did_not_change_is_the_same_object(self):
+        self.a.run("put(table, 'q', ['first line', ('a', 1), 'last line'])")
+        self.b.soon("len(table.get('q', ()))", 3)
+        self.b.run("line, pair = table['q'][0], table['q'][1]")
+        self.a.run("with lock: table['q'].insert(0, 'new')")
+        self.b.soon("table['q'][0]", "new")
+        self.assertTrue(self.b("table['q'][1] is line and table['q'][2] is pair"))
 
     def test_a_signal_and_a_forget(self):
         self.a.run("signal.touch('room-1')")
