@@ -449,6 +449,25 @@ class EachChangePassesTheStore(unittest.TestCase):
         self.assertGreater(changes.revision(), n)
         return got
 
+    def test_a_saved_message_is_not_its_posters_to_change(self):
+        rid, cr = self.rid, chatroom
+        for name, post in (
+                ("message", lambda d: cr.post_message(rid, "claude", "?", to="user", structured_asks=[d])["message"]),
+                ("own report", lambda d: cr.record_report(rid, "claude", "question", "?", structured_asks=[d])),
+                ("report", lambda d: cr.post_report(rid, "a@x", "claude", "x", {"rotation": d})["message"]),
+                ("po message", lambda d: cr.post_po_message(rid, "a@x", "claude", "x", {"from_": d})),
+                ("notice", lambda d: cr.post_notice(rid, "hub", "x", {"rotation": d})),
+                ("hub card", lambda d: cr.post_hub_card(rid, "hub", "x", [d], {"issueCard": d}))):
+            with self.subTest(name):
+                given = {"q": "Which?", "options": ["a", "b"]}
+                msg = post(given)
+                given["late"] = True
+                given["options"].append("c")
+                msg["late"] = True
+                held = list(cr.get_room(rid, public=False)["messages"])
+                self.assertEqual(held[-1]["id"], msg["id"])
+                self.assertEqual(held, list(cr._read(rid)["messages"]))
+
     def test_each_change_of_a_room(self):
         rid, cr = self.rid, chatroom
         one = lambda act: self.through(act, "chat")            # noqa: E731
