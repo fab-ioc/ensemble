@@ -1,9 +1,9 @@
 # Video captures: storage, transcripts and their addresses
 
 Experimental: with the Experimental switch off, every address here answers as
-an address that does not exist. `captures.py` stores the recordings of a browser
-tab, and a separate program makes a transcript and pictures of each. Nothing on a
-page uses any of it yet.
+an address that does not exist, and no page shows a recorder or a list. A window
+of its own records a browser tab, `captures.py` stores what it sends, and a
+separate program makes a transcript and pictures of each.
 
 A capture is one folder under `~/.ensemble/captures/`, never in a project's
 folder: a project's backup commits and pushes its files, and a deleted video
@@ -11,7 +11,61 @@ would stay in that history. Its project is a field. It can be empty, set, change
 or cleared at any time, also while recording, and no file moves. When its project
 is closed the capture reads as unassigned; nothing is deleted.
 
+## The recorder
+
+`/recorder[?project=<id>]` (`capture.html`), opened by **New Video Capture** in the
+Create menu, on a computer only. It records one Chrome or Edge tab with its sound,
+and the microphone when wanted, in pieces of a second (WebM, the tab on the left
+channel, the microphone on the right). **Mute** silences the microphone alone.
+
+| File | What |
+|---|---|
+| `static/capture.js` | The window and its states |
+| `static/capture-send.js` | Keeps each piece in the browser (IndexedDB) until the hub has it, sends them in order, finishes |
+| `static/capture-watch.js` | A worker that looks at the picture, away from the thread that records |
+| `static/capture-meet.js` | Reads from a picture of a Google Meet call whether its microphone button is crossed out |
+
+- Browsers record only on `https` or on the machine itself (`localhost`). On another
+  address the window says so and offers the https address, when there is one.
+- With the hub away it goes on recording and sends afterwards. A window closed too
+  early leaves its pieces in that browser: the next recorder, or the panel, sends them.
+- **Finish** in the panel first sends what that browser still holds, and is refused while
+  another window of it still has the recording, or while that browser cannot read what it
+  kept (one whose storage never opens cannot finish at all: use another browser). A recording finished from another
+  computer takes no more: its recorder stops, and says how much is not in the video.
+- A second that Chrome cannot hand over is counted as lost, and the recording goes on.
+- Closing or reloading asks first while something is recorded or still waits.
+- When the whole tab stays black for some 15 seconds the window says that
+  copy-protected video cannot be recorded. A black player inside a page is not noticed.
+- In a Google Meet tab it follows Meet's own mute, when the microphone is recorded. The
+  browser does not say which page a tab shows, so the worker looks for Meet's microphone
+  button in the picture: once a second until it is first read for sure, then up to 10 times
+  a second. Before that the window says nothing about Meet. When the button cannot be read
+  (hidden, covered, too small) it keeps the last answer and warns.
+- **Mute** in the recorder always wins over Meet, until **Follow Meet** hands back.
+- A mute in Meet is seen up to half a second late. So once a call is seen the microphone goes
+  into the file 0.7 seconds late, and what still waits is cut off at a mute. The tab's
+  sound stays with its picture.
+- The voice is held back until the first look at the picture, about half a second (3 seconds
+  at most), so a call that starts muted lets none through. With Meet's buttons hidden at
+  the start it is recorded, and nothing is said about Meet, until they show.
+- It tells the other pages of the same browser how it goes once a second, on the
+  BroadcastChannel `ensemble-capture`: `{id, phase, seconds, percent}`.
+
+## The panel
+
+**Video captures**, last on the tool strip and a tab on a phone (`static/captures.js`):
+the project's captures, newest first, and those in none under Unassigned. It asks
+the hub only while it is on screen: every 3 seconds while something is under way,
+else every 30. How much of a recording is sent, and that its window is still open,
+is known only in the browser that records. The minutes left of a transcript are
+worked out from how it went since the page first saw it.
+
 ## Recording
+
+What the recorder asks the hub, in this order. `GET /api/captures/room` comes
+before: `free`, `need` and `enough` for the disk, and `https`, the address where a
+browser records, or empty.
 
 1. `POST /api/captures/start` `{name, project, type}`, all optional. `type` is
    `video/webm` (what is assumed) or `video/mp4`. The answer's `capture` has the `id` and
@@ -110,6 +164,7 @@ slides and a moving webcam, and a file that says what is in it.
 |---|---|
 | `GET /api/captures` | All captures, newest first; `?project=<id>` one project's, `?unassigned=1` those in none |
 | `GET /api/captures/video?id=<id>` | The finished video; answers a `Range` |
+| `GET /api/captures/transcript?id=<id>` | `name`, `language` and `lines`: `start` in seconds, `who` (`others`, `me`), `text`. `404 no_transcript` until there is one |
 | `POST /api/captures/change` | `{id, project, name}`: either or both; `project: ""` clears it |
 | `POST /api/captures/delete` | `{id, what}`: `"video"` alone, or `"all"` |
 
@@ -123,4 +178,13 @@ changed; ask again.
 Captures are not in the full copy the hub makes of its state (`ensemble db copy`,
 and before a switch to the database), so a deleted video is not kept there.
 
-All of it is for the dashboard page only, never for a task's agent.
+`507 disk_full` or `not_saved`, from any write: a sentence that says why; nothing
+that was recorded is lost by it.
+
+All of it is for the dashboard page only, never for a task's agent. Finding out
+which program sent a request can take a second, too long for a piece each second
+or a seek in a video. So a browser found to be no agent's gets a cookie,
+`ensemble_captures_<port>`, sent to these addresses only and good until the hub
+stops (with several copies of the hub, until the last one does; they keep it
+in `copies/shared.sqlite3`, which only the hub's own user can read). With it, pieces and everything that is only read skip that look; the page
+key is always checked, and the other writes always look.

@@ -15,6 +15,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `index.html` | The main page: projects, board, task panel, settings |
 | `session.html` | A task's or PO's chat page |
 | `fileview.html` | The file viewer that links open in |
+| `capture.html` | The recorder's window, `/recorder` (experimental, [captures.md](captures.md#the-recorder)) |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
 | `front_door.py`, `front_door_app.py` | Which server listens on the port, and the Starlette front door, off by default ([front-door.md](front-door.md)) |
 | `request_kinds.py` | Every kind of request the hub answers, read or write, and whether the front door answers it; a new address goes in here ([requests.md](requests.md)) |

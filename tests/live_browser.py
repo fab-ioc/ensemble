@@ -1,7 +1,7 @@
 """A headless Chrome driven step by step from Python, over one Node process:
 for tests that change the hub and look at several tabs in turn (P547 step 3).
 
-``Browser(tmp)``; ``tab(url, before="")`` opens a tab (``before``: a script run
+``Browser(tmp)`` (``flags``: more of Chrome's own); ``tab(url, before="")`` opens a tab (``before``: a script run
 first in every document of it; ``size``: its width and height, a phone's under
 600) and returns its number; ``ev(tab, js)`` evaluates
 (a promise is awaited); ``until(tab, js, s)`` waits for a true value and returns
@@ -24,7 +24,7 @@ const { spawn } = require('child_process');
 const A = JSON.parse(process.argv[process.argv.length - 1]);
 (async () => {
   const ch = spawn(A.chrome, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-port=0', '--user-data-dir=' + chromeProfile(A), '--no-first-run',
-    '--no-default-browser-check', '--disable-gpu', '--window-size=1400,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    '--no-default-browser-check', '--disable-gpu', '--window-size=1400,900', ...(A.flags || []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   const end = code => { try { ch.kill(); } catch (e) {} process.exit(code); };
   const wsUrl = await new Promise((res, rej) => { let b = ''; ch.stderr.on('data', d => { b += d; const m = b.match(/DevTools listening on (ws:\S+)/); if (m) res(m[1]); });
     setTimeout(() => rej(new Error('no devtools')), 20000); });
@@ -67,8 +67,8 @@ const A = JSON.parse(process.argv[process.argv.length - 1]);
 
 
 class Browser:
-    def __init__(self, tmp: str):
-        args = {**chrome_profile.node_args(), "tmp": tmp}
+    def __init__(self, tmp: str, flags: tuple[str, ...] = ()):
+        args = {**chrome_profile.node_args(), "tmp": tmp, "flags": list(flags)}
         self.p = subprocess.Popen([NODE, "-e", _JS, json.dumps(args)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, encoding="utf-8")
         self._answer()
