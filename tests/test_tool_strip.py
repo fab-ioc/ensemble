@@ -471,7 +471,7 @@ class TheWiring(unittest.TestCase):
                      "      || (id !== 'po-chat' ? (a !== 'hide' || PD.dock?.viewMode(id) === 'window')\n"
                      "          : (a === 'float' || a === 'pop' || a === 'max' || a === 'min' || (a === 'hide' && PD.dock?.viewMode(id) === 'window')))"):
             self.assertIn(used, dock, used)
-        self.assertIn("const PD_TOOLS = ['inbox', 'changes', 'workspace', 'board', 'spec'];", INDEX)
+        self.assertIn("const PD_TOOLS = ['inbox', 'changes', 'workspace', 'board', 'spec', 'captures'];", INDEX)
         self.assertIn("const PD_KEYS = { desk: 'cd-tool-strip', phone: 'cd-phone-tabs' };", INDEX)
         self.assertIn("function pdNarrow() { return isPhone(); }", INDEX)
 
