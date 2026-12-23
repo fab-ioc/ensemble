@@ -780,8 +780,9 @@ def seat_ptys(room_id: str, ident: str) -> list[str]:
             if (x.get("meta") or {}).get("identity") == ident]
 
 
-_INTERRUPT_LOCK = threading.Lock()
-_LAST_INTERRUPT: dict[tuple[str, str], float] = {}
+_INTERRUPT_LOCK = copies.Lock("dashboard.interrupt")
+_LAST_INTERRUPT: dict[tuple[str, str], float] = {}      # time.monotonic: one clock for every process here
+copies.share("dashboard.last_interrupt", _INTERRUPT_LOCK, _LAST_INTERRUPT)
 
 
 def interrupt_agent(room_id: str, identity: str = "") -> tuple[int, dict]:
@@ -6909,7 +6910,8 @@ _REVIEW_LOG_LOCK = copies.Lock("review log")
 # they send) is posted once: the same key again, from another tab or a retry
 # whose first answer was lost, is answered ok and posts nothing. Kept a day.
 _SAY_KEYS: dict = {}
-_SAY_KEYS_LOCK = threading.Lock()
+_SAY_KEYS_LOCK = copies.Lock("dashboard.say_keys", long=True)      # held over a send, a start with it
+copies.share("dashboard.say_keys", _SAY_KEYS_LOCK, _SAY_KEYS)
 _SAY_KEY_TTL = 24 * 3600
 
 
@@ -6943,11 +6945,15 @@ def notify_per_hour(rid: str, sender: str) -> int:
     """How many lines an hour ``sender`` may post into room ``rid``."""
     return NOTIFY_PER_HOUR_FOR.get((rid, sender.lower()), NOTIFY_PER_HOUR)
 NOTIFY_WINDOW_S = 3600
-_NOTIFY_LOCK = threading.Lock()
+_NOTIFY_LOCK = copies.Lock("dashboard.notify")
 _NOTIFY_KEYS: dict = {}         # (room, key) -> when posted; kept a day like _SAY_KEYS
 _NOTIFY_SENT: dict = {}         # (room, sender lowercased) -> [when posted]
 _NOTIFY_UNSTORED: dict = {}     # (room, key) -> when: typed to the agent, not kept in the chat
 _NOTIFY_INFLIGHT: set = set()   # (room, key) being posted: not yet stored, nor failed
+copies.share("dashboard.notify_keys", _NOTIFY_LOCK, _NOTIFY_KEYS)
+copies.share("dashboard.notify_sent", _NOTIFY_LOCK, _NOTIFY_SENT)
+copies.share("dashboard.notify_unstored", _NOTIFY_LOCK, _NOTIFY_UNSTORED)
+copies.share("dashboard.notify_inflight", _NOTIFY_LOCK, _NOTIFY_INFLIGHT, own=True)
 _NOTIFY_UNSTORED_TEXT = ("The agent was typed the line, but it could not be kept in the chat; "
                          "do not send it again.")
 # Labels that would read as the hub's own words or the person's.
@@ -11269,12 +11275,14 @@ def closed_start_refusal(room: dict) -> str:
 # _CLOSED_LOCK, until its terminal is up; a close, under the same lock, sees
 # it as running. So a start either is refused (the close came first) or is
 # named by the close: never stopped unannounced, never left running after.
-_LAUNCHING: dict[str, int] = {}
+_LAUNCHING: dict[tuple[str, str], int] = {}      # (room, the copy of the hub that launches) -> how many
+copies.share("dashboard.launching", _CLOSED_LOCK, _LAUNCHING, own=True)
 # The projects being closed now, {id: the record a close will save}: a close
 # stops their running work outside _CLOSED_LOCK (stop_task waits for a room's
 # launch lock, which a launcher holds while it takes _CLOSED_LOCK), so while it
 # does, their starts are refused here rather than queued behind the close.
 _CLOSING: dict[str, dict] = {}
+copies.share("dashboard.closing", _CLOSED_LOCK, _CLOSING, own=True)
 
 
 @contextlib.contextmanager
@@ -11287,16 +11295,17 @@ def closed_launch_gate(room: dict):
         why = closed_start_refusal(room)
         if why:
             raise StartRoomError(why)
-        _LAUNCHING[rid] = _LAUNCHING.get(rid, 0) + 1
+        key = (rid, copies.me())
+        _LAUNCHING[key] = _LAUNCHING.get(key, 0) + 1
     try:
         yield
     finally:
         with _CLOSED_LOCK:
-            n = _LAUNCHING.get(rid, 0) - 1
+            n = _LAUNCHING.get(key, 0) - 1
             if n > 0:
-                _LAUNCHING[rid] = n
+                _LAUNCHING[key] = n
             else:
-                _LAUNCHING.pop(rid, None)
+                _LAUNCHING.pop(key, None)
 
 
 def project_running_rooms(project_id: str, projects: list[dict] | None = None) -> list[dict]:
@@ -11308,7 +11317,7 @@ def project_running_rooms(project_id: str, projects: list[dict] | None = None) -
         return []
     live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
     with _CLOSED_LOCK:
-        starting = set(_LAUNCHING)
+        starting = {rid for rid, _copy in _LAUNCHING}
     live |= starting
     if not live:
         return []
@@ -12719,6 +12728,9 @@ def workspace_access_ok(path: str) -> bool:
 # is rebound whole by that size's next load, so a reader never sees one half
 # made and a folder whose session is gone stops being read with that load.
 _SESSION_FOLDERS: dict[int, frozenset[str]] = {}
+_SESSION_FOLDERS_LOCK = copies.Lock("dashboard.session_folders")
+copies.share("dashboard.session_folders", _SESSION_FOLDERS_LOCK, _SESSION_FOLDERS,
+             decode=lambda v, _here: frozenset(v))
 # Only the sizes the hub's own page keeps loading are noted: its task list
 # (index.html's refresh, /api/sessions?n=300) and the project grouping
 # (build_projects, 500). A size asked for once (a script's ?n=5, the default
@@ -12783,7 +12795,8 @@ def _note_session_folders(n: int, rows: list[dict]) -> None:
         if isinstance(own, str) and own and seen.get(own) == "":
             r["folderWide"] = True
     if n in SESSION_FOLDER_SIZES:
-        _SESSION_FOLDERS[n] = frozenset(f for f in seen.values() if f)
+        with _SESSION_FOLDERS_LOCK:
+            _SESSION_FOLDERS[n] = frozenset(f for f in seen.values() if f)
 
 
 def session_folder_ok(path: str) -> bool:
@@ -12791,7 +12804,8 @@ def session_folder_ok(path: str) -> bool:
     shows. Its real path is what counts, so ``..`` and a link cannot walk out.
     Nothing is until the list has been loaded once (any open page does that):
     the check itself never loads it, so a refused path costs no listing."""
-    folders = list(_SESSION_FOLDERS.values())
+    with _SESSION_FOLDERS_LOCK:
+        folders = list(_SESSION_FOLDERS.values())
     if not any(folders):
         return False
     try:
@@ -17233,7 +17247,19 @@ def source_update_keeps_host(fetch: bool = True) -> bool:
 # lease, so an update and a restart never run at once.
 UPDATE_DIR = DASHBOARD_DIR / "update"
 _APP_UPDATE: dict = {"stage": "idle"}
-_APP_UPDATE_LOCK = threading.Lock()
+_APP_UPDATE_LOCK = copies.Lock("dashboard.app_update")
+copies.share("dashboard.app_update", _APP_UPDATE_LOCK, _APP_UPDATE)
+
+
+def _app_update_left() -> None:
+    """The copy of the hub that got the new release ended before its helper had it."""
+    with _APP_UPDATE_LOCK:
+        by = _APP_UPDATE.get("by")
+        if by and _APP_UPDATE.get("stage") not in ("idle", "failed", "restarting") and not copies.lives(by):
+            _APP_UPDATE.update(stage="failed", error="the hub that was getting the update stopped")
+
+
+copies.gone(_app_update_left)
 
 
 def _update_log(msg: str) -> None:
@@ -17266,6 +17292,7 @@ def update_status() -> dict:
 # idle | fetching (the page's request pulls the checkout) | checking (the helper starts the new code on a spare port) |
 # restarting (the helper stops this hub) | failed (``error``: this hub runs on).
 _SRC_UPDATE: dict = {"stage": "idle"}
+copies.share("dashboard.src_update", _APP_UPDATE_LOCK, _SRC_UPDATE)
 
 
 def src_update_stage(stage: str, lease: str = "", **more) -> None:
@@ -17327,7 +17354,7 @@ def update_plan(rel: dict, new_app: Path, lease: str) -> dict:
 def _run_app_update(rel: dict, lease: str) -> None:
     def stage(name: str, **more) -> None:
         with _APP_UPDATE_LOCK:
-            _APP_UPDATE.update(stage=name, **more)
+            _APP_UPDATE.update(stage=name, **({"by": copies.me()} if copies.on() else {}), **more)
     # The download, unpack and helper copy can outlast the lease on a slow
     # line: renew it until the helper has it, so no restart or second update
     # takes it meanwhile.
@@ -17412,7 +17439,8 @@ def start_app_update() -> dict:
     if not lease:
         return {"started": False,
                 "error": f"a restart or an update began {int(since)}s ago and is still under way"}
-    _LEASE_PURPOSE[lease] = "update"
+    with _LEASE_PURPOSE_LOCK:
+        _LEASE_PURPOSE[lease] = "update"
     threading.Thread(target=_run_app_update, args=(rel, lease), daemon=True).start()
     return {"started": True, "leaseId": lease, "version": rel["version"], "pid": os.getpid(),
             "log": str(DASHBOARD_DIR / "logs" / "update.log")}
@@ -17475,6 +17503,18 @@ def _take_restart_lease() -> tuple[str, float]:
 # What each lease of this process is for ("update" | "restart"): the snapshot
 # records it, so the hub that comes back says how an update went in update.log.
 _LEASE_PURPOSE: dict[str, str] = {}
+_LEASE_PURPOSE_LOCK = copies.Lock("dashboard.lease_purpose")
+copies.share("dashboard.lease_purpose", _LEASE_PURPOSE_LOCK, _LEASE_PURPOSE)
+
+
+def _lease_purpose(lease: str) -> str:
+    with _LEASE_PURPOSE_LOCK:       # a restart's next request may reach another copy of the hub
+        return _LEASE_PURPOSE.get(lease) or ""
+
+
+def _lease_ended(lease: str) -> None:
+    with _LEASE_PURPOSE_LOCK:
+        _LEASE_PURPOSE.pop(lease, None)
 
 
 def _renew_restart_lease(lease: str, done: threading.Event, every: float = 20) -> None:
@@ -17490,7 +17530,7 @@ def _renew_restart_lease(lease: str, done: threading.Event, every: float = 20) -
 
 
 def _drop_restart_lease(lease: str) -> None:
-    _LEASE_PURPOSE.pop(lease, None)
+    _lease_ended(lease)
     with _RESTART_LOCK:
         app_update.drop_lease_file(str(_restart_lease_path()), lease)
 
@@ -18114,7 +18154,7 @@ def take_restart_snapshot(lease: str, wake_room: str | None = None,
              if e is not None]
     snap = {"leaseId": lease, "at": time.time(), "hubPid": os.getpid(),
             "wakeRoom": wake_room or "", "rooms": rooms, "keepAgents": bool(keep),
-            "purpose": _LEASE_PURPOSE.get(lease) or prior.get("purpose") or "restart"}
+            "purpose": _lease_purpose(lease) or prior.get("purpose") or "restart"}
     path = _restart_snapshot_path()
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -18661,7 +18701,7 @@ def restore_after_boot(handler=None, gap: float | None = None) -> dict:
 def retire_own_snapshot(lease: str) -> None:
     """The restart of ``lease`` ended and this hub still runs: its snapshot
     describes no restart, so no hub that starts later restores from it."""
-    _LEASE_PURPOSE.pop(lease, None)     # the restart is over: nothing will ask again
+    _lease_ended(lease)     # the restart is over: nothing will ask again
     snap = _read_restart_snapshot()
     if snap and snap.get("leaseId") == lease and snap.get("hubPid") == os.getpid():
         path = _restart_snapshot_path()
@@ -19021,7 +19061,8 @@ def trigger_restart(room_id: str = "", drain: bool = False, identity: str = "",
                                  else "classic drain and resume"))
         # A hub-only restart too: should its agents die anyway, the hub that
         # comes back brings them back from it (restore_left_snapshot).
-        _LEASE_PURPOSE[lease] = purpose
+        with _LEASE_PURPOSE_LOCK:
+            _LEASE_PURPOSE[lease] = purpose
         try:
             take_restart_snapshot(lease, wake_room=room_id if plan["wakeRoom"] else "",
                                   keep=plan["keepAgents"])
@@ -26737,18 +26778,21 @@ class Handler(BaseHTTPRequestHandler):
             verify_codex = None
             # P469: a person's line that asks for a claude.ai publication is
             # checked for its sender here, outside the gate (a process lookup).
-            line_now = (getattr(sess, "person_line_text", "")
+            if copies.on():
+                with rotation.GATE:     # the keys before may have reached another copy of the hub
+                    pass
+            line_now = (rotation.line_mark(sess, "person_line_text")
                         + re.split(r"[\r\n]", str(typed), maxsplit=1)[0]) if submits else ""
             agent_line = bool(line_now) and not hub_line and self._agent_asks_as_ceo(line_now)
             # Discover the rollout before taking the rotation gate: on a miss
             # this may inspect old rollouts, and no other terminal should wait.
             codex_rollout = ((None, -1) if (sess.meta or {}).get("agent") != "codex"
-                             or not (hub_line or getattr(sess, "hub_line_typed", False))
+                             or not (hub_line or rotation.line_mark(sess, "hub_line_typed"))
                              else _codex_rollout_start(sess))
             # One step with a rotation's mark (rotation.GATE): input to a task
             # being handed over is refused rather than reach the session being
             # ended, and input before it is seen by the rotation's last check.
-            with rotation.GATE, _INPUT_WRITE_LOCK:
+            with rotation.line_marks(sess), _INPUT_WRITE_LOCK:
                 if rotation.room_rotating((sess.meta or {}).get("room", "")):
                     self._send_json(409, {"error": "handing over to a fresh session, "
                                                    "try again shortly"})
@@ -26998,7 +27042,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send_json(200, preflight_typing_check())
                 return
-            if p in ("/api/restart/snapshot", "/api/restart/prepare") and _LEASE_PURPOSE.get(lease) == "update":
+            if p in ("/api/restart/snapshot", "/api/restart/prepare") and _lease_purpose(lease) == "update":
                 src_update_stage("restarting", lease)    # the helper stops this hub now
             if p == "/api/restart/snapshot":
                 snap = take_restart_snapshot(lease)
