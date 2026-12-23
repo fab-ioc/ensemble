@@ -26,6 +26,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `db_inbox.py`, `inbox_facts.py` | The Inbox and "needs you" read from that database; which of a chat's messages they look at ([database.md](database.md#the-inbox-and-needs-you)) |
 | `db_chats.py` | A chat's messages and the records of its threads read from that database, a page at a time ([database.md](database.md#chats)) |
 | `indexer.py`, `index_reader.py`, `transcript_facts.py` | The indexer helper, a program of its own that reads transcripts and chats for the session list and the search; the hub's side of it; what is read from a transcript line ([indexer.md](indexer.md)) |
+| `folder_reader.py` | A short-lived program that walks a folder of more than 200 entries for the hub (the Documents list, the search for a file by its name), so the file calls do not queue behind the hub's other work |
 | `scheduler.py`, `scheduler_hub.py` | The scheduler helper, a program of its own that looks over the chats for the hub's timed jobs; the hub's side of it, which runs them ([scheduler.md](scheduler.md)) |
 | `chatroom.py` | Task rooms: participants, messages, who a message wakes |
 | `ensemble_tools.py` | The `ensemble_*` MCP tools and their role checks |

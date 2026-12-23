@@ -186,7 +186,9 @@ class BigTreeBareNames(Hub):
                 dirs.sort()
                 files.sort()
                 yield d, dirs, files
+        # Walked in this process (ED-522: a long walk has its own), where the order above holds.
         for p in (mock.patch.object(file_refs, "MAX_ENTRIES", 4000),
+                  mock.patch.object(file_refs.folder_reader, "SMALL", 10 ** 9),
                   mock.patch.object(file_refs.fslinks, "walk", walk_by_name)):
             p.start(); self.addCleanup(p.stop)
         self.code = Path(dashboard.find_project(self.ed)["path"]) / "src"

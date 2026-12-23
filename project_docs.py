@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import bounded
 import copy
+import itertools
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import file_names
+import folder_reader
 import fslinks
 import readable_names
 
@@ -99,13 +101,25 @@ def doc_title(name: str, key: str = "") -> tuple[int | None, str]:
     return int(m.group(1)), rest or stem
 
 
-def _walk(base: Path, max_depth: int):
-    """Files under base, depth first, hidden ones and dirs left out."""
+class TooMany(Exception):
+    """More entries than the caller wants walked here."""
+
+
+def _walk(base: Path, max_depth: int, left: list[int] | None = None):
+    """Files under base, depth first, hidden ones and dirs left out.
+    ``left``: [entries that may still be looked at]; TooMany past it."""
     stack = [(base, 0)]
     while stack:
         d, depth = stack.pop()
         try:
-            kids = list(os.scandir(d))
+            if left is None:
+                kids = list(os.scandir(d))
+            else:
+                with os.scandir(d) as it:
+                    kids = list(itertools.islice(it, left[0] + 1))
+                left[0] -= len(kids)
+                if left[0] < 0:
+                    raise TooMany
         except OSError:
             continue
         for e in kids:
@@ -121,7 +135,8 @@ def _walk(base: Path, max_depth: int):
                 continue
 
 
-def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, key: str = "") -> dict:
+def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, key: str = "",
+                   most: int | None = None) -> dict:
     """The project's documents, newest first: every file of the Documents
     folder (media left out: a picture belongs to the document that shows it),
     and the Markdown under the main checkout's docs/ folder, marked inCode.
@@ -129,17 +144,21 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, ke
     Each item: path (absolute), rel (under its folder), title, no (the task
     number its top-level entry names, or None), group (the title of the
     ``#<no> <title>/`` folder it is in, or ""), mtime, size, inCode.
-    ``key``: the project's key, for ``<key>-<no>-<title>`` names."""
+    ``key``: the project's key, for ``<key>-<no>-<title>`` names.
+    ``most``: raise TooMany when the folders hold more entries than this."""
     items: list[dict] = []
+    stats: dict[str, os.stat_result] = {}
+    left = None if most is None else [most]
     base = Path(docs_dir) if docs_dir else None
     if base and base.is_dir():
-        for e in _walk(base, 6):
+        for e in _walk(base, 6, left):
             if os.path.splitext(e.name)[1].lower() in MEDIA_EXT:
                 continue
             try:
                 st = e.stat()
             except OSError:
                 continue
+            stats[e.path] = st
             rel = _rel(e.path, base)
             top = rel.split("/", 1)[0]
             no, title = doc_title(e.name, key)
@@ -147,22 +166,24 @@ def list_documents(docs_dir: str, code_docs: str = "", limit: int = LIST_MAX, ke
             if "/" in rel:
                 no, group = doc_title(top, key)
             items.append({"path": e.path, "rel": rel, "title": title, "no": no, "group": group,
-                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False,
-                          **_readable(e.path, e.name, st, key=key)})
+                          "mtime": int(st.st_mtime), "size": st.st_size, "inCode": False})
     cbase = Path(code_docs) if code_docs else None
     if cbase and cbase.is_dir():
-        for e in _walk(cbase, 6):
+        for e in _walk(cbase, 6, left):
             if os.path.splitext(e.name)[1].lower() not in (".md", ".markdown"):
                 continue
             try:
                 st = e.stat()
             except OSError:
                 continue
+            stats[e.path] = st
             rel = _rel(e.path, cbase)
             items.append({"path": e.path, "rel": "docs/" + rel, "title": doc_title(e.name)[1], "no": None,
-                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True,
-                          **_readable(e.path, e.name, st, checkout=False, key=key)})
+                          "group": "", "mtime": int(st.st_mtime), "size": st.st_size, "inCode": True})
     items.sort(key=lambda x: (-x["mtime"], x["rel"].lower()))
+    for it in items[:limit]:        # only what is shown is opened for its name
+        it.update(_readable(it["path"], os.path.basename(it["path"]), stats[it["path"]],
+                            checkout=False if it["inCode"] else None, key=key))
     return {"dir": docs_dir, "exists": bool(base and base.is_dir()),
             "codeDocs": code_docs if cbase and cbase.is_dir() else "",
             "items": items[:limit], "truncated": len(items) > limit}
@@ -200,6 +221,7 @@ _LIST_CACHE: dict[tuple, tuple[float, tuple, dict]] = bounded.BoundedDict(  # #4
     1000, name="project_docs.lists", max_age_s=300)
 _LIST_LOCK = threading.Lock()
 _LIST_BUILDS: dict[tuple, threading.Lock] = {}
+_LONG: set[tuple] = set()       # the keys whose folders folder_reader walks
 LIST_TTL_S = 5.0     # an edit in place, or a file deeper down, shows after this
 
 
@@ -239,7 +261,13 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
     changes (a report added, removed or renamed at its top shows at once),
     one walk at a time per folder pair (#305: the Documents page polls it,
     and a big folder took seconds per call on a busy hub). A deep copy each
-    call, so callers may change it."""
+    call, so callers may change it.
+
+    Folders of more than folder_reader.SMALL entries are walked by a program
+    of its own (ED-522), and nothing is kept past the requests that waited for
+    it: an answer is always from a walk begun after its request came, so no
+    file needs another look here."""
+    came = time.monotonic()
     proj_key = key
     key = (docs_dir, code_docs, limit, proj_key)
 
@@ -249,8 +277,21 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
         with _LIST_LOCK:
             got = _LIST_CACHE.get(key)
         if got is not None and got[1] == sig and now - got[0] < LIST_TTL_S:
-            return got[2]
+            if key not in _LONG or got[0] >= came:
+                return got[2]
         return None
+
+    def build_list():
+        if key not in _LONG:
+            try:
+                return list_documents(docs_dir, code_docs, limit, proj_key, most=folder_reader.SMALL)
+            except TooMany:
+                if len(_LONG) > 1000:
+                    _LONG.clear()
+                _LONG.add(key)
+        return (folder_reader.run("documents", docs_dir, code_docs, limit, proj_key,
+                                  [str(p) for p in readable_names.not_checkouts() if p])
+                or list_documents(docs_dir, code_docs, limit, proj_key))
 
     out = hit()
     if out is None:
@@ -260,13 +301,14 @@ def list_documents_cached(docs_dir: str, code_docs: str = "", limit: int = LIST_
             out = hit()
             if out is None:
                 now, sig = time.monotonic(), _folder_sig(docs_dir, code_docs)
-                out = list_documents(docs_dir, code_docs, limit, proj_key)
+                out = build_list()
                 with _LIST_LOCK:
                     _LIST_CACHE[key] = (now, sig, out)
     # Every answer, kept or just built (a file saved while another request's
     # walk ran), looks again at what headings say now (#447 review 2).
     out = copy.deepcopy(out)
-    _fresh_readable(out["items"])
+    if key not in _LONG:
+        _fresh_readable(out["items"])
     return out
 
 
