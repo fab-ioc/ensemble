@@ -268,7 +268,7 @@ class FrontDoorTests(unittest.TestCase):
         port_free = {"Host": LOOPBACK_HOST}
         proxied = [{"X-Forwarded-For": "127.0.0.1"}, {"Forwarded": "for=127.0.0.1"},
                    {"X-Real-IP": "127.0.0.1"}, {"X-Forwarded-Host": "127.0.0.1"}, {}]
-        paths = [*front_door_app.NATIVE, "/", "/api/settings", "/api/sessions", "/api/debug/stacks",
+        paths = [*front_door_app.NATIVE, "/api/health", "/api/metrics", "/", "/api/settings", "/api/sessions", "/api/debug/stacks",
                  "/api/file?path=/etc/hostname", "/api/file/download?path=/etc/hostname", "/fileview"]
         asks = [("GET", p, {**port_free, **x}) for p in paths for x in proxied]
         asks += [("POST", "/api/restart/prepare", port_free, b"{}"), ("PUT", "/api/settings", port_free, b"{}"),
@@ -551,6 +551,148 @@ class FrontDoorTests(unittest.TestCase):
             self.assertEqual(ask(s, "GET", "/t/seen", conn=c)[0], 200)
             self.assertEqual(c.sock.recv(1), b"")
             c.close()
+
+    def test_a_read_makes_no_link(self):
+        paths = ["/", "/static/hub-line.js", "/api/health", "/api/metrics", "/api/version", "/api/sessions",
+                 "/api/projects", "/api/rooms", "/api/settings", "/api/room?id=room-0", "/api/file?path=/nope"]
+        with serving(self.door) as s, mock.patch.object(
+                s, "open_link", side_effect=AssertionError("passed through")):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=20)
+            for method in ("GET", "HEAD"):
+                for path in paths:
+                    with self.subTest((method, path)):
+                        code, _, body = ask(s, method, path, conn=c)
+                        self.assertIn(code, (200, 400, 403, 404))
+                        self.assertEqual(bool(body), method == "GET")
+            code, _, body = ask(s, "POST", "/api/links/check", body=b'{"text": "hello"}', conn=c)
+            self.assertEqual(code, 200, body)
+            c.close()
+
+    def test_reads_answer_as_todays_server_does(self):
+        gz = {"Accept-Encoding": "gzip"}
+        asks = [(m, p, h) for m in ("GET", "HEAD") for h in ({}, gz, {"Connection": "close"}) for p in (
+            "/", "/session", "/static/hub-line.js", "/static/nope.js", "/static/../dashboard.py", "/sw.js",
+            "/api/projects", "/api/settings", "/api/rooms", "/api/room?id=room-0", "/api/room", "/api/file?path=/nope",
+            "/api/version#x", "/api/version?a=%zz")]
+        asks += [("POST", p, {}, b) for p in ("/api/links/check", "/api/notify/status", "/api/agent/artifact-check")
+                 for b in (b"{}", b"not json", b"[]", b"")]
+        for ask_, a, b in self.both(*asks):
+            with self.subTest(ask_):
+                for r in (a, b):        # uvicorn writes the name small
+                    r[1].pop("connection", None)
+                self.assertEqual(a, b)
+
+    def test_an_unchanged_page_is_a_304(self):
+        with serving(self.door) as s:
+            for path in ("/", "/static/hub-line.js"):
+                _, h, _ = ask(s, "GET", path)
+                code, _, body = ask(s, "GET", path, {"If-None-Match": h["etag"]})
+                self.assertEqual((code, body), (304, b""), path)
+
+    def test_a_question_with_a_body_that_is_not_plain_passes_through(self):
+        host = b" HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+        long = b"x" * (front_door_app.BODY_MAX + 1)
+        for sent in (b"GET /api/version" + host + b"Content-Length: 2\r\n\r\nhi",
+                     b"POST /api/links/check" + host + b"\r\n",
+                     b"POST /api/links/check" + host + b"Content-Length: %d\r\n\r\n" % len(long) + long):
+            with serving(self.door) as s:
+                links, real = [], s.open_link
+
+                async def open_link(*a):
+                    links.append(a)
+                    return await real(*a)
+                with mock.patch.object(s, "open_link", open_link):
+                    self.assertTrue(self.raw(s, sent).startswith(b"HTTP/1.1 "))
+                self.assertEqual(len(links), 1, sent[:60])
+
+    def reading(self, answer):
+        """The door, with /api/version answered by ``answer(handler)``."""
+        class Reading(Echo):
+            def do_GET(self):
+                return answer(self) if self.path == "/api/version" else super().do_GET()
+        return serving(self.door, handler=Reading)
+
+    def test_a_read_that_fails_ends_the_connection_and_is_told(self):
+        def fails(h):
+            raise ValueError("a bug in the read")
+
+        def fails_midway(h):
+            h.send_response(200)
+            h.send_header("Content-Length", "10")
+            h.end_headers()
+            h.wfile.write(b"abc")
+            raise ValueError("a bug in the read")
+        for answer in (fails, fails_midway, lambda h: None, lambda h: h.wfile.write(b"lost\r\n\r\n")):
+            told = io.StringIO()
+            with self.reading(answer) as s, contextlib.redirect_stderr(told):
+                with self.assertRaises((http.client.HTTPException, ConnectionResetError)):
+                    ask(s, "GET", "/api/version")
+                self.assertEqual("a bug in the read" in told.getvalue(), answer in (fails, fails_midway))
+                self.assertEqual(ask(s, "GET", "/api/changes")[0], 200)
+                self.assertEqual(dashboard.hub_metrics.snapshot()["open"], [])
+
+    def test_stuck_reads_hold_up_no_other(self):
+        go = threading.Event()
+
+        def stuck(h):
+            go.wait(20)
+            h._send_json(200, {})
+        with self.reading(stuck) as s:
+            conns = [http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=20) for _ in range(60)]
+            try:
+                for c in conns:
+                    c.request("GET", "/api/version")
+                began = time.monotonic()
+                self.assertEqual(ask(s, "GET", "/api/health")[0], 200)
+                self.assertLess(time.monotonic() - began, 5)
+            finally:
+                go.set()
+            self.assertEqual([c.getresponse().status for c in conns], [200] * 60)
+            for c in conns:
+                c.close()
+
+    def test_a_read_stops_when_its_client_leaves(self):
+        ended = []
+
+        def long(h):
+            try:
+                for _ in range(500):
+                    dashboard.hub_metrics.checkpoint()
+                    time.sleep(0.02)
+                ended.append("ran on")
+            except dashboard.hub_metrics.ClientGone:
+                ended.append("stopped")
+                raise
+        told = io.StringIO()
+        with mock.patch.object(dashboard.hub_metrics, "CANCELLABLE", {"GET /api/version"}), \
+                self.reading(long) as s, contextlib.redirect_stderr(told):
+            with socket.create_connection(s.server_address[:2]) as c:
+                c.sendall(b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                time.sleep(0.2)
+            self.assertTrue(wait(lambda: ended), "the read went on")
+        self.assertEqual((ended, told.getvalue()), (["stopped"], ""))
+
+    def test_the_threads_of_reads_are_used_again_and_end(self):
+        w = front_door_app.Workers(idle_s=0.2)
+        ran, lock = [], threading.Lock()
+
+        def job():
+            with lock:
+                ran.append(threading.get_ident())
+        for _ in range(20):         # one after the other: one thread
+            n = len(ran)
+            w.submit(job)
+            self.assertTrue(wait(lambda: len(ran) > n and w._free == 1))
+        self.assertEqual(len(set(ran)), 1)
+        self.assertTrue(wait(lambda: w._free == 0), "an idle thread stayed")
+        w.idle_s = 0.001            # jobs put just as a thread gives up
+        ran.clear()
+        for i in range(3000):
+            w.submit(job)
+            if i % 3 == 0:
+                time.sleep(0.001)
+        self.assertTrue(wait(lambda: len(ran) == 3000), len(ran))
+        self.assertTrue(wait(lambda: w._free == 0))
 
     def test_todays_server_takes_the_port_if_the_door_fails(self):
         with mock.patch.object(front_door_app, "make_app", side_effect=RuntimeError("broken")), \

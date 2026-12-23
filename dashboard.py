@@ -21336,18 +21336,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise
         finally:
             self._waiting = False
-            began = _ANSWERING.pop(threading.get_ident(), None)
-            hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
-            if began is not None:
-                _ANSWERED[0] = time.monotonic()
-                # A slow answer, in the log (#251: a page gives a send up
-                # after 20 s, and nothing told how long the hub had taken).
-                # A terminal's stream and an agent's tool call are long by nature.
-                took = _ANSWERED[0] - began
-                path = str(getattr(self, "path", "")).split("?", 1)[0]
-                if took >= SLOW_REQUEST_S and path not in ("/api/pty/stream", "/mcp"):
-                    print(f"[slow] {getattr(self, 'command', '')} {path} took {took:.1f}s", flush=True)
-                    _SLOW.append((_ANSWERED[0], f"{getattr(self, 'command', '')} {path}", took))
+            self.count_answer(gone)
             body = self.rfile
             if isinstance(body, _RequestBody):
                 self.rfile = body.raw
@@ -21359,6 +21348,40 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True        # nothing says where an answer ends
             if getattr(self.server, "stopping", False):
                 self.close_connection = True
+
+    def count_answer(self, gone: bool = False) -> None:
+        """The request on this thread is over: in the readings and, when it
+        was slow, in the log. The front door calls it for its own answers."""
+        began = _ANSWERING.pop(threading.get_ident(), None)
+        hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
+        if began is not None:
+            _ANSWERED[0] = time.monotonic()
+            # A slow answer, in the log (#251: a page gives a send up
+            # after 20 s, and nothing told how long the hub had taken).
+            # A terminal's stream and an agent's tool call are long by nature.
+            took = _ANSWERED[0] - began
+            path = str(getattr(self, "path", "")).split("?", 1)[0]
+            if took >= SLOW_REQUEST_S and path not in ("/api/pty/stream", "/mcp"):
+                print(f"[slow] {getattr(self, 'command', '')} {path} took {took:.1f}s", flush=True)
+                _SLOW.append((_ANSWERED[0], f"{getattr(self, 'command', '')} {path}", took))
+
+    def answer_in_memory(self) -> bool:
+        """Answer the request this handler was given (front_door_app._Asked: no
+        socket) on this thread, counted as handle_one_request counts one.
+        False when it broke off: its client gets no answer."""
+        gone = True
+        _ANSWERING[threading.get_ident()] = time.monotonic()
+        try:
+            hub_metrics.begin(self.command, self.path, self.connection)
+            getattr(self, "do_" + self.command)()
+            gone = False
+            return True
+        except Exception as e:      # noqa: BLE001 - told as today's server tells it
+            gone = hub_metrics.is_gone_error(e)
+            self.server.handle_error(None, self.client_address)
+            return False
+        finally:
+            self.count_answer(gone)
 
     def parse_request(self):
         self._waiting = False

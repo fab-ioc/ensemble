@@ -128,7 +128,11 @@ def _prune(q: collections.deque, now: float) -> None:
 def _closed(sock) -> bool:
     """Whether the peer of a connected socket has gone: it is readable and a
     peek reads nothing (end of stream), or the peek fails. A pipelined next
-    request is readable too, and reads something: that client is there."""
+    request is readable too, and reads something: that client is there.
+    Behind the front door the event loop reads the socket, and says it."""
+    gone = getattr(sock, "gone", None)
+    if gone is not None:
+        return gone()
     try:
         fd = sock.fileno()
         if fd < 0:
