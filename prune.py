@@ -43,7 +43,6 @@ Decoupled from dashboard.py like checkpoints.py: the hub hands it a
 """
 from __future__ import annotations
 
-import copies
 import dataclasses
 import json
 import os
@@ -52,11 +51,13 @@ import stat
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 import chat_store
+import copies
 import fslinks
 import protected_paths
 
@@ -1202,64 +1203,116 @@ class Job:
     Each job has its own stop flag, handed to its ``fn(stop)``: a new job never
     clears an old one's. A scan asked while a scan runs replaces it: the old
     one is stopped and waited for (``REPLACE_WAIT_S``) before the new one
-    starts, so two never run side by side (#282)."""
+    starts, so two never run side by side (#282).
+
+    With a ``name`` it is one job for all copies of the hub (copies.py): any of
+    them starts, polls and stops it, whichever copy runs it."""
 
     REPLACE_WAIT_S = 3.0
+    INNER = ("id", "by", "stop")        # of the state, not for the page
 
-    def __init__(self):
-        self.lock = threading.Lock()
+    def __init__(self, name: str = ""):
+        self.lock = copies.Lock(name or "prune job alone")
+        # id: the running job's; by: the copy that runs it; stop: the id of the job asked to stop.
         self.state = {"running": "", "preview": None, "result": None, "error": "", "phase": "",
-                      "done": 0, "total": 0, "stopped": False}
+                      "done": 0, "total": 0, "stopped": False, "id": "", "by": "", "stop": ""}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._texts: dict[int, tuple] = {}      # id(preview or result) -> (it, its text): they are large, and never change
+        if name:
+            copies.share(name, self.lock, self.state, encode=self._encode, decode=lambda plain, _here: json.loads(plain))
+
+    def _encode(self, value) -> str:
+        if not isinstance(value, dict):
+            return json.dumps(value, default=str)
+        kept = self._texts.get(id(value))
+        if kept is None or kept[0] is not value:
+            kept = (value, json.dumps(value, default=str))
+            now = [v for v in self.state.values() if isinstance(v, dict)]
+            self._texts = {i: k for i, k in self._texts.items() if any(k[0] is v for v in now)}
+            self._texts[id(value)] = kept
+        return kept[1]
+
+    def _settle(self) -> None:
+        """Under the lock: a job goes with the copy of the hub that ran it."""
+        by = self.state["by"]
+        if self.state["running"] and by and by != copies.me() and not copies.lives(by):
+            self.state.update(running="", phase="", done=0, total=0, id="", by="",
+                              error="The copy of the hub that ran it ended.")
 
     def snapshot(self) -> dict:
         with self.lock:
-            return json.loads(json.dumps(self.state, default=str))
+            self._settle()
+            return json.loads(json.dumps({k: v for k, v in self.state.items() if k not in self.INNER}, default=str))
 
     def _set(self, **kw):
         with self.lock:
             self.state.update(kw)
 
     def progress(self, phase: str, done: int = 0, total: int = 0):
-        self._set(phase=phase, done=done, total=total)
+        with self.lock.inner:       # often: the other copies hear of it at their next look
+            self.state.update(phase=phase, done=done, total=total)
 
     def start(self, kind: str, fn: Callable[[Callable[[], bool]], None], *, replace: bool = False) -> bool:
         """Run ``fn(stop)`` in the background. False when another job runs
         (or, with ``replace``, a job of the same kind did not stop in time)."""
         with self.lock:
-            old = self._thread if self.state["running"] else None
+            self._settle()
+            old = self.state["id"] if self.state["running"] else ""
             if old and not (replace and self.state["running"] == kind):
                 return False
-            old_stop = self._stop
-        if old:
-            old_stop.set()
-            old.join(self.REPLACE_WAIT_S)
-            if old.is_alive():
-                return False
+            thread = self._thread if self.state["by"] == copies.me() else None
+            if old:
+                self._ask_stop()
+        if old and not self._ended(old, thread):
+            return False
         with self.lock:
             if self.state["running"]:
                 return False                        # another request got in first
-            stop = self._stop = threading.Event()
-            self.state.update(running=kind, error="", phase="", done=0, total=0, stopped=False)
+            stop, me = threading.Event(), uuid.uuid4().hex
+            self._stop = stop
+            self.state.update(running=kind, error="", phase="", done=0, total=0, stopped=False,
+                              id=me, by=copies.me(), stop="")
+
+            def stopped() -> bool:
+                return stop.is_set() or self.state["stop"] == me
 
             def go():
                 try:
-                    fn(stop.is_set)
+                    fn(stopped)
                 except Exception as e:              # noqa: BLE001
                     self._set(error=f"{type(e).__name__}: {e}")
                     print(f"[prune] {kind} failed: {e!r}", flush=True)
                 finally:
-                    self._set(running="", phase="", done=0, total=0, stopped=stop.is_set())
+                    self._set(running="", phase="", done=0, total=0, stopped=stopped(), id="", by="")
             t = self._thread = threading.Thread(target=go, name=f"prune-{kind}", daemon=True)
             t.start()
         return True
 
-    def cancel(self):
-        self._stop.set()
+    def _ended(self, old: str, thread: threading.Thread | None) -> bool:
+        """Waits REPLACE_WAIT_S at most for the job ``old``, here (``thread``) or in another copy."""
+        if thread is not None:
+            thread.join(self.REPLACE_WAIT_S)
+            return not thread.is_alive()
+        end = time.monotonic() + self.REPLACE_WAIT_S
+        while True:
+            with self.lock:
+                self._settle()
+                if self.state["id"] != old:
+                    return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.05)
 
-    def cancelled(self) -> bool:
-        return self._stop.is_set()
+    def _ask_stop(self) -> None:
+        self.state["stop"] = self.state["id"]
+        if self.state["by"] == copies.me():
+            self._stop.set()
+
+    def cancel(self):
+        with self.lock:
+            if self.state["running"]:
+                self._ask_stop()
 
 
 def auto_prune(hub: Hub, days: int) -> dict:

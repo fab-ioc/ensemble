@@ -74,7 +74,6 @@ JOIN_READ_S = 5 * 60        # a waiting request's thread is read this often (#43
 
 _JLOCK = copies.Lock("slack joins")   # joins.json
 _RJ = copies.Lock("slack join requests")      # one read of the requests' threads at a time (a Let in sets up once)
-_SENDING: set[str] = set()  # answers being sent: (project id, req)
 
 
 def _d():
@@ -308,7 +307,8 @@ def _settle(jid: str, **fields) -> dict | None:
         return copy.deepcopy(r)
 
 
-_REQ_SENDING: set[str] = set()  # requests whose send runs now in this process (under _JLOCK)
+_REQ_SENDING: set[str] = set()  # requests whose send runs now, in any copy of the hub (under _JLOCK)
+copies.share("slack_join.sending", _JLOCK, _REQ_SENDING, own=True)
 
 
 def _send_request(jid: str, now: float) -> None:

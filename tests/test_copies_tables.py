@@ -229,6 +229,65 @@ class Requests(Hubs):
             one.soon("[d.load_settings()['backupIntervalMin'], d.load_settings()['backupRemote']]", [59, "n19"])
 
 
+    def test_a_projects_folder_saved_just_before_another_setting(self):
+        for i in range(6):
+            self.b.run(f"d.save_settings({{'projectsRoot': str(d.HOME / 'root{i}')}})")
+            self.a.run(f"d.save_settings({{'backupIntervalMin': {60 + i}}})")
+            self.a.soon("d.PROJECTS_ROOT.name", f"root{i}")
+
+    def test_the_small_files_lose_nothing(self):
+        for one, name in ((self.a, "a"), (self.b, "b")):
+            one.send(f"for i in range(60): d.assign_session_project('{name}%d' % i, 'p'); "
+                     f"d.set_chat_scheme('/{name}%d' % i, True)", "exec")
+        self.a.answer(), self.b.answer()
+        self.assertEqual(self.a("sum(v == 'p' for v in d.load_session_projects().values())"), 120)
+        self.assertEqual(self.b("len(d.load_chat_scheme_cwds())"), 120)
+
+    def test_a_join_request_cancelled_through_the_other_copy(self):
+        """Its send is under way in the first copy, which then takes it back in the channel."""
+        for one in (self.a, self.b):
+            one.run("import slack_join as sj, slack_channel as sc\n"
+                    "sc._experimental = lambda: None; sj._project_on = lambda cid: ''")
+        self.a.run("posts, go = [], threading.Event()\n"
+                   "def _write(ch, text, ts, prefix):\n"
+                   "    if not posts: go.wait(10)\n"
+                   "    posts.append(sj.control_of(text.split('\\n', 1)[1])[0]); return '1.5', prefix\n"
+                   "sj._write = _write\n"
+                   "jid = sj.request('#team C0123456789')['id']")
+        jid = self.a("jid")
+        self.assertEqual(self.b(f"sj.cancel({jid!r}, background=False)")["state"], "removed")
+        self.a.run("go.set()")
+        self.a.soon("posts", ["join", "cancel"])
+        self.b.soon(f"{jid!r} in sj._jload()['joins'] or {jid!r} in sj._REQ_SENDING", False)
+
+    def test_one_cleanup_job_in_all_copies(self):
+        a, b = self.a, self.b
+        for one in (a, b):
+            one.run("ran = []\n"
+                    "def work(stop):\n"
+                    "    ran.append(1); d.PRUNE_JOB.progress('Deleting', 1, 3)\n"
+                    "    while not stop(): time.sleep(0.01)\n"
+                    "    ran.append(0)")
+        a.run("d.PRUNE_JOB._set(preview={'groups': [{'id': 'g', 'items': [{'id': 'x'}]}], 'at': d.HOME})")
+        self.assertEqual(b("d.prune_state()['preview']['groups'][0]['items']"), [{"id": "x"}])
+        self.assertEqual(b("d.prune_run_start(['y'])"), [False, "Nothing ticked."])
+        self.assertTrue(a("d.PRUNE_JOB.start('run', work)"))
+        self.assertFalse(b("d.PRUNE_JOB.start('run', work)"), "two deletions side by side")
+        self.assertFalse(b("d.PRUNE_JOB.start('scan', work, replace=True)"))
+        b.soon("[d.prune_state()[k] for k in ('running', 'phase', 'done', 'total')]", ["run", "Deleting", 1, 3])
+        b.run("d.PRUNE_JOB.cancel()")
+        a.soon("ran", [1, 0])
+        b.soon("[d.prune_state()[k] for k in ('running', 'stopped')]", ["", True])
+        # A new preview replaces the one that runs in the other copy.
+        self.assertTrue(a("d.PRUNE_JOB.start('scan', work, replace=True)"))
+        self.assertTrue(b("d.PRUNE_JOB.start('scan', work, replace=True)"))
+        self.assertEqual(a("ran"), [1, 0, 1, 0])
+        self.assertEqual(b("ran"), [1])
+        a.run("d.PRUNE_JOB.cancel()")
+        b.soon("ran", [1, 0])
+        a.soon("d.prune_state()['running']", "")
+
+
 class OtherCopy(Hubs):
     """What a copy that does not lead starts for its own requests."""
     def test_notifications_have_one_key(self):
@@ -288,6 +347,14 @@ class WhenACopyEnds(Hubs):
         self.assertFalse(self.b("rotation.is_rotating('r2', 'claude')"))
         self.b.soon("d._APP_UPDATE['stage']", "failed")
         self.assertEqual(self.b("sorted(w for w, _t in copies._ERRORS)"), [])
+
+    def test_its_cleanup_job_ends_with_it(self):
+        self.a.run("d.PRUNE_JOB.start('run', lambda stop: time.sleep(60))")
+        self.b.soon("d.prune_state()['running']", "run")
+        self.a.kill()
+        self.b.soon("d.prune_state()['running']", "", within=3)
+        self.assertIn("ended", self.b("d.prune_state()['error']"))
+        self.assertTrue(self.b("d.PRUNE_JOB.start('run', lambda stop: None)"))
 
     def test_lines_of_a_terminal_that_is_gone_wait_for_the_next(self):
         self.a.run("d.MENU_POLL_S = 60; d.menu_typed('p1'); d._menu_hold(Term('p1', 'r1'), 'held line', None, True, None)")

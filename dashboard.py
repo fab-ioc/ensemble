@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2227,6 +2228,11 @@ def load_labels() -> dict[str, str]:
         return json.loads(LABELS_FILE.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
+
+
+# Around each reading, change and writing of the small files a request changes:
+# labels, archived, project links, parents, geometries, Jira links, themes.
+_SMALL_FILES_LOCK = copies.RLock("small files")
 
 
 def save_labels(labels: dict[str, str]) -> None:
@@ -12396,12 +12402,13 @@ def save_session_projects(m: dict[str, str]) -> None:
 
 
 def assign_session_project(sid: str, project_id: str) -> None:
-    m = load_session_projects()
-    if project_id:
-        m[sid] = project_id
-    else:
-        m.pop(sid, None)
-    save_session_projects(m)
+    with _SMALL_FILES_LOCK:
+        m = load_session_projects()
+        if project_id:
+            m[sid] = project_id
+        else:
+            m.pop(sid, None)
+        save_session_projects(m)
 
 
 def _project_for_cwd(cwd: str, projects: list[dict]) -> str:
@@ -13746,16 +13753,17 @@ def load_chat_scheme_cwds() -> set[str]:
 
 
 def set_chat_scheme(cwd: str, on: bool) -> bool:
-    cwds = load_chat_scheme_cwds()
     key = _cwd_key(cwd)
-    if on:
-        cwds.add(key)
-    else:
-        cwds.discard(key)
-    DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CHAT_SCHEME_FILE.with_suffix(".json.tmp")
-    durable.write_tmp(tmp, json.dumps(sorted(cwds), indent=2))
-    tmp.replace(CHAT_SCHEME_FILE)
+    with _SMALL_FILES_LOCK:
+        cwds = load_chat_scheme_cwds()
+        if on:
+            cwds.add(key)
+        else:
+            cwds.discard(key)
+        DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CHAT_SCHEME_FILE.with_suffix(".json.tmp")
+        durable.write_tmp(tmp, json.dumps(sorted(cwds), indent=2))
+        tmp.replace(CHAT_SCHEME_FILE)
     changes.note("settings")
     return key in cwds
 
@@ -14861,23 +14869,24 @@ def delete_session(sid: str) -> dict:
             deleted["files"].append(str(jsonl))
         except OSError as e:
             deleted.setdefault("errors", []).append(str(e))
-    labels = load_labels()
-    if labels.pop(sid, None) is not None:
-        save_labels(labels)
-        deleted["label"] = True
-    parents = load_parents()
-    if parents.pop(sid, None) is not None:
-        save_parents(parents)
-        deleted["parent_ref"] = True
-    g = load_geometries()
-    if g.pop(sid, None) is not None:
-        save_geometries(g)
-        deleted["geometry"] = True
-    arch = load_archived()
-    if sid in arch:
-        arch.discard(sid)
-        save_archived(arch)
-        deleted["archived"] = True
+    with _SMALL_FILES_LOCK:
+        labels = load_labels()
+        if labels.pop(sid, None) is not None:
+            save_labels(labels)
+            deleted["label"] = True
+        parents = load_parents()
+        if parents.pop(sid, None) is not None:
+            save_parents(parents)
+            deleted["parent_ref"] = True
+        g = load_geometries()
+        if g.pop(sid, None) is not None:
+            save_geometries(g)
+            deleted["geometry"] = True
+        arch = load_archived()
+        if sid in arch:
+            arch.discard(sid)
+            save_archived(arch)
+            deleted["archived"] = True
     changes.note("sessions", sid)
     return deleted
 
@@ -17820,7 +17829,7 @@ def _launch_file_pruner() -> None:
 # Freeing disk space (#260): Settings' preview and delete (prune.py), and the
 # optional retention rule for Done tasks.
 # ---------------------------------------------------------------------------
-PRUNE_JOB = prune.Job()
+PRUNE_JOB = prune.Job("prune job")
 PRUNE_AUTO_FILE = DASHBOARD_DIR / "prune-auto.json"
 PRUNE_AUTO_CHECK_S = 3600
 
@@ -20700,10 +20709,11 @@ def update_task(rid: str, title=None, spec=None, priority=None, workflow=None,
             return False, None, "empty_title"
         new["title"] = t
         patch["title"] = t
-        labels = load_labels()
-        if rid in labels:              # a UI rename would otherwise mask the change
-            labels[rid] = t
-            save_labels(labels)
+        with _SMALL_FILES_LOCK:
+            labels = load_labels()
+            if rid in labels:          # a UI rename would otherwise mask the change
+                labels[rid] = t
+                save_labels(labels)
     if spec is not None:
         s = str(spec).strip()
         if not s:
@@ -21091,10 +21101,11 @@ def delete_task(rid: str, members=None) -> dict:
                     pass
     if rid:
         chatroom.delete_room(rid)
-        links = load_session_projects()
-        if rid in links:
-            links.pop(rid, None)
-            save_session_projects(links)
+        with _SMALL_FILES_LOCK:
+            links = load_session_projects()
+            if rid in links:
+                links.pop(rid, None)
+                save_session_projects(links)
     seen: set[str] = set()
     for c in cwds:
         folder = _delete_scratch_root(c)
@@ -23349,39 +23360,41 @@ class Handler(BaseHTTPRequestHandler):
             if not (add or remove):
                 self._send_json(400, {"error": "need_add_or_remove"})
                 return
-            links = load_jira_links()
-            unlinks = load_jira_unlinks()
-            link_set = set(links.get(sid, []))
-            unlink_set = set(unlinks.get(sid, []))
-            if add and _JIRA_TICKET_RE.fullmatch(add):
-                link_set.add(add)
-                unlink_set.discard(add)  # re-adding clears any prior denial
-            if remove:
-                # Both forget any manual link AND record a denial so the
-                # auto-scan can't bring it back on the next refresh.
-                link_set.discard(remove)
-                unlink_set.add(remove)
-            if link_set:
-                links[sid] = sorted(link_set)
-            else:
-                links.pop(sid, None)
-            if unlink_set:
-                unlinks[sid] = sorted(unlink_set)
-            else:
-                unlinks.pop(sid, None)
-            save_jira_links(links)
-            save_jira_unlinks(unlinks)
+            with _SMALL_FILES_LOCK:
+                links = load_jira_links()
+                unlinks = load_jira_unlinks()
+                link_set = set(links.get(sid, []))
+                unlink_set = set(unlinks.get(sid, []))
+                if add and _JIRA_TICKET_RE.fullmatch(add):
+                    link_set.add(add)
+                    unlink_set.discard(add)  # re-adding clears any prior denial
+                if remove:
+                    # Both forget any manual link AND record a denial so the
+                    # auto-scan can't bring it back on the next refresh.
+                    link_set.discard(remove)
+                    unlink_set.add(remove)
+                if link_set:
+                    links[sid] = sorted(link_set)
+                else:
+                    links.pop(sid, None)
+                if unlink_set:
+                    unlinks[sid] = sorted(unlink_set)
+                else:
+                    unlinks.pop(sid, None)
+                save_jira_links(links)
+                save_jira_unlinks(unlinks)
             self._send_json(200, {"sessionId": sid, "linked": sorted(link_set), "unlinked": sorted(unlink_set)})
             return
         if p.startswith("/api/label/"):
             sid = p[len("/api/label/"):]
             label = (data.get("label") or "").strip()[:120]
-            labels = load_labels()
-            if label:
-                labels[sid] = label
-            else:
-                labels.pop(sid, None)
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                if label:
+                    labels[sid] = label
+                else:
+                    labels.pop(sid, None)
+                save_labels(labels)
             push_label_to_iterm(sid, label)
             self._send_json(200, {"sessionId": sid, "label": label})
             return
@@ -23414,9 +23427,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p.startswith("/api/label/"):
             sid = p[len("/api/label/"):]
-            labels = load_labels()
-            labels.pop(sid, None)
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels.pop(sid, None)
+                save_labels(labels)
             self._send_json(200, {"sessionId": sid, "label": ""})
             return
         if p.startswith("/api/session/"):
@@ -28594,9 +28608,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(409, {"error": "not_signed_in", "message": str(e)})
                 return
             new_sid = str(uuid.uuid4())
-            labels = load_labels()
-            labels[new_sid] = desc
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels[new_sid] = desc
+                save_labels(labels)
             combined = "\n\n".join(p for p in (desc, user_prompt) if p)
             # `model` from the client picker overrides the model Settings chose
             # for Claude; missing → that one → no --model flag. open_mode
@@ -28644,12 +28659,13 @@ class Handler(BaseHTTPRequestHandler):
             if not theme:
                 self._send_json(400, {"error": "missing_theme"})
                 return
-            favs = load_favorite_themes()
-            if favorite and theme not in favs:
-                favs.append(theme)
-            elif not favorite and theme in favs:
-                favs.remove(theme)
-            save_favorite_themes(favs)
+            with _SMALL_FILES_LOCK:
+                favs = load_favorite_themes()
+                if favorite and theme not in favs:
+                    favs.append(theme)
+                elif not favorite and theme in favs:
+                    favs.remove(theme)
+                save_favorite_themes(favs)
             self._send_json(200, {"favorites": favs})
             return
         if p == "/api/archived":
@@ -28658,12 +28674,13 @@ class Handler(BaseHTTPRequestHandler):
             if not sid:
                 self._send_json(400, {"error": "missing_session_id"})
                 return
-            arch = load_archived()
-            if archived:
-                arch.add(sid)
-            else:
-                arch.discard(sid)
-            save_archived(arch)
+            with _SMALL_FILES_LOCK:
+                arch = load_archived()
+                if archived:
+                    arch.add(sid)
+                else:
+                    arch.discard(sid)
+                save_archived(arch)
             self._send_json(200, {"archived": sorted(arch)})
             return
         if p == "/api/chat-scheme":
@@ -28720,9 +28737,10 @@ class Handler(BaseHTTPRequestHandler):
             if not label:
                 self._send_json(500, {"error": "rename_failed"})
                 return
-            labels = load_labels()
-            labels[sid] = label
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels[sid] = label
+                save_labels(labels)
             push_label_to_iterm(sid, label)
             self._send_json(200, {"sessionId": sid, "label": label})
             return
@@ -29016,7 +29034,10 @@ def _await_lead() -> None:
         time.sleep(1)
     print("[copies] the copy that ran the schedulers ended: this one runs them now", flush=True)
     chatroom.CARDS_WRITER = True
-    _start_once()
+    try:
+        _start_once()
+    except Exception:       # noqa: BLE001 — said, not lost with this thread
+        print(f"[copies] not all the schedulers started: {traceback.format_exc()}", flush=True)
 
 
 def main():

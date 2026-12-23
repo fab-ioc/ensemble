@@ -227,6 +227,56 @@ copies.SWEEP_S = 0.5
                     self.assertEqual(one("state"), {"last": 0.0, "same": 1, "gone": 1})
 
 
+class SignalsWithoutALock(unittest.TestCase):
+    def test_a_touch_of_both_copies_at_once_reaches_both(self):
+        """This copy's touch of a key does not take away the other's, which it has not heard of yet."""
+        with tempfile.TemporaryDirectory() as home:
+            bare = "told = []\nbare = copies.Signal('t.bare', (), told.append)\n"
+            with copies_of_hub(Path(home), SETUP + bare) as (a, b):
+                for i in range(20):
+                    b.run(f"bare.touch('k{i}')")
+                    a.run(f"bare.touch('k{i}')")
+                for one in (a, b):
+                    one.soon("sorted(set(told), key=lambda k: int(k[1:]))", [f"k{i}" for i in range(20)])
+
+    def test_the_follower_outlives_an_error(self):
+        with tempfile.TemporaryDirectory() as home:
+            with copies_of_hub(Path(home), SETUP) as (a, b):
+                b.run("bad = copies.Signal('t.bad', (), None); bad.load = lambda shared: 1 / 0\n"
+                      "was = copies.CHANGES; copies.CHANGES = (lambda s: 1 / 0, *was[1:])")
+                time.sleep(0.5)
+                b.run("copies.CHANGES = was")
+                a.run("loose['k'] = 1")
+                b.soon("loose.get('k')", 1)
+
+
+class AStartBesideOthers(unittest.TestCase):
+    def test_the_first_steps_are_not_run_again_when_the_lead_just_ended(self):
+        with tempfile.TemporaryDirectory() as home:
+            with copies_of_hub(Path(home), SETUP) as (a, b):
+                self.assertTrue(a("copies.lead_or_booted()"))
+                a.run("copies.booted()")
+                self.assertFalse(b("copies.lead_or_booted()"))
+                b.run("copies.booted()")
+                new = Peer(Path(home), SETUP)
+                try:
+                    new.begin()
+                    a.kill()
+                    self.assertTrue(new("copies.lead()"), "faster than the copy that serves")
+                    self.assertFalse(new("copies.lead_or_booted()"))
+                finally:
+                    new.close()
+
+    def test_a_lead_that_ends_in_those_steps_leaves_them_to_the_next(self):
+        with tempfile.TemporaryDirectory() as home:
+            with copies_of_hub(Path(home), SETUP) as (a, b):
+                self.assertTrue(a("copies.lead_or_booted()"))
+                b.send("copies.lead_or_booted()", "eval")
+                time.sleep(0.3)
+                a.kill()
+                self.assertTrue(b.answer())
+
+
 class OneAfterAnother(unittest.TestCase):
     def test_nothing_outlives_the_last_copy(self):
         with tempfile.TemporaryDirectory() as tmp:

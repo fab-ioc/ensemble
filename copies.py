@@ -422,7 +422,9 @@ class Signal:
     def touch(self, key: str) -> None:
         shared = _ON
         if shared is not None:
-            shared.write(self, [(key, "true")])
+            # A row for each copy: one row would let this copy's touch take the
+            # place of another's that it has not heard of yet.
+            shared.write(self, [(f"{shared.copy}:{key}", "true")])
 
     def now(self) -> None:
         """What the other copies touched so far, before this returns."""
@@ -447,7 +449,7 @@ class Signal:
                 self.rev = max(self.rev, rev)
                 if copy != shared.copy:
                     try:
-                        self.changed(key)
+                        self.changed(key.partition(":")[2])
                     except Exception:       # noqa: BLE001
                         _failed(f"signal {self.name}")
             self.seen = n
@@ -467,7 +469,7 @@ CREATE TABLE IF NOT EXISTS shared(name TEXT, key TEXT, value TEXT, copy INTEGER,
 CREATE INDEX IF NOT EXISTS shared_rev ON shared(name, rev);
 CREATE TABLE IF NOT EXISTS seq(n INTEGER);
 CREATE TABLE IF NOT EXISTS copies(copy INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER, port INTEGER, started REAL, booted INTEGER);
-CREATE TABLE IF NOT EXISTS run(id TEXT, started REAL);
+CREATE TABLE IF NOT EXISTS run(id TEXT, started REAL, booted INTEGER);
 CREATE TABLE IF NOT EXISTS changes(rev INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, id TEXT);
 """
 
@@ -525,7 +527,7 @@ class _Shared:
             c.execute("INSERT INTO seq VALUES(?)", (int(time.time() * 1000),))
             seed = max(int(time.time() * 1000), last[0] + 1 if last else 0)
             c.execute("INSERT INTO sqlite_sequence VALUES('changes', ?)", (seed,))
-            c.execute("INSERT INTO run VALUES(?,?)", (secrets.token_hex(8), time.time()))
+            c.execute("INSERT INTO run VALUES(?,?,0)", (secrets.token_hex(8), time.time()))
         self.run = c.execute("SELECT id, started FROM run").fetchone()
         self.copy = c.execute("INSERT INTO copies(pid, port, started, booted) VALUES(?,?,?,0)",
                               (os.getpid(), port, time.time())).lastrowid
@@ -696,9 +698,16 @@ class _Shared:
                 swept = now
             # Read before the look at the tables and signals, told after it: who
             # hears of a change finds this copy without what it made stale.
-            news = CHANGES[0](self) if CHANGES else None
+            news = None
+            try:
+                news = CHANGES[0](self) if CHANGES else None
+            except Exception:               # noqa: BLE001 — the follower never ends
+                _failed("looking for changes")
             for signal in _SIGNALS:
-                signal.load(self)
+                try:
+                    signal.load(self)
+                except Exception:           # noqa: BLE001
+                    _failed(f"following {signal.name}")
             for lock in list(_LOCKS):
                 try:
                     lock.follow(self, sweep)
@@ -835,16 +844,24 @@ def booted() -> None:
     if shared is not None:
         with shared._change() as c:
             c.execute("UPDATE copies SET booted=1 WHERE copy=?", (shared.copy,))
+            c.execute("UPDATE run SET booted=1")
 
 
 def lead_or_booted() -> bool:
     """At the start: True for the copy that runs those steps. Any other waits
-    here until a copy is through them, and gets False."""
-    while not lead():
-        if any(p["booted"] for p in peers()):
-            return False
+    here until a copy is through them, and gets False. So does a copy that
+    starts just when the lead ended: the others serve, so those steps are over
+    for good, whoever leads next."""
+    while True:
+        led, shared = lead(), _ON       # the lead first: nobody else can be at those steps then
+        if shared is None:
+            return True
+        with shared.db:
+            if shared.conn.execute("SELECT booted FROM run").fetchone()[0]:
+                return False
+        if led:
+            return True
         time.sleep(0.05)
-    return True
 
 
 def run() -> tuple[str, float]:
