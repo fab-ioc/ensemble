@@ -79,15 +79,18 @@ def add_line(path: Path) -> None:
 
 def _left_running(home: Path) -> list:
     """The processes started with a home or temp folder in ``home`` (Linux: the
-    environment a process was started with). Not one that only names the folder in
-    its command: a person may be reading a log there."""
-    here, found = b"=" + os.fsencode(home), []
+    environment a process was started with). Only the variables _begin sets count:
+    not the folder in a command, nor in PWD or OLDPWD, which every shell passes on.
+    A person may be reading a log there."""
+    own = {os.fsencode(k) for k in (MARK, "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP")}
+    here, found = os.fsencode(home), []
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            env = Path("/proc", pid, "environ").read_bytes().split(b"\0")
+            env = [v.partition(b"=") for v in Path("/proc", pid, "environ").read_bytes().split(b"\0")]
         except OSError:
             continue        # over, or not ours
-        if int(pid) != os.getpid() and any(v.endswith(here) or here + b"/" in v for v in env):
+        if int(pid) != os.getpid() and any(
+                k in own and (v == here or v.startswith(here + b"/")) for k, _, v in env):
             found.append(int(pid))
     return found
 

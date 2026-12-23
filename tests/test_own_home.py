@@ -194,6 +194,22 @@ class TheEnd(unittest.TestCase):
         self.assertTrue((other_home / ".ensemble" / "settings.json").exists())
         self.assertTrue(ptyhost._pid_alive(other_host))
 
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "elsewhere no environment is read")
+    def test_a_persons_program_started_from_a_shell_in_the_home_is_left_alone(self):
+        run, home, host = self.start("wait")
+        env = {"PATH": os.environ["PATH"], "HOME": str(own_home.REAL_HOME), "PWD": str(home), "OLDPWD": str(home / "tmp")}
+        theirs = subprocess.Popen(["sleep", "120"], cwd=home, env=env, start_new_session=True)
+        self.addCleanup(theirs.wait, 10)
+        self.addCleanup(theirs.kill)
+        run.terminate()
+        run.wait(60)
+        end = time.monotonic() + 30
+        while home.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(home.exists(), home)
+        self.assertFalse(ptyhost._pid_alive(host), "a terminal host is left")
+        self.assertIsNone(theirs.poll(), "a person's program was ended")
+
 
 class TheLine(unittest.TestCase):
     def test_every_test_file_imports_own_home_first(self):

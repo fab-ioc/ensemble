@@ -302,7 +302,7 @@ class HoverSteadyInChrome(close.CloseInChrome):
 
     def test_project_switch_draws_while_old_copy_is_open(self):
         s = self.got['switch']
-        self.assertTrue(s['hadCopy'])
+        self.assertTrue(s['hadCopy'], f"the copy did not open in {self.got.get('switchTries')} tries")
         self.assertNotEqual(s['oldPid'], s['newPid'])
         self.assertEqual(s['newPid'], 'p425-other-project')
         self.assertTrue(s['copyGone'])
