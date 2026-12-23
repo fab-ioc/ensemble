@@ -26149,6 +26149,8 @@ class Handler(BaseHTTPRequestHandler):
             captures.change(DASHBOARD_DIR, cid, projects, project=pid)
         code, res = self._room_resume({"roomId": who["id"], "text": capture_page_request(row)})
         if code != 200:
+            if not row["project"]:
+                captures.change(DASHBOARD_DIR, cid, projects, project="")      # nobody was asked: it stays where it was
             raise captures.Refused(409, "not_asked", f"{who['name']} could not be asked: "
                                                      f"{res.get('message') or res.get('error') or 'no reason was given'}")
         return captures.page_asked(DASHBOARD_DIR, cid, projects, who["name"], who["id"])
