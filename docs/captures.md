@@ -1,8 +1,9 @@
 # Video captures: storage, transcripts and their addresses
 
 Experimental: with the Experimental switch off, every address here answers as
-an address that does not exist. `captures.py` stores the recordings of a browser
-tab, and a separate program makes a transcript and pictures of each.
+an address that does not exist, and no page shows a recorder or a list. A window
+of its own records a browser tab, `captures.py` stores what it sends, and a
+separate program makes a transcript and pictures of each.
 
 A capture is one folder under `~/.ensemble/captures/`, never in a project's
 folder: a project's backup commits and pushes its files, and a deleted video
@@ -10,7 +11,43 @@ would stay in that history. Its project is a field. It can be empty, set, change
 or cleared at any time, also while recording, and no file moves. When its project
 is closed the capture reads as unassigned; nothing is deleted.
 
+## The recorder
+
+`/recorder[?project=<id>]` (`capture.html`), opened by **New Video Capture** in the
+Create menu, on a computer only. It records one Chrome or Edge tab with its sound,
+and the microphone when wanted, in pieces of a second (WebM, the tab on the left
+channel, the microphone on the right). **Mute** silences the microphone alone.
+
+| File | What |
+|---|---|
+| `static/capture.js` | The window and its states |
+| `static/capture-send.js` | Keeps each piece in the browser (IndexedDB) until the hub has it, sends them in order, finishes |
+| `static/capture-watch.js` | A worker that looks at the picture, away from the thread that records |
+
+- Browsers record only on `https` or on the machine itself (`localhost`). On another
+  address the window says so and offers the https address, when there is one.
+- With the hub away it goes on recording and sends afterwards. A window closed too
+  early leaves its pieces in that browser: the next recorder, or the panel, sends them.
+- Closing or reloading asks first while something is recorded or still waits.
+- When the whole tab stays black for some 15 seconds the window says that
+  copy-protected video cannot be recorded. A black player inside a page is not noticed.
+- It tells the other pages of the same browser how it goes once a second, on the
+  BroadcastChannel `ensemble-capture`: `{id, phase, seconds, percent}`.
+
+## The panel
+
+**Video captures**, last on the tool strip and a tab on a phone (`static/captures.js`):
+the project's captures, newest first, and those in none under Unassigned. It asks
+the hub only while it is on screen: every 3 seconds while something is under way,
+else every 30. How much of a recording is sent, and that its window is still open,
+is known only in the browser that records. The minutes left of a transcript are
+worked out from how it went since the page first saw it.
+
 ## Recording
+
+What the recorder asks the hub, in this order. `GET /api/captures/room` comes
+before: `free`, `need` and `enough` for the disk, and `https`, the address where a
+browser records, or empty.
 
 1. `POST /api/captures/start` `{name, project, type}`, all optional. `type` is
    `video/webm` (what is assumed) or `video/mp4`. The answer's `capture` has the `id` and
