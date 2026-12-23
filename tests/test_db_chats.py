@@ -712,7 +712,7 @@ class TheChatsSetting(TheSetting):
             self.assertIs(switch.call_args[0][1], dashboard.CHATS_COMPARE)
             switch.call_args[0][2]()
         self.assertEqual(dashboard.chats_from(), "side")            # nothing says the checks were made
-        with mock.patch.object(db_lists, "switched", lambda folder, key: key == "chats"):
+        with mock.patch.object(db_lists, "switched", lambda folder, key, status=None: key == "chats"):
             self.assertEqual((dashboard.chats_from(), dashboard.lists_from()), ("database", "files"))
 
     def test_the_writing_switched_off_asks_for_the_checks_again(self):
