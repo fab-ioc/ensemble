@@ -49,6 +49,7 @@ const A = JSON.parse(process.argv[process.argv.length - 1]);
       return r.result.value;
     },
     async shot({ tab }) { return (await send('Page.captureScreenshot', { format: 'png' }, tabs.get(tab).sessionId)).data; },
+    async downloads({ folder }) { await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder }); return true; },
     async close({ tab }) { await send('Target.closeTarget', { targetId: tabs.get(tab).targetId }); tabs.delete(tab); return true; },
   };
   let buf = '', chain = Promise.resolve();
@@ -93,6 +94,10 @@ class Browser:
     def shot(self, tab: int, path) -> None:
         """The tab as it is on screen, as a PNG at ``path``."""
         Path(path).write_bytes(base64.b64decode(self._do("shot", tab=tab)))
+
+    def downloads(self, folder) -> None:
+        """What a page downloads from now on is saved in ``folder``."""
+        self._do("downloads", folder=str(folder))
 
     def ev(self, tab: int, js: str):
         return self._do("ev", tab=tab, js=js)
