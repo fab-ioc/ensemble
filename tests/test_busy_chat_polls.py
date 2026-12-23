@@ -172,15 +172,16 @@ class MissingSessions(unittest.TestCase):
         threads.forget()
         self.addCleanup(threads.forget)
         self.stat = None
-        self.reads = 0
+        self.reads = self.globs = 0
         self.asked = []
 
         def stat(sid, **kw):
             self.asked.append(kw.get("ended", False))
             return self.stat
 
-        def read(sid):
+        def read(sid, immediate=True):
             self.reads += 1
+            self.globs += immediate
             return []
         for p in (mock.patch.object(points, "_session_stat", side_effect=stat),
                   mock.patch.object(dashboard, "read_session_turns", side_effect=read)):
@@ -188,15 +189,23 @@ class MissingSessions(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_a_session_with_no_transcript_is_looked_for_once_a_minute(self):
-        self.assertEqual(threads._session_balloons("sid-gone", ended=True), [])
-        self.assertEqual(threads._session_balloons("sid-gone", ended=True), [])
+        self.assertEqual(threads._session_balloons("sid-gone"), [])
+        self.assertEqual(threads._session_balloons("sid-gone"), [])
         self.assertEqual(self.reads, 1)
-        self.assertEqual(self.asked, [True, True], "an old session's Codex rollout is not looked for as new")
         with threads._LOCK:
             st, recs, _at = threads._BAL["sid-gone"]
             threads._BAL["sid-gone"] = (st, recs, time.time() - threads.MISSING_S - 1)
         threads._session_balloons("sid-gone")
         self.assertEqual(self.reads, 2)
+
+    def test_a_rotated_out_one_with_no_transcript_is_not_searched_for_at_all(self):
+        """ED-522: its stat has just found none; the read searched every
+        conversation folder again, for each of hundreds of them a minute."""
+        self.assertEqual(threads._session_balloons("sid-gone", ended=True), [])
+        self.assertEqual((self.reads, self.asked), (0, [True]), "nor its Codex rollout looked for as new")
+        self.stat = [10, 123.0]
+        threads._session_balloons("sid-gone", ended=True)
+        self.assertEqual((self.reads, self.globs), (1, 0), "its transcript turned up: read where it was found")
 
     def test_a_transcript_that_turns_up_is_read_at_once(self):
         threads._session_balloons("sid-late")

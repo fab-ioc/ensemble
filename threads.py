@@ -455,14 +455,20 @@ def _session_balloons(sid: str, on_turn=None, ended: bool = False) -> list[dict]
     """One session's balloons, read again only when its transcript changed.
     One with no transcript is looked for again after MISSING_S (#484: a PO
     chat's 150 such sessions were each looked for, Codex's folders globbed,
-    on every build). ``ended``: rotated out (points._session_stat)."""
+    on every build). ``ended``: rotated out (points._session_stat); one of
+    those with no transcript has no balloons, and nothing more is searched
+    (ED-522: reading it looked through every conversation folder once more,
+    190,000 file calls a minute for a chat with 433 of them)."""
     st = points._session_stat(sid, ended=ended)
     now = time.time()
     with _LOCK:
         hit = _BAL.get(sid)
         if hit is not None and hit[0] == st and (st is not None or now - hit[2] < MISSING_S):
             return hit[1]
-    turns = _d.read_session_turns(sid) or []
+    if ended:
+        turns = [] if st is None else _d.read_session_turns(sid, immediate=False) or []
+    else:
+        turns = _d.read_session_turns(sid) or []
     entries = _d.page_turn_ids(sid, turns)
     recs = []
     for number, (mid, turn) in enumerate(entries, 1):

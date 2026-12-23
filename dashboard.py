@@ -6121,10 +6121,12 @@ def kept_turns_classified(tpath: Path) -> list[dict] | None:
     return classify_turns(kept, room_id=room_id, identity=identity, session_id=tpath.stem)
 
 
-def read_session_turns(sid: str) -> list[dict] | None:
+def read_session_turns(sid: str, immediate: bool = True) -> list[dict] | None:
     """A session's chat turns as /api/session/<sid>?full=1 serves them (Claude
-    or Codex), or None when there is no such session."""
-    tpath = find_transcript(sid)
+    or Codex), or None when there is no such session. ``immediate`` False: one
+    that ended long ago, so no search of every folder for a transcript written
+    this second (find_transcript)."""
+    tpath = find_transcript(sid, immediate=immediate)
     if tpath:
         return claude_turns_classified(tpath)
     kept = kept_session(sid)        # asked before Codex, whose miss globs its rollouts
@@ -11639,9 +11641,10 @@ def _readable_check():
 
     projects = load_projects()
     # #450: each project's own home too, as workspace_access_ok reads it
-    roots = [r for r in (resolved(x) for x in [p["path"] for p in projects]
-                         + _project_homes(projects)
-                         + [str(CS_ROOT), str(PROJECTS_ROOT)]) if r is not None]
+    roots = []
+    for x in [p["path"] for p in projects] + _project_homes(projects) + [str(CS_ROOT), str(PROJECTS_ROOT)]:
+        with contextlib.suppress(OSError, ValueError):
+            roots.append(_real_root(x))
 
     def ok(path: str) -> bool:
         if not path:
@@ -12566,10 +12569,28 @@ def _slack_joins() -> list:
 
 # ---- Workspace file browsing (read-only, scoped to projects + ~/cs) ----------
 
+_REAL_ROOTS: dict[str, tuple[float, str]] = bounded.BoundedDict(2000, name="dashboard.realRoots")
+_REAL_ROOTS_TTL_S = 2.0
+
+
+def _real_root(folder: str) -> str:
+    """The real path of a folder the hub itself names (a project's, its home,
+    the projects root), kept _REAL_ROOTS_TTL_S: one answer about a file asked
+    for all of them several times, 1,200 to 1,500 file calls that each queue
+    for the hub's lock (ED-522). Never for a path a page sends: that one is
+    resolved on every look."""
+    now = time.monotonic()
+    hit = _REAL_ROOTS.get(folder)
+    if hit is None or now - hit[0] >= _REAL_ROOTS_TTL_S:
+        hit = (now, os.path.normcase(os.path.realpath(folder)))
+        _REAL_ROOTS[folder] = hit
+    return hit[1]
+
+
 def _within(child: str, parent: str) -> bool:
     try:
         c = os.path.normcase(os.path.realpath(child))
-        pr = os.path.normcase(os.path.realpath(parent))
+        pr = _real_root(parent)
     except OSError:
         return False
     return c == pr or c.startswith(pr + os.sep)
@@ -12584,8 +12605,8 @@ def _home_is_own(project: dict) -> bool:
     if not home or not os.path.isabs(home):
         return False
     try:
-        h = os.path.normcase(os.path.realpath(home))
-        user = os.path.normcase(os.path.realpath(str(Path.home())))
+        h = _real_root(home)
+        user = _real_root(str(Path.home()))
         if os.path.dirname(h) == h or user == h or user.startswith(h.rstrip(os.sep) + os.sep):
             return False
         pj = Path(home) / "project.json"
@@ -13703,8 +13724,8 @@ def _in_projects_root(path: str) -> bool:
     if not path:
         return False
     try:
-        c = os.path.normcase(os.path.realpath(path))
-        r = os.path.normcase(os.path.realpath(str(PROJECTS_ROOT)))
+        c = _real_root(path)
+        r = _real_root(str(PROJECTS_ROOT))
     except OSError:
         return False
     return c == r or c.startswith(r + os.sep)

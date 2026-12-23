@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -67,6 +68,38 @@ class DocumentsCache(Hub):
 
 
 class ReadableCheck(Hub):
+    def test_the_hubs_own_folders_are_resolved_once_for_many_looks(self):
+        """ED-522: about 1,300 file calls per answer about a file."""
+        home = dashboard.find_project(self.ed)["path"]
+        dashboard._REAL_ROOTS.clear()
+        self.addCleanup(dashboard._REAL_ROOTS.clear)
+        self.assertTrue(dashboard.workspace_access_ok(home))
+        seen, real = [], os.path.realpath
+
+        def counted(p, *a, **k):
+            seen.append(str(p))
+            return real(p, *a, **k)
+        with mock.patch.object(os.path, "realpath", counted):
+            self.assertTrue(dashboard.workspace_access_ok(home))
+            self.assertFalse(dashboard.workspace_access_ok(self.tmp.name + "/outside"))
+        # A page's path is resolved on every look, the project's folder never.
+        # (the rest are session_folder_ok's own two: they are few)
+        self.assertEqual(seen.count(self.tmp.name + "/outside") > 0, True)
+        self.assertLessEqual(len(set(seen) - {home, self.tmp.name + "/outside"}), 2)
+
+    @unittest.skipIf(os.name == "nt", "links need a right on Windows")
+    def test_a_page_s_path_is_resolved_on_every_look(self):
+        home = Path(dashboard.find_project(self.ed)["path"])
+        out = Path(self.tmp.name) / "outside522"
+        out.mkdir()
+        (home / "sub").mkdir(exist_ok=True)
+        link = home / "link522"
+        link.symlink_to(home / "sub")
+        self.assertTrue(dashboard.workspace_access_ok(str(link)))
+        link.unlink()
+        link.symlink_to(out)
+        self.assertFalse(dashboard.workspace_access_ok(str(link)), "never from what was kept")
+
     def test_same_answers_as_within(self):
         home = dashboard.find_project(self.ed)["path"]
         paths = [home, os.path.join(home, "a", "b.md"), str(Path(home).parent / "elsewhere"),
