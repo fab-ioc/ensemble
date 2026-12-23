@@ -8,7 +8,7 @@ const VIDEO = { displaySurface: 'browser', width: { ideal: 1920 }, height: { ide
 const TAB_SOUND = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false };
 const TYPES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'];
 const BITS = { videoBitsPerSecond: 1500000, audioBitsPerSecond: 128000 };
-const PIECE_MS = 1000, MIC = 'cd-capture-mic';
+const PIECE_MS = 1000, LAG = 0.5, MIC = 'cd-capture-mic';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 let phase = 'ready';            // ready, starting, recording, sending, saved, no
@@ -17,6 +17,9 @@ let projects = [];
 let cap = null;                 // the capture on the hub
 let send = null, rec = null, began = 0, length = 0;
 let streams = [], sound = null, muted = false;
+let meet = null;                // what Meet's mute button says: muted, on, unknown; null: no Meet call seen
+let meetSure = null;            // its last sure answer
+let here = false;               // the button here was pressed, so Meet no longer decides
 const notes = new Map();        // what the notices say: key -> {cls, head, text}
 
 // ---- words ----
@@ -38,18 +41,20 @@ function nameNow() {
 
 // ---- drawing ----
 const ORDER = ['stop', 'link', 'black', 'mic', 'choose', 'project', 'earlier'];
+function noteBox(n) {
+  const d = document.createElement('div');
+  d.className = 'note ' + n.cls;
+  if (n.head) { const b = document.createElement('b'); b.textContent = n.head; d.append(b, ' '); }
+  d.append(n.text || '');
+  return d;
+}
+// Only when something changed: a screen reader says every change.
+function fill(box, want) {
+  if (box.innerHTML !== want.map(d => d.outerHTML).join('')) box.replaceChildren(...want);
+}
 function note(key, cls, head, text) {
   if (!head && !text) notes.delete(key); else notes.set(key, { cls, head, text });
-  const box = $('notes');
-  const want = ORDER.filter(k => notes.has(k)).map(k => {
-    const n = notes.get(k), d = document.createElement('div');
-    d.className = 'note ' + n.cls;
-    if (n.head) { const b = document.createElement('b'); b.textContent = n.head; d.append(b, ' '); }
-    d.append(n.text || '');
-    return d;
-  });
-  // Only when something changed: a screen reader says every change.
-  if (box.innerHTML !== want.map(d => d.outerHTML).join('')) box.replaceChildren(...want);
+  fill($('notes'), ORDER.filter(k => notes.has(k)).map(k => noteBox(notes.get(k))));
 }
 function draw() {
   const on = phase === 'recording', after = phase === 'sending' || phase === 'saved';
@@ -75,10 +80,21 @@ function draw() {
 function drawMute() {
   $('mic-row').hidden = $('mute').hidden = !(sound && sound.mic);
   $('mic-row').classList.toggle('off', muted);
-  $('mic-name').textContent = muted ? 'Muted here' : 'My microphone';
+  $('mic-name').textContent = muted ? (meet && !here ? 'Muted in Meet' : 'Muted here') : 'My microphone';
   $('mute').classList.toggle('on', muted);
   $('mute-t').textContent = muted ? 'Unmute' : 'Mute';
   $('mute-bar').setAttribute('visibility', muted ? 'visible' : 'hidden');
+  const live = phase === 'recording' && meet;
+  $('follow').hidden = !(live && here);
+  fill($('meet-note'), live ? [noteBox(meetNote())] : []);
+}
+function meetNote() {
+  if (here) return { cls: '', text: `You ${muted ? '' : 'un'}muted here, so Meet no longer decides.` };
+  if (meet === 'unknown') {
+    return { cls: 'warn', head: "Cannot see Meet's mute button.",
+             text: `Keeping the last answer: ${muted ? '' : 'not '}muted. Use ${muted ? 'Unmute' : 'Mute'} here to be sure.` };
+  }
+  return { cls: '', text: 'Follows the mute button in Meet.' + (muted ? ' Your voice is not recorded.' : '') };
 }
 function percent() {
   const v = send.view();
@@ -178,22 +194,26 @@ function level(an, buf) {
 }
 function joinSound(tab, mic) {
   const ctx = new AudioContext(), join = ctx.createChannelMerger(2), out = ctx.createMediaStreamDestination();
-  const s = { ctx, out, mic: null, gain: null, buf: new Float32Array(8192) };
-  const side = (stream, n) => {
+  const s = { ctx, out, mic: null, gain: null, late: null, buf: new Float32Array(8192) };
+  const side = (stream, n, ...via) => {
     const one = ctx.createGain(), an = ctx.createAnalyser();
     one.channelCount = 1;
     one.channelCountMode = 'explicit';
     an.fftSize = 8192;           // 170 ms: no sound falls between two looks (tick, 100 ms)
     ctx.createMediaStreamSource(stream).connect(one);
     one.connect(an);
-    one.connect(join, 0, n);
-    return { one, an };
+    let end = one;
+    for (const node of via) end = end.connect(node);
+    end.connect(join, 0, n);
+    return an;
   };
-  s.tab = side(new MediaStream(tab), 0).an;
+  s.tab = side(new MediaStream(tab), 0);
   if (mic) {
-    const m = side(mic, 1);
-    s.mic = m.an;
-    s.gain = m.one.gain;        // the mute: before the level and before the file
+    // The voice reaches the mute LAG seconds late once a Meet call is seen (setMute).
+    const late = ctx.createDelay(1), mute = ctx.createGain();
+    s.mic = side(mic, 1, late, mute);
+    s.gain = mute.gain;
+    s.late = late.delayTime;
   }
   join.connect(out);
   return s;
@@ -286,7 +306,8 @@ async function start() {
     return;
   }
   began = performance.now();
-  muted = false;
+  muted = here = false;
+  meet = meetSure = null;
   phase = 'recording';
   draw();
   drawProjects();
@@ -300,7 +321,7 @@ function tick() {
   $('time').textContent = clock(now());
   const put = (el, an) => { el.style.transform = `translateX(${Math.round(100 * level(an, sound.buf)) - 100}%)`; };
   put($('lv-tab'), sound.tab);
-  if (sound.mic) put($('lv-mic'), sound.mic);
+  if (sound.mic) { if (muted) $('lv-mic').style.transform = 'translateX(-100%)'; else put($('lv-mic'), sound.mic); }
   clearTimeout(ticker);
   ticker = setTimeout(tick, 100);
 }
@@ -315,14 +336,41 @@ function watch(picture) {
       if (e.data.black && phase === 'recording') {
         note('black', 'warn', 'The picture is black.', 'Copy-protected video cannot be recorded. Its sound may be missing too.');
       } else if (e.data.black === false) note('black');
+      if (e.data.meet) setMeet(e.data.meet);
     };
-    w.postMessage({ frames }, [frames]);
-  } catch (e) {}                // only the notice is lost
+    // It broke: say that Meet cannot be seen, if it was followed.
+    w.onerror = () => { if (meet) setMeet('unknown'); };
+    w.postMessage({ frames, meet: !!sound.mic }, [frames]);
+  } catch (e) {}                // only the notice is lost, and Meet is not followed
 }
-function setMute(on) {
+// Meet's button is read up to half a second after it was pressed. So in a call the
+// voice waits LAG seconds before the mute: a mute in Meet cuts off what still waits,
+// and everything else (a press here, an unmute) counts from its own moment on.
+function setMute(on, cut) {
+  const t = sound.ctx.currentTime;
   muted = on;
-  sound.gain.value = on ? 0 : 1;
+  if (cut) {
+    sound.gain.cancelScheduledValues(t);
+    sound.gain.setValueAtTime(0, t);
+  }
+  if (!(cut && on)) sound.gain.setValueAtTime(on ? 0 : 1, t + (meet ? LAG : 0));
   drawMute();
+}
+function setMeet(state) {
+  if (phase !== 'recording') return;
+  const first = !meet;
+  meet = state;
+  if (state !== 'unknown') meetSure = state;
+  if (first) {                  // from now on the voice waits; what came before is in the file already
+    sound.late.setValueAtTime(LAG, sound.ctx.currentTime);
+    setMute(here ? muted : state === 'muted', true);
+  } else if (!here && (meetSure === 'muted') !== muted) setMute(!muted, !muted);
+  else drawMute();
+}
+function follow() {
+  here = false;
+  const on = meetSure === 'muted';
+  if (on !== muted) setMute(on, on); else drawMute();
 }
 function stop() {
   if (phase !== 'recording') return;
@@ -385,7 +433,8 @@ if (navigator.permissions) {
 $('project').onchange = pickProject;
 $('mic').onclick = () => { micOn = !micOn; drawMic(true); };
 $('go').onclick = start;
-$('mute').onclick = () => setMute(!muted);
+$('mute').onclick = () => { here = true; setMute(!muted); };
+$('follow').onclick = follow;
 $('stop').onclick = stop;
 $('close').onclick = () => { window.close(); };
 addEventListener('beforeunload', e => { if (window.captureBusy() || earlier) e.preventDefault(); });

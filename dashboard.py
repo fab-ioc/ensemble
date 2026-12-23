@@ -1060,7 +1060,7 @@ STATIC_DIR = Path(__file__).parent
 # page gets written into its <meta name="ensemble-pages"> at serve time, so an
 # open tab can tell when the page it runs is no longer the one on disk.
 PAGE_FILES = ("index.html", "session.html", "fileview.html", "capture.html", "static/capture-send.js",
-              "static/capture-watch.js", "static/capture.js", "static/captures.js", "static/captures.css", "static/hub-resilience.js", "static/hub-line.js",
+              "static/capture-meet.js", "static/capture-watch.js", "static/capture.js", "static/captures.js", "static/captures.css", "static/hub-resilience.js", "static/hub-line.js",
               "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
               "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",

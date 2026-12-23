@@ -4,6 +4,7 @@ without the microphone, muted, over a hub restart, closed too early, and every r
 ``ENSEMBLE_CAPTURE_SHOTS=<folder>`` keeps a picture of each state."""
 import own_home  # noqa: F401  (first: a throwaway home)
 
+import json
 import os
 import re
 import sys
@@ -29,6 +30,69 @@ SOUND = """(async (id, from, to) => {
   const a = await new AudioContext().decodeAudioData(raw), r = a.sampleRate;
   return [a.duration, ...[0, 1].map(n => a.getChannelData(n).slice(from * r, to * r).reduce((m, x) => Math.max(m, Math.abs(x)), 0))];
 })"""
+
+# A made-up call page on a canvas. Its icons are drawn here, not the outlines the reader knows.
+CALL = r"""
+const THEMES = {older: ['#202124', '#3C4043', '#FFFFFF', '#EA4335', '#FFFFFF', '#EA4335'],
+  newer: ['#131314', '#333537', '#E3E3E3', '#F9DEDC', '#601410', '#DC362E'],
+  light: ['#FFFFFF', '#E9EEF6', '#1F1F1F', '#F9DEDC', '#8C1D18', '#DC362E']};      // bar, button, icon, off, its icon, leave
+function drawIcon(x, kind, left, top, size, ink, under) {
+  x.save(); x.translate(left, top); x.scale(size / 24, size / 24);
+  x.strokeStyle = x.fillStyle = ink; x.lineWidth = 2;
+  const box = (a, b, w, h, r) => { x.beginPath(); x.roundRect(a, b, w, h, r); x.stroke(); };
+  if (kind.startsWith('mic')) {
+    box(9.5, 3, 5, 10.5, 2.5);
+    x.beginPath(); x.arc(12, 11.5, 6, 0, Math.PI); x.moveTo(12, 18); x.lineTo(12, 22); x.stroke();
+  } else if (kind.startsWith('cam')) {
+    box(4, 7, 11, 10, 1);
+    x.beginPath(); x.moveTo(16, 11); x.lineTo(21, 7); x.lineTo(21, 17); x.lineTo(16, 13); x.fill();
+  } else if (kind === 'hand') box(8, 5, 8, 15, 3);
+  else if (kind === 'dots') for (const y of [6, 12, 18]) { x.beginPath(); x.arc(12, y, 1.6, 0, 7); x.fill(); }
+  else { x.lineWidth = 5; x.beginPath(); x.arc(12, 18, 8, Math.PI * 1.15, Math.PI * 1.85); x.stroke(); }
+  if (kind.endsWith('_off')) for (const [c, d] of [[under, 1.4], [ink, 0]]) {
+    x.strokeStyle = c; x.lineWidth = 2; x.beginPath(); x.moveTo(3 + d, 3 - d); x.lineTo(21 + d, 21 - d); x.stroke();
+  }
+  x.restore();
+}
+function drawCall(c, o) {
+  const {w = 1280, h = 720, size = 48, theme = 'newer', muted, camOff, bar = true, other, slide, cover} = o, T = THEMES[theme];
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const x = c.getContext('2d'), foot = h - (bar ? size * 1.7 : 0);
+  const rect = (col, a, b, ww, hh, r = 0) => { x.fillStyle = col; x.beginPath(); x.roundRect(a, b, ww, hh, r); x.fill(); };
+  rect(T[0], 0, 0, w, h);
+  rect('#5A7D6A', 12, 12, w / 2 - 18, foot - 20, 12);
+  rect('#7A5F8A', w / 2 + 6, 12, w / 2 - 18, foot - 20, 12);
+  if (other) {                 // another person's crossed microphone
+    rect(T[1], w - 24 - size, foot - 16 - size, size, size, size / 2);
+    drawIcon(x, 'mic_off', w - 24 - size * .75, foot - 16 - size * .75, size / 2, T[2], T[1]);
+  }
+  if (slide) {                 // a slide with a crossed microphone on it
+    rect('#FFFFFF', 40, 40, w / 2 - 60, foot - 70);
+    rect(T[3], w / 4, foot - 60 - size, size, size, size / 2);
+    drawIcon(x, 'mic_off', w / 4 + size / 4, foot - 60 - size * .75, size / 2, T[4], T[3]);
+  }
+  if (!bar) return c;
+  let left = (w - size * 1.25 * 5) / 2;
+  const top = foot + size * .35;
+  for (const k of [muted ? 'mic_off' : 'mic', camOff ? 'cam_off' : 'cam', 'hand', 'dots', 'leave']) {
+    const off = k.endsWith('_off'), under = k === 'leave' ? T[5] : off ? T[3] : T[1];
+    rect(under, left, top, size, size, off && theme !== 'older' ? size / 4 : size / 2);
+    drawIcon(x, k, left + size / 4, top + size / 4, size / 2, k === 'leave' ? '#FFFFFF' : off ? T[4] : T[2], under);
+    if (cover && k.startsWith('mic')) rect('#E3E3E3', left - 30, top - 8, size + 90, size + 2, 6);
+    left += size * 1.25;
+  }
+  return c;
+}
+"""
+# That page is the tab that is shared; a steady tone is the voice. call({...}) changes the page, as people do.
+SHARED = CALL + """
+window.call = o => { Object.assign(call.now, o); drawCall(call.page, call.now); };
+call.now = {}; call.page = document.createElement('canvas');
+const tone = () => { const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), d = c.createMediaStreamDestination();
+  g.gain.value = .1; o.connect(g); g.connect(d); o.start(); return {stream: d.stream, gain: g.gain}; };
+navigator.mediaDevices.getDisplayMedia = async () => { call({}); const s = call.page.captureStream(15); s.addTrack(tone().stream.getAudioTracks()[0]); return s; };
+navigator.mediaDevices.getUserMedia = async () => { window.voice = tone(); return voice.stream; };
+"""
 
 
 @unittest.skipUnless(NODE and chrome_profile.CHROME, "node and Chrome are needed")
@@ -154,6 +218,101 @@ class Recorder(test_captures.RealHub):
         self.assertEqual(c["lost"], 0, c)
         self.assertGreater(self.b.ev(t, f"{SOUND}('{c['id']}', 0, 99)")[0], made - 1)
         self.b.until(t, NOTES + " === '' && !captureBusy()")
+
+    def test_the_reader_is_right_or_says_it_cannot_tell(self):
+        t = self.window(CALL, ready=False)
+        self.b.ev(t, "new Promise((r, j) => { const s = document.createElement('script'); s.src = '/static/capture-meet.js'; "
+                     "s.onload = () => r(1); s.onerror = j; document.head.append(s); })")
+        # The page as drawn, and as the recorder gets it: scaled to `to`.
+        self.b.ev(t, """window.readCall = o => { const c = drawCall(document.createElement('canvas'), o), k = o.to || 1;
+            const s = document.createElement('canvas'); s.width = Math.round(c.width * k); s.height = Math.round(c.height * k);
+            const x = s.getContext('2d'); x.imageSmoothingQuality = 'medium'; x.drawImage(c, 0, 0, s.width, s.height);
+            const r = readPicture(s, s.width, s.height); return r.state + (r.why ? ': ' + r.why : ''); }; 0""")
+        many = """((sizes, more) => { const out = []; for (const theme of Object.keys(THEMES)) for (const size of sizes)
+            for (const muted of [false, true]) for (const camOff of [false, true]) {
+              const o = {...more, theme, size, muted, camOff}; out.push([JSON.stringify(o), muted ? 'muted' : 'on', readCall(o)]); }
+            return out; })"""
+        for name, sizes, more in (
+            ("usual", [36, 48, 60], {}),
+            ("a small window", [36, 48], {"w": 900, "h": 600}),
+            ("4K at half size", [48], {"w": 3840, "h": 1986, "to": .5}),
+            ("a double-scale screen", [96], {"w": 2880, "h": 1800, "to": 2 / 3}),
+            ("another person muted", [48], {"other": True}),
+            ("a slide with a crossed microphone", [48], {"slide": True}),
+        ):
+            with self.subTest(name):
+                got = self.b.ev(t, f"{many}({sizes}, {json.dumps(more)})")
+                self.assertEqual([g for g in got if g[1] != g[2]], [])
+        for name, more in (("bar hidden", {"bar": False}), ("bar hidden, another person muted", {"bar": False, "other": True}),
+                           ("bar hidden, a slide", {"bar": False, "slide": True}), ("covered", {"cover": True}), ("tiny", {"to": .25})):
+            with self.subTest(name):
+                got = self.b.ev(t, f"{many}([48], {json.dumps(more)})")
+                self.assertEqual([g for g in got if not g[2].startswith("unknown")], [])
+
+    def test_it_follows_meets_mute_and_the_button_here_wins(self):
+        t = self.window(SHARED)
+        look = ("[document.querySelector('#mic-name').textContent, document.querySelector('#mute-t').textContent, "
+                "!document.querySelector('#follow').hidden, document.querySelector('#meet-note').innerText].join('|')")
+
+        def says(want, name=""):
+            try:
+                self.b.until(t, f"{look} === {json.dumps(want)}", 8)
+            except AssertionError:
+                self.assertEqual(self.b.ev(t, look), want)
+            if name:
+                self.shot(t, "meet-" + name)
+        follows, cannot = "Follows the mute button in Meet.", "Cannot see Meet's mute button. Keeping the last answer: "
+        self.b.ev(t, "call.now = {bar: false}")
+        self.go(t)
+        time.sleep(1.5)
+        says("My microphone|Mute|false|", "none")                       # not known to be a call
+        self.b.ev(t, "call({bar: true})")
+        says(f"My microphone|Mute|false|{follows}", "on")
+        # From here to the unmute the voice is loud: none of it may be in the file.
+        self.b.ev(t, "call({muted: true}); voice.gain.value = .9; window.at = performance.now()")
+        says(f"Muted in Meet|Unmute|false|{follows} Your voice is not recorded.", "muted")
+        self.b.ev(t, "call({bar: false})")
+        says(f"Muted in Meet|Unmute|false|{cannot}muted. Use Unmute here to be sure.", "unseen-muted")
+        self.b.ev(t, "call({bar: true, muted: false}); voice.gain.value = .1")
+        says(f"My microphone|Mute|false|{follows}")
+        time.sleep(1)
+        self.b.ev(t, "call({bar: false})")
+        says(f"My microphone|Mute|false|{cannot}not muted. Use Mute here to be sure.", "unseen")
+        self.b.ev(t, "document.querySelector('#mute').click(); voice.gain.value = .9")
+        says("Muted here|Unmute|true|You muted here, so Meet no longer decides.", "here")
+        self.b.ev(t, "call({bar: true, muted: true})")
+        time.sleep(1.5)
+        self.b.ev(t, "call({muted: false})")                            # Meet says not muted: the button here wins
+        time.sleep(1.5)
+        says("Muted here|Unmute|true|You muted here, so Meet no longer decides.")
+        self.b.ev(t, "voice.gain.value = .1; document.querySelector('#follow').click()")
+        says(f"My microphone|Mute|false|{follows}")
+        self.b.ev(t, "call({muted: true})")
+        says(f"Muted in Meet|Unmute|false|{follows} Your voice is not recorded.")
+        self.b.ev(t, "document.querySelector('#mute').click()")
+        says("My microphone|Mute|true|You unmuted here, so Meet no longer decides.", "here-on")
+        time.sleep(1.5)
+        self.b.ev(t, "document.querySelector('#follow').click()")
+        says(f"Muted in Meet|Unmute|false|{follows} Your voice is not recorded.")
+        self.end(t)
+        self.assertEqual(self.b.ev(t, "document.querySelector('#meet-note').innerText"), "")
+        # Tenths of a second of the voice's side: how many silent, recorded, and loud.
+        silent, heard, loud = self.b.ev(t, """(async id => {
+            const a = await new AudioContext().decodeAudioData(await (await fetch('/api/captures/video?id=' + id)).arrayBuffer());
+            const d = a.getChannelData(1), n = a.sampleRate / 10, out = [0, 0, 0];
+            for (let i = 0; i + n <= d.length; i += n) { let m = 0; for (let j = i; j < i + n; j++) m = Math.max(m, Math.abs(d[j | 0])); out[m < .01 ? 0 : m < .3 ? 1 : 2]++; }
+            return out; })""" + f"('{self.only()['id']}')")
+        self.assertEqual(loud, 0, "voice recorded while muted")
+        self.assertGreater(silent, 40)
+        self.assertGreater(heard, 40)
+
+    def test_without_the_microphone_meet_is_not_followed(self):
+        t = self.window(SHARED + "localStorage.setItem('cd-capture-mic', '0'); call.now = {muted: true};")
+        self.go(t)
+        time.sleep(2.5)
+        self.assertEqual(self.b.ev(t, "document.querySelector('#meet-note').innerText"), "")
+        self.assertTrue(self.b.ev(t, "document.querySelector('#follow').hidden"))
+        self.end(t)
 
     def test_refusals_say_what_to_do(self):
         def room(js):

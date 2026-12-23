@@ -23,6 +23,7 @@ channel, the microphone on the right). **Mute** silences the microphone alone.
 | `static/capture.js` | The window and its states |
 | `static/capture-send.js` | Keeps each piece in the browser (IndexedDB) until the hub has it, sends them in order, finishes |
 | `static/capture-watch.js` | A worker that looks at the picture, away from the thread that records |
+| `static/capture-meet.js` | Reads from a picture of a Google Meet call whether its microphone button is crossed out |
 
 - Browsers record only on `https` or on the machine itself (`localhost`). On another
   address the window says so and offers the https address, when there is one.
@@ -31,6 +32,15 @@ channel, the microphone on the right). **Mute** silences the microphone alone.
 - Closing or reloading asks first while something is recorded or still waits.
 - When the whole tab stays black for some 15 seconds the window says that
   copy-protected video cannot be recorded. A black player inside a page is not noticed.
+- In a Google Meet tab it follows Meet's own mute, when the microphone is recorded. The
+  browser does not say which page a tab shows, so the worker looks for Meet's microphone
+  button in the picture: once a second until it is first read for sure, then up to 10 times
+  a second. Before that the window says nothing about Meet. When the button cannot be read
+  (hidden, covered, too small) it keeps the last answer and warns.
+- **Mute** in the recorder always wins over Meet, until **Follow Meet** hands back.
+- A mute in Meet is seen up to half a second late. So once a call is seen the microphone goes
+  into the file half a second late, and what still waits is cut off at a mute. The tab's
+  sound stays with its picture.
 - It tells the other pages of the same browser how it goes once a second, on the
   BroadcastChannel `ensemble-capture`: `{id, phase, seconds, percent}`.
 
