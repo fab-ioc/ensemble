@@ -6,6 +6,7 @@ from __future__ import annotations
 import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def tables():
     return {t.name: (lock, t) for lock in copies._LOCKS for t in lock.tables if isinstance(t, copies.Table)}
 SAMPLE = {'hub_typing.fails': deque([1.5, 2.5]), 'dashboard.cp_restoring': threading.Event(),
           'dashboard.session_folders': frozenset({'/x'}), 'dashboard.menu_held': [('t', {'kind': 'hub'}, True, None, '')],
+          'dashboard.searches': (3, None),
           'dashboard.menu_who': ('r', 'claude'), 'dashboard.last_interrupt': 5.5}
 def seen(name):
     lock, t = tables()[name]
@@ -242,6 +244,39 @@ class Requests(Hubs):
         self.a.answer(), self.b.answer()
         self.assertEqual(self.a("sum(v == 'p' for v in d.load_session_projects().values())"), 120)
         self.assertEqual(self.b("len(d.load_chat_scheme_cwds())"), 120)
+
+    def test_a_file_search_ends_through_the_other_copy(self):
+        self.a.run("import sys; child = [sys.executable, '-c', 'import sys; sys.stdin.read()']\n"
+                   "p = d._ws_search_start('box', 5, child)")
+        self.assertIsNone(self.b("d._ws_search_start('box', 4, ['never'])"), "an older search, late")
+        self.assertIsNone(self.a("p.poll()"))
+        self.b.run("d.ws_search_cancel('box', 6)")
+        self.a.soon("p.ws_cancelled and p.wait(5) != 0")
+        self.assertIsNone(self.a("d._ws_search_start('box', 5, child)"))
+
+    def test_a_switch_of_the_database_belongs_to_all_copies(self):
+        for one in (self.a, self.b):
+            one.run("import db_lists as dl, types, pathlib\n"
+                    "of = types.SimpleNamespace(key='tried', now=list, not_compared=lambda: 0)\n"
+                    "folder, switched, go, begun = d.DASHBOARD_DIR, [], threading.Event(), []\n"
+                    "dl.refusal = lambda f: ''\ndl._roundtrip = lambda f: ''\n"
+                    "def full(f):\n    begun.append(1); go.wait(20); return pathlib.Path('/copy')\n"
+                    "dl.state_db.full_copy = full\n"
+                    "def ask(): return dl.switch(folder, of, lambda: switched.append(1))")
+        a, b = self.a, self.b
+        a.run("ask()")
+        a.soon("begun", [1])
+        b.run("ask()")                      # asked twice: one does it
+        self.assertEqual(b("dl._SWITCHING['tried']['step']"), "copy")
+        b.run("dl.leave(folder, 'tried')")  # the person chose the files meanwhile
+        a.run("go.set()")
+        a.run("with dl._CHECKS: pass")
+        time.sleep(0.3)
+        self.assertEqual((a("switched"), b("switched"), b("begun")), ([], [], []))
+        self.assertFalse(b("dl.switched(folder, 'tried')"))
+        b.run("go.set(); ask()")
+        b.soon("switched", [1])
+        a.soon("dl.switched(folder, 'tried') and not dl._SWITCHING")
 
     def test_a_join_request_cancelled_through_the_other_copy(self):
         """Its send is under way in the first copy, which then takes it back in the channel."""

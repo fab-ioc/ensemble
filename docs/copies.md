@@ -73,6 +73,12 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
   other copies' health shows the phase of the one that checks.
 - **The page's key** (the cookie of a browser tab) is made by the first copy and
   lives as long as any copy does.
+- **A copy started later** never runs the steps of the hub's first start (repairs,
+  what a restart left): they run once for all copies, also when the copy that ran
+  them has just ended.
+- **A lock with a `forget`** makes the other copies read the file again after every
+  release, also one after which nothing was written.
+- **The speed with the sharing on** was not measured on the whole hub, only off.
 - **An error of the sharing** never stops the hub's own work. It is printed once
   for each place, as `[copies] ...`.
 - `/api/health` has `copies` while it is on: how many run, and whether the one that answered leads.

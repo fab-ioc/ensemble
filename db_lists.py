@@ -27,11 +27,13 @@ import sqlite3
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import NamedTuple
 
 import app_version
 import chatroom
+import copies
 import list_facts
 import state_db
 
@@ -511,9 +513,11 @@ def differences_text(folder: Path, name: str = LOG_NAME, of: str = "task and pro
 # The switch to the database, and how it stands
 # ---------------------------------------------------------------------------
 
-_SWITCH_LOCK = threading.Lock()
-_CHECKS = threading.Lock()          # one switch at a time makes its copy and its checks
-_SWITCHING: dict[str, dict] = {}    # key -> {"step": ...} while the checks before its switch run
+_SWITCH_LOCK = copies.Lock("database switch")
+_CHECKS = copies.Lock("database switch checks", long=True)     # one switch at a time makes its copy and its checks
+# key -> {"step": ..., "id": ...} while the checks before its switch run, in whichever copy of the hub.
+_SWITCHING: dict[str, dict] = {}
+copies.share("database.switching", _SWITCH_LOCK, _SWITCHING, own=True)
 _FELL = {"at": 0.0, "why": "", "said": 0.0, "count": 0}
 _FELLS: dict[str, dict] = {}        # the same for what is not the lists, by key
 
@@ -581,18 +585,21 @@ def switch(folder: Path, compare: Compare, done) -> str:
         if why:
             _put_status(folder, key, refused={"at": time.time(), "why": why})
             return why
-        mark = _SWITCHING[key] = {"step": "copy"}
+        mark = uuid.uuid4().hex
+        _SWITCHING[key] = {"step": "copy", "id": mark}
     _put_status(folder, key, refused=None)
     threading.Thread(target=_switch, args=(folder, compare, done, mark), name=f"{key}-switch", daemon=True).start()
     return ""
 
 
-def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
+def _switch(folder: Path, compare: Compare, done, mark: str) -> None:
     key, passed = compare.key, 0
     try:
         with _CHECKS:
             copy = state_db.full_copy(folder)
-            mark["step"] = "check"
+            with _SWITCH_LOCK:
+                if _SWITCHING.get(key, {}).get("id") == mark:
+                    _SWITCHING[key] = {"step": "check", "id": mark}
             why = _roundtrip(folder)
             if not why and (found := compare.now()):
                 d = found[0]
@@ -604,7 +611,7 @@ def _switch(folder: Path, compare: Compare, done, mark: dict) -> None:
     except Exception as e:                  # noqa: BLE001 — no switch, and the reason on the page
         why = f"The check before the switch failed ({e})."
     with _SWITCH_LOCK:
-        if _SWITCHING.get(key) is not mark:
+        if _SWITCHING.get(key, {}).get("id") != mark:
             return                          # the person chose otherwise meanwhile
         try:
             if why:

@@ -13516,8 +13516,19 @@ def _ws_titles(root: str, files: list[str]) -> tuple[dict[str, str], bool]:
 
 # tag -> (the highest seq seen, its child while it runs)
 _WS_SEARCHES: dict[str, tuple[int, subprocess.Popen | None]] = {}
-_WS_SEARCHES_LOCK = threading.Lock()
+_WS_SEARCHES_LOCK = copies.Lock("workspace searches")
 _WS_SEARCHES_KEEP = 500    # finished tags remembered; past this the finished ones are forgotten
+
+
+def _ws_search_elsewhere(seq: int, here: tuple | None) -> tuple[int, subprocess.Popen | None]:
+    """Another copy of the hub heard of a box's count: a child that runs here for an older one ends."""
+    if here is not None and here[0] == seq:
+        return here
+    _ws_stop(here[1] if here else None)
+    return seq, None
+
+
+copies.share("dashboard.searches", _WS_SEARCHES_LOCK, _WS_SEARCHES, encode=lambda v: v[0], decode=_ws_search_elsewhere)
 
 
 def _search_argv(name: str, module) -> list[str]:
