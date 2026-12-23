@@ -42,14 +42,15 @@ comes from `request_kinds.py`. An address the hub does not have, or a request th
 is not valid, gets today's own refusal.
 
 There is no second copy of an answer's code. The front door gives the request to
-today's own `Handler`, without a socket, but with the client's own address and the address the client connected
-to: it runs its access check, its startup answer and its `do_GET`, `do_POST`,
-`do_PUT` or `do_DELETE`. So "is this from this machine?", "which program sent it?"
-and "which origin is the hub's?" read what they always read, and no header
-(`X-Forwarded-For` or another) can say who the client is. A read's or a write's
-answer is kept in memory and sent; the rest is sent as it is written (below). So both servers have one set of rules (token, origin,
-this machine only, page only, a room's token, who may restart), one way to save,
-and one answer.
+today's own `Handler`, without a socket, but with the client's own address and the
+address the client connected to: it runs its access check, its startup answer and
+its `do_GET`, `do_POST`, `do_PUT` or `do_DELETE`. So "is this from this machine?",
+"which program sent it?" and "which origin is the hub's?" read what they always
+read, and no header (`X-Forwarded-For` or another) can say who the client is. A
+read's or a write's answer is kept in memory and sent; the rest is sent as it is
+written (below). So both servers have one set of rules (token, origin, this
+machine only, page only, a room's token, who may restart), one way to save, and
+one answer.
 
 - `/api/changes` and `/api/events` are answered on the front door's own thread;
   an open live line holds no thread.
@@ -99,7 +100,9 @@ Everything else is sent as it comes:
 
 - uvicorn refuses with its own plain `400` what it cannot read as HTTP (`HTTP/0.9`,
   a `Content-Length: +0`).
-- It sends no `100 Continue` before a request without a body.
+- A request line of another version (`GET / HTTP/2.0`) gets no answer, only the end
+  of the connection. Today's server sends an error page without a head first.
+- uvicorn sends no `100 Continue` before a request without a body.
 - An answer today's server sends without a length arrives in chunks
   (`Transfer-Encoding: chunked`); it still ends with the connection.
 - A client that shuts down its sending side and waits for the answer gets

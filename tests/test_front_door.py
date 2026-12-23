@@ -378,7 +378,9 @@ class FrontDoorTests(unittest.TestCase):
             self.assertTrue(wait(lambda: s.streams_ended, 3), "the stream went on without its reader")
 
     def test_the_live_line(self):
-        with serving(self.door) as s:
+        left = AssertionError("today's server was asked")
+        with serving(self.door) as s, mock.patch.object(s, "process_request", side_effect=left), \
+                mock.patch.object(s, "finish_request", side_effect=left):
             before = threading.active_count()
             conns = []
             for _ in range(5):
