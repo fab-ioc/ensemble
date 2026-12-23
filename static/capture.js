@@ -178,12 +178,12 @@ function level(an, buf) {
 }
 function joinSound(tab, mic) {
   const ctx = new AudioContext(), join = ctx.createChannelMerger(2), out = ctx.createMediaStreamDestination();
-  const s = { ctx, out, mic: null, gain: null, buf: new Float32Array(2048) };
+  const s = { ctx, out, mic: null, gain: null, buf: new Float32Array(8192) };
   const side = (stream, n) => {
     const one = ctx.createGain(), an = ctx.createAnalyser();
     one.channelCount = 1;
     one.channelCountMode = 'explicit';
-    an.fftSize = 2048;
+    an.fftSize = 8192;           // 170 ms: no sound falls between two looks (tick, 100 ms)
     ctx.createMediaStreamSource(stream).connect(one);
     one.connect(an);
     one.connect(join, 0, n);
