@@ -44,7 +44,7 @@ FOLLOW_S = 0.1                      # what another copy changed is here within t
 SWEEP_S = 0.3                       # a table changed without its lock is handed on within this
 PEERS_S = 1.0                       # how often a copy that died is looked for
 CHANGES_KEPT = 8192
-SLOTS = 4096                        # one counter of 8 bytes for each lock and table name
+SLOTS = 65536                       # one counter of 8 bytes for each lock and table name
 
 _LEAD, _STARTING, _COPY0 = 1, 2, 1000   # bytes of the lock file; the locks' own are above _NAMES
 _NAMES = 1 << 24
@@ -384,7 +384,7 @@ def share(name: str, lock: "Lock | None", data, *, encode=None, decode=None, own
     hands it on. Values are JSON, tuples and sets; for others ``encode(value)`` and
     ``decode(plain, the value here or None)``. ``own``: a row speaks of work of
     the copy that made it (whoever changed it since) and goes when that copy dies; a function: of the copy
-    whose name (:func:`me`) it gives for the value as text holds it. ``loaded(key)`` is called after another
+    whose name (:func:`me`) it gives for the value as text holds it ("": nobody's, it stays). ``loaded(key)`` is called after another
     copy's change is in, under the lock. ``quiet``: a dict that does more than keep what it is given does
     not do so for another copy's change."""
     lock = lock or Lock("table:" + name)
@@ -639,7 +639,10 @@ class _Shared:
     def _owner(self, table, text: str | None) -> int:
         if not callable(table.own) or text is None:
             return self.copy if table.own else 0
-        run_id, _, n = str(table.own(loads(text)) or "").rpartition("-")
+        name = str(table.own(loads(text)) or "")
+        if not name:
+            return 0
+        run_id, _, n = name.rpartition("-")
         # One that ended is buried already, perhaps: then nobody would take the row away.
         return int(n) if run_id == self.run[0] and n.isdigit() and self.alive(int(n)) else self.copy
 

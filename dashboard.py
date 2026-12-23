@@ -2921,7 +2921,12 @@ _CP_RUNNING: dict[str, bool] = {}                  # room -> another turn end ca
 _CP_BASED: set[str] = set()                        # rooms whose checkpoint 0 exists
 _CP_CODEX: dict[tuple[str, str], int] = {}         # (room, identity) -> rollout size last seen at a turn end
 _CP_RESTORING: dict[str, threading.Event] = {}     # room -> set when its restore is over
-_CP_LOCK = threading.Lock()
+_CP_LOCK = copies.Lock("dashboard.checkpoints")
+copies.share("dashboard.cp_running", _CP_LOCK, _CP_RUNNING, own=True)
+# Another copy's restore: its event is never set here, see checkpoint_wait_restore.
+copies.share("dashboard.cp_restoring", rotation.GATE, _CP_RESTORING, own=True,
+             encode=lambda _ev: True, decode=lambda _v, here: here or threading.Event())
+_CP_SAVED = copies.Signal("dashboard.cp_saved", (), lambda room_id: _CP_LIST.pop(room_id, None))
 CHECKPOINT_RESTORE_WAIT_S = 600                    # input to a task waits at most this for its restore
 
 
@@ -2950,6 +2955,12 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def _cp_changed(room_id: str) -> None:
+    """The task's checkpoints are not what the list for the page says, in any copy of the hub."""
+    _CP_LIST.pop(room_id, None)
+    _CP_SAVED.touch(room_id)
+
+
 def checkpoint_restoring(room_id: str) -> bool:
     return room_id in _CP_RESTORING
 
@@ -2957,9 +2968,11 @@ def checkpoint_restoring(room_id: str) -> bool:
 def checkpoint_wait_restore(room_id: str) -> None:
     """Input to a task whose code is being put back waits for that (only
     this task's input; the hub's gate is not held meanwhile)."""
-    ev = _CP_RESTORING.get(room_id or "")
-    if ev is not None:
-        ev.wait(CHECKPOINT_RESTORE_WAIT_S)
+    end = time.monotonic() + CHECKPOINT_RESTORE_WAIT_S
+    while (ev := _CP_RESTORING.get(room_id or "")) is not None and time.monotonic() < end:
+        # It may be another copy's restore, whose end is seen in the table alone.
+        if ev.wait(0.1 if copies.on() else CHECKPOINT_RESTORE_WAIT_S):
+            return
 
 
 def _cp_target(room_id: str) -> tuple[str, tuple]:
@@ -2998,7 +3011,7 @@ def checkpoint_turn(room_id: str, identity: str = "", kind: str = "turn") -> Non
                     msg_id = (mine[-1].get("id") or "") if mine else ""
                 checkpoints.take(folder, room_id, kind=kind, msg_id=msg_id, identity=identity)
                 _CP_BASED.add(room_id)
-                _CP_LIST.pop(room_id, None)
+                _cp_changed(room_id)
                 with _CP_LOCK:
                     if not _CP_RUNNING.get(room_id):
                         _CP_RUNNING.pop(room_id, None)
@@ -3131,9 +3144,10 @@ def checkpoint_restore(room_id: str, n=None, undo=None) -> tuple[int, dict]:
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             return 500, {"error": "failed", "message": f"The restore failed: {str(e)[:200]}"}
         finally:
-            _CP_RESTORING.pop(room_id, None)
+            with rotation.GATE:
+                _CP_RESTORING.pop(room_id, None)
             done.set()
-            _CP_LIST.pop(room_id, None)
+            _cp_changed(room_id)
             invalidate_session_listing()
     at = 0.0
     if undo is not None:
@@ -3187,7 +3201,7 @@ def checkpoint_forget(room: dict | None) -> int:
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
     finally:
-        _CP_LIST.pop(room.get("id", ""), None)
+        _cp_changed(room.get("id", ""))
 
 
 def _checkpoint_codex_tick() -> None:
@@ -4510,6 +4524,14 @@ class _Resume:
         self.queue: list[dict] = []
         self.resumed: list[dict] = []  # [{identity, ptyId}] once launched
         self.targets: list[tuple] = []
+        self.by = copies.me()          # the copy of the hub that runs it
+
+    @staticmethod
+    def shared(plain: dict, here: "_Resume | None") -> "_Resume":
+        """As another copy of the hub has it now, in the object this one holds of it."""
+        res = here if here is not None and (here.by, here.started) == (plain["by"], plain["started"]) else _Resume()
+        copies.merge(vars(res), plain)
+        return res
 
     def fail(self, why: str) -> None:
         self.state = "failed"
@@ -4543,12 +4565,15 @@ class _Resumes(dict):
 
 
 _RESUMES: dict[str, _Resume] = _Resumes()      # room id -> the resume in flight (or failed)
-_RESUMES_LOCK = threading.Lock()
+_RESUMES_LOCK = copies.Lock("dashboard.resumes")
+# Quiet: the copy that changed one has counted it. A Retry makes it the copy's that retries.
+copies.share("dashboard.resumes", _RESUMES_LOCK, _RESUMES, encode=vars, decode=_Resume.shared,
+             own=lambda plain: plain["by"], quiet=True)
 # Keep each quick PTY text write beside its provenance append. Slow Enter
 # pauses and visible-console injection stay outside: a page-terminal keystroke
 # must never wait seconds on unrelated delivery. Those paths therefore retain
 # the narrow ordering gaps documented in the provenance report.
-_INPUT_WRITE_LOCK = threading.RLock()
+_INPUT_WRITE_LOCK = copies.RLock("dashboard.input_write")      # after rotation.GATE, never before it
 
 
 def _drop_made_po_input(room_id: str, key: str, made_room: bool) -> None:
@@ -4998,7 +5023,9 @@ def _verify_codex_submit(sess, writer, text: str, path=None, before=-1) -> None:
 # which the chats show and agents never read (chatroom.is_command_record).
 _COMMANDS: dict[tuple[str, str], dict] = {}      # (room, key) -> {identity, text, at, reply, output}
 _COMMANDS_MAX = 200
-_COMMANDS_LOCK = threading.Lock()
+_COMMANDS_LOCK = copies.Lock("dashboard.commands")
+# One not typed yet goes with the copy that types it; one typed stays, so its key is not typed twice.
+copies.share("dashboard.commands", _COMMANDS_LOCK, _COMMANDS, own=lambda c: "" if c.get("reply") else c.get("by"))
 _COMMAND_WAIT_S = 5.0         # a second request with the key waits this long for the first
 COMMAND_OUTPUT_MAX = 8000
 
@@ -5132,10 +5159,11 @@ def send_command(room_id: str, text: str, identity: str = "", key: str = "") -> 
             held = _COMMANDS.get((room_id, key))
             if held is None:
                 _COMMANDS[(room_id, key)] = {"identity": ident, "text": text, "at": time.time(),
-                                             "reply": None, "output": None}
+                                             "reply": None, "output": None, "by": copies.me()}
         if held is not None:
             end = time.time() + _COMMAND_WAIT_S
-            while not held.get("reply") and not held.get("failed") and time.time() < end:
+            while (not held.get("reply") and not held.get("failed") and time.time() < end
+                   and _COMMANDS.get((room_id, key)) is held):
                 time.sleep(0.1)
             if held.get("reply"):
                 return 200, dict(held["reply"], duplicate=True)
@@ -5204,8 +5232,14 @@ _MENUS: dict[str, dict] = {}            # ptyId -> {typed, seen, open, opened, l
 _MENU_HELD: dict[str, list] = {}        # ptyId -> [(text, provenance, record, parts, now)]
 _MENU_WHO: dict[str, tuple] = {}        # ptyId -> (roomId, identity) of its held lines
 _MENU_RESTORE: dict[tuple, dict] = {}   # (roomId, identity) -> {items, opened, at}: from the hub before
-_MENU_RESTORING = [False]               # _menu_restore runs
-_MENU_LOCK = threading.Lock()
+_MENU_RESTORING = [False]               # _menu_restore runs (in this copy of the hub: two may, each line goes once)
+_MENU_DRAINS: set[str] = set()          # ptyIds a thread types held lines into (_menu_drain)
+_MENU_LOCK = copies.Lock("dashboard.menus")
+copies.share("dashboard.menus", _MENU_LOCK, _MENUS)
+copies.share("dashboard.menu_held", _MENU_LOCK, _MENU_HELD)
+copies.share("dashboard.menu_who", _MENU_LOCK, _MENU_WHO)
+copies.share("dashboard.menu_restore", _MENU_LOCK, _MENU_RESTORE)
+copies.share("dashboard.menu_drains", _MENU_LOCK, _MENU_DRAINS, own=True)
 MENU_LEASE_S = 6.0          # the page renews every 2 s
 MENU_COMMAND_S = 10.0       # a command typed, before the page has looked
 MENU_HOLD_MAX_S = 1800.0
@@ -5299,9 +5333,11 @@ def _menu_lapse(sess, st: dict) -> bool:
     pid = str(getattr(sess, "id", "") or "")
     with _MENU_LOCK:
         cur = _MENUS.get(pid)
-        if cur is None or cur.get("lapsed") or cur.get("lapsing") or cur.get("opened") != st.get("opened"):
+        by = (cur or {}).get("lapsing")         # True, or the copy of the hub that presses Esc
+        if (cur is None or cur.get("lapsed") or by is True or copies.lives(by)
+                or cur.get("opened") != st.get("opened")):
             return bool(cur and cur.get("lapsed"))
-        cur["lapsing"] = True
+        cur["lapsing"] = copies.me() or True
     closed, why = False, ""
     for _ in range(MENU_ESC_TRIES):
         why = _menu_esc(sess)
@@ -5439,6 +5475,8 @@ def _menu_restore_once(now: float | None = None) -> None:
             pid = str(sess.id)
             _MENU_RESTORE.pop(key, None)
             start = pid not in _MENU_HELD
+            if start:
+                _MENU_DRAINS.add(pid)
             _MENU_HELD.setdefault(pid, []).extend(ent["items"])
             _MENU_WHO[pid] = key
             _MENUS.setdefault(pid, {"typed": 0.0, "seen": now, "open": False,
@@ -5493,6 +5531,8 @@ def _menu_hold(sess, text, provenance, record, parts, now="") -> bool:
         return False
     with _MENU_LOCK:
         start = pid not in _MENU_HELD
+        if start:
+            _MENU_DRAINS.add(pid)
         _MENU_HELD.setdefault(pid, []).append((text, provenance, record, parts, now))
         _MENU_WHO[pid] = (str(meta.get("room") or ""), str(meta.get("identity") or ""))
         _menu_save()
@@ -5525,6 +5565,7 @@ def _menu_drain(sess) -> None:
             with _MENU_LOCK:
                 left = _MENU_HELD.pop(pid, [])
                 _MENU_WHO.pop(pid, None)
+                _MENU_DRAINS.discard(pid)
             kept = [it for it in left if rid and ident and rotation.hold_wake(rid, ident, it[0], it[1])]
             # The rest wait for the seat's next terminal (a resume), as after a restart.
             rest = [it for it in left if not any(it is k for k in kept)]
@@ -5550,6 +5591,7 @@ def _menu_drain(sess) -> None:
             if not items:
                 _MENU_HELD.pop(pid, None)
                 _MENU_WHO.pop(pid, None)
+                _MENU_DRAINS.discard(pid)
                 _menu_save()
                 return
             head = items[0]
@@ -5570,6 +5612,34 @@ def _menu_drain(sess) -> None:
                 items.pop(0)
                 _menu_save()
 
+
+def _menu_adopt() -> None:
+    """The lines whose thread ended with its copy of the hub: typed by this one."""
+    drain = []
+    with _MENU_LOCK:
+        for pid in [p for p in _MENU_HELD if p not in _MENU_DRAINS]:
+            sess = ptyrun.get(pid)
+            if sess is not None:
+                _MENU_DRAINS.add(pid)
+                drain.append(sess)
+                continue
+            items, who = _MENU_HELD.pop(pid), _MENU_WHO.pop(pid, None)
+            if who and all(who):
+                _MENU_RESTORE.setdefault(who, {
+                    "items": [], "opened": float((_MENUS.get(pid) or {}).get("opened") or 0),
+                    "at": time.time()})["items"].extend(items)
+        if drain or _MENU_RESTORE:
+            _menu_save()
+        begin = bool(_MENU_RESTORE) and not _MENU_RESTORING[0]
+        if begin:
+            _MENU_RESTORING[0] = True
+    for sess in drain:
+        threading.Thread(target=_menu_drain, args=(sess,), daemon=True).start()
+    if begin:
+        threading.Thread(target=_menu_restore, name="menu-restore", daemon=True).start()
+
+
+copies.gone(_menu_adopt)
 
 _HELD_HUB = threading.local()    # the room whose held line was only the hub's
 
@@ -17761,7 +17831,7 @@ def _prune_hub() -> prune.Hub:
                 f"conversations, its folder and its worktree were removed. Its spec, its last "
                 f"report and its number are kept; what it put in the Documents folder stays there.")
         ok = chatroom.slim_room(rid, meta, text)
-        _CP_LIST.pop(rid, None)
+        _cp_changed(rid)
         return ok
 
     return prune.Hub(

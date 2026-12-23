@@ -138,17 +138,24 @@ DEFAULT_PO_FALLBACK_MODELS = {"codex": "gpt-5.6-sol", "claude": ""}
 class _FailoverCancelled(Exception):
     """Stop or reassignment changed the PO while its replacement was starting."""
 
-_LOCK = threading.Lock()    # one check at a time: scheduler vs "check now"
+_LOCK = copies.Lock("rotation.check", long=True)    # one check at a time: scheduler vs "check now"
 _STATE: dict[str, dict] = {}  # projectId -> {phase, askedAt, ..., lastResult}
 _TASK_STATE: dict[str, dict] = {}  # "roomId/identity" -> the same, for owners
 # The lifecycle gate: a rotation's last idle check, its mark and its hand-over
 # to the fresh terminal, every doorbell's check-and-send, and every Stop's
 # read-and-kill each run as one step under it.
-GATE = threading.RLock()
+GATE = copies.RLock("rotation.gate")
 _ROTATING: dict[tuple, dict] = {}  # (roomId, identity) -> {stopped}, mid-rotation
 _WATCHING: dict[tuple, dict] = {}  # the same, for an owner just switched to the other kind
 _HELD: dict[tuple, list] = {}      # (roomId, identity) -> wakes held meanwhile
 _REPLAYING: dict[tuple, list] = {}  # (roomId, identity) -> held wakes released, not yet typed
+copies.share("rotation.state", _LOCK, _STATE)
+copies.share("rotation.task_state", _LOCK, _TASK_STATE)
+# A rotation, a watch and a replay are threads of the copy that began them.
+copies.share("rotation.rotating", GATE, _ROTATING, own=True)
+copies.share("rotation.watching", GATE, _WATCHING, own=True)
+copies.share("rotation.held", GATE, _HELD)
+copies.share("rotation.replaying", GATE, _REPLAYING, own=True)
 REPLAY_WAIT_S = 15 * 60            # a fresh session that never settles gets them anyway
 
 
@@ -1100,6 +1107,8 @@ SWITCH_ASK_TIMEOUT_S = 10 * 60  # a PO asked for its handover gets this long, th
 SWITCH_POLL_S = 2.0
 _SWITCHING: dict[str, dict] = {}   # PO roomId -> the switch under way (under GATE)
 _LAST_SWITCH: dict[str, dict] = {}  # PO roomId -> how the last manual switch ended
+copies.share("rotation.switching", GATE, _SWITCHING, own=True)
+copies.share("rotation.last_switch", GATE, _LAST_SWITCH)
 _LAUNCH_LOCKS: dict[str, threading.RLock] = {}
 _LAUNCH_LOCKS_GUARD = threading.Lock()
 
@@ -1134,9 +1143,9 @@ def _reserve(rid: str, info: dict) -> bool:
 def _unreserve(rid: str, outcome: dict | None) -> None:
     with GATE:
         st = _SWITCHING.pop(rid, None)
-    if outcome is not None and st is not None:
-        _LAST_SWITCH[rid] = {**{k: v for k, v in st.items() if k != "flags"},
-                             **outcome, "endedAt": time.time()}
+        if outcome is not None and st is not None:
+            _LAST_SWITCH[rid] = {**{k: v for k, v in st.items() if k != "flags"},
+                                 **outcome, "endedAt": time.time()}
     changes.note("sessions", rid)
 
 
@@ -2165,6 +2174,17 @@ def _release(key: tuple) -> None:
             _REPLAYING.setdefault(key, []).extend(held)
     if held:
         _replay(key[0], key[1], held)
+
+
+def _release_left() -> None:
+    """The wakes held for a rotation whose copy of the hub ended."""
+    with GATE:
+        left = [k for k in _HELD if k not in _ROTATING]
+        for key in left:
+            _release(key)
+
+
+copies.gone(_release_left)
 
 
 def _typed_since(sess, since: float) -> bool:
