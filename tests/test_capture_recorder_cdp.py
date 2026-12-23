@@ -114,6 +114,7 @@ class Recorder(test_captures.RealHub):
 
     def shot(self, t, name):
         if SHOTS:
+            time.sleep(.3)                          # the bars are drawn ten times a second
             self.b.shot(t, Path(SHOTS) / f"{name}.png")
 
     def go(self, t):
