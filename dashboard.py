@@ -642,11 +642,26 @@ def _seat_since(room: dict, pp: dict) -> float:
 
 def _seat_ended(pp: dict) -> float:
     """When the seat's terminal ended, 0.0 while it runs or when that is not
-    known. A conversation started after it is not the seat's."""
-    ex = pp.get("lastExit")
-    if not isinstance(ex, dict) or ex.get("ptyId") != pp.get("ptyId"):
-        return 0.0
-    return float(ex.get("endedAt") or 0)
+    known (the hub went down with its terminals: nothing was written). A
+    conversation started after it is not the seat's. ``lastExit`` when it ended
+    by itself, ``ended`` once a Stop cleared that (chatroom.clear_exits); each
+    names its terminal, so one of an earlier run does not count."""
+    for ex in (pp.get("lastExit"), pp.get("ended")):
+        if isinstance(ex, dict) and ex.get("ptyId") and ex["ptyId"] == pp.get("ptyId"):
+            return float(ex.get("endedAt") or 0)
+    return 0.0
+
+
+def _codex_resume_guess(ag, room: dict, part: dict, cwd: str) -> str:
+    """The conversation a Codex seat with no id on record goes on with: the
+    newest in its folder that started during its last run, never another
+    seat's."""
+    if not hasattr(ag, "latest_session_id_for_cwd"):
+        return ""
+    return ag.latest_session_id_for_cwd(
+        cwd, skip=_other_seats_session_ids(room, part),
+        started_since=max(0.0, _seat_since(room, part) - NEW_START_SLACK_S),
+        started_until=_seat_ended(part))
 
 
 def _terminal_since(terms: list[dict]) -> float:
@@ -21285,7 +21300,7 @@ def _stop_task_locked(rid: str) -> bool:
     # and a later Start checks its folder again.
     chatroom.patch_room(rid, stoppedAt=time.time(), folderMissing=None)
     pacing.cancel_hold(room)            # a task waiting for the brake stays stopped
-    chatroom.clear_exits(rid)
+    chatroom.clear_exits(rid, ended=pids)
     running_rooms.note_stopped(rid)     # stopped on purpose: a cold start leaves it
     hub_typing.forget_room(rid)         # and no hub-typing alarm names it any more
     restore_problems.clear(rid)         # nor a restart that could not bring it back
@@ -24707,12 +24722,7 @@ class Handler(BaseHTTPRequestHandler):
         if agent_key == "codex":
             argv = (["codex", "-c", "check_for_update_on_startup=false"] + codex_mcp
                     + _codex_task_args(room_full) + _codex_model_args(model, effort))
-            codex_sid = part.get("sessionId") or (
-                ag.latest_session_id_for_cwd(
-                    cwd, skip=_other_seats_session_ids(room_full, part),
-                    started_since=max(0.0, _seat_since(room_full, part) - NEW_START_SLACK_S),
-                    started_until=_seat_ended(part))
-                if hasattr(ag, "latest_session_id_for_cwd") else "")
+            codex_sid = part.get("sessionId") or _codex_resume_guess(ag, room_full, part, cwd)
             if codex_sid:
                 argv += ["resume", codex_sid]   # subcommand goes last
                 meta["resumeOf"] = codex_sid    # lost_sessions.on_death reads it

@@ -270,6 +270,46 @@ class SharedFolder(Case):
         self.later(8, "the seat's", 2)
         self.assertEqual(self.backfill(room), uid(8))
 
+    def test_after_a_stop_nothing_later_is_the_seats(self):
+        """Through the real Stop, which removes ``lastExit``."""
+        cr = dashboard.chatroom
+        day = lambda n: codex._iso_to_epoch(f"2026-09-{n:02}T00:00:00Z")  # noqa: E731
+        for died_first in (False, True):
+            with self.subTest(died_first=died_first), tempfile.TemporaryDirectory() as td, \
+                    mock.patch.object(cr, "ROOMS_DIR", Path(td)), \
+                    mock.patch.object(dashboard.ptyrun, "kill") as kill:
+                rid = cr.create_room("Shop PO", [{"identity": "codex", "agent": "codex", "cwd": self.proj}])["id"]
+                cr.patch_room(rid, createdAt=day(1))
+                cr.patch_participant(rid, "codex", {"ptyId": "pty-1", "cwd": self.proj})
+                if died_first:
+                    cr.record_exit(rid, "codex", {"ptyId": "pty-1", "endedAt": day(3)})
+                with mock.patch.object(cr, "time", mock.Mock(wraps=time, time=lambda: day(3))):
+                    self.assertTrue(dashboard.stop_task(rid))
+                kill.assert_called_once_with("pty-1")
+
+                def seat():
+                    room = cr.get_room(rid, public=False)
+                    return room, room["participants"][0]
+
+                def found():
+                    room, part = seat()
+                    guess = dashboard._codex_resume_guess(self.cx, room, part, self.proj)
+                    dashboard._CODEX_SID_TRIED.clear()
+                    dashboard._backfill_codex_session_ids(room)
+                    return guess, part.get("sessionId") or ""
+                self.assertNotIn("lastExit", seat()[1])
+                mine = self.later(7, "mine, after the stop", 5)
+                self.assertEqual(found(), ("", ""))
+                # A second Stop does not move its end.
+                dashboard.stop_task(rid)
+                self.assertEqual(found(), ("", ""))
+                # Started again: the end of the run before says nothing of this one.
+                mine.unlink()
+                cr.patch_participant(rid, "codex", {"ptyId": "pty-2"})
+                own = self.later(8, "the seat's", 6)
+                self.assertEqual(found(), (uid(8), uid(8)))
+                own.unlink()
+
     def test_a_rotated_codex_seat_counts_from_its_launch(self):
         start = codex._iso_to_epoch(STAMP)
         for n, day in ((1, 3), (2, 4), (3, 5)):
