@@ -4632,6 +4632,8 @@ function askAnswer(m, a, P) {
 // A card stays open until answered or explicitly closed, independent of
 // later messages, reading state, or task workflow.
 const openAsks = (m, P) => asksOf(m).filter(a => !askAnswer(m, a, P));
+// Why the hub closed a card by itself (#517): health.py's close.
+const ASK_HUB_WHY = { over: ': the problem is over', replaced: ': a newer card says the latest' };
 // One ask drawn: its question, then its quick answers or, answered, what was
 // answered with the buttons settled (pressed, disabled).
 function askCardHtml(m, a, total, P) {
@@ -4667,7 +4669,9 @@ function askCardHtml(m, a, total, P) {
     const closed = !!got.closed;
     // Sent from this page a moment ago: Undo for a while (#198); read before
     // it, the agent was told to ignore it.
-    const undo = !busy && !got.undone && (!!got.option || closed || !!got.box) && askUndoLeft(key) > 0;
+    // #517: a card the hub closed says why; only the person's own close has Undo.
+    const byHub = closed && got.closedBy === 'hub';
+    const undo = !busy && !got.undone && !byHub && (!!got.option || closed || !!got.box) && askUndoLeft(key) > 0;
     if ((multi || got.box) && !closed && !go && !got.done) {
       // P409: "You picked: CSV · JSON" (a pick-any card), or "You answered
       // in your message ↓:" (typed in the box), the comment, then Sent · Undo.
@@ -4680,7 +4684,7 @@ function askCardHtml(m, a, total, P) {
         + (state || got.undone ? `<span class="qa-ds">${state}${undo ? ` · <button type="button" class="qa-undo" data-ask="${esc(key)}" title="Take this answer back">Undo</button>` : ''}${got.undone ? (state ? ' · ' : '') + 'taken back' : ''}</span>` : '')
         + `</div></div>`;
     }
-    const words = closed ? `Closed by you · ${chatStamp(got.at).split(' ').at(-1)}` : busy ? 'Sending…' : undo ? 'Sent'
+    const words = closed ? `${byHub ? 'Closed by itself' + (ASK_HUB_WHY[got.closedWhy] || '') : 'Closed by you'} · ${chatStamp(got.at).split(' ').at(-1)}` : busy ? 'Sending…' : undo ? 'Sent'
       : got.done ? 'Done: nothing to start' : go ? 'Go ahead' : 'You answered';
     return `<div class="qa${busy ? ' busy' : ''} done" data-ask="${esc(key)}">${head}${opts ? `<div class="qa-opts">${opts}</div>` : ''}`
       + `<div class="qa-done"><span class="qa-dw">${words}${said ? ':' : ''}</span>${said ? ` <strong>${cardTextHtml(said, m.id, a.n)}</strong>` : ''}`
