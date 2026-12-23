@@ -276,6 +276,45 @@ class WhileItChanges(_Lean, with_lists._Rooms):
             self.assertEqual([json.loads(x)["id"] for x in self.log_lines(rid)][:-1],
                              [m["id"] for m in plain if m["id"] != mids[4]])
 
+    def test_a_log_that_cannot_be_put_back_either(self):
+        """The same, and the put back or the cut fails too: once all can be
+        read and written again, the chat works again (#519)."""
+        for how in ("put back", "cut back"):
+            with self.subTest(how):
+                rid, _msgs, _plain = self.chat(3)
+                mid = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]["id"]
+                chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "last")
+                write, move, no, failed = (chatroom.durable.write_tmp, chatroom._replace,
+                                           contextlib.ExitStack(), [])
+
+                def denied(*a, **k):
+                    failed.append(how)
+                    raise PermissionError(13, "Permission denied")
+
+                def full(path, *a, **k):
+                    if not str(path).endswith(".json.tmp"):
+                        return write(path, *a, **k)
+                    chatroom._INDEX.pop(rid)
+                    chatroom.get_room(rid, public=False)            # a reader in between
+                    no.enter_context(self.unreadable(rid))
+                    if how == "put back":
+                        no.enter_context(mock.patch.object(chatroom, "_replace", denied))
+                    else:
+                        no.enter_context(mock.patch.object(chatroom, "open", denied, create=True))
+                    raise OSError(28, "No space left on device")
+                with no, mock.patch.object(chatroom.durable, "write_tmp", full):
+                    if how == "put back":
+                        self.assertRaises(OSError, chatroom.withdraw_message, rid, mid)
+                    else:
+                        self.assertRaises(OSError, chatroom.post_message, rid, "claude", "not saved")
+                self.assertTrue(failed)
+                self.assertIs(chatroom._replace, move)
+                disk = [json.loads(x) for x in self.log_lines(rid)]
+                self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), disk)
+                chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "after")
+                self.assertEqual(chatroom.read_new_for(rid, "claude")[-1]["text"], "after")
+                self.assertEqual([json.loads(x) for x in self.log_lines(rid)][:-1], disk)
+
     def test_a_log_cut_back_keeps_who_holds_what_stays(self):
         rid, msgs, plain = self.chat(5)
         path = chatroom._log_path(rid)

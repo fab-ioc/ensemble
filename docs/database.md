@@ -261,7 +261,10 @@ be read later on, the hub tries three times and then fails that one request; the
 log on the disk is left as it is, and the next read tries again. A chat is read
 before the lock every chat's writes share is taken, not under it: an agent's
 `chat_read` reads only what came after the last one, and taking a message back
-copies the log without that line.
+copies the log without that line. The messages that are new to the agent are
+still read under that lock (a whole 33 MB chat: about 0.2 seconds), and a chat
+the hub has not read since it started is read under the lock of the room index,
+which a write needs too.
 
 A chat that is open on a page is asked for again every few seconds, so the
 messages read of it are kept while it is looked at: at most eight chats, up to

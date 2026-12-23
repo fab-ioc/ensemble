@@ -655,8 +655,9 @@ def _keep_original(room_id: str, raw: bytes) -> None:
 
 
 def _drop_lost(room_id: str) -> None:
-    """A log was put back while its messages could not be read: the chat held
-    of the one before is read anew by the next who asks (#519)."""
+    """A log was to be put back while its messages could not be read, whether
+    that then worked or not: the chat held of the one before is read anew by
+    the next who asks (#519)."""
     with _INDEX_LOCK:
         hit, full = _INDEX.get(room_id), _FULL.get(room_id)
         if hit and chat_log.lost(hit["room"].get("messages")):
@@ -736,9 +737,11 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
                 if len(back) < had:
                     raise OSError(f"{len(back)} of its {had} messages are here")
                 durable.write_tmp(tmp, _log_text(back))
-                with chat_log.replacing(path, must=False):
-                    _replace(tmp, path)
-                _drop_lost(room_id)
+                try:
+                    with chat_log.replacing(path, must=False):
+                        _replace(tmp, path)
+                finally:        # also when it was not put back: the chat is lost to who holds it
+                    _drop_lost(room_id)
             except OSError as e:
                 print(f"[rooms] {room_id}: the log was not put back: {e!r}", flush=True)
         state_db.note("chat", room_id, whole=True)
@@ -787,9 +790,11 @@ def _truncate(path: Path, size: int | None) -> bool:
     if size is None:
         return False
     try:
-        with chat_log.replacing(path, must=False, stays=size), open(path, "r+b") as f:
-            f.truncate(size)
-        _drop_lost(path.stem)
+        try:
+            with chat_log.replacing(path, must=False, stays=size), open(path, "r+b") as f:
+                f.truncate(size)
+        finally:                # also when it was not cut back: the chat is lost to who holds it
+            _drop_lost(path.stem)
         return True
     except OSError as e:
         print(f"[rooms] {path.stem}: the log was not cut back: {e!r}", flush=True)
@@ -2289,7 +2294,9 @@ def withdraw_message(room_id: str, msg_id: str, sender: str = HUMAN_IDENTITY) ->
     mistake (#198). False when it is not there, or one of them read it."""
     before, read = None, []
     if LEAN():
-        # The chat is read before the lock: every chat's write waits for it (#519).
+        # The chat is read before the lock: every chat's write waits for it
+        # (#519). A chat not in the index is parsed under the index's lock,
+        # which a write takes for a moment too.
         room = get_room(room_id, public=False, copy_room=False)
         if room is None or _unread(room, msg_id, sender) is None:
             return False
@@ -2334,7 +2341,7 @@ def _unread(room: dict, msg_id: str, sender: str) -> tuple[int, dict] | None:
 def read_new_for(room_id: str, identity: str) -> list[dict]:
     """Return messages visible to ``identity`` that it hasn't read yet, and
     advance its read cursor. Backs the ``chat_read`` tool."""
-    if LEAN():      # a chat not read yet is read before the lock: every chat's write waits for it (#519)
+    if LEAN():      # a chat not read yet is read before the lock, as in withdraw_message; the new messages under it
         get_room(room_id, public=False, copy_room=False)
     with _LOCK:
         room = _load(room_id)
