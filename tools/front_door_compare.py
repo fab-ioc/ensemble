@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,8 +53,9 @@ TIMED = ["/api/health", "/api/changes", "/api/version", "/api/live", "/api/proje
          "/api/sessions", "/"]
 # Of the connection, not of the answer; a length may be sent in chunks instead.
 HOP = {"date", "connection", "keep-alive", "transfer-encoding", "content-length", "server"}
-# Today's server is asked on a port of its own, and says so.
-OWN = {("/api/config", "body.port")}
+# Today's server is asked on a port of its own, and says so; the count of the
+# process's threads is another at each request.
+OWN = {("/api/config", "body.port"), ("/api/metrics", "body.threads")}
 
 
 def serve(port: int, argv: list) -> None:
@@ -151,7 +153,7 @@ def measure(port: int, path: str, n: int, clients: int) -> dict:
 
 
 def every_kind(port: int, home: Path, rooms: list) -> list:
-    """An ask or more of each kind the front door answers, about real things
+    """(port: today's server's.) An ask or more of each kind the front door answers, about real things
     of the copy: (method, target, headers, body)."""
     def get(path):
         try:
@@ -174,17 +176,29 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
     projects = first(get("/api/projects"), "projects")
     project = chat.get("projectId") or (projects[0]["id"] if projects else "none")
     sessions = [s.get("id") or s.get("sessionId") for s in first(get("/api/sessions?n=20"), "sessions", "items")]
-    session = next((s for s in sessions if s), "none")
+    session = next((s for s in [p.get("sessionId") for p in chat.get("participants") or []] + sessions if s), "none")
+    # A chat with threads (a PO's), a project whose folder has a history.
+    po, po_project = next(((p["poRoomId"], p["id"]) for p in projects if p.get("poRoomId")), (room, project))
+    entries = first(get(f"/api/room/channel?id={po}&n=20"), "items")
+    mid = next((e["mid"] for e in reversed(entries) if e.get("mid")), msgs[0])
+    documents = next((p["id"] for p in projects if "error" not in get(f"/api/history/status?project={p['id']}")), project)
+    # What only the page may read: its cookie, and its origin for a POST.
+    # A cookie is named by its server's port, so both servers' are sent.
+    cookies = [ask(p, "GET", "/", {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"})[1].get("set-cookie", "")
+               for p in (port - 1, port)]
+    page = {"Cookie": "; ".join(c.split(";")[0] for c in cookies), "Host": "127.0.0.1", "Origin": "http://127.0.0.1"}
     folder = str(chat.get("cwd") or home)
     if not Path(folder).is_dir():
         folder = next((d for p in projects for d in [p.get("path") or p.get("cwd") or ""] if d and Path(d).is_dir()),
                       str(ROOT))
     file = next((str(p) for p in sorted(Path(folder).iterdir()) if p.is_file()), folder + "/none")
     held = next((p for p in sorted((home / ".ensemble" / "attachments").glob("room-*/*")) if p.is_file()), None)
-    revs = first(get(f"/api/history/log?project={project}"), "revisions", "entries", "commits", "log")
-    rev = next((r.get("rev") or r.get("id") or r.get("hash") for r in revs if isinstance(r, dict)), "HEAD") or "HEAD"
+    revs = first(get(f"/api/history/log?project={documents}&limit=5"), "entries")
+    rev = next((r["rev"] for r in revs), "HEAD")
+    changed = next((f["path"] for r in revs for f in r.get("files") or []), "README.md")
     f, d = urllib.parse.quote(file, safe=""), urllib.parse.quote(folder, safe="")
-    items = urllib.parse.quote(json.dumps({"ctx": {"room": room, "cwd": folder}, "items": [file, "README.md"]}))
+    items = urllib.parse.quote(json.dumps({"ctx": [[room, folder]], "items": [[file, 0], ["README.md", 0]], "names": True}))
+    paths = urllib.parse.quote(json.dumps({"paths": [file, folder]}))
     refs = urllib.parse.quote(json.dumps([["#1", project], [str(chat.get("no") or 2), project]]))
     # What each kind is asked with; a kind that is not here takes nothing.
     more = {
@@ -200,22 +214,22 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
         "/api/room/attachment": ["", *([f"?room={held.parent.name}&name={urllib.parse.quote(held.name)}" + x
                                         for x in ("", "&info=1", "&download=1")] if held else [])],
         "/api/room/commands": [f"?roomId={room}&identity={who}"],
-        "/api/room/thread/suggest": [f"?id={room}&mid={msgs[-1]}"],
-        "/api/room/channel": [f"?id={room}", f"?id={room}&n=20&lite=1&threads=1"],
-        "/api/room/thread": [f"?id={room}&mid={msgs[0]}&n=20"], "/api/task/ref": ["", f"?ref=%231&project={project}"],
+        "/api/room/thread/suggest": [f"?id={po}&mid={mid}"],
+        "/api/room/channel": [f"?id={room}", f"?id={po}", f"?id={po}&n=20"],
+        "/api/room/thread": [f"?id={po}&mid={mid}&n=20"], "/api/task/ref": ["", f"?ref=%231&project={project}"],
         "/api/task/refs": [f"?refs={refs}"], "/api/task/projects": [f"?room={room}"],
-        "/api/point/ref": [f"?ref=P1&project={project}"], "/api/point/refs": [f"?ids=P1,P2&project={project}"],
+        "/api/point/ref": [f"?ref=P100&project={po_project}"], "/api/point/refs": [f"?ids=P1,P2&project={po_project}"],
         "/api/cost/*": [session, room], "/api/jira-links/*": [session], "/api/repos/*": [session],
         "/api/file": ["", f"?path={f}", "?path=/etc/hostname"], "/api/file-at/*": ["p" + urllib.parse.quote(file), "p/x"],
         "/api/file/version": [f"?path={f}"], "/api/file/owner": [f"?path={f}"], "/api/file/suggest": ["", f"?path={f}x"],
-        "/api/files/check": ["", f"?q={items}"], "/api/files/names": ["", f"?q={items}"], "/api/dir": [f"?path={d}"],
+        "/api/files/check": ["", f"?q={items}"], "/api/files/names": ["", f"?q={paths}"], "/api/dir": [f"?path={d}"],
         "/api/ws/file": [f"?path={f}"], "/api/ws/files": [f"?root={d}"], "/api/ws/search": [f"?root={d}&q=hub&n=1&tag=c"],
         "/api/git/status": ["", f"?path={d}&branch=1"], "/api/git/diff": [f"?path={d}&branch=1"],
         "/api/git/log": [f"?path={d}&n=5"], "/api/git/roots": [f"?path={d}&depth=2"],
         "/api/checkpoints/diff": [f"?room={room}&n=1"], "/api/checkpoints/preview": [f"?room={room}&n=1"],
-        "/api/history/log": ["", f"?project={project}&limit=5"], "/api/history/status": [f"?project={project}"],
-        "/api/history/diff": [f"?project={project}&rev={rev}"],
-        "/api/history/file": [f"?project={project}&rev={rev}&path=README.md"],
+        "/api/history/log": ["", f"?project={documents}&limit=5"], "/api/history/status": [f"?project={documents}"],
+        "/api/history/diff": [f"?project={documents}&rev={rev}&path={urllib.parse.quote(changed)}"],
+        "/api/history/file": [f"?project={documents}&rev={rev}&path={urllib.parse.quote(changed)}"],
         "/api/slack/join-card": [f"?projectId={project}&req=none"], "/api/theme-colors": ["", f"?cwd={d}"],
         "/api/po/switch": [f"?projectId={project}"], "/api/database/differences": ["?of=inbox", "?of=chats"],
         "/api/captures/status": ["?id=none"],
@@ -233,7 +247,8 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
             out += [(method, path, None, json.dumps(bodies[path]).encode()), (method, path, None, b"not json")]
         else:
             out += [(method, path.rstrip("*") + x, None, None) for x in more.get(path, [""])]
-    return out
+    by_page = ("/api/projects/icon", "/api/slack/join-card", "/api/captures", "/api/notify/status")
+    return out + [(m, t, page, b) for m, t, _, b in out if t.startswith(by_page)]
 
 
 def recorded(path: Path) -> list:
@@ -330,8 +345,8 @@ def main() -> int:
         cfg = json.loads(ask(a.port, "GET", "/api/config")[2])
         if Path(cfg["stateDir"]).resolve() != (home / ".ensemble").resolve():
             sys.exit(f"the hub runs on {cfg['stateDir']}, not the copy")
-        rooms = sorted((home / ".ensemble" / "rooms").glob("room-*.json"), key=lambda p: -p.stat().st_size)[:2]
-        asks = [("GET", p, None, None) for p in MERGE_CHECK + MORE + [f"/api/room?id={r.stem}" for r in rooms]]
+        rooms = sorted((home / ".ensemble" / "rooms").glob("room-*.json"), key=lambda p: -p.stat().st_size)
+        asks = [("GET", p, None, None) for p in MERGE_CHECK + MORE + [f"/api/room?id={r.stem}" for r in rooms[:2]]]
         asks += [("GET", p, {"Accept-Encoding": "gzip"}, None) for p in ("/", "/session", "/api/sessions")]
         for p in ("/", "/session", "/api/projects"):
             tag = ask(a.port + 1, "GET", p)[1].get("etag")
@@ -344,10 +359,11 @@ def main() -> int:
                  ("GET", "/api/projects", {"X-Forwarded-For": "100.64.0.9"}, None),
                  ("OPTIONS", "/api/projects", None, None), ("DELETE", "/api/nothing-here", None, None)]
         seen = {x[1] for x in asks}
-        asks += [x for x in every_kind(a.port + 1, home, [r.stem for r in rooms]) if x[1] not in seen or x[0] == "POST"]
+        asks += [x for x in every_kind(a.port + 1, home, [r.stem for r in rooms]) if x[1] not in seen or x[0] == "POST" or x[2]]
         seen = {x[1] for x in asks}
         asks += [("GET", t, None, None) for t in dict.fromkeys(t for _, t in reads) if t not in seen]
-        same = [] if a.time_only else [compare(a.port, *x) for x in asks]
+        with ThreadPoolExecutor(4) as pool:
+            same = [] if a.time_only else list(pool.map(lambda x: compare(a.port, *x), asks))
         for r in same:
             print(f"  {r['method']:<8}{r['path'][:90]:<60}{r['status']:>4} {r['doorStatus']:>4}  "
                   + ("DIFFERS: " + ", ".join(r["different"]) if r["different"] else "same")
@@ -376,6 +392,11 @@ def main() -> int:
     print(f"\n{len(same)} asked, {len(bad)} different; log {log}")
     if a.out:
         Path(a.out).write_text(json.dumps({"same": same, "times": times, "replayed": again}, indent=1), encoding="utf-8")
+    ok = {(r["method"], r["path"].split("?")[0]) for r in same if r["status"] < 400}
+    ok |= {(m, p) for m, p, _, _ in request_kinds.KINDS if p.endswith("*") and any(x[1].startswith(p[:-1]) for x in ok)}
+    if same:
+        print("answered only with an error: " + (", ".join(
+            f"{m} {p}" for m, p, _, _ in request_kinds.KINDS if request_kinds.moved(m, p) and (m, p) not in ok) or "none"))
     return 1 if bad else 0
 
 
