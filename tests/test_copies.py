@@ -1,6 +1,7 @@
 """The layer several copies of the hub share (copies.py, #498), between real processes."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import tempfile
 import threading

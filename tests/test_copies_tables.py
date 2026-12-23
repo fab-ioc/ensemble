@@ -3,6 +3,7 @@ docs/copies.md): each table reaches the other copy within a second, and what a
 request does in one copy holds in the other."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 import tempfile
 import unittest

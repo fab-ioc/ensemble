@@ -1,6 +1,7 @@
 """The database writing (state_db.py) in two copies of the hub on one state."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import sys
 
 import pytest

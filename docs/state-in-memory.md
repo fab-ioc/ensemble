@@ -39,6 +39,8 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 | `dashboard._WARM_SAVED_SIG`, `_FLU_KEPT`, `_TURNS_CACHE_SIZE`, `_TRANSCRIPT_COPIES_LOGGED`, `_TURNSTORE_VER` | Bookkeeping of this copy's own caches and saves |
 | `dashboard._NAME_NOTES`, `_LINK_NOTES`, `pacing._CACHE`, `quiet_reports._STATE`, `restart_drain._CACHE` | A file kept in memory. The lock between copies drops it when another copy wrote the file |
 | `dashboard._CP_BASED`, `due._OWNER_PATHS`, `hub_links._HTTPS`, `_TS_NAMES`, `usage._codex_app_last_good`, `points._TOLD`, `_GONE` | Used by timed jobs, which only the lead runs, or learned again by each copy. A new lead begins as a restarted hub does |
+| `dashboard._READ_FROM_WAS` | What a setting said when it was last read, for the moment its file cannot be read. Each copy reads the same settings and database status |
+| `dashboard.LISTS_COMPARE`, `CHATS_COMPARE`, `INBOX_COMPARE` | Check answers from the database against the files while they run side by side. Each copy checks the answers it gave; what differs in two copies may be told twice |
 | `points._ADOPT_SEEN` | A chat whose points exist is never adopted again, and that is checked in the file under the lock between copies |
 | `attention._RUN`, `_RUN_SINCE`, `_DOING`, `_turns_looked` | Worked out by each copy from the same terminals at each look |
 | `asks._MULTI`, `_SINCE` | Read from the card's own text, and from a file that is written once |
@@ -114,6 +116,10 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 - **Lock between copies:** `_LOCK`
 - Per copy, set at the start: `_FILE`, `_TELL`
 
+### board.py
+
+- **Lock between copies:** `_LOCK`
+
 ### bounded.py
 
 - Per copy, its own work: `_AGED`, `_SWEEPER`, `_SWEEP_LOCK`
@@ -151,6 +157,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 ### chat_store.py
 
 - **Told to the others:** `(one for each area)`
+- Per copy, set at the start: `_ELSEWHERE`
 
 ### chatroom.py
 
@@ -167,14 +174,14 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 
 ### dashboard.py
 
-- **Shared:** `_PAGE_KEYS`, `_LAST_INTERRUPT`, `_CP_RUNNING`, `_CP_RESTORING`, `_RESUMES`, `_COMMANDS`, `_MENUS`, `_MENU_HELD`, `_MENU_WHO`, `_MENU_RESTORE`, `_MENU_DRAINS`, `_SAY_KEYS`, `_NOTIFY_KEYS`, `_NOTIFY_SENT`, `_NOTIFY_UNSTORED`, `_NOTIFY_INFLIGHT`, `_LAUNCHING`, `_CLOSING`, `_SESSION_FOLDERS`, `_APP_UPDATE`, `_SRC_UPDATE`, `_LEASE_PURPOSE`
+- **Shared:** `_PAGE_KEYS` (from it `_UI_KEY`, `_UI_PORT`, `_FILE_DRAG_TOKEN`), `_LAST_INTERRUPT`, `_CP_RUNNING`, `_CP_RESTORING`, `_RESUMES`, `_COMMANDS`, `_MENUS`, `_MENU_HELD`, `_MENU_WHO`, `_MENU_RESTORE`, `_MENU_DRAINS`, `_SAY_KEYS`, `_NOTIFY_KEYS`, `_NOTIFY_SENT`, `_NOTIFY_UNSTORED`, `_NOTIFY_INFLIGHT`, `_LAUNCHING`, `_CLOSING`, `_SESSION_FOLDERS`, `_APP_UPDATE`, `_SRC_UPDATE`, `_LEASE_PURPOSE`
 - **Told to the others:** `dashboard.cp_saved`, `settings.saved`
 - **Lock between copies:** `_PAGE_KEYS_LOCK`, `_INTERRUPT_LOCK`, `_SETTINGS_LOCK`, `_CP_LOCK`, `_RTK_SETTINGS_LOCK`, `_RESUMES_LOCK`, `_INPUT_WRITE_LOCK`, `_COMMANDS_LOCK`, `_MENU_LOCK`, `_REVIEW_LAUNCH_LOCK`, `_REVIEW_LOG_LOCK`, `_SAY_KEYS_LOCK`, `_NOTIFY_LOCK`, `_REVIEW_LIMIT_LOCK`, `_MAKE_PO_LOCK`, `_PROJECT_META_LOCK`, `_NUMBERS_LOCK`, `_CLOSED_LOCK`, `_SESSION_FOLDERS_LOCK`, `_ROADMAP_LOCK`, `_APP_UPDATE_LOCK`, `_LEASE_PURPOSE_LOCK`, `_WARM_SAVE_LOCK`, `_ATTACH_LOCK`, `_PTY_HOST_RECOVERY`, `_RESTORE_LOCK`
-- Per copy, checked against its source: `_STAMP_CACHE`, `_COST_CACHE`, `_CODEX_SAID_AT`, `_TRANSCRIPT_PATHS`, `_CODEX_COST_CACHE`, `_BRANCH_CHANGES`, `_PACKED_REFS`, `_FLU_CACHE`, `_CP_CODEX`, `_TURNS_CACHE`, `_PROJECTS_CACHE`, `_TASK_INDEX`, `_TASK_INDEX_LIST`, `_CLOSED_CACHE`, `_SESSION_PROJECTS_CACHE`, `_GIT_LOG_CACHE`, `_JIRA_CREATED_CACHE`, `_JIRA_USER_CACHE`, `_SESS_REV`, `_GZIP_FILES`, `SESSIONS_FEEDS`, `PROJECTS_FEED`, `_SLIM_MEMO`, `_ROOM_STATUS`, `_THREAD_VIEWS`, `_HOLDS`, `_FACTS`, `_COLD_ROWS`
+- Per copy, checked against its source: `_STAMP_CACHE`, `_COST_CACHE`, `_SAID_AT`, `_CODEX_SAID_AT`, `_TRANSCRIPT_PATHS`, `_CODEX_COST_CACHE`, `_BRANCH_CHANGES`, `_BRANCH_COMMITS`, `_PACKED_REFS`, `_FLU_CACHE`, `_CP_CODEX`, `_TURNS_CACHE`, `_PROJECTS_CACHE`, `_TASK_INDEX`, `_TASK_INDEX_LIST`, `_CLOSED_CACHE`, `_SESSION_PROJECTS_CACHE`, `_GIT_LOG_CACHE`, `_JIRA_CREATED_CACHE`, `_JIRA_USER_CACHE`, `_SESS_REV`, `_GZIP_FILES`, `SESSIONS_FEEDS`, `PROJECTS_FEED`, `_SLIM_MEMO`, `_ROOM_STATUS`, `_THREAD_VIEWS`, `_HOLDS`, `_FACTS`, `_COLD_ROWS`
 - Per copy, for a short time: `_TRANSCRIPT_MISSES`, `CLAUDE_FILES`, `_TRANSCRIPT_INDEX`, `_TRANSCRIPT_COPIES`, `_TRANSCRIPT_GROWTH`, `_SEAT_CWD_CACHE`, `_CODEX_ROLLOUT_PATHS`, `_CODEX_ROLLOUT_INDEX`, `_HEADS_SEEN`, `_CP_DIR`, `_CP_LIST`, `_SHOWN`, `_GIT_STAT_CACHE`, `_INSTALLED`, `_KEPT`, `_KEPT_READ`, `_CODEX_SID_TRIED`, `_POINT_INDEX`, `_POINT_ANSWERS`, `_PO_THERE`, `_SESSION_FOLDER_REAL`, `_FIND_DEEP_CACHE`, `_SESS_CACHE`, `_UPDATE_CHECK_CACHE`, `_PRUNE_FOLDERS`
-- Per copy, its own work: `_BRANCH_WANT`, `_BRANCH_WAKE`, `_CHECKPOINT_SWEPT`, `_MENU_RESTORING`, `_HELD_HUB`, `_GIT_STAT_BUSY`, `_INSTALLED_LOOKING`, `_page_refusal_logged`, `_HISTORY_BUSY`, `_NAME_NOTES_ASKED`, `_NAME_NOTES_WAKE`, `_NAME_NOTES_STARTED`, `_NAME_NOTES_BASELINE_AFTER`, `_LINK_NOTES_ASKED`, `_LINK_NOTES_WAKE`, `_LINK_NOTES_STARTED`, `_LINK_NOTES_TELLING`, `_WS_SEARCHES`, `_SESS_FIRST_SAVED`, `PRUNE_JOB`, `_PTY_HOST_LIVE`, `_RESTART_RESTORING`, `_ROOMS_RESTORING`, `_ANSWERING`, `_ANSWERED`, `_HOLDING`, `_SLOW`, `_CHAT_REPAIRS`, `_CHAT_CATCHUPS`, `_KEPT_CARDS_LOCK`, `_TRANSCRIPT_INDEX_LOCK`, `_CODEX_ROLLOUT_INDEX_LOCK`, `_BRANCH_LOCK`, `_TURNS_CACHE_LOCK`, `_SESSION_INPUT_CONTEXT_LOCK`, `_GIT_STAT_LOCK`, `_PROJECTS_CACHE_LOCK`, `_page_refusal_log_lock`, `_NAME_NOTES_LOCK`, `_TASK_INDEX_LOCK`, `_POINT_INDEX_LOCK`, `_POINT_INDEX_BUILDS`, `_LINK_NOTES_LOCK`, `_WS_SEARCHES_LOCK`, `_SESS_LOCKS`, `_GZIP_FILES_LOCK`, `_SLIM_LOCK`, `_ROOM_STATUS_LOCK`, `_THREAD_VIEWS_LOCK`, `_UPDATE_CHECK_LOCK`, `_RESTART_LOCK`, `_RESTORE_COUNT_LOCK`, `_CHAT_REPAIRS_LOCK`
+- Per copy, its own work: `_BRANCH_WANT`, `_BRANCH_WAKE`, `_BRANCH_THREAD`, `_CHECKPOINT_SWEPT`, `_MENU_RESTORING`, `_HELD_HUB`, `_GIT_STAT_BUSY`, `_INSTALLED_LOOKING`, `_page_refusal_logged`, `_HISTORY_BUSY`, `_NAME_NOTES_ASKED`, `_NAME_NOTES_WAKE`, `_NAME_NOTES_STARTED`, `_NAME_NOTES_BASELINE_AFTER`, `_LINK_NOTES_ASKED`, `_LINK_NOTES_WAKE`, `_LINK_NOTES_STARTED`, `_LINK_NOTES_TELLING`, `_WS_SEARCHES`, `_SESS_FIRST_SAVED`, `PRUNE_JOB`, `_PTY_HOST_LIVE`, `_RESTART_RESTORING`, `_ROOMS_RESTORING`, `_ANSWERING`, `_ANSWERED`, `_HOLDING`, `_SLOW`, `_CHAT_REPAIRS`, `_CHAT_CATCHUPS`, `_KEPT_CARDS_LOCK`, `_TRANSCRIPT_INDEX_LOCK`, `_CODEX_ROLLOUT_INDEX_LOCK`, `_BRANCH_LOCK`, `_TURNS_CACHE_LOCK`, `_SESSION_INPUT_CONTEXT_LOCK`, `_GIT_STAT_LOCK`, `_PROJECTS_CACHE_LOCK`, `_page_refusal_log_lock`, `_NAME_NOTES_LOCK`, `_TASK_INDEX_LOCK`, `_POINT_INDEX_LOCK`, `_POINT_INDEX_BUILDS`, `_LINK_NOTES_LOCK`, `_WS_SEARCHES_LOCK`, `_SESS_LOCKS`, `_GZIP_FILES_LOCK`, `_SLIM_LOCK`, `_ROOM_STATUS_LOCK`, `_THREAD_VIEWS_LOCK`, `_UPDATE_CHECK_LOCK`, `_RESTART_LOCK`, `_RESTORE_COUNT_LOCK`, `_CHAT_REPAIRS_LOCK`
 - Per copy, set at the start: `ACCESS_TOKEN`, `HUB_PORT`, `_SETUP_FRESH_AT_BOOT`, `_BIND_OVERRIDE`, `_LOG_FILE`, `PROJECTS_ROOT_IGNORED`, `_CLAUDE_BIN`, `_PTY_HOST_MODE`, `_PTY_HOST_CLIENT`, `_BOOT_HOST_ROOMS`, `_BOOT_HOST_UNKNOWN`, `_BOOT_HOST_EXISTED`
-- Per copy, for the reason below: `_LAST_OPEN_CARDS`, `_LAST_REPEATS`, `_CWD_CACHE`, `_CP_BASED`, `_GIT_NAME_CACHE`, `_TURNSTORE_VER`, `_SESSION_INPUT_CONTEXT_CACHE`, `_GIT_ROOT_CACHE`, `_NAME_NOTES`, `_LINK_NOTES`, `_SESS_GEN`, `_SESS_BOOT`, `_PAST_FOUND`, `_WARM_SAVED_SIG`, `_FLU_KEPT`, `_GIT_STAT_FIRST`, `LISTS_COMPARE`, `_TRANSCRIPT_COPIES_LOGGED`, `_TURNS_CACHE_SIZE`, `_LINK_NOTES_MAKE`
+- Per copy, for the reason below: `_LAST_OPEN_CARDS`, `_LAST_REPEATS`, `_CWD_CACHE`, `_CP_BASED`, `_GIT_NAME_CACHE`, `_TURNSTORE_VER`, `_SESSION_INPUT_CONTEXT_CACHE`, `_GIT_ROOT_CACHE`, `_NAME_NOTES`, `_LINK_NOTES`, `_SESS_GEN`, `_SESS_BOOT`, `_PAST_FOUND`, `_WARM_SAVED_SIG`, `_FLU_KEPT`, `_GIT_STAT_FIRST`, `LISTS_COMPARE`, `CHATS_COMPARE`, `INBOX_COMPARE`, `_READ_FROM_WAS`, `_TRANSCRIPT_COPIES_LOGGED`, `_TURNS_CACHE_SIZE`, `_LINK_NOTES_MAKE`
 
 ### db_chats.py
 
@@ -485,7 +492,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 - **Told to the others:** `state_db.saves`, `state_db.repaired`, `state_db.state`
 - **Lock between copies:** `_STATUS_LOCK`, `_ALONE`, `_COPY_ALONE`
 - Per copy, its own work: `_WRITER`, `_LAST`, `_COPYING`, `_NEXT_CHECK`, `_REPAIRS`, `_LOCK`
-- Per copy, set at the start: `LET_GO`
+- Per copy, set at the start: `LET_GO`, `AGAIN`
 - Per copy, for the reason below: `_STOP`, `_RUNNING`
 
 ### task_brief.py

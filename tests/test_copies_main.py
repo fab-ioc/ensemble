@@ -3,6 +3,7 @@ throwaway state (#498): the steps that must run once run in one copy, what one
 copy is asked another shows, and a copy that ends is taken over from."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
 import socket
