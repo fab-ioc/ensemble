@@ -14,6 +14,11 @@ A stream holds no thread. The request's thread sends the first answer, hands
 the socket over (:func:`add_stream`) and ends; one thread for all of them
 sleeps until something changes, waits GATHER_S for the rest of a burst, makes
 the message once and writes the same bytes to every socket.
+
+With several copies of the hub on one state (copies.py) the numbers are given
+out by their shared database, so every copy counts alike. A change is then in
+this copy's ring once the follower has read it (:func:`_took`), whichever copy
+made it, and never before what it made stale here has been dropped.
 """
 from __future__ import annotations
 
@@ -24,6 +29,8 @@ import json
 import threading
 import time
 import traceback
+
+import copies
 
 KINDS = ("chat", "tasks", "inbox", "settings", "points", "threads", "sessions",
          "work", "attention", "usage", "pages",    # these four: change_watch.py, usage.py
@@ -77,6 +84,8 @@ def note(kind: str, id: str = "") -> int:
         if kind not in KINDS:
             raise ValueError(f"no such kind of change: {kind!r}")
         id = str(id or "")
+        if copies.on():
+            return copies.add_change(kind, id)
         with _COND:
             _REV += 1
             _RING.append((_REV, kind, id))
@@ -86,6 +95,34 @@ def note(kind: str, id: str = "") -> int:
                 _COND.notify_all()
             return _REV
     return revision()
+
+
+def shared_from(floor: int) -> None:
+    """The copies share the counter from here on (dashboard.main, once
+    copies.start is through): numbers up to ``floor`` are too old."""
+    global _REV, _FLOOR
+    with _COND:
+        _RING.clear()
+        _REV = _FLOOR = floor
+
+
+def _news(shared) -> list[tuple[int, str, str]]:
+    return copies.changes_after(revision(), shared)
+
+
+def _took(rows: list[tuple[int, str, str]]) -> None:
+    global _REV, _FLOOR
+    with _COND:
+        for row in rows:
+            if row[0] > _REV:
+                _REV = row[0]
+                _RING.append(tuple(row))
+        while len(_RING) > RING_MAX:
+            _FLOOR = _RING.popleft()[0]
+        _COND.notify_all()
+
+
+copies.CHANGES = (_news, _took)
 
 
 _LAST: dict[str, bytes | frozenset] = {}    # what each note_new key held: a digest, or the frozenset itself
@@ -162,6 +199,10 @@ def at_least(rev: int | None):
     """This request heard of ``rev``: a kept answer worked out before it will
     not do (:func:`fresh`). 0 or None: any kept answer will, as ever."""
     was = asked()
+    if rev and copies.on() and rev > revision():    # heard of from another copy: this one is a moment behind
+        copies.catch_up()
+        with _COND:
+            _COND.wait_for(lambda: _REV >= rev, 1.0)
     _ASK.rev = min(rev or 0, revision())    # a number ahead of the hub's asks for now
     try:
         yield
