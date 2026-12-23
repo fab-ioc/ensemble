@@ -243,9 +243,9 @@ are in `chats-differences.jsonl`, shown by *See them*
 
 While the lists, the Inbox and the chats are **all three** read from the database,
 the hub keeps no whole chat in memory (`dashboard.chats_leave_memory`), but for
-the few that are open now. There is
-no setting for it: put any one of the three back to *Files* or *Side by side*, and
-the hub holds every open chat again, as before, without a restart.
+the few that are open now. There is no setting for it: put any one of the three
+back to *Files* or *Side by side*, and the hub holds every open chat again, as
+before, without a restart.
 
 A chat's messages then stay in its log (`<room>.messages.jsonl`). The hub knows
 where each line begins, and where its notices, cards and reports are, and reads
@@ -257,8 +257,8 @@ log on the disk is left as it is, and the next read tries again.
 
 A chat that is open on a page is asked for again every few seconds, so the
 messages read of it are kept while it is looked at: at most eight chats, up to
-64 MB of their logs together, and until three minutes after the last look
-(`chat_log.viewed`). What does not fit is read from the log each time.
+64 MB of their logs together (at most about 160 MB in memory), and until three
+minutes after the last look (`chat_log.viewed`). What does not fit is read from the log each time.
 
 What stays is each chat's head and card, the points' ledgers, the Inbox's rows, and the
 threads of the chats that were opened, with their sessions' balloons
