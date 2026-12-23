@@ -44,6 +44,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import copies
 import durable
 
 DB_NAME = "state.sqlite3"
@@ -690,6 +691,7 @@ class Writer:
     def settle(self, timeout: float) -> bool:
         """Wait until every save told before now is in: a list read after a save shows it.
         Once one waited in vain (a long check), nobody waits again until those saves are in."""
+        _SAVES.now()
         with self.cond:
             told = self.told
             if self.taken < told:
@@ -716,7 +718,9 @@ class Writer:
                 self.before.join()          # one writer at a time
                 self.before = None
             self.store = Store(self.dir / DB_NAME)
-            self._catch_up()
+            with _alone(self):
+                if not self.closing:
+                    self._catch_up()
             if self._unchecked():
                 self.want_check = True      # the past history is in: compare all of it now, not tonight
             while not self.closing:
@@ -732,7 +736,9 @@ class Writer:
                 if not self.closing and time.monotonic() - self.looked >= LOOK_S:
                     self._look()
                 if self.want_check and not self.closing:
-                    self._check()
+                    with _alone(self):
+                        if not self.closing:
+                            self._check()
                     self.want_check = False
         except Exception as e:      # noqa: BLE001 — whatever it is, the files carry on without the database
             _stopped(self, str(e) if isinstance(e, LostFiles) else f"{type(e).__name__}: {e}",
@@ -945,6 +951,7 @@ class Writer:
             if self.closing:
                 return                      # maybe not put right
             _REPAIRS += 1
+            _REPAIRED.touch("")
             told = _say(self, f"{history}Comparing the database with the files found {len(differences)} "
                        f"difference{'s' * (len(differences) != 1)} (first: `{differences[0]['path']}`, "
                        f"{differences[0]['what']}; all of them are in "
@@ -1002,7 +1009,7 @@ class Writer:
 # The status, kept across restarts
 # ---------------------------------------------------------------------------
 
-_STATUS_LOCK = threading.Lock()
+_STATUS_LOCK = copies.Lock("state_db.status")
 
 
 def read_status(state_dir: Path) -> dict:
@@ -1098,6 +1105,7 @@ def note(area: str, room_id: str = "", whole: bool = False) -> None:
         w.note(area, room_id, whole)
     except Exception as e:      # noqa: BLE001 — a save never fails for the database
         _stopped(w, f"{type(e).__name__}: {e}")
+    _SAVES.touch(f"{area}|{room_id}|{int(whole)}")
 
 
 def note_projects() -> None:
@@ -1106,6 +1114,7 @@ def note_projects() -> None:
     w = _WRITER
     if w is not None:
         w.note_projects()
+        _SAVES.touch("||0")
 
 
 def reader(settle_s: float = 0.0) -> tuple[object, "Path"] | None:
@@ -1124,6 +1133,71 @@ def folder() -> "Path | None":
 
 
 _REPAIRS = 0
+
+
+def _repaired_elsewhere(_key: str) -> None:
+    global _REPAIRS
+    _REPAIRS += 1
+
+
+# What the other copies of the hub on this state tell each other (copies.py).
+# Each has its own writer; a record two of them read is the same twice.
+_SAVES = copies.Signal("state_db.saves", (), lambda key: _saved_elsewhere(key))
+_REPAIRED = copies.Signal("state_db.repaired", (), _repaired_elsewhere)
+# One copy of the state, one catch-up or check at a time among the copies.
+_ALONE = copies.Lock("state_db.alone", long=True)
+
+
+@contextlib.contextmanager
+def _alone(w: "Writer"):
+    """Holds _ALONE; a writer told to end meanwhile stops waiting for it."""
+    held = False
+    while not held and not w.closing:
+        held = _ALONE.acquire(timeout=0.5)
+    try:
+        yield
+    finally:
+        if held:
+            _ALONE.release()
+
+
+AGAIN: list = []                # called when another copy started the writing again: the hub's own switch
+
+
+def _state_elsewhere(what: str) -> None:
+    """Another copy stopped the writing (its failure is everybody's: the
+    database may be put aside), or a person started it again there."""
+    global _WRITER, _STOP
+    if what == "stopped":
+        with _LOCK:
+            w = _WRITER
+            if w is None or not read_status(w.dir).get("stopped"):
+                return
+            _WRITER = None
+        w.close()
+        _let_go()
+    else:
+        with _LOCK:
+            _STOP = None
+        for start in AGAIN:
+            start()
+
+
+# On a thread: closing a writer waits for it.
+_STATE = copies.Signal("state_db.state", (), lambda what: threading.Thread(
+    target=_state_elsewhere, args=(what,), name="state-database-elsewhere", daemon=True).start())
+
+
+def _saved_elsewhere(key: str) -> None:
+    w = _WRITER
+    if w is None:
+        return
+    area, _, rest = key.partition("|")
+    room_id, _, whole = rest.rpartition("|")
+    if area:
+        w.note(area, room_id, whole == "1")
+    else:
+        w.note_projects()
 
 
 def repairs() -> int:
@@ -1189,6 +1263,7 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
         w.cond.notify_all()
     try:
         update_status(w.dir, stopped=stop, cleanSince=None)
+        _STATE.touch("stopped")
     except OSError as e:
         print(f"[database] the status was not written: {e!r}", flush=True)
     text = (f"The hub's own files look lost or damaged: {reason}. The database still holds them as they were, so "
@@ -1235,6 +1310,7 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
                 return
             update_status(state_dir, stopped=None, cleanSince=None, startedAgain=time.time())
             _STOP = None
+            _STATE.touch("again")
         mark = _COPYING = object()
     threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right), name="state-database-start", daemon=True).start()
 

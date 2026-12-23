@@ -2576,8 +2576,9 @@ _SETTINGS_ALLOWED_VALUES = {
 
 # One read-merge-write at a time: two partial PUTs at once (a page hands up its
 # theme and its accent together) must both land. Reads take it too, so this
-# process never holds the file open while a save replaces it.
-_SETTINGS_LOCK = threading.RLock()
+# process never holds the file open while a save replaces it (its inner part:
+# the other copies of the hub replace it whole).
+_SETTINGS_LOCK = copies.RLock("settings")
 
 
 def load_settings() -> dict:
@@ -2585,7 +2586,7 @@ def load_settings() -> dict:
     the caller after we add new preferences later."""
     out = dict(_SETTINGS_DEFAULTS)
     try:
-        with _SETTINGS_LOCK:
+        with _SETTINGS_LOCK.inner:
             text = durable.read_kept(SETTINGS_FILE)
         saved = json.loads(text)
         if isinstance(saved, dict):
@@ -3521,6 +3522,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         with contextlib.suppress(OSError):
             tmp.unlink()
     changes.note("settings")
+    _SETTINGS_SAVED.touch("agents" if agents_switched else "")
     # The pool Codex is judged by follows the model chosen here.
     usage.remark_codex()
     if agents_switched:
@@ -3529,6 +3531,27 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         PROJECTS_ROOT = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
         PROJECTS_ROOT_IGNORED = {}
     return current
+
+
+def _settings_saved_elsewhere(what: str) -> None:
+    """Another copy of the hub saved the settings: what this one worked out of
+    them follows. Each step does nothing when its part did not change."""
+    global PROJECTS_ROOT, PROJECTS_ROOT_IGNORED
+    current = load_settings()
+    root = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
+    if root != PROJECTS_ROOT and str(root) != PROJECTS_ROOT_IGNORED.get("value"):
+        PROJECTS_ROOT, PROJECTS_ROOT_IGNORED = root, {}
+    usage.remark_codex()
+    if what == "agents":
+        usage.wake()
+    switch_database()
+    if copies.lead():
+        switch_scheduler()
+
+
+# On a thread: a follower's look must not wait for a database to open.
+_SETTINGS_SAVED = copies.Signal("settings.saved", (), lambda what: threading.Thread(
+    target=_settings_saved_elsewhere, args=(what,), name="settings-elsewhere", daemon=True).start())
 
 
 _GIT_NAME_CACHE: list = []

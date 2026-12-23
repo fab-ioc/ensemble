@@ -389,6 +389,7 @@ class Signal:
     own = False
 
     def __init__(self, name: str, lock: "Lock | tuple", changed):
+        """Without a lock (an empty tuple) the follower alone hears of it, or :meth:`now`."""
         self.name, self.changed = name, changed
         self.rev = self.seen = 0
         self.slot = _slot("table:" + name)
@@ -401,6 +402,11 @@ class Signal:
         shared = _ON
         if shared is not None:
             shared.write(self, [(key, "true")])
+
+    def now(self) -> None:
+        """What the other copies touched so far, before this returns."""
+        if _ON is not None:
+            self.load(_ON)
 
     def stale(self, shared) -> bool:
         return shared.count(self.slot) != self.seen
