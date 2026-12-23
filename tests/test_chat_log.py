@@ -372,11 +372,30 @@ class OnlyWhatIsNew(_Lean, test_points._World):
         points.sync(rid, force=True)
         chatroom.post_message(rid, "claude", "Re P1: yes", to="user")
         self.assertEqual(self.state(rid), {"P1": "delivered"})
+        chatroom.post_notice(rid, "hub", "m", {})               # the answer is now before what a new message has read
+        self.assertEqual(self.state(rid), {"P1": "delivered"})
         points._path(rid).write_text("{", encoding="utf-8")     # the version before it has P1 open
         points._CACHE.clear()
         self.assertEqual(points.load(rid)["points"][0]["state"], "open")
         chatroom.post_notice(rid, "hub", "n", {})
         self.assertEqual(self.state(rid), {"P1": "delivered"})
+
+    def test_what_is_done_once_is_done_later_when_the_chat_could_not_be_read(self):
+        rid = self.team_room()
+        chatroom.post_message(rid, "claude", "hello", to="user")
+        chatroom.post_message(rid, "user", "Is it done?")
+        with mock.patch.object(points, "_adopt", side_effect=OSError("busy")):
+            points.sync(rid, force=True)
+        self.assertEqual(self.state(rid), {"P1": "open"})
+        led = points.load(rid)
+        led.pop("derived")
+        points._save(rid, led)
+        with mock.patch.object(points, "derive_follow_ups", side_effect=OSError("busy")):
+            points.sync(rid, force=True)
+        with mock.patch.object(points, "derive_follow_ups", return_value=False) as derive:
+            points.sync(rid, force=True)
+            points.sync(rid, force=True)
+        self.assertEqual(derive.call_count, 1)
 
     def test_cards_are_those_of_the_whole_chat(self):
         rng, rid = random.Random(7), self.team_room()

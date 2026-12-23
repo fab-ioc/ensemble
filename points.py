@@ -1390,6 +1390,9 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
             _ADOPT_SEEN.add(room_id)
             try:
                 changed = _adopt(led, room, pre)
+            except OSError as e:        # its chat could not be read now (#497): the next read looks again
+                _ADOPT_SEEN.discard(room_id)
+                _log(f"{room_id}: the last message was not read: {e!r}")
             except Exception as e:
                 _log(f"{room_id}: the last message was not read: {e!r}")
             if not changed:
@@ -1413,9 +1416,12 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
             # for, once (the backlog the CEO cleared by hand until now).
             try:
                 derive_follow_ups(led, room_id, warm)
+                led["derived"] = DERIVED
+            except OSError as e:    # its chat could not be read now (#497): the next read derives them
+                _log(f"{room_id}: follow-ups not derived yet: {e!r}")
             except Exception as e:  # noqa: BLE001 — the ledger stands as it is
                 _log(f"{room_id}: follow-ups not derived: {e!r}")
-            led["derived"] = DERIVED
+                led["derived"] = DERIVED
             changed = True
         if changed:
             # A point planned on a task supersedes the older answers about it (#209).
