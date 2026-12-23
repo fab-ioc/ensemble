@@ -2690,12 +2690,12 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     # window: an index built from that filed no card in a thread, and the
     # chat drew a thread's cards in the main chat, the Inbox landing there.
     msgs = room.get("messages") or []
-    room = {**room, "messages": msgs if hasattr(msgs, "where") else list(msgs)}
+    room = {**room, "messages": msgs if hasattr(msgs, "where") else msgs.copy()}
 
     def run():
         t0 = time.time()
         try:
-            build(room_id, room, show_progress=hit is None)
+            build(room_id, _d.chatroom.read_once(room), show_progress=hit is None)
             with _LOCK:
                 _KEPT_FROM[room_id] = t0
         except Exception as e:      # noqa: BLE001 — the next poll tries again

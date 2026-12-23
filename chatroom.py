@@ -48,6 +48,7 @@ from pathlib import Path
 
 from backends.base import DASHBOARD_DIR
 import changes
+import chat_log
 import chat_store
 import durable
 import filetable
@@ -65,6 +66,11 @@ _LOCK = threading.RLock()
 _INDEX: dict[str, dict] = bounded.BoundedDict(20_000, name="chatroom.index")
 _CHANGES: dict[str, list[tuple[str, str, set[str]]]] = {}
 _INDEX_LOCK = threading.RLock()
+# Whether whole chats stay out of memory (#497): the hub says so while all its
+# reads are on the database (dashboard.chats_leave_memory). Off, a room holds
+# its messages as a list, as ever; on, they are chat_log.LogMessages.
+LEAN = lambda: False    # noqa: E731
+_LEAN_WAS = {"on": False}
 _TOKEN_ROOMS: dict[str, str] = {}       # bearer token -> the room it was last found in
 
 
@@ -92,7 +98,12 @@ def room_index() -> list[dict]:
     stat (an in-place edit of a room quiet for hours: within a minute)."""
     ROOMS_DIR.mkdir(parents=True, exist_ok=True)
     seen = set()
+    lean = bool(LEAN())
     with _INDEX_LOCK:
+        if lean != _LEAN_WAS["on"]:     # the setting changed: the rooms are read again, the other way
+            _LEAN_WAS["on"] = lean
+            _INDEX.clear()
+            _FULL.clear()
         _cards_here()
         # Listed under the lock, as a write replaces a room under it: a room
         # written meanwhile is never taken for one deleted.
@@ -230,6 +241,17 @@ def _make_card(room: dict) -> dict:
     card = {k: v for k, v in room.items() if k != "messages"}
     card[CARD_KEY] = facts
     return card
+
+
+def held_once(room: dict) -> dict:
+    """``room`` with the values the hub holds of it already, where they are
+    the same: the database's card of a room and the files' are then one in
+    memory (#497). Read them, never change them."""
+    # Without _INDEX_LOCK: the caller has the database's lock, and an entry is
+    # replaced as a whole, never changed.
+    known = (_INDEX.get(room.get("id")) or {}).get("room") or {}
+    return {k: known[k] if isinstance(v, (str, list, dict)) and k != "messages" and known.get(k) == v else v
+            for k, v in room.items()}
 
 
 def _cards_path() -> Path:
@@ -399,13 +421,46 @@ ROWS_NOTICES = "kind='notice'"
 ROWS_SAID = "kind='pomsg'"
 ROWS_IDS = "id IN (SELECT value FROM json_each(?))"     # with json.dumps(list of ids)
 
+# The same for a line of the log (chat_log.LogMessages.holding): the words such
+# a line has, as json.dumps writes them.
+_IN_LINE = {ROWS_CARDS: ('"asks"',), ROWS_NOTICES: ('"notice"',), ROWS_SAID: ('"pomsg"',)}
+
 
 def messages_where(messages, keep, among: str, args: tuple = (), below: int | None = None) -> list[dict]:
     """The messages ``keep`` says yes to, of the first ``below``; ``among``
     and ``args`` are the SQL of the rows that may be such."""
     if hasattr(messages, "where"):
         return messages.where(keep, among, args, below)
+    if isinstance(messages, chat_log.LogMessages):
+        if among in _IN_LINE:
+            return messages.holding(_IN_LINE[among], keep, below)
+        if among == ROWS_IDS:
+            return [m for _i, m in messages.picked([json.dumps(i) for i in json.loads(args[0])], keep, below)]
     return [m for m in (messages or [] if below is None else messages[:below]) if keep(m)]
+
+
+def messages_with(messages, word: str, keep) -> list[dict]:
+    """The messages ``keep`` says yes to, all of which hold ``word`` as a key
+    or a whole value: with the chat left in its log only their lines are read
+    (``word`` is one of a few, never an id)."""
+    if isinstance(messages, chat_log.LogMessages):
+        return messages.holding((json.dumps(word),), keep)
+    return [m for m in messages or [] if keep(m)]
+
+
+def newest_with(messages, word: str, keep):
+    """The same, the newest first, for one who stops at what it looked for."""
+    if isinstance(messages, chat_log.LogMessages):
+        return reversed(messages.holding((json.dumps(word),), keep))
+    return (m for m in reversed(messages or []) if keep(m))
+
+
+def read_once(room: dict) -> dict:
+    """The room for one who goes through its messages several times: they are
+    a plain list, read once and let go with it."""
+    if isinstance(room.get("messages"), chat_log.LogMessages):
+        return {**room, "messages": list(room["messages"])}
+    return room
 
 
 def message_index(messages, mid: str, below: int | None = None) -> int | None:
@@ -413,6 +468,9 @@ def message_index(messages, mid: str, below: int | None = None) -> int | None:
     above ``below``)."""
     if hasattr(messages, "index_of"):
         return messages.index_of(mid, below)
+    if isinstance(messages, chat_log.LogMessages):
+        got = messages.picked([json.dumps(mid)], lambda m: m.get("id") == mid, below)
+        return got[0][0] if got else None
     return next((i for i, m in enumerate(messages or []) if m.get("id") == mid and (below is None or i < below)), None)
 
 
@@ -461,13 +519,18 @@ class _Unreadable(Exception):
 _DAMAGED: dict[str, int] = {}   # room id -> damaged lines its last read skipped
 
 
-def _read_log(room_id: str, count: int) -> tuple[list[dict], bool]:
+def _read_log(room_id: str, count: int):
     """The logged messages, and whether the log is whole: a line cut short
     by a stop mid-append makes the next write rewrite it, so a message
     appended after it is not glued onto the damaged line. ``count``: the
-    messages the room file says the log has."""
+    messages the room file says the log has. With LEAN the messages stay in
+    the log (chat_log.LogMessages)."""
+    lean = LEAN()
     try:
-        raw = _log_path(room_id).read_bytes()
+        if lean:
+            out, bad, raw = chat_log.load(_log_path(room_id))
+        else:
+            raw = _log_path(room_id).read_bytes()
     except FileNotFoundError:
         if count > 0:
             print(f"[rooms] {room_id}: the log of {count} messages is missing; the room is not read", flush=True)
@@ -476,17 +539,18 @@ def _read_log(room_id: str, count: int) -> tuple[list[dict], bool]:
     except OSError as e:
         print(f"[rooms] {room_id}: messages not read: {e!r}", flush=True)
         raise _Unreadable(room_id) from e
-    out, bad = [], 0
-    for line in raw.split(b"\n"):
-        if not line.strip():
-            continue
-        try:
-            m = json.loads(line)
-        except ValueError:      # a line cut short by a stop mid-append
-            bad += 1
-            continue
-        if isinstance(m, dict):
-            out.append(m)
+    if not lean:
+        out, bad = [], 0
+        for line in raw.split(b"\n"):
+            if not line.strip():
+                continue
+            try:
+                m = json.loads(line)
+            except ValueError:      # a line cut short by a stop mid-append
+                bad += 1
+                continue
+            if isinstance(m, dict):
+                out.append(m)
     if bad:
         print(f"[rooms] {room_id}: {bad} damaged message line(s) skipped", flush=True)
         _DAMAGED[room_id] = bad
@@ -521,7 +585,7 @@ def _read(room_id: str) -> dict | None:
             # A hub from before the log wrote this file (a downgrade): its
             # messages are added to the log's, never put in their place.
             ids = {m.get("id") for m in logged}
-            logged += [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
+            logged = list(logged) + [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
             whole = False
         room["messages"] = logged
         if whole:
@@ -597,8 +661,8 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
     but for the ``removed`` ones and the damaged lines skipped: a room read
     without its messages must not lose them (#256)."""
     path = _log_path(room_id)
-    if room_id in _LOGGED and old is not None and len(new) >= len(old) and all(
-            a is b or a == b for a, b in zip(old, new)):
+    if room_id in _LOGGED and old is not None and len(new) >= len(old) and (
+            chat_log.added(old, new) is not None or all(a is b or a == b for a, b in zip(old, new))):
         if len(new) == len(old):
             return lambda: None
         try:
@@ -638,7 +702,9 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
     tmp = path.with_name(path.name + ".tmp")
     restore = old is not None and disk is not None and "messageLog" in disk
     durable.write_tmp(tmp, _log_text(new))
-    _replace(tmp, path)
+    with chat_log.replacing(path):      # who holds the chat as it was reads it now
+        _replace(tmp, path)
+    had = len(old) if restore else 0
     state_db.note("chat", room_id, whole=True)
     _DAMAGED.pop(room_id, None)
 
@@ -648,8 +714,12 @@ def _write_messages(room_id: str, old: list[dict] | None, new: list[dict], remov
         _LOGGED.discard(room_id)
         if restore:
             try:
-                durable.write_tmp(tmp, _log_text(old))
-                _replace(tmp, path)
+                back = list(old)
+                if len(back) < had:
+                    raise OSError(f"{len(back)} of its {had} messages are here")
+                durable.write_tmp(tmp, _log_text(back))
+                with chat_log.replacing(path, must=False):
+                    _replace(tmp, path)
             except OSError as e:
                 print(f"[rooms] {room_id}: the log was not put back: {e!r}", flush=True)
         state_db.note("chat", room_id, whole=True)
@@ -698,7 +768,7 @@ def _truncate(path: Path, size: int | None) -> bool:
     if size is None:
         return False
     try:
-        with open(path, "r+b") as f:
+        with chat_log.replacing(path, must=False), open(path, "r+b") as f:
             f.truncate(size)
         return True
     except OSError as e:
@@ -765,6 +835,7 @@ def _write(room: dict, *, removed: int = 0) -> None:
     # A room file that cannot be written takes the log back with it: the
     # caller's retry would post the message twice (#256).
     try:
+        in_log = chat_log.saved((old or {}).get("messages"), msgs, _log_path(room["id"])) if LEAN() else None
         durable.write_tmp(tmp, json.dumps({**{k: v for k, v in room.items() if k != "messages"},
                                            "messageLog": {"count": len(msgs)}}, indent=2))
     except BaseException:
@@ -780,7 +851,13 @@ def _write(room: dict, *, removed: int = 0) -> None:
         _LOGGED.add(room["id"])
         st = p.stat()
         new_sig = _entry(room, st)["signature"]
-        _INDEX[room["id"]] = _index_entry(room["id"], _listed_copy(room), st)
+        held = _listed_copy(room if in_log is None else {**room, "messages": []})
+        if in_log is not None:
+            held["messages"] = in_log()
+        try:
+            _INDEX[room["id"]] = _index_entry(room["id"], held, st)
+        except OSError:             # its log cannot be read just now: saved all the same, read again when asked for
+            _INDEX.pop(room["id"], None)
         old_msgs = (old or {}).get("messages") or []
         new_msgs = room.get("messages") or []
         # A delta can patch changed messages and appends. Deletion or reorder
@@ -789,7 +866,10 @@ def _write(room: dict, *, removed: int = 0) -> None:
         # save, it counts as a change of anything (a full reload, and news).
         changed, said = None, True
         with changes.guarded():
-            if old is not None and len(new_msgs) >= len(old_msgs) and all(
+            came = chat_log.added(old_msgs, new_msgs)
+            if came is not None:
+                changed, said = {m.get("id") for m in came}, bool(came)
+            elif old is not None and len(new_msgs) >= len(old_msgs) and all(
                     a.get("id") == b.get("id") for a, b in zip(old_msgs, new_msgs)):
                 other = [(a, b) for a, b in zip(old_msgs, new_msgs) if a is not b and a != b]
                 changed = {b.get("id") for _a, b in other} | {m.get("id") for m in new_msgs[len(old_msgs):]}
@@ -1245,7 +1325,7 @@ def _listed_copy(room: dict) -> dict:
     msgs = room.get("messages")
     out = copy.deepcopy({k: v for k, v in room.items() if k != "messages"})
     if msgs is not None:
-        out["messages"] = list(msgs)
+        out["messages"] = msgs.copy() if isinstance(msgs, chat_log.LogMessages) else list(msgs)
     return out
 
 
@@ -1400,7 +1480,8 @@ def delete_room(room_id: str) -> bool:
             if _CARDS.pop(room_id, None) is not None:
                 _CARDS_STATE["dirty"] = True
         try:
-            _log_path(room_id).unlink()
+            with chat_log.replacing(_log_path(room_id), must=False):
+                _log_path(room_id).unlink()
         except OSError:
             pass
         # Input provenance is room-owned auxiliary state. Keep its lifetime

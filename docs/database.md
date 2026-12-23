@@ -209,9 +209,9 @@ the same way to *Database* and the same falling back. `db_chats.py` reads them.
 
 A chat's page, one message, an older page and what a link to a message needs are
 read by their place in the chat, so a long chat costs no more than a short one.
-A chat of a finished task is not read whole. A chat an agent works in is in the
-hub's memory anyway: its status (what waits for you, its points) comes from
-there, and the messages sent to the page from the database. The threads are not
+A chat of a finished task is not read whole. A chat an agent works in is
+followed all the time: its status (what waits for you, its points) comes from
+the hub's memory, and the messages sent to the page from the database. The threads are not
 stored: they are worked out as before, from the messages, the points' ledger and
 the threads' record as the database holds them.
 
@@ -238,6 +238,33 @@ everything, finds it. The differences
 are in `chats-differences.jsonl`, shown by *See them*
 (`GET /api/database/differences?of=chats`). `GET /api/health` has it under
 `database.chats`, with the fields above.
+
+### What stays in memory
+
+While the lists, the Inbox and the chats are **all three** read from the database,
+the hub keeps no whole chat in memory (`dashboard.chats_leave_memory`), but for
+the few that are open now. There is no setting for it: put any one of the three
+back to *Files* or *Side by side*, and the hub holds every open chat again, as
+before, without a restart.
+
+A chat's messages then stay in its log (`<room>.messages.jsonl`). The hub knows
+where each line begins, and where its notices, cards and reports are, and reads
+the lines it needs (`chat_log.py`). It is the log and not the database that a
+change to a chat goes by, because the database can be a moment behind. A chat
+whose log cannot be used when it is first read is held whole. When a log cannot
+be read later on, the hub tries three times and then fails that one request; the
+log on the disk is left as it is, and the next read tries again.
+
+A chat that is open on a page is asked for again every few seconds, so the
+messages read of it are kept while it is looked at: at most eight chats, up to
+64 MB of their logs together (at most about 160 MB in memory), and until three
+minutes after the last look (`chat_log.viewed`). What does not fit is read from the log each time.
+
+What stays is each chat's head and card, the points' ledgers, the Inbox's rows, and the
+threads of the chats that were opened, with their sessions' balloons
+(`threads._INDEX`): those are made from the session files and take seconds to
+make again. Once a minute the hub gives the memory it has freed back to the
+system (glibc only).
 
 ## When something goes wrong
 

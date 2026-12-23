@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import bounded
 import changes
+import chat_log
 import chat_store
 import db_inbox
 import functools
@@ -1036,6 +1037,22 @@ class _Read:
         return mid in self.ids or (self.holds is not None and self.holds(mid))
 
 
+def _is_card(m: dict) -> bool:
+    return isinstance(m.get("asks"), list) or bool(of_message(m))
+
+
+def _card_messages(room: dict) -> tuple[dict, set | None]:
+    """The room with only the messages that hold a question, and the ids of
+    all of them, when its chat is left in its log (#497): a message is looked
+    at once, not the whole chat again for each new one. Else the room as it
+    is, and None."""
+    msgs = room.get("messages")
+    if not isinstance(msgs, chat_log.LogMessages):
+        return room, None
+    cards, ids = msgs.such("cards", _is_card)
+    return {**room, "messages": cards}, ids
+
+
 def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
     """A room's question cards with the points they say ``Re`` to:
     ``{mid: (ts, [questions], {pid: [ask n]})}``, its asks of every session
@@ -1053,6 +1070,7 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
         return hit[1]
     if sids:
         _d.note_session_owners(room)
+    room, ids = _card_messages(room)
     texts = {m.get("id"): m.get("text") or "" for m in room.get("messages") or []}
     stored = {m.get("id") for m in room.get("messages") or [] if isinstance(m.get("asks"), list)}
     cards, src = {}, {}     # src: the words of a card its Ask: lines make (not an ensemble_ask's)
@@ -1077,7 +1095,7 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
         print(f"[asks] {rid}: repeats not worked out: {e!r}", flush=True)
         _REPS[rid] = {}
         failed = True
-    out = (cards, _Read(room.get("messages") or [], set(texts) | {s for s, _w in sids}))
+    out = (cards, _Read(room.get("messages") or [], (set(texts) if ids is None else ids) | {s for s, _w in sids}))
     if not failed:
         _CARDS[rid] = (sig, out)
     return out
@@ -1190,7 +1208,7 @@ def _open_cards(rid: str, room: dict, led: dict | None) -> list[dict]:
             task = refs[0] if refs else next((by_id[p]["task"] for p in pids if (by_id.get(p) or {}).get("task")), "")
             if senders is None:         # of every card, looked for once (#496: a look per card was 0.4 s in a long chat)
                 senders = {}
-                for m in _d.chatroom.messages_where(room.get("messages"), lambda m: m.get("id") in cards,
+                for m in _d.chatroom.messages_where(_card_messages(room)[0].get("messages"), lambda m: m.get("id") in cards,
                                                     _d.chatroom.ROWS_IDS, (json.dumps(list(cards)),)):
                     senders.setdefault(m.get("id"), m.get("from"))
             who = senders.get(mid) or ""

@@ -283,6 +283,19 @@ def limit_malloc_arenas(n: int = ARENAS) -> int | None:
     return MALLOC_ARENA_MAX
 
 
+def give_back() -> None:
+    """Freed memory goes back to the system (Linux, glibc only): malloc keeps
+    what a hub's start and each long answer let go of, some 140 MB after a
+    start (#497). About 20 ms, without the interpreter's lock."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):       # musl and others: no malloc_trim
+        pass
+
+
 def _pct(sorted_vals: list[float], q: float) -> float:
     """The q-th percentile, nearest rank."""
     if not sorted_vals:

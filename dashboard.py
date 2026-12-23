@@ -123,6 +123,7 @@ import backup
 # A session's files copied into the documents project it becomes the PO of.
 import bringfiles
 import fslinks
+import chat_log
 import chatroom
 # The PO's timed progress digest (only when something changed).
 import digest
@@ -6571,10 +6572,11 @@ def _outside_lines(room_id: str, identity: str) -> list[dict]:
              "label": str(m.get("senderLabel")),
              "ts": float(m.get("typedAt") or m.get("ts") or 0),
              "thread": str(m.get("outsideThread") or "")}
-            for m in room.get("messages") or []
-            if m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
-            and m.get("typed") and m.get("senderLabel")
-            and (not identity or not m.get("agent") or m.get("agent") == identity)]
+            for m in chatroom.messages_with(
+                room.get("messages"), "senderLabel",
+                lambda m: (m.get("kind") == "notice" and m.get("noticeKind") == NOTICE_EXTERNAL
+                           and m.get("typed") and m.get("senderLabel")
+                           and (not identity or not m.get("agent") or m.get("agent") == identity)))]
 
 
 def _outside_turn(lines: list[dict], text: str, at: float | None, label: str = "",
@@ -7908,6 +7910,30 @@ db_inbox.mode = inbox_from
 def chats_from() -> str:
     """Where the chats' messages and threads are read from now (#496)."""
     return _read_from("readChatsFrom", db_chats.KEY)
+
+
+def chats_leave_memory() -> bool:
+    """Whether the hub keeps no whole chat in memory (#497): while its lists,
+    its Inbox and its chats are all read from the database. With any of them
+    on the files or side by side, every open chat is held as ever."""
+    return lists_from() == inbox_from() == chats_from() == "database"
+
+
+chatroom.LEAN = chats_leave_memory
+GIVE_BACK_S = 60.0
+
+
+def _give_back_loop() -> None:
+    """Only a hub that keeps no whole chat hands freed memory back: on the
+    files it stays as it was (#497)."""
+    while True:
+        time.sleep(GIVE_BACK_S)
+        try:
+            chat_log.let_go(not chats_leave_memory())
+            if chats_leave_memory():
+                hub_metrics.give_back()
+        except Exception as e:      # noqa: BLE001 — the next round tries again
+            print(f"[memory] not given back: {e!r}", flush=True)
 
 
 def chat_snapshot(room_id: str, *, copy_room: bool = True, shown: bool = True) -> tuple[dict | None, str, list]:
@@ -12339,7 +12365,7 @@ def _export_task_chats() -> int:
             "createdAt": room.get("createdAt"), "updatedAt": room.get("updatedAt"),
             "participants": [{k: p.get(k) for k in ("identity", "agent", "model", "role")}
                              for p in room.get("participants", []) if p.get("kind") == "agent"],
-            "messages": room.get("messages", []),
+            "messages": list(room.get("messages") or []),
         }
         try:
             Path(folder).mkdir(parents=True, exist_ok=True)
@@ -21653,7 +21679,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_json(self, code: int, payload):
         hub_metrics.checkpoint()        # #485: nobody to send it to: not encoded
-        body = json.dumps(payload).encode()
+        body = json.dumps(payload, default=chat_log.plain).encode()
         etag = weak_etag(body) if self._revalidates(code) else ""
         if etag and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -22402,6 +22428,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"id": room.get("id", rid), "spec": spec,
                                       "specRev": _spec_rev(spec)})
                 return
+            chat_log.viewed(room.get("messages"))       # #497: its polls ask for the same messages
             win = room_window_size(q)
             older = q.get("before", [""])[0]
             if older:
@@ -28922,6 +28949,8 @@ def main():
     file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
     start_name_notes()
     checkpoint_scheduler()
+
+    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
 
     # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
     usage.start_scheduler()
