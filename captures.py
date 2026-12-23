@@ -148,7 +148,7 @@ def _told(what: str):
             try:
                 return f(*a, **k)
             except OSError as e:
-                if e.errno in (errno.ENOSPC, errno.EDQUOT):
+                if e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
                     raise Refused(507, "disk_full", f"The disk is full, so the recording could not be {what}. Free "
                                                     "some space (Settings › Disk space), then try again.")
                 raise Refused(507, "not_saved", f"The recording could not be {what} ({e.strerror or e}). Try again.")

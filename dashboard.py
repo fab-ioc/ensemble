@@ -21110,6 +21110,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _waiting = False            # between requests: the idle timeout applies
     _rsp = None                 # the answer being written: what its headers said
+    _late_headers = ()          # headers the next answer takes along, whoever writes it
     close_connection = False    # set per request by handle(); tests drive handlers without it
     command = ""                # likewise set by parse_request
     server = None               # likewise set by the server that made the handler
@@ -21266,6 +21267,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
             if self.close_connection and not r["conn"]:
                 super().send_header("Connection", "close")
+            late, self._late_headers = self._late_headers, ()   # once: a kept connection serves more
+            for name, value in late:
+                super().send_header(name, value)
         super().end_headers()
         if r is not None and self.command == "HEAD":
             self.wfile = _HeadSink(self.wfile)

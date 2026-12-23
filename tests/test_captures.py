@@ -6,6 +6,7 @@ The real-hub test sends 40 MB; ``ENSEMBLE_CAPTURE_TEST_MB=500`` sends a whole ho
 import own_home  # noqa: F401  (first: a throwaway home)
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import io
@@ -356,6 +357,34 @@ class Limits(Store):
         self.refused("disk_full", self.put, cid, 0, b"abc")
         self.put(cid, 0, b"ab")
 
+    def test_a_disk_that_fills_up_is_said_never_raised(self):
+        cid = self.new(name="Demo")
+        self.put(cid, 0, b"abcd")
+        for number, code in ((errno.ENOSPC, "disk_full"), (errno.EIO, "not_saved")):
+            with mock.patch.object(captures.durable, "write_text", side_effect=OSError(number, "no")):
+                self.refused(code, captures.start, self.dir, P)
+                self.refused(code, captures.change, self.dir, cid, P, name="Two")
+                self.refused(code, self.finish, cid, pieces=1)
+        self.assertEqual(self.finish(cid, pieces=1)["state"], "done")       # nothing was lost by it
+
+    def test_a_length_that_is_no_length(self):
+        for v in (10 ** 400, -1, float("nan"), float("inf"), True, "7", None):
+            self.assertIsNone(captures._seconds(v), str(v)[:20])
+        self.assertEqual(captures._seconds(61.26), 61.3)
+
+    def test_the_transcript_as_a_page_shows_it(self):
+        cid = self.new(name="Demo")
+        self.refused("no_transcript", captures.transcript, self.dir, cid)
+        f = self.root / cid / "transcript.json"
+        f.write_text("{", encoding="utf-8")
+        self.refused("not_read", captures.transcript, self.dir, cid)
+        f.write_text(json.dumps({"language": "en", "lines": [
+            {"start": 0, "end": 2, "who": "others", "text": "Hello."}, {"start": 3.21, "who": "me", "text": "Hi."},
+            {"start": "x", "who": "?", "text": "Later."}, {"start": 9, "who": "me"}, 7]}), encoding="utf-8")
+        self.assertEqual(captures.transcript(self.dir, cid), {"ok": True, "id": cid, "name": "Demo", "language": "en", "lines": [
+            {"start": 0, "who": "others", "text": "Hello."}, {"start": 3.2, "who": "me", "text": "Hi."},
+            {"start": 0, "who": "others", "text": "Later."}]})
+
     def test_ids_names_and_types_from_the_browser_are_never_paths(self):
         (self.dir / "secret").mkdir()
         self.new()
@@ -416,6 +445,41 @@ class Addresses(test_project_settings.Hub):
             self.assertEqual(self.ask("GET", p, site="cross-site")[0], 403)
             with mock.patch.object(dashboard.Handler, "_agent_peer", return_value="an agent"):
                 self.assertEqual(self.ask("GET", p)[0], 403)
+
+    def test_one_lookup_of_the_sender_then_the_pass(self):
+        """Looking up the sender costs up to a second: once, not at each piece or each seek in a video."""
+        cid = self.ask("POST", "/api/captures/start", {})[1]["capture"]["id"]
+        pieces = f"/api/captures/piece?id={cid}&n="
+        real, more = dashboard.Handler._cookie, {}
+        with mock.patch.object(dashboard.Handler, "_same_origin_request", return_value=True), \
+                mock.patch.object(dashboard.Handler, "_cookie", lambda h, name: more.get(name) or real(h, name)), \
+                mock.patch.object(dashboard.Handler, "_agent_peer", return_value="") as looked:
+            given = self.call("GET", "/api/captures")[1]["Set-Cookie"]
+            self.assertIn("HttpOnly; SameSite=Strict; Path=/api/captures", given)
+            self.assertIn("Set-Cookie", self.call("POST", pieces + "0", {})[1])
+            name, value = given.split(";")[0].split("=", 1)
+            more[name] = value
+            looked.reset_mock()
+            looked.return_value = "an agent"
+            for method, path in (("POST", pieces + "1"), ("GET", "/api/captures"), ("GET", "/api/captures/tools")):
+                st, heads, _ = self.call(method, path, {} if method == "POST" else None)
+                self.assertEqual((st, "Set-Cookie" in heads), (200, False), path)
+            looked.assert_not_called()
+            # The pass stands for the lookup alone, never for the page's key.
+            for method, path in (("POST", pieces + "2"), ("GET", "/api/captures")):
+                self.assertEqual(self.call(method, path, {} if method == "POST" else None, cookie=False)[0], 403, path)
+            # A pass of an earlier hub is none, and an agent is never given one.
+            more[name] = "old"
+            st, heads, _ = self.call("GET", "/api/captures")
+            self.assertEqual((st, "Set-Cookie" in heads), (403, False))
+            self.page = False
+            self.assertEqual(self.call("POST", pieces + "2", {})[0], 403)
+
+    def test_bodies_that_make_no_sense(self):
+        """Each is answered: none may end the connection without a word."""
+        with mock.patch.object(dashboard.json, "loads", side_effect=RecursionError):
+            st, _, raw = self.call("POST", "/api/captures/start", {})
+        self.assertEqual((st, json.loads(raw)["error"]), (400, "bad_json"))
 
     def test_start_list_change_finish_delete(self):
         st, r = self.ask("POST", "/api/captures/start", {"name": "Demo"})
@@ -623,6 +687,18 @@ class RealHub(unittest.TestCase):
         self.assertEqual(video(Range="bytes=5-14"), (206, 10, hashlib.sha256(data(0)[5:15]).hexdigest()))
         self.assertEqual(video(Range=f"bytes={total}-")[:2], (416, 0))
         rss[-1].append(self.rss())
+
+        # HEAD says the size and sends nothing; a length in other digits is refused in words.
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("HEAD", f"/api/captures/video?id={cid}", headers=self.heads())
+        r = c.getresponse()
+        self.assertEqual((r.status, r.getheader("Content-Length"), r.read()), (200, str(total), b""))
+        c.close()
+        with socket.create_connection(("127.0.0.1", self.port), 30) as k:
+            heads = "".join(f"{a}: {b}\r\n" for a, b in self.heads().items())
+            k.sendall((f"POST /api/captures/piece?id={cid}&n=0 HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n{heads}"
+                       "Content-Length: \u00b2\r\nConnection: close\r\n\r\n").encode("latin-1"))
+            self.assertIn(b" 411 ", k.makefile("rb").readline())
 
         self.assertEqual(self.ask("GET", "/api/captures?project=proj-1")[1]["captures"][0]["id"], cid)
         self.assertEqual(self.ask("POST", "/api/captures/change", {"id": cid, "project": "proj-2"})[0], 200)

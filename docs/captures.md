@@ -2,8 +2,7 @@
 
 Experimental: with the Experimental switch off, every address here answers as
 an address that does not exist. `captures.py` stores the recordings of a browser
-tab, and a separate program makes a transcript and pictures of each. Nothing on a
-page uses any of it yet.
+tab, and a separate program makes a transcript and pictures of each.
 
 A capture is one folder under `~/.ensemble/captures/`, never in a project's
 folder: a project's backup commits and pushes its files, and a deleted video
@@ -110,6 +109,7 @@ slides and a moving webcam, and a file that says what is in it.
 |---|---|
 | `GET /api/captures` | All captures, newest first; `?project=<id>` one project's, `?unassigned=1` those in none |
 | `GET /api/captures/video?id=<id>` | The finished video; answers a `Range` |
+| `GET /api/captures/transcript?id=<id>` | `name`, `language` and `lines`: `start` in seconds, `who` (`others`, `me`), `text`. `404 no_transcript` until there is one |
 | `POST /api/captures/change` | `{id, project, name}`: either or both; `project: ""` clears it |
 | `POST /api/captures/delete` | `{id, what}`: `"video"` alone, or `"all"` |
 
@@ -123,4 +123,12 @@ changed; ask again.
 Captures are not in the full copy the hub makes of its state (`ensemble db copy`,
 and before a switch to the database), so a deleted video is not kept there.
 
-All of it is for the dashboard page only, never for a task's agent.
+`507 disk_full` or `not_saved`, from any write: a sentence that says why; nothing
+that was recorded is lost by it.
+
+All of it is for the dashboard page only, never for a task's agent. Finding out
+which program sent a request can take a second, too long for a piece each second
+or a seek in a video. So a browser found to be no agent's gets a cookie,
+`ensemble_captures_<port>`, sent to these addresses only and good until the hub
+stops. With it, pieces and everything that is only read skip that look; the page
+key is always checked, and the other writes always look.
