@@ -29,7 +29,7 @@ import transcript_facts
 # Part of the file's identity: a change to what is kept, here, in
 # transcript_facts.py, in codex.Rollout or in global_search's _texts_of_line
 # and SKIP_FIELDS, needs the next number (tests/test_indexer.py says when).
-VERSION = 1
+VERSION = 2                     # 2: a rollout's own id and its sub-agent mark (ED-524)
 DB_NAME = "index.sqlite3"
 LOCK_NAME = "index.lock"
 LOCKED = 3                      # exit code: another indexer has this state folder

@@ -37,6 +37,7 @@ class AgentSession:
     turns: int = 0                # count of real user turns
     transcript_path: str = ""     # absolute path to the transcript/rollout file
     is_live: bool = False         # discovery can't always know; default False
+    subagent: bool = False        # started by the agent itself, not by a person (Codex)
 
     def to_row(self) -> dict:
         """Shape used by the HTTP layer / web UI."""

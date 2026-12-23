@@ -2040,7 +2040,10 @@ def _await_codex_session(cwd: str, since: float, taken: set, alive=None) -> str:
         if alive is not None and not alive():
             return ""
         try:
-            sid = cx.latest_session_id_for_cwd(cwd, since=since)
+            # Started since, not only written: the person may go on with an
+            # older conversation of their own in the same folder (ED-524).
+            sid = cx.latest_session_id_for_cwd(cwd, since=since,
+                                               started_since=since - _d.NEW_START_SLACK_S)
         except Exception:
             sid = ""
         if sid and sid not in taken:

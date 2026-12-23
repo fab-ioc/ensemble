@@ -37,6 +37,26 @@ except ImportError:             # Python 3.10: trust is checked by its header
 
 from .base import AgentSession, AgentType
 
+
+def _own_id(meta: dict) -> str:
+    """The conversation a rollout holds: the ``id`` of its `session_meta`, which
+    is also the uuid in its name and what `codex resume` takes. ``session_id``
+    is the same for a person's conversation, but the parent's for a
+    sub-agent's (ED-524), so it only stands in when there is no ``id``."""
+    return meta.get("id") or meta.get("session_id") or ""
+
+
+def _is_subagent(meta: dict) -> bool:
+    """Whether Codex itself started this rollout's conversation (a spawned
+    agent, a review, VS Code's automatic guardian): ``source`` is then an
+    object, ``{"subagent": ...}`` (or ``{"internal": ...}``), where a person's
+    is a word ("cli", "vscode", "exec")."""
+    source = meta.get("source")
+    if isinstance(source, dict):
+        return "subagent" in source or "internal" in source
+    return source == "subagent" or meta.get("thread_source") == "subagent"
+
+
 _FALLBACK_LOCK = threading.Lock()
 _FALLBACK_INDEX: dict[Path, tuple[float, set[Path], dict[str, list[Path]]]] = {}
 _FALLBACK_RESCAN_SECONDS = 60
@@ -61,7 +81,7 @@ def _legacy_rollouts(root: Path, session_id: str) -> list[Path]:
             parsed = set(current & seen)
             for f in current - seen:
                 meta = _read_meta(f)
-                key = meta.get("session_id") or meta.get("id")
+                key = _own_id(meta)
                 if key:
                     ids.setdefault(key, []).append(f)
                     parsed.add(f)
@@ -218,10 +238,23 @@ def _known_meta(path: Path, sig: tuple[int, int]) -> dict:
     meta = _read_meta(path)
     if not meta:
         return {}
-    kept = {k: meta.get(k) for k in ("id", "session_id", "timestamp", "cwd")}
+    kept = {"id": _own_id(meta), "subagent": _is_subagent(meta),
+            "editor": meta.get("source") == "vscode",
+            "timestamp": meta.get("timestamp"), "cwd": meta.get("cwd")}
     kept["folder"] = os.path.normcase(os.path.normpath(meta.get("cwd") or ""))
     _META_CACHE[str(path)] = (sig, kept)
     return kept
+
+
+def from_editor(path) -> bool:
+    """Whether a rollout's conversation was started in an editor (VS Code's
+    Codex): a person's, since the hub launches the command line only."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return False
+    return bool(_known_meta(p, (st.st_size, st.st_mtime_ns)).get("editor"))
 
 
 def _read_meta(path: Path) -> dict:
@@ -318,7 +351,9 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
             return copy.copy(res)
         # What an earlier hub read of this file, while it is unchanged (ED-200).
         kept = filefacts.get("rollout", path, (sig[1], sig[0]))
-        if isinstance(kept, dict):
+        # One without the sub-agent mark is from before ED-524 and may carry the
+        # parent's id: the file is read again, once.
+        if isinstance(kept, dict) and "subagent" in kept:
             try:
                 res = AgentSession(**kept)
             except TypeError:
@@ -343,11 +378,12 @@ class Rollout:
     """A rollout's session, taken line by line (the hub reads a whole file; the
     indexer helper, #493, reads on from where its last look ended)."""
 
-    FIELDS = ("session_id", "cwd", "started", "first", "last", "turns")
+    FIELDS = ("session_id", "cwd", "started", "first", "last", "turns", "subagent")
 
     def __init__(self, kept: dict | None = None):
         self.session_id = self.cwd = self.first = self.last = ""
         self.started, self.turns = 0.0, 0
+        self.subagent = False
         for k in self.FIELDS:
             if kept and k in kept:
                 setattr(self, k, kept[k])
@@ -359,7 +395,12 @@ class Rollout:
         typ = d.get("type")
         payload = d.get("payload") or {}
         if typ == "session_meta":
-            self.session_id = payload.get("session_id") or payload.get("id") or ""
+            # The first one is the rollout's own. A forked rollout copies its
+            # parent's history after it, the parent's `session_meta` included.
+            if self.session_id:
+                return
+            self.session_id = _own_id(payload)
+            self.subagent = _is_subagent(payload)
             self.cwd = payload.get("cwd", "") or ""
             self.started = _iso_to_epoch(payload.get("timestamp", ""))
             return
@@ -398,6 +439,7 @@ class Rollout:
             turns=self.turns,
             transcript_path=str(path),
             is_live=False,
+            subagent=self.subagent,
         )
 
 
@@ -442,7 +484,8 @@ class CodexAgent(AgentType):
         however many rollouts the hub's own tasks wrote after it. The dropped
         ones are still returned, for the caller to drop as it always has. Past
         the newest `limit` files, a rollout older than `max_age` seconds ends
-        the walk."""
+        the walk. A sub-agent's rollout is no session of anyone's: it is left
+        out and counts for nothing (ED-524)."""
         root = self.sessions_dir()
         if not root.exists():
             return []
@@ -450,20 +493,19 @@ class CodexAgent(AgentType):
         # Newest first by mtime. A parsed rollout is remembered per file, so
         # walking past `limit` files costs nothing more than the table.
         files = [p for _, p in filetable.newest_first(table)]
-        if dropped is None:
-            files = files[:limit]
         oldest = (time.time() - max_age) if max_age else 0.0
         out: list[AgentSession] = []
         seen: set[str] = set()
-        kept = 0
-        for i, f in enumerate(files):
-            if kept >= limit:
+        kept = looked = 0
+        for f in files:
+            if kept >= limit or (dropped is None and looked >= limit):
                 break
             st = table.get(str(f))
             s = _parse_rollout(f, (st[2], st[1]) if st else None)
-            if s is None:
+            if s is None or s.subagent:
                 continue
-            if i >= limit and s.updated_at < oldest:
+            looked += 1
+            if looked > limit and s.updated_at < oldest:
                 break
             # A resumed session writes a fresh rollout file under the same id.
             # Files are mtime-desc, so the first one we see is the most recent.
@@ -595,7 +637,8 @@ class CodexAgent(AgentType):
         than that epoch, which keeps a "which session did I just start?" lookup
         to the handful of files written after the launch. Ids in `skip` (another
         agent's) are passed over for the next one; `started_since` takes only a
-        conversation that started at or after that epoch (a /new, #253)."""
+        conversation that started at or after that epoch (a /new, #253). Never
+        a sub-agent's, nor one started in an editor (a person's), ED-524."""
         if not cwd:
             return ""
         target = os.path.normcase(os.path.normpath(cwd))
@@ -609,9 +652,9 @@ class CodexAgent(AgentType):
                     break
                 f = filetable.as_path(p)
                 meta = _known_meta(f, tuple(sig))
-                if not meta or meta["folder"] != target:
+                if not meta or meta["folder"] != target or meta["subagent"] or meta["editor"]:
                     continue
-                sid = meta.get("session_id") or meta.get("id") or ""
+                sid = meta["id"]
                 if not sid or sid in skip:
                     continue
                 if started_since and _started(meta, f) < started_since:
