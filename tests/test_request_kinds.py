@@ -1,6 +1,7 @@
 """request_kinds.py names every request dashboard.py's Handler answers (#502)."""
 from __future__ import annotations
 
+import own_home  # noqa: F401  (first: this run gets its own home)
 import ast
 import unittest
 from pathlib import Path

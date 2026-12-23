@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import chatroom  # noqa: E402
 import dashboard  # noqa: E402
+import request_kinds  # noqa: E402
 import threads  # noqa: E402
 from tests import chrome_profile  # noqa: E402
 from tests.test_page_update import CHROME  # noqa: E402
@@ -313,6 +314,11 @@ class FrameGuard(unittest.TestCase):
             mock.patch.object(dashboard.Handler, '_agent_peer', lambda h: ''),
             mock.patch.object(dashboard.Handler, 'log_message', lambda *a, **k: None),
             mock.patch.object(dashboard.Handler, 'do_GET', do_get),
+            # _SlowWriter pauses in the middle of the hub's own write. The front
+            # door sends a read when it is whole, so there the page is asked
+            # through it of today's server, whose writes reach the browser as made.
+            mock.patch.object(request_kinds, 'moved', lambda method, path, real=request_kinds.moved:
+                              path != '/session' and real(method, path)),
             mock.patch.dict(os.environ, {'CODEX_HOME': str(base / 'codex')}),
         ]
         for p in cls.patches:
