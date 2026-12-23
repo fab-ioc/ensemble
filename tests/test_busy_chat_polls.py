@@ -363,6 +363,32 @@ class OneBuildAtATime(tp._World):
         self.assertGreater(starts[2] - starts[1], 0.45, "never all together")
         self.assertEqual((threads._QUEUE, threads._GOING[0]), ([], 0))
 
+    def test_a_pages_read_while_a_look_goes_on_counts_for_the_chats_own_build(self):
+        # Review 3: it was noted on the look alone, and the build behind it queued as one no page shows.
+        self.go.set()
+        threads.build(self.rid)["took"] = 99.0
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 5))
+        look = threads._RUNS[self.rid] = threads._Run((), False, False, 0)
+        room = lambda: dashboard.chatroom.get_room(self.rid)
+        threads.ready(self.rid, room())         # started by no page; it waits for the look
+        t = time.monotonic()
+        with mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is threading.main_thread()):
+            threads.ready(self.rid, room(), shown=True)
+        self.assertGreaterEqual(look.asked, t)
+        self.another_is_going_on()
+        with threads._LOCK:
+            threads._RUNS.pop(self.rid)
+        look.error = OSError("gone")
+        look.done.set()
+        while not threads._QUEUE and time.monotonic() < t + 5:
+            time.sleep(0.01)
+        self.assertEqual([r.asked for r in threads._QUEUE], [look.asked])
+        with threads._TURNS:
+            threads._GOING[0] = 0
+        while self.rid in threads._BUILDING and time.monotonic() < t + 10:
+            time.sleep(0.01)
+        self.assertEqual(threads._ASKED, {}, "gone with the build")
+
     def test_a_new_message_in_a_chat_shown_by_an_older_index_does_not_queue_behind_the_others(self):
         self.go.set()
         first = threads.build(self.rid)
