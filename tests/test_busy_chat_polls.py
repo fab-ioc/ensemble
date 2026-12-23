@@ -292,7 +292,34 @@ class SavedByAnEarlierHub(_Busy):
             self.view()
             self.settle()
         self.assertLess(time.monotonic() - t, threads.GATE_WAIT_S / 2)
-        self.assertIs(threads._SAVED[self.rid], False)
+        self.assertIsNot(threads._SAVED.get(self.rid), True)
+
+    def test_a_chat_always_busy_adds_nothing_after_its_second_build(self):
+        # Review 6: written to during every build, its index was never current.
+        self.restart()
+        real, n = threads.assign, [0]
+
+        def assign(*a, **kw):
+            n[0] += 1
+            self.add("sid-1", tp.turn("assistant", f"Line {n[0]} during a build.", time.time()))
+            return real(*a, **kw)
+        with mock.patch.object(threads, "assign", assign), \
+                mock.patch.object(threads, "_rebuild_gap", lambda took: 60.0):
+            threads._BUILT[self.rid] = (time.time(), 1.0)       # the polls start no build of their own
+            threads.build(self.rid)
+            self.assertIsInstance(threads._SAVED[self.rid], float)
+            self.assertEqual(self.texts(self.view())[-1], "Line 1 during a build.", "said while it was read")
+            self.add("sid-1", tp.turn("assistant", "Said after it.", time.time() + 2))
+            self.assertEqual(self.texts(self.view())[-1], "Line 1 during a build.", "the next build places it")
+            time.sleep(0.02)
+            threads.build(self.rid)
+            self.assertNotIn(self.rid, threads._SAVED)
+            view = self.view()
+            self.assertEqual(self.texts(view)[-2:], ["Line 1 during a build.", "Said after it."])
+            self.shown_twice_never(view)
+            self.add("sid-1", tp.turn("assistant", "Later still.", time.time() + 4))
+            self.assertEqual(self.view()["items"], view["items"])
+        self.assertEqual(n, [2])
 
 
 class OneBuildAtATime(tp._World):

@@ -177,7 +177,7 @@ _NOT_TYPED: dict[tuple[str, str], None] = {}    # #482: notices refused once (lo
 _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
 copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
 copies.share("threads.typing", _LOCK, _TYPING, own=True)
-_SAVED: dict[str, bool] = {}        # room id -> its index is an earlier hub's still; False: built since, not current yet (ED-523)
+_SAVED: dict[str, bool | float] = {}    # room id -> True: its index is an earlier hub's still; else when its first build here ended (ED-523)
 _BUILDING: set = set()
 _TURNS = threading.Condition()      # the long builds in the background take turns (ED-523):
 _QUEUE: list = []                   # … those waiting, first come first
@@ -2397,8 +2397,11 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
     if keep:
         with _LOCK:
             _INDEX[room_id] = (sig, idx)
-            if room_id in _SAVED:
-                _SAVED[room_id] = False
+            mark = _SAVED.get(room_id)
+            if mark is True:
+                _SAVED[room_id] = time.time()       # what was said while it read is not in it yet
+            elif mark is not None and t0 > mark:
+                del _SAVED[room_id]
         progress.clear(key)     # a look only does not end the line: it may be another build's; who waits to see it builds next, and ends it
     if idx["took"] + waited[0] >= SLOW_BUILD_S:
         _log(f"{room_id}: built in {idx['took'] + waited[0]:.1f} s ({waited[0]:.1f} s standing aside)"
@@ -2866,12 +2869,12 @@ def ready(room_id: str, room: dict, hold: bool = True, shown: bool = False) -> d
     with _LOCK:
         hit = _INDEX.get(room_id)
         if hit is not None and hit[0] == sig:
-            if _SAVED.get(room_id) is False:
-                del _SAVED[room_id]
+            if _SAVED.get(room_id) is not True:
+                _SAVED.pop(room_id, None)
             return hit[1]
         shown = shown and _d.answering()
         # A page has nothing to show till it is built, or what an earlier hub saved (ED-523).
-        opening = hit is None and _d.answering() or shown and _SAVED.get(room_id, False)
+        opening = hit is None and _d.answering() or shown and _SAVED.get(room_id) is True
         if room_id in _BUILDING:
             going = _RUNS.get(room_id)
             if shown:       # kept for the chat's own build too, which may wait for a look going on (review 3)
@@ -3352,18 +3355,21 @@ def _quick_items(shown: list[tuple[str, dict]], n: int) -> list[dict]:
 
 def _newer(room_id: str, room: dict, idx: dict) -> tuple[list[dict], dict, str] | None:
     """What was said after ``idx``, for a chat shown by an index an earlier hub
-    saved, until it has a current one of this hub's (ED-523): the build takes
-    seconds to a minute then, and with no index at all the page had the newest
-    messages at once (:func:`_quick_channel`, whose reading and limits these
-    are). Only messages later than all the index holds, so each goes at the
+    saved (ED-523): its build takes seconds to a minute then, and with no
+    index at all the page had the newest messages at once
+    (:func:`_quick_channel`, whose reading and limits these are). After that
+    build only what was said until it ended, till the next one: in a chat
+    always busy a thread's messages would else show here first for good
+    (review 6). Only messages later than all the index holds, so each goes at the
     end. ``(items, step_of, open_mid)``; None when there are none."""
     with _LOCK:
-        if room_id not in _SAVED:
+        mark = _SAVED.get(room_id)
+        if mark is None:
             return None
         hit = _NEWER.get(room_id)
     try:
         live_stat = {sid: points._session_stat(sid) for sid in sorted(_live_sessions(room))}
-        key = (idx["sig"], tuple((sid, tuple(st or ())) for sid, st in live_stat.items()))
+        key = (idx["sig"], mark, tuple((sid, tuple(st or ())) for sid, st in live_stat.items()))
         if hit is not None and hit[0] == key:
             return hit[1]
         last = max((_num(r.get("ts")) for r in idx["recs"]), default=0.0)
@@ -3373,8 +3379,9 @@ def _newer(room_id: str, room: dict, idx: dict) -> tuple[list[dict], dict, str] 
         _log(f"{room_id}: its newest messages not read: {e!r}")
         return None
     held, steps = idx["by_mid"], idx.get("stepOf") or {}
+    until = float("inf") if mark is True else mark
     items = _quick_items([(mid, t) for mid, t in shown if mid not in held and mid not in steps
-                          and _d._turn_epoch(t.get("timestamp")) > last], CHANNEL_MAX)
+                          and last < _d._turn_epoch(t.get("timestamp")) <= until], CHANNEL_MAX)
     out = (items, step_of, open_mid) if items else None
     with _LOCK:
         _NEWER[room_id] = (key, out)
