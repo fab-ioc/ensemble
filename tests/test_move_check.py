@@ -62,7 +62,7 @@ def fake_hub(tmp: Path, projects: list, live=()):
         HOME=str(tmp / "home"), PROJECTS_ROOT=str(tmp / "home" / "EnsembleProjects"),
         DASHBOARD_DIR=tmp / "state", PROJECTS_FILE=str(tmp / "state" / "projects.json"),
         PROJ_DIR=str(tmp / "home" / ".claude" / "projects"),
-        _PROJECTS_CACHE_LOCK=threading.Lock(), _PROJECTS_CACHE={},
+        _PROJECTS_CACHE_LOCK=threading.Lock(), _PROJECTS_CACHE={}, _PROJECT_META_LOCK=threading.RLock(),
         chatroom=chat, digest=types.SimpleNamespace(SENDER="hub"),
         load_projects=lambda: projects, save_projects=lambda ps: None,
         load_archived=lambda: set(),

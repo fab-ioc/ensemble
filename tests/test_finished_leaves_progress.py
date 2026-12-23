@@ -16,6 +16,7 @@ meant "not yet accepted", not "running".
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import inspect
 import tempfile
 import time
 import types
@@ -215,8 +216,11 @@ class TheCatchUpAtStart(_Board):
     def test_the_hub_runs_it_at_start(self):
         src = Path(dashboard.__file__).read_text(encoding="utf-8")
         main = src[src.index("def main():"):]
-        self.assertLess(main.index("attach_pty_host()"), main.index("settle_finished_at_start()"))
-        self.assertLess(main.index("settle_finished_at_start()"), main.rindex("    startup.booted()\n"))
+        main = main[main.index("lead = copies.lead_or_booted()"):]      # the real start, after the preflight's
+        steps = inspect.getsource(dashboard._once_before_requests)
+        self.assertIn("settle_finished_at_start()", steps)
+        self.assertLess(main.index("attach_pty_host()"), main.index("_once_before_requests()"))
+        self.assertLess(main.index("_once_before_requests()"), main.index("    startup.booted()\n"))
 
 
 if __name__ == "__main__":

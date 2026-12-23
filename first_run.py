@@ -20,6 +20,7 @@ Matching therefore drops every space and ignores case.
 
 from __future__ import annotations
 
+import copies
 import os
 import re
 import threading
@@ -264,9 +265,10 @@ def _key(sess) -> str:
 # One answer per terminal, ever: the launch watch and the stall tick may look
 # at the same seat at the same moment, and a second Enter would land on
 # whatever the CLI draws next.
-_GUARD = threading.Lock()
+_GUARD = copies.Lock("first run")
 _LOCKS: dict[str, threading.Lock] = {}
 _ANSWERED: dict[str, float] = {}
+copies.share("first_run.answered", _GUARD, _ANSWERED)
 
 
 def answered(sess) -> bool:
@@ -293,7 +295,7 @@ def answer(sess, cwd: str, log=print) -> bool:
             if len(_LOCKS) > 500:
                 for k in [k for k, v in _LOCKS.items() if not v.locked()]:
                     del _LOCKS[k]
-            lock = _LOCKS[key] = threading.Lock()
+            lock = _LOCKS[key] = copies.Lock(f"first run:{key}")
     if not lock.acquire(blocking=False):
         return False
     try:

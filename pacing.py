@@ -12,15 +12,15 @@ readings jumped to five or ten times the real one after each gap. Unknown is
 never a guess: it never engages the brake, and it never releases it either;
 the brake keeps the state of the last trusted reading until the week resets.
 """
+import copies
 import json
 import math
-import threading
 import time
 
 import durable
 
 _d = None
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("pacing", forget=lambda: _CACHE.update(path=None, data=None))
 _CACHE = {"path": None, "data": None}
 
 WINDOW_H = 24               # a whole day and night: the average is never over less

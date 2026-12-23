@@ -52,6 +52,7 @@ import time.
 """
 from __future__ import annotations
 
+import copies
 import json
 import re
 import subprocess
@@ -88,8 +89,8 @@ COMMENT_PREFIX = "[issue comment] "
 PO_MARK = "<!-- ensemble-po -->"
 _WAKE_MAX = 4000            # one line names everything new: a burst is one wake
 
-_LOCK = threading.Lock()        # one change of the state at a time
-_POLLING = threading.Lock()     # one poll at a time
+_LOCK = copies.Lock("issues")        # one change of the state at a time
+_POLLING = copies.Lock("issues poll")     # one poll at a time
 _LAST = 0.0                     # when maybe_tick last looked
 _STARTED = 0.0
 _LAST_POLL = 0.0                # when poll last ran in this hub (a failed one is not saved)

@@ -28,6 +28,7 @@ These pages follow the dashboard as you use it. Every picture shows a fictional 
 - [The indexer helper](indexer.md): the program that reads transcripts and chats for the session list and the search
 - [Video captures](captures.md) (experimental): how recordings are stored, their transcripts and pictures, the addresses
 - [The scheduler helper](scheduler.md): the program that looks over the chats for the hub's timed jobs
+- [Several copies of the hub on one state](copies.md): shared locks, tables and signals, off by default; and [the state in memory](state-in-memory.md), name by name
 - [The hub's own readings](metrics.md): `/api/metrics` and `/api/debug/stacks`
 
 ![Paper-theme Recipe Box project in a demo hub](images/overview.png)

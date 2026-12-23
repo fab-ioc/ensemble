@@ -28,6 +28,7 @@ projects and the running tasks, so this module imports nothing of the hub.
 """
 from __future__ import annotations
 
+import copies
 import difflib
 import fnmatch
 import os
@@ -69,11 +70,13 @@ TASK_EXCLUDES = ("task.json", "chat.json", "*.jsonl", ".claude/", "repo/", ".wt-
 
 _REV = re.compile(r"^[0-9a-f]{7,40}$")
 _STATE = {"lastError": "", "lastTick": 0.0}
+copies.share("history.state", None, _STATE)
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _REQS: dict[str, dict] = {}
-_REQS_LOCK = threading.Lock()
+_REQS_LOCK = copies.Lock("history requests")
 _WAKE = threading.Event()
+copies.share("history.requests", _REQS_LOCK, _REQS, loaded=lambda _key: _WAKE.set())
 
 
 def _key(home: str) -> str:
@@ -82,7 +85,8 @@ def _key(home: str) -> str:
 
 def _lock(home: str) -> threading.RLock:
     with _LOCKS_GUARD:
-        return _LOCKS.setdefault(_key(home), threading.RLock())
+        key = _key(home)
+        return _LOCKS.get(key) or _LOCKS.setdefault(key, copies.RLock(f"history:{key}"))
 
 
 def lock(home: str) -> threading.RLock:

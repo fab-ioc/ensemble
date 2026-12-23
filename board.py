@@ -5,16 +5,16 @@ never a retry loop. Notices can retry delivery without retrying the launch.
 Idle episodes survive hub restarts; starting any task clears the episode.
 """
 import json
-import threading
 import time
 
 import po_usage
 import changes
+import copies
 import durable
 import state_db
 
 _d = None
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("board", long=True)     # boards.json; held over a launch
 
 
 def bind(dashboard_module):

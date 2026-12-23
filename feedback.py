@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import copies
 import experimental
 
 DEFAULT_REPO = "fab-ioc/ensemble"
@@ -33,7 +34,8 @@ RELAY_HEADERS = {"Content-Type": "application/json", "User-Agent": "Ensemble-fee
 SUBMITTED_BY = "Submitted by: "
 NAMED_ONLY = "Feedback from this hub is always sent with your name, never anonymously."
 _drafts = {}
-_lock = threading.Lock()
+_lock = copies.Lock("feedback")
+copies.share("feedback.drafts", _lock, _drafts)
 
 
 class FeedbackError(ValueError):
@@ -235,12 +237,12 @@ def preview(data, settings, host="", private_values=(), owner=None, sender=None)
         raise FeedbackError("The scrubbed preview is too large; shorten the title or description.")
     plan = dict(title=title, body=body, kind=kind, repo=repo, relay=relay,
                 route=route, anonymous=anonymous, login=login if route == "gh" else "",
-                attachments=[], created=time.monotonic(), state="ready")
+                attachments=[], created=time.time(), state="ready")
     if route == "relay" and len(relay_payload(plan)) > MAX_RELAY_REQUEST:
         raise FeedbackError("The encoded feedback exceeds the relay's 32 KB limit; shorten the text.")
     with _lock:
         for key in list(_drafts):
-            if time.monotonic() - _drafts[key]["created"] > 3600:
+            if time.time() - _drafts[key]["created"] > 3600:
                 del _drafts[key]
         if len(_drafts) >= 100:
             raise FeedbackError("Too many open feedback previews; try again later.")
@@ -274,7 +276,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def send(ident):
     with _lock:
         plan = _drafts.get(ident) if isinstance(ident, str) else None
-        if not plan or time.monotonic() - plan["created"] > 3600:
+        if not plan or time.time() - plan["created"] > 3600:
             return dict(ok=False, message="Preview expired. Preview your saved text again.")
         if plan.get("result"):
             return plan["result"]

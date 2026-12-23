@@ -26,6 +26,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import copies
 import filefacts
 import filetable
 
@@ -78,7 +79,7 @@ def _codex_home() -> Path:
     return Path(env) if env else (Path.home() / ".codex")
 
 
-_TRUST_LOCK = threading.Lock()
+_TRUST_LOCK = copies.Lock("codex trust")
 
 
 def _trust_keys(cwd: str) -> list[str]:

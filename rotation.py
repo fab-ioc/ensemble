@@ -86,9 +86,12 @@ import time.
 """
 from __future__ import annotations
 
+import contextlib
+import copies
 import changes
 import json
 import os
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -137,17 +140,34 @@ DEFAULT_PO_FALLBACK_MODELS = {"codex": "gpt-5.6-sol", "claude": ""}
 class _FailoverCancelled(Exception):
     """Stop or reassignment changed the PO while its replacement was starting."""
 
-_LOCK = threading.Lock()    # one check at a time: scheduler vs "check now"
+_LOCK = copies.Lock("rotation.check", long=True)    # one check at a time: scheduler vs "check now"
 _STATE: dict[str, dict] = {}  # projectId -> {phase, askedAt, ..., lastResult}
 _TASK_STATE: dict[str, dict] = {}  # "roomId/identity" -> the same, for owners
 # The lifecycle gate: a rotation's last idle check, its mark and its hand-over
 # to the fresh terminal, every doorbell's check-and-send, and every Stop's
 # read-and-kill each run as one step under it.
-GATE = threading.RLock()
+GATE = copies.RLock("rotation.gate")
 _ROTATING: dict[tuple, dict] = {}  # (roomId, identity) -> {stopped}, mid-rotation
 _WATCHING: dict[tuple, dict] = {}  # the same, for an owner just switched to the other kind
 _HELD: dict[tuple, list] = {}      # (roomId, identity) -> wakes held meanwhile
 _REPLAYING: dict[tuple, list] = {}  # (roomId, identity) -> held wakes released, not yet typed
+copies.share("rotation.state", _LOCK, _STATE)
+copies.share("rotation.task_state", _LOCK, _TASK_STATE)
+# A rotation, a watch and a replay are threads of the copy that began them.
+copies.share("rotation.rotating", GATE, _ROTATING, own=True)
+copies.share("rotation.watching", GATE, _WATCHING, own=True)
+copies.share("rotation.held", GATE, _HELD)
+copies.share("rotation.replaying", GATE, _REPLAYING, own=True)
+# What a terminal's input line holds, noted on the session: a hub line being
+# typed, or typed and waiting for its Enter, and what a person typed so far.
+# Each key may reach another copy of the hub, so with several the row counts,
+# and the session's attributes only within :func:`line_marks`.
+_LINES: dict[str, dict] = {}       # terminal id -> the marks that are not as below
+_LINES_MAX = 500
+LINE_MARKS = {"hub_line_typing_at": 0, "hub_line_typing_token": None, "hub_line_typed": False,
+              "hub_line_text": "", "hub_line_info": None, "hub_line_rollout_path": None,
+              "hub_line_rollout_size": -1, "person_line_text": ""}
+copies.share("rotation.lines", GATE, _LINES)
 REPLAY_WAIT_S = 15 * 60            # a fresh session that never settles gets them anyway
 
 
@@ -1099,6 +1119,8 @@ SWITCH_ASK_TIMEOUT_S = 10 * 60  # a PO asked for its handover gets this long, th
 SWITCH_POLL_S = 2.0
 _SWITCHING: dict[str, dict] = {}   # PO roomId -> the switch under way (under GATE)
 _LAST_SWITCH: dict[str, dict] = {}  # PO roomId -> how the last manual switch ended
+copies.share("rotation.switching", GATE, _SWITCHING, own=True)
+copies.share("rotation.last_switch", GATE, _LAST_SWITCH)
 _LAUNCH_LOCKS: dict[str, threading.RLock] = {}
 _LAUNCH_LOCKS_GUARD = threading.Lock()
 
@@ -1118,7 +1140,7 @@ def launch_lock(room_id: str) -> threading.RLock:
     resume (the dashboard's ``_start_or_resume_room``) and a PO switch's
     commit. Taken before GATE, never while holding it."""
     with _LAUNCH_LOCKS_GUARD:
-        return _LAUNCH_LOCKS.setdefault(room_id, threading.RLock())
+        return _LAUNCH_LOCKS.get(room_id) or _LAUNCH_LOCKS.setdefault(room_id, copies.RLock(f"launch:{room_id}"))
 
 
 def _reserve(rid: str, info: dict) -> bool:
@@ -1133,9 +1155,9 @@ def _reserve(rid: str, info: dict) -> bool:
 def _unreserve(rid: str, outcome: dict | None) -> None:
     with GATE:
         st = _SWITCHING.pop(rid, None)
-    if outcome is not None and st is not None:
-        _LAST_SWITCH[rid] = {**{k: v for k, v in st.items() if k != "flags"},
-                             **outcome, "endedAt": time.time()}
+        if outcome is not None and st is not None:
+            _LAST_SWITCH[rid] = {**{k: v for k, v in st.items() if k != "flags"},
+                                 **outcome, "endedAt": time.time()}
     changes.note("sessions", rid)
 
 
@@ -2166,6 +2188,17 @@ def _release(key: tuple) -> None:
         _replay(key[0], key[1], held)
 
 
+def _release_left() -> None:
+    """The wakes held for a rotation whose copy of the hub ended."""
+    with GATE:
+        left = [k for k in _HELD if k not in _ROTATING]
+        for key in left:
+            _release(key)
+
+
+copies.gone(_release_left)
+
+
 def _typed_since(sess, since: float) -> bool:
     """A person typed into its terminal after ``since``: ``last_input``, which
     the dashboard sets for ``/api/pty/input`` (unless, while the handover is
@@ -2189,9 +2222,41 @@ def _submitted_lately(sess) -> bool:
         return True
 
 
+def line_mark(sess, name: str):
+    """One of LINE_MARKS, for who does not hold GATE."""
+    if not copies.on():
+        return getattr(sess, name, LINE_MARKS[name])
+    return (_LINES.get(str(getattr(sess, "id", ""))) or {}).get(name, LINE_MARKS[name])
+
+
+@contextlib.contextmanager
+def line_marks(sess):
+    """GATE, with the marks of this terminal on ``sess`` as the last copy of
+    the hub left them; what is changed here is the other copies' too."""
+    with GATE:
+        if not copies.on():
+            yield
+            return
+        pid = str(getattr(sess, "id", ""))
+        for name in LINE_MARKS:
+            v = line_mark(sess, name)
+            setattr(sess, name, Path(v) if v and name == "hub_line_rollout_path" else v)
+        try:
+            yield
+        finally:
+            row = {n: getattr(sess, n) for n, none in LINE_MARKS.items() if getattr(sess, n) != none}
+            if row.get("hub_line_rollout_path"):
+                row["hub_line_rollout_path"] = str(row["hub_line_rollout_path"])
+            _LINES.pop(pid, None)
+            if row:
+                _LINES[pid] = row
+            while len(_LINES) > _LINES_MAX:
+                _LINES.pop(next(iter(_LINES)))
+
+
 def hub_line_pending(sess) -> bool:
     """A hub line is being typed or checked after Enter, before it is settled."""
-    stamped = getattr(sess, "hub_line_typing_at", 0)
+    stamped = line_mark(sess, "hub_line_typing_at")
     return (isinstance(stamped, (int, float)) and stamped > 0
             and 0 <= time.time() - stamped < HUB_LINE_LEASE_S)
 
@@ -2218,7 +2283,7 @@ def reserve_hub_line(sess, why: list | None = None):
         if why is not None:
             why.append(cause)
         return None
-    with GATE:
+    with line_marks(sess):
         if not sess.alive():
             return refuse("gone")
         if hub_line_pending(sess):
@@ -2233,15 +2298,15 @@ def reserve_hub_line(sess, why: list | None = None):
             cause = seat_refusal(part, sess) if part else None
             if cause:
                 return refuse(cause)
-        token = object()
+        token = secrets.token_hex(8)
         sess.hub_line_typing_at = time.time()
         sess.hub_line_typing_token = token
         return token
 
 
 def release_hub_line(sess, token) -> None:
-    with GATE:
-        if getattr(sess, "hub_line_typing_token", None) is token:
+    with line_marks(sess):
+        if getattr(sess, "hub_line_typing_token", None) == token:
             sess.hub_line_typing_at = 0
             sess.hub_line_typing_token = None
 

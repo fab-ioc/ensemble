@@ -50,6 +50,7 @@ from backends.base import DASHBOARD_DIR
 import changes
 import chat_log
 import chat_store
+import copies
 import durable
 import filetable
 import state_db
@@ -58,7 +59,7 @@ ROOMS_DIR = DASHBOARD_DIR / "rooms"
 HUMAN_IDENTITY = "user"
 DEFAULT_MAX_HOPS = 24
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("chatroom")
 # A stat is cheap; parsing a 10 MB room on each browser poll is not. Entries
 # are replaced as a unit, including their small metadata index.
 # #485: per room; the limit is many times a hub's rooms (~1,200): room_index
@@ -91,6 +92,22 @@ def _entry(room: dict, st) -> dict:
 # then and re-stats only rooms changed lately, not all ~600.
 ROOM_FILES = filetable.FileTable(lambda: ROOMS_DIR, 0,
                                  lambda n: n.startswith("room-") and n.endswith(".json"))
+
+
+def _written_elsewhere(room_id: str) -> None:
+    """Another copy of the hub wrote or removed this room (copies.py)."""
+    with _INDEX_LOCK:
+        ROOM_FILES.changed(_room_path(room_id))
+        _INDEX.pop(room_id, None)
+        _CHANGES.pop(room_id, None)
+        _FULL.pop(room_id, None)
+        if not _room_path(room_id).exists() and _CARDS.pop(room_id, None) is not None:
+            _CARDS_STATE["dirty"] = True
+    _LOGGED.discard(room_id)            # read again with the room
+    _DAMAGED.pop(room_id, None)
+
+
+chat_store.elsewhere("chat", _LOCK, _written_elsewhere)
 
 
 def room_index() -> list[dict]:

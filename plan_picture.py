@@ -23,11 +23,11 @@ that caused it (``line``), never as a chat message.
 """
 from __future__ import annotations
 
+import copies
 import html
 import json
 import os
 import re
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -38,7 +38,7 @@ FILE_NAME = "PO Plan.html"
 BURST_S = 600          # a PO's second task within 10 minutes is a plan
 TICK_S = 30            # how often the scheduler looks for state changes
 _d = None
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("plan picture")
 _LAST_TICK = 0.0
 
 

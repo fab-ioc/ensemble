@@ -18,11 +18,12 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 import time
 import uuid
 from ctypes import wintypes
 from pathlib import Path
+
+import copies
 
 from .base import Backend, DASHBOARD_DIR, jetbrains_homes
 from .shared import AGENT_SESS_DIR, claude_cmd_args
@@ -120,7 +121,7 @@ _FILE_SHARE_RW = 0x1 | 0x2
 _OPEN_EXISTING = 3
 _INVALID_HANDLE = wintypes.HANDLE(-1).value
 _VK_RETURN = 0x0D
-_CONSOLE_LOCK = threading.Lock()
+_CONSOLE_LOCK = copies.Lock("windows console")     # also: two copies typing into one console
 
 
 class _CHAR_UNION(ctypes.Union):
