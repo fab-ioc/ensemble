@@ -556,10 +556,19 @@ class _Shared:
                 self.file.seek(at)
                 msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
     else:
-        def _try(self, at: int) -> bool:
+        def _byte(self, kind: str, at: int) -> None:
+            """On Linux a lock of the open file, not of the process: it stays
+            when something else in this process opens the file and closes it."""
             import fcntl
+            if hasattr(fcntl, "F_OFD_SETLK") and struct.calcsize("P") == 8:
+                fcntl.fcntl(self.file.fileno(), fcntl.F_OFD_SETLK,
+                            struct.pack("hhqqi4x", getattr(fcntl, kind), os.SEEK_SET, at, 1, 0))
+            else:
+                fcntl.lockf(self.file.fileno(), fcntl.LOCK_UN if kind == "F_UNLCK" else fcntl.LOCK_EX | fcntl.LOCK_NB, 1, at)
+
+        def _try(self, at: int) -> bool:
             try:
-                fcntl.lockf(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 1, at)
+                self._byte("F_WRLCK", at)
                 return True
             except OSError as e:
                 if e.errno not in (errno.EACCES, errno.EAGAIN):
@@ -567,8 +576,7 @@ class _Shared:
                 return False
 
         def unlock(self, at: int) -> None:
-            import fcntl
-            fcntl.lockf(self.file.fileno(), fcntl.LOCK_UN, 1, at)
+            self._byte("F_UNLCK", at)
 
     def alive(self, copy: int) -> bool:
         if copy == getattr(self, "copy", None):

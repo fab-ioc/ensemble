@@ -7209,6 +7209,9 @@ def switch_database(*, by_person: bool = False) -> None:
         print(f"[captures] not switched: {e!r}", flush=True)
 
 
+state_db.AGAIN.append(switch_database)      # started again in another copy of the hub
+
+
 def _lists_switched() -> None:
     """Every check before it went well: the lists come from the database."""
     save_settings({"readListsFrom": "database"})

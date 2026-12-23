@@ -717,8 +717,8 @@ class Writer:
             if self.before:
                 self.before.join()          # one writer at a time
                 self.before = None
-            self.store = Store(self.dir / DB_NAME)
-            with _alone(self):
+            with _alone(lambda: self.closing):      # a new database is made by one copy of the hub
+                self.store = Store(self.dir / DB_NAME)
                 if not self.closing:
                     self._catch_up()
             if self._unchecked():
@@ -736,7 +736,7 @@ class Writer:
                 if not self.closing and time.monotonic() - self.looked >= LOOK_S:
                     self._look()
                 if self.want_check and not self.closing:
-                    with _alone(self):
+                    with _alone(lambda: self.closing):
                         if not self.closing:
                             self._check()
                     self.want_check = False
@@ -1144,21 +1144,22 @@ def _repaired_elsewhere(_key: str) -> None:
 # Each has its own writer; a record two of them read is the same twice.
 _SAVES = copies.Signal("state_db.saves", (), lambda key: _saved_elsewhere(key))
 _REPAIRED = copies.Signal("state_db.repaired", (), _repaired_elsewhere)
-# One copy of the state, one catch-up or check at a time among the copies.
+# One catch-up or check at a time among the copies, and one full copy of the state.
 _ALONE = copies.Lock("state_db.alone", long=True)
+_COPY_ALONE = copies.Lock("state_db.copy", long=True)
 
 
 @contextlib.contextmanager
-def _alone(w: "Writer"):
-    """Holds _ALONE; a writer told to end meanwhile stops waiting for it."""
+def _alone(over, lock=_ALONE):
+    """Holds ``lock``; one told to end meanwhile (``over()``) stops waiting for it."""
     held = False
-    while not held and not w.closing:
-        held = _ALONE.acquire(timeout=0.5)
+    while not held and not over():
+        held = lock.acquire(timeout=0.5)
     try:
         yield
     finally:
         if held:
-            _ALONE.release()
+            lock.release()
 
 
 AGAIN: list = []                # called when another copy started the writing again: the hub's own switch
@@ -1319,19 +1320,22 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
     global _WRITER, _COPYING, _LAST
     w = Writer(state_dir, tell, files_right)
     try:
-        status = read_status(state_dir)
-        copy = status.get("copy")
-        if not _all_in(state_dir, status):
-            if copy and not Path(copy["path"]).is_file():
-                copy = None             # no import without its full copy
-            _room_for_import(state_dir, copying=not copy)
-        if not copy:
-            made = full_copy(state_dir)
-            print(f"[database] full copy of the hub's files: {made}", flush=True)
-            with _LOCK:
-                if _COPYING is not mark:
-                    return          # switched off meanwhile: the next switch-on makes its own copy
-                update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+        with _alone(lambda: _COPYING is not mark, _COPY_ALONE):      # another copy of the hub may be making it now
+            if _COPYING is not mark:
+                return
+            status = read_status(state_dir)
+            copy = status.get("copy")
+            if not _all_in(state_dir, status):
+                if copy and not Path(copy["path"]).is_file():
+                    copy = None             # no import without its full copy
+                _room_for_import(state_dir, copying=not copy)
+            if not copy:
+                made = full_copy(state_dir)
+                print(f"[database] full copy of the hub's files: {made}", flush=True)
+                with _LOCK:
+                    if _COPYING is not mark:
+                        return          # switched off meanwhile: the next switch-on makes its own copy
+                    update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
         with _LOCK:
             if _COPYING is not mark:
                 return
@@ -1476,7 +1480,8 @@ def health(state_dir: Path) -> dict:
 # Not state: logs, caches, what is made again at a start, the copies
 # themselves, and the code of an Ensemble installed in the state folder. Nor the
 # video captures (#510): one that is deleted must be nowhere, and each is large; nor what reads them.
-COPY_SKIP = {"captures", "capture-tools", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
+# Nor what the copies of the hub share (copies.py): reading its file of locks lets go of every lock this copy holds.
+COPY_SKIP = {copies.FOLDER, "captures", "capture-tools", "logs", "backups", "cache", "bin", "rtk", "reader", "_launch", "_mcp", "__pycache__", "_rename_workspace",
              "agents", "backends", "docs", "hooks", "packaging", "relay", "skills", "static", "tests", "tools"}
 TURNS = "cache/turns.sqlite3"       # the only text left of deleted transcripts (turnstore.py)
 
