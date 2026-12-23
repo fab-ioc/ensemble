@@ -78,7 +78,7 @@ def serve(port: int, argv: list) -> None:
 
 
 def ask(port: int, method: str, path: str, headers=None, body=None, conn=None):
-    c = conn or http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c = conn or http.client.HTTPConnection("127.0.0.1", port, timeout=300)      # a first read on a cold copy can take a minute
     c.request(method, path, body=body, headers=headers or {})
     r = c.getresponse()
     data = r.read()
@@ -270,7 +270,7 @@ def replay(port: int, reads: list, speed: float, clients: int = 12) -> list:
     got = []
 
     def client() -> None:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=300)      # a first read on a cold copy can take a minute
         while (job := jobs.get()) is not None:
             due, target = job
             try:
