@@ -8,9 +8,13 @@ hub had, but holds only where each message's line begins and ends in the log
 It is a chat as it was when it was read, as the list was: later messages go to
 the end of the log and are not in it, and before the log is written again (a
 message taken back, a pruned task) :func:`replacing` has those who still hold the
-old one read it. Read the messages, never change them: a message read twice is
-two dicts. ``append`` keeps the new message until the room is saved; any other
+old one read it. Read the messages, never change them: others may hold the same
+ones. ``append`` keeps the new message until the room is saved; any other
 change makes it a plain list, of this one holder.
+
+The messages read of a chat somebody looks at are kept while they do
+(:func:`viewed`): each of its polls asks for the same ones. A few chats, up to
+KEPT_BYTES of their logs together, however many are opened.
 
 A log that cannot be read just now raises its OSError: it is never read as an
 empty chat (#256).
@@ -37,12 +41,19 @@ _LOCK = threading.Lock()
 _LIVE: dict[str, weakref.WeakSet] = {}      # log path -> the _Lines of it still held
 _SWAP = threading.RLock()   # held while a log becomes another, and while new _Lines are checked against theirs
 
+KEPT_CHATS = 4              # the chats looked at now whose messages are kept
+KEPT_BYTES = 64 << 20       # of their logs, all together
+KEPT_S = 180.0              # after the last look a chat's are let go
+BUSY_S = 30.0               # one looked at this lately does not make room for another
+_VIEWED: dict[str, list] = {}               # log path -> [its _Lines, when it was last looked at] (_LOCK)
+
 
 class _Lines:
     """Where the messages of one log are. ``frozen``: the messages, once the
-    log is about to be another."""
+    log is about to be another. ``kept``: those read so far of a chat looked at
+    now, by their place (None: not read yet); None for any other chat."""
 
-    __slots__ = ("path", "starts", "ends", "size", "frozen", "places", "__weakref__")
+    __slots__ = ("path", "starts", "ends", "size", "frozen", "places", "kept", "kept_bytes", "__weakref__")
 
     def __init__(self, path: Path):
         self.path = path
@@ -50,6 +61,8 @@ class _Lines:
         self.size = 0                       # the log's, when these were its lines
         self.frozen: list[dict] | None = None
         self.places: dict[tuple, tuple] = {}    # words -> (lines looked at, those that hold one)
+        self.kept: list[dict | None] | None = None
+        self.kept_bytes = 0
 
     def register(self) -> None:
         """From now on :func:`replacing` knows of them."""
@@ -62,6 +75,34 @@ class _Lines:
         """How many of the first ``n`` there are: fewer when another program
         cut the log."""
         return n if self.frozen is None else min(n, len(self.frozen))
+
+    def have(self, a: int, b: int) -> list[dict | None]:
+        """The messages a to b as far as they are kept, None for the others."""
+        got = (self.kept or [])[a:b]
+        return got + [None] * (b - a - len(got))
+
+    def keep(self, at: list[int], msgs: list[dict]) -> None:
+        """These messages, at these places, are read: kept if the chat is
+        looked at and there is room."""
+        if self.kept is None:
+            return
+        with _LOCK:
+            if self.kept is None or self.frozen is not None or not at:
+                return
+            self.kept += [None] * (max(at) + 1 - len(self.kept))
+            new = [(i, m) for i, m in zip(at, msgs) if self.kept[i] is None]
+            size = sum(self.ends[i] - self.starts[i] for i, _m in new)
+            now = time.monotonic()
+            for path, (lines, seen) in sorted(_VIEWED.items(), key=lambda x: x[1][1]):
+                if sum(v[0].kept_bytes for v in _VIEWED.values()) + size <= KEPT_BYTES:
+                    break
+                if lines is not self and now - seen > BUSY_S:
+                    _drop(path)
+            if sum(v[0].kept_bytes for v in _VIEWED.values()) + size > KEPT_BYTES:
+                return
+            for i, m in new:
+                self.kept[i] = m
+            self.kept_bytes += size
 
     def raw(self, a: int, b: int) -> list[bytes] | None:
         """The lines a to b; None when ``frozen`` has the messages."""
@@ -119,6 +160,17 @@ class _Lines:
 
     def some(self, places: list[int]) -> list[dict]:
         """The messages at these places, in order."""
+        kept = self.kept
+        if kept:
+            got = [kept[i] if i < len(kept) else None for i in places]
+            miss = [i for i, m in zip(places, got) if m is None]
+            if not miss:
+                return got
+            if len(miss) < len(places):
+                more = self.some(miss)
+                if self.frozen is None:
+                    more = iter(more)
+                    return [next(more) if m is None else m for m in got]
         out, at = [], 0
         while at < len(places):         # those near one another are read together
             end, first = at + 1, self.starts[places[at]]
@@ -133,13 +185,24 @@ class _Lines:
                 self._changed()
                 out += [self.frozen[i] for i in places[at:end] if i < len(self.frozen)]
             at = end
+        if self.frozen is None:
+            self.keep(places, out)
         return out
 
     def read(self, a: int, b: int) -> list[dict]:
-        lines = self.raw(a, b)
+        got, first, last = [], a, b
+        if self.kept:                       # only what is between those not kept is read
+            got = self.have(a, b)
+            miss = [i for i, m in enumerate(got, a) if m is None]
+            if not miss:
+                return got
+            first, last = miss[0], miss[-1] + 1
+        lines = self.raw(first, last)
         if lines is not None:
             try:
-                return [json.loads(x) for x in lines]
+                new = [json.loads(x) for x in lines]
+                self.keep(list(range(first, last)), new)
+                return got[:first - a] + new + got[last - a:]
             except ValueError:
                 self._changed()
         return self.frozen[a:b]
@@ -171,13 +234,48 @@ class _Lines:
                 out.append(m)
         if self.frozen is None:
             self.places = {}                # of the lines that were
-            self.frozen = out
+            self.frozen, self.kept = out, None
 
     def freeze(self) -> None:
         if self.frozen is None:
             got = self.read(0, len(self.starts))
             if self.frozen is None:
-                self.frozen = got
+                self.frozen, self.kept = got, None
+
+
+def _drop(path: str) -> None:
+    """That chat's messages are kept no longer (under _LOCK)."""
+    lines, _seen = _VIEWED.pop(path)
+    lines.kept, lines.kept_bytes = None, 0
+
+
+def viewed(messages) -> None:
+    """Somebody looks at this chat now: what is read of it is kept, until
+    KEPT_S after the last look."""
+    if not isinstance(messages, LogMessages) or messages._all is not None or messages._lines.frozen is not None:
+        return
+    lines, now = messages._lines, time.monotonic()
+    with _LOCK:
+        path = str(lines.path)
+        held = _VIEWED.get(path)
+        if held and held[0] is not lines:       # the log was written again since
+            _drop(path)
+            held = None
+        if held:
+            held[1] = now
+            return
+        while len(_VIEWED) >= KEPT_CHATS:
+            _drop(min(_VIEWED, key=lambda p: _VIEWED[p][1]))
+        lines.kept, lines.kept_bytes = [], 0
+        _VIEWED[path] = [lines, now]
+
+
+def let_go(all_: bool = False) -> None:
+    """The chats nobody looked at for a while are kept no longer."""
+    now = time.monotonic()
+    with _LOCK:
+        for path in [p for p, (_l, seen) in _VIEWED.items() if all_ or now - seen > KEPT_S]:
+            _drop(path)
 
 
 def parts(lines: _Lines, a: int, n: int):
@@ -278,6 +376,10 @@ class LogMessages(collections.abc.MutableSequence):
             return [(i, m) for i, m in enumerate(self._all[:total]) if keep(m)]
         out, find = [], [w.encode("utf-8") for w in words]
         for a, b in parts(self._lines, 0, min(total, self._had())):
+            have = self._lines.have(a, b) if self._lines.kept else [None]
+            if None not in have:
+                out += [(i, m) for i, m in enumerate(have, a) if keep(m)]
+                continue
             lines = self._lines.raw(a, b)
             if lines is None:
                 got = list(enumerate(self._lines.frozen[a:b], a))

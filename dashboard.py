@@ -7929,6 +7929,7 @@ def _give_back_loop() -> None:
     while True:
         time.sleep(GIVE_BACK_S)
         try:
+            chat_log.let_go(not chats_leave_memory())
             if chats_leave_memory():
                 hub_metrics.give_back()
         except Exception as e:      # noqa: BLE001 — the next round tries again
@@ -22427,6 +22428,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"id": room.get("id", rid), "spec": spec,
                                       "specRev": _spec_rev(spec)})
                 return
+            chat_log.viewed(room.get("messages"))       # #497: its polls ask for the same messages
             win = room_window_size(q)
             older = q.get("before", [""])[0]
             if older:
