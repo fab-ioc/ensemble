@@ -18159,6 +18159,9 @@ def warm_room(rid: str) -> None:
             finally:
                 with threads._LOCK:
                     threads._BUILDING.discard(rid)
+    # The cards may be read already, from the database: the chat's poll reads
+    # its log, and looked at every message of it in the page's first second (ED-523).
+    asks._card_messages(room)
     _annotate_room_liveness(room, with_points=True)
 
 
