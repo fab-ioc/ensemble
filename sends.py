@@ -45,6 +45,7 @@ import time
 import uuid
 from pathlib import Path
 import chat_store
+import copies
 
 _d = None  # the dashboard module, set by bind()
 
@@ -65,9 +66,19 @@ SLACK_S = 120                   # a transcript's clock and the hub's may differ 
 SYNC_EVERY_S = 2.0              # a room's conversation is looked at at most this often
 _NEEDLE = 400                   # the first words of a send that must be in its turn
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("sends")
 _SYNCED: dict[str, float] = bounded.BoundedDict(20_000, name="sends.synced")
 _SCANNED: dict[tuple, tuple] = bounded.BoundedDict(20_000, name="sends.scanned")   # #485; (room, session) -> (its stat, since, its user turns, when read)
+
+
+def _boot() -> str:
+    """This process, as a send says who queued it."""
+    return copies.me() or BOOT
+
+
+def _stopped(boot) -> bool:
+    """The hub that queued a send is gone, and its queue with it."""
+    return boot != _boot() and not copies.lives(boot)
 
 
 def _log(msg: str) -> None:
@@ -122,7 +133,7 @@ def _set(s: dict, state: str, now: float, error: str = "") -> None:
     s["state"] = state
     s["stateAt"] = now
     s["error"] = error if state == "failed" else ""
-    s["boot"] = BOOT
+    s["boot"] = _boot()
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +166,7 @@ def accept(room_id: str, key: str, text: str, to: str = "", now: float | None = 
         if s is None:
             # The whole text: Retry sends it again as it is.
             s = {"key": key, "text": text or "", "to": to or "", "at": now,
-                 "state": "queued", "stateAt": now, "error": "", "boot": BOOT}
+                 "state": "queued", "stateAt": now, "error": "", "boot": _boot()}
             if thread:
                 s.update(thread=thread, also=bool(also))
             items.append(s)
@@ -267,7 +278,7 @@ def orphans(room_id: str, after_s: float, now: float | None = None) -> list[str]
     if not _ROOM_ID.fullmatch(room_id or ""):
         return []
     with _LOCK:
-        return [s["key"] for s in _load(room_id) if s["state"] == "queued" and s.get("boot") == BOOT
+        return [s["key"] for s in _load(room_id) if s["state"] == "queued" and s.get("boot") == _boot()
                 and not s.get("afterRestart") and now - float(s.get("stateAt") or s["at"]) > after_s]
 
 
@@ -539,7 +550,7 @@ def _coming_back(room_id: str, now: float) -> bool:
     to a fresh session (a rotation, a PO switch) or resumed. A send it has
     not read is then not failed: the fresh session gets it (#192: a message
     read mid-turn failed at the handover that followed)."""
-    if now - STARTED_AT < RESTORE_GRACE_S:
+    if now - (copies.run()[1] or STARTED_AT) < RESTORE_GRACE_S:
         return True
     try:
         rot = _d.rotation
@@ -676,7 +687,7 @@ def reconcile(room_id: str, now: float | None = None) -> list[dict]:
         items = _load(room_id)
         changed = False
         for s in items:
-            if s["state"] == "queued" and s.get("boot") != BOOT and not s.get("afterRestart"):
+            if s["state"] == "queued" and _stopped(s.get("boot")) and not s.get("afterRestart"):
                 _set(s, "failed", now, "the hub restarted before it was delivered")
                 changed = True
         if changed:

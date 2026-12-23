@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 import changes
+import copies
 import durable
 import state_db
 
@@ -39,6 +40,17 @@ KINDS = {
 }
 
 
+_ELSEWHERE: dict[str, copies.Signal] = {}
+
+
+def elsewhere(area: str, lock: copies.Lock, drop) -> None:
+    """The module that owns ``area``: ``drop(room_id)`` lets go of what this
+    copy of the hub remembers of a record, called before ``lock`` is next held
+    here once another copy saved or deleted it (copies.py). It may take no
+    lock that is ever held while ``lock`` is asked for."""
+    _ELSEWHERE[area] = copies.Signal(area + ".saved", lock, drop)
+
+
 def saved(area: str, room_id: str, record, kinds: tuple | None = None, then=None) -> None:
     """A record was saved: ``record`` is it as saved, None when it was
     deleted. ``kinds``: what it moves in the counter (KINDS when not given).
@@ -46,12 +58,14 @@ def saved(area: str, room_id: str, record, kinds: tuple | None = None, then=None
     fails the save.
 
     The database is told first, then ``then()`` brings the caller's caches up
-    to date, then the counter moves. Who reads the database because one of
+    to date, then the other copies of the hub hear of it, then the counter moves. Who reads the database because one of
     those moved then waits for this save; in another order it would read the
     record before it and keep that as the answer of now (#495)."""
     state_db.note(area, room_id)
     if then is not None:
         then()
+    if area in _ELSEWHERE:
+        _ELSEWHERE[area].touch(room_id)
     for kind in KINDS[area] if kinds is None else kinds:
         changes.note(kind, room_id)
 

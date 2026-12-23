@@ -89,6 +89,7 @@ import message_refs
 import changes
 import chat_log
 import chat_store
+import copies
 
 _d = None  # the dashboard module, set by bind()
 
@@ -124,7 +125,7 @@ MIGRATE_AFTER_S = 3 * 86400     # the migration closes answers older than this �
 MIGRATED = 1                    # … once per ledger (led["migrated"])
 CLOSED_MAX = 100                # the closed-by-themselves points a page is sent, newest first
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("points")
 _CACHE: dict[str, tuple] = bounded.BoundedDict(20_000, name="points.ledgers")   # room id -> (mtime, ledger): what is on disk
 _SYNCED: dict[str, float] = bounded.BoundedDict(20_000, name="points.synced")  # room id -> when its answers were last looked for
 _ADOPT_SEEN: set[str] = set()   # rooms whose last unanswered message was looked at
@@ -551,6 +552,20 @@ def load(room_id: str, *, shared: bool = False) -> dict:
 
 SAVES: dict[str, int] = {}     # room id → ledger saves by this hub (two in one clock tick share an mtime)
 SAVED = 0                      # every ledger save by this hub: what was worked out of the ledgers is stale
+
+
+def _saved_elsewhere(room_id: str) -> None:
+    """Another copy of the hub saved this ledger (chat_store.elsewhere)."""
+    global SAVED
+    SAVES[room_id] = SAVES.get(room_id, 0) + 1
+    SAVED += 1
+    _CACHE.pop(room_id, None)
+    _PARTS.pop(room_id, None)
+    if _d is not None:
+        _d.invalidate_session_listing()
+
+
+chat_store.elsewhere("points", _LOCK, _saved_elsewhere)
 
 
 def _save(room_id: str, led: dict) -> None:

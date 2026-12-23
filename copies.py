@@ -303,7 +303,7 @@ class Table:
         return shared.count(self.slot) != self.seen
 
     def _now(self) -> dict[str, str]:
-        if isinstance(self.data, set):
+        if not isinstance(self.data, dict):
             return {dumps(k): "true" for k in list(self.data)}
         return {dumps(k): dumps(self.encode(v) if self.encode else v) for k, v in list(self.data.items())}
 
@@ -343,7 +343,7 @@ class Table:
 
     def _take(self, key: str, text: str | None) -> None:
         k, data = loads(key), self.data
-        if isinstance(data, set):
+        if not isinstance(data, dict):
             data.discard(k) if text is None else data.add(k)
         else:
             was = self.base.get(key)
@@ -788,6 +788,17 @@ def run() -> tuple[str, float]:
     """Of all the copies: a name for this run of the hub, and when its first
     copy started. ("", 0.0) alone."""
     return _ON.run if _ON is not None else ("", 0.0)
+
+
+def me() -> str:
+    """A name for this process as a copy, for a file that says who works on
+    something ("" alone); :func:`lives` tells whether that one still runs."""
+    return f"{_ON.run[0]}-{_ON.copy}" if _ON is not None else ""
+
+
+def lives(name) -> bool:
+    shared, (run_id, _, n) = _ON, str(name or "").rpartition("-")
+    return shared is not None and run_id == shared.run[0] and n.isdigit() and shared.alive(int(n))
 
 
 def floor() -> int:

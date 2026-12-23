@@ -101,9 +101,13 @@ def _written_elsewhere(room_id: str) -> None:
         _INDEX.pop(room_id, None)
         _CHANGES.pop(room_id, None)
         _FULL.pop(room_id, None)
+        if not _room_path(room_id).exists() and _CARDS.pop(room_id, None) is not None:
+            _CARDS_STATE["dirty"] = True
+    _LOGGED.discard(room_id)            # read again with the room
+    _DAMAGED.pop(room_id, None)
 
 
-_WRITTEN = copies.Signal("chatroom.written", _LOCK, _written_elsewhere)
+chat_store.elsewhere("chat", _LOCK, _written_elsewhere)
 
 
 def room_index() -> list[dict]:
@@ -893,7 +897,6 @@ def _write(room: dict, *, removed: int = 0) -> None:
             del history[:-64]
         else:
             _CHANGES.pop(room["id"], None)
-    _WRITTEN.touch(room["id"])
     _note_write(old, room, said)
 
 
