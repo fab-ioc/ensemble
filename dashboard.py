@@ -3808,7 +3808,7 @@ def _script_command(name: str, path: Path) -> str:
     return app_version.command_line(app_version.script_argv(name, path))
 RTK_TELEMETRY_ENV = "RTK_TELEMETRY_DISABLED"
 RTK_RECALL_DB = RTK_DIR / "recall.db"
-_RTK_SETTINGS_LOCK = threading.Lock()
+_RTK_SETTINGS_LOCK = copies.Lock("rtk settings")
 RTK_BRIEF = {
     "claude": (
         "RTK is enabled for this task. Bash git/test/search commands are rewritten "
@@ -6833,8 +6833,8 @@ REVIEW_VERDICTS = {"approve": "approved", "changes_requested": "changes requeste
 # its task to In review. The quiet verdict is in the PO's room like any
 # report; the PO sees it when it next reads its chat.
 VERDICT_WAKES_FROM = 3
-_REVIEW_LAUNCH_LOCK = threading.Lock()
-_REVIEW_LOG_LOCK = threading.Lock()
+_REVIEW_LAUNCH_LOCK = copies.Lock("review launch")
+_REVIEW_LOG_LOCK = copies.Lock("review log")
 # A message said with a key (review comments carry one made from the comments
 # they send) is posted once: the same key again, from another tab or a retry
 # whose first answer was lost, is answered ok and posts nothing. Kept a day.
@@ -7097,7 +7097,7 @@ def review_limit_question(room: dict) -> dict:
     return hit
 
 
-_REVIEW_LIMIT_LOCK = threading.Lock()
+_REVIEW_LIMIT_LOCK = copies.Lock("review limit")
 
 
 def claim_review_limit_note(room_id: str, limit: int) -> bool:
@@ -8242,6 +8242,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> li
 
 
 def save_projects(projects: list[dict]) -> None:
+    """Held by the caller since it read them: _PROJECT_META_LOCK."""
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         return
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
@@ -8468,34 +8469,35 @@ def register_project(path: str, name: str = "", kind: str = "code",
     # Never a folder that was there already: only one this call made.
     made_repo = init_git and not existed and (kind or "code") != "documents" \
         and not _git_init_new(norm)
-    projects = load_projects()
-    sharing = projects_on_folder(norm, projects)
-    new_name = name.strip() or os.path.basename(norm.rstrip("/\\")) or norm
-    if sharing and not name.strip():
-        # No name: the caller means the folder's project (the first one).
-        return True, sharing[0], "already registered"
-    for existing in sharing:
-        # The same name (or a name that makes the same home) again is the
-        # same project: registering it twice never makes a duplicate.
-        if _same_project_name(existing.get("name") or "", new_name):
-            return True, existing, "already registered"
-    proj = {
-        "id": "proj-" + uuid.uuid4().hex[:8],
-        "name": new_name,
-        "path": norm,
-        "isGit": path_is_git(norm),
-        "createdAt": int(time.time()),
-    }
-    projects.append(proj)
-    # Its key now, so a project added later never changes this one's.
-    proj["key"] = task_numbers.project_keys(projects)[proj["id"]]
-    # A folder another project already uses keeps that project's files: the
-    # new one always gets a home of its own (named after it, _free_home).
-    kept_apart = (_in_projects_root(norm) and (existed or made_repo) and (kind or "code") != "documents") \
-        or (bool(sharing) and _in_projects_root(norm)) or bool(home)
-    if kept_apart:
-        proj["home"] = home or _free_home(proj)
-    save_projects(projects)
+    with _PROJECT_META_LOCK:
+        projects = load_projects()
+        sharing = projects_on_folder(norm, projects)
+        new_name = name.strip() or os.path.basename(norm.rstrip("/\\")) or norm
+        if sharing and not name.strip():
+            # No name: the caller means the folder's project (the first one).
+            return True, sharing[0], "already registered"
+        for existing in sharing:
+            # The same name (or a name that makes the same home) again is the
+            # same project: registering it twice never makes a duplicate.
+            if _same_project_name(existing.get("name") or "", new_name):
+                return True, existing, "already registered"
+        proj = {
+            "id": "proj-" + uuid.uuid4().hex[:8],
+            "name": new_name,
+            "path": norm,
+            "isGit": path_is_git(norm),
+            "createdAt": int(time.time()),
+        }
+        projects.append(proj)
+        # Its key now, so a project added later never changes this one's.
+        proj["key"] = task_numbers.project_keys(projects)[proj["id"]]
+        # A folder another project already uses keeps that project's files: the
+        # new one always gets a home of its own (named after it, _free_home).
+        kept_apart = (_in_projects_root(norm) and (existed or made_repo) and (kind or "code") != "documents") \
+            or (bool(sharing) and _in_projects_root(norm)) or bool(home)
+        if kept_apart:
+            proj["home"] = home or _free_home(proj)
+        save_projects(projects)
     if kept_apart and make_home:
         home_existed = home_was if home else os.path.isdir(proj["home"])
         try:
@@ -8548,7 +8550,7 @@ MADE_PO_PREFIX = "[product owner] "
 # One such request at a time: what it checks (the session is nobody's task, the
 # project has no PO, the folder is no project) holds until it has finished or
 # taken everything back. Two tabs, or a program, cannot fork a conversation.
-_MAKE_PO_LOCK = threading.Lock()
+_MAKE_PO_LOCK = copies.Lock("make a PO")
 
 
 class MakePoError(Exception):
@@ -9998,7 +10000,7 @@ def files_delete(proj: dict, home: str, path) -> dict:
         return {"path": rel, "snapshot": _files_snapshot(proj, home, "delete")}
 
 
-_PROJECT_META_LOCK = threading.RLock()
+_PROJECT_META_LOCK = copies.RLock("project files")      # each project.json, and projects.json
 
 
 def _set_project_meta(project_id: str, key: str, value) -> tuple[bool, str]:
@@ -10063,7 +10065,7 @@ def _replace_retrying(tmp: Path, dest: Path, attempts: int = 8) -> None:
 # project's project.json; the task's number is ``no`` in its room (and its
 # task.json), with ``noProjectId`` saying which project it counts in.
 
-_NUMBERS_LOCK = threading.RLock()
+_NUMBERS_LOCK = copies.RLock("numbers")
 KEY_REFUSALS = {
     "bad_key": "A key is a letter followed by up to five letters or digits, such as ED or OT2.",
     "key_taken": "Another project already has that key.",
@@ -11032,11 +11034,12 @@ def qualify_task_refs(text: str, project_id: str) -> str:
 
 def unregister_project(project_id: str) -> bool:
     """Drop a project from the registry (does NOT touch its folder or sessions)."""
-    projects = load_projects()
-    kept = [p for p in projects if p.get("id") != project_id]
-    if len(kept) == len(projects):
-        return False
-    save_projects(kept)
+    with _PROJECT_META_LOCK:
+        projects = load_projects()
+        kept = [p for p in projects if p.get("id") != project_id]
+        if len(kept) == len(projects):
+            return False
+        save_projects(kept)
     return True
 
 
@@ -11051,7 +11054,7 @@ def unregister_project(project_id: str) -> bool:
 # under its id: tasks, numbers, chats, PO, key, icon and settings as they were.
 
 _CLOSED_CACHE: dict = {}
-_CLOSED_LOCK = threading.RLock()
+_CLOSED_LOCK = copies.RLock("closed projects", forget=lambda: _CLOSED_CACHE.pop("hit", None))
 
 
 def _closed_file() -> Path:
@@ -13799,7 +13802,7 @@ def _drop_home(project: dict, existed: bool) -> None:
 # a conflict because nothing would be lost.
 ROADMAP_NAME = "ROADMAP.md"
 ROADMAP_MAX_BYTES = 1_000_000
-_ROADMAP_LOCK = threading.Lock()
+_ROADMAP_LOCK = copies.Lock("roadmap")
 
 
 def roadmap_path(project: dict, create: bool = False) -> Path:
@@ -17490,7 +17493,7 @@ def _warm_sig(sessions: dict, transcript: dict, thread_cache: dict, builds: int 
     return rows, len(transcript), builds
 
 
-_WARM_SAVE_LOCK = threading.Lock()
+_WARM_SAVE_LOCK = copies.Lock("warm save")
 
 
 def save_restart_caches(*, why: str = "restart") -> bool:
@@ -18230,7 +18233,7 @@ def attach_pty_host() -> None:
 PTY_HOST_WATCH_S = 10.0
 PTY_HOST_NOTICE_KIND = "pty-host"
 _PTY_HOST_CLIENT = None             # the attached host (OneProxyPerPty)
-_PTY_HOST_RECOVERY = threading.Lock()
+_PTY_HOST_RECOVERY = copies.Lock("terminal host recovery")
 # The rooms the host ran at its last good check, and when: a room the record
 # keeps that it no longer ran then is not brought back.
 _PTY_HOST_LIVE: tuple[float, set] | None = None
@@ -18455,7 +18458,7 @@ _BOOT_HOST_ROOMS: set | None = None
 # A restart's own restore (/api/restart/restore) began in this process: it
 # brings the rooms back, even when its lease has aged past RESTART_BUSY_S.
 _RESTART_RESTORING = False
-_RESTORE_LOCK = threading.Lock()    # one restore of a snapshot: the hub's or the helper's
+_RESTORE_LOCK = copies.Lock("restore of a snapshot")    # one restore of a snapshot: the hub's or the helper's
 _ROOMS_RESTORING = 0            # _bring_back_rooms running now: idle.py calls no room stopped
 _RESTORE_COUNT_LOCK = threading.Lock()
 

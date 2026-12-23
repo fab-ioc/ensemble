@@ -407,6 +407,11 @@ def _write_json(path: Path, data) -> None:
 
 
 def _check_code(run: _Run) -> None:
+    with _d._PROJECT_META_LOCK:         # each project.json and projects.json: read, changed and written
+        _check_code_held(run)
+
+
+def _check_code_held(run: _Run) -> None:
     root_ids = set()
     if run.root.is_dir():
         for d in sorted(run.root.iterdir()):

@@ -612,7 +612,7 @@ def set_up(rec: dict, data: dict, who: dict, canvases: dict, now: float, made=No
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if os.path.commonpath([root, os.path.realpath(os.path.dirname(path))]) != root:
                 continue
-            tmp = path + ".tmp"
+            tmp = f"{path}.{os.getpid()}.tmp"       # no lock is held, and another copy of the hub may write it too
             durable.write_tmp(tmp, body if body.endswith("\n") else body + "\n")
             os.replace(tmp, path)
             arrived.append(rel)
