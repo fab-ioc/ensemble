@@ -1059,7 +1059,8 @@ STATIC_DIR = Path(__file__).parent
 # every page and script response carries in X-Ensemble-Stamp, and that a served
 # page gets written into its <meta name="ensemble-pages"> at serve time, so an
 # open tab can tell when the page it runs is no longer the one on disk.
-PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilience.js", "static/hub-line.js",
+PAGE_FILES = ("index.html", "session.html", "fileview.html", "capture.html", "static/capture-send.js",
+              "static/capture-watch.js", "static/capture.js", "static/hub-resilience.js", "static/hub-line.js",
               "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
               "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
@@ -9732,7 +9733,7 @@ _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
 # Video captures (#510, captures.py; docs/captures.md).
 CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video",
-                          "/api/captures/tools", "/api/captures/transcript"})
+                          "/api/captures/tools", "/api/captures/transcript", "/api/captures/room"})
 CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete",
                                                              "read", "tools"))
 _CAPTURE_BODY_MAX = 64 * 1024
@@ -21945,6 +21946,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(STATIC_DIR / "pty-test.html",
                             "text/html; charset=utf-8")
             return
+        if p == "/recorder" and experimental.enabled():
+            # The window that records a browser tab (docs/captures.md): one of
+            # its own, so a reload of the dashboard never ends a recording.
+            self._send_file(STATIC_DIR / "capture.html", "text/html; charset=utf-8", self._ui_key_headers())
+            return
         if p == "/ui-key":
             # A page opened before the hub last restarted holds the old key:
             # a hidden frame of its own loads this to get today's
@@ -25884,8 +25890,8 @@ class Handler(BaseHTTPRequestHandler):
     def _captures_get(self, p: str, u) -> None:
         """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
         /api/captures/status?id=[&pieces=], /api/captures/video?id=,
-        /api/captures/transcript?id=,
-        /api/captures/tools: what reads them, there or not. For the
+        /api/captures/transcript?id=, /api/captures/room: the disk, and the
+        address where a browser records, /api/captures/tools: what reads them, there or not. For the
         page only, as the writes."""
         q = parse_qs(u.query, keep_blank_values=True)
 
@@ -25902,6 +25908,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if p.endswith("/video"):
                 self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
+                return
+            if p.endswith("/room"):
+                self._send_json(200, {"ok": True, **captures.room(DASHBOARD_DIR), "https": hub_links.https_address()})
                 return
             if p.endswith("/tools"):
                 self._send_json(200, {"ok": True, "tools": capture_tools.state(DASHBOARD_DIR)})

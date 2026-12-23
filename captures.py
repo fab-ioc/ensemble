@@ -168,6 +168,12 @@ def _free(state_dir) -> int:
     return shutil.disk_usage(state_dir).free
 
 
+def room(state_dir) -> dict:
+    """What a start would find on the disk, for the recorder to say before anything is recorded."""
+    free = _free(state_dir)
+    return {"free": free, "need": START_FREE, "enough": free >= START_FREE}
+
+
 def _full(state_dir, need: int, doing: str) -> Refused:
     return Refused(507, "disk_full", f"The disk is nearly full: {_free(state_dir) / 1e9:.1f} GB is free, and "
                                      f"{doing} needs {need / 1e9:.1f} GB. Free some space first "
