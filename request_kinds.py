@@ -24,7 +24,7 @@ _LIST = (
     (STREAM, "B3", "GET", "/api/events"),
     # Pages and the files they load.
     (READ, "B5", "GET", """
-        / /index.html /session /fileview /startup /ui-key /pty-test /sw.js /manifest.webmanifest
+        / /index.html /session /fileview /recorder /startup /ui-key /pty-test /sw.js /manifest.webmanifest
         /apple-touch-icon.png /apple-touch-icon-precomposed.png /static/*"""),
     # Lists, chats and tasks.
     (READ, "B5", "GET", """
@@ -48,7 +48,7 @@ _LIST = (
         /api/update-check /api/update-status /api/restart/drain /api/claude-retention /api/move-check
         /api/backup/status /api/prune /api/rotation/status /api/po/switch /api/digest/status /api/usage
         /api/feedback/who /api/notify /api/database/differences /api/debug/stacks /api/captures
-        /api/captures/status /api/captures/tools"""),
+        /api/captures/status /api/captures/tools /api/captures/transcript /api/captures/room"""),
     # Questions asked with a body: they look something up and change nothing.
     (READ, "B5", "POST", "/api/links/check /api/notify/status /api/agent/artifact-check"),
 

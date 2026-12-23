@@ -21,10 +21,10 @@ every address that starts that way.
 | Batch | Read | Write | Stream | All |
 |---|---|---|---|---|
 | B3 (#500, moved) | 3 | 0 | 1 | 4 |
-| B5 (#502, moved) | 107 | 0 | 0 | 107 |
+| B5 (#502, moved) | 110 | 0 | 0 | 110 |
 | B6 (#503) | 0 | 117 | 0 | 117 |
 | B7 (#504) | 1 | 18 | 3 | 22 |
-| All | 111 | 135 | 4 | 250 |
+| All | 114 | 135 | 4 | 253 |
 
 ## B3 (#500, moved)
 
@@ -49,8 +49,10 @@ every address that starts that way.
 | GET | `/api/attention` | read |
 | GET | `/api/backup/status` | read |
 | GET | `/api/captures` | read |
+| GET | `/api/captures/room` | read |
 | GET | `/api/captures/status` | read |
 | GET | `/api/captures/tools` | read |
+| GET | `/api/captures/transcript` | read |
 | GET | `/api/checkpoints/diff` | read |
 | GET | `/api/checkpoints/preview` | read |
 | GET | `/api/claude-retention` | read |
@@ -138,6 +140,7 @@ every address that starts that way.
 | GET | `/index.html` | read |
 | GET | `/manifest.webmanifest` | read |
 | GET | `/pty-test` | read |
+| GET | `/recorder` | read |
 | GET | `/session` | read |
 | GET | `/startup` | read |
 | GET | `/static/*` | read |

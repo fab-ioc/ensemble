@@ -232,7 +232,7 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
         "/api/history/file": [f"?project={documents}&rev={rev}&path={urllib.parse.quote(changed)}"],
         "/api/slack/join-card": [f"?projectId={project}&req=none"], "/api/theme-colors": ["", f"?cwd={d}"],
         "/api/po/switch": [f"?projectId={project}"], "/api/database/differences": ["?of=inbox", "?of=chats"],
-        "/api/captures/status": ["?id=none"],
+        "/api/captures/status": ["?id=none"], "/api/captures/transcript": ["?id=none"],
     }
     bodies = {
         "/api/links/check": {"text": f"see [a file]({file}) and #1", "roomId": room},
