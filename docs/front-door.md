@@ -88,13 +88,28 @@ with it.
 
 ## What it costs
 
-One client: well under a millisecond an answer at the median, about one for
-the board's lists. Many at once cost more: the front door is one thread in
-today's server's process, and each step of an answer waits while another thread
-holds the interpreter. Eight clients asking for the whole session list
-(`/api/sessions`) at once waited about 260 ms each instead of 60 (12-22). The
-speed check, a browser on the PO's chat, passes. A front door in a process of
-its own would not have that wait.
+Measured on a copy of a real hub, 2026-12-23, with the reads answered here
+(#502), today's server -> front door, in ms:
+
+| Endpoint | 1 client, median | 1 client, p95 | 8 clients, median | 8 clients, p95 |
+|---|---|---|---|---|
+| `/api/health` | 0.8 -> 1.5 | 1.4 -> 2.1 | 9.9 -> 16.8 | 19 -> 29 |
+| `/api/changes` | 0.3 -> 0.4 | 0.4 -> 0.5 | 2.0 -> 8.0 | 3.3 -> 10 |
+| `/api/live` | 0.8 -> 1.3 | 0.8 -> 1.5 | 5.3 -> 9.2 | 11 -> 16 |
+| `/api/attention` | 0.8 -> 1.4 | 1.0 -> 1.6 | 6.5 -> 12 | 31 -> 35 |
+| `/api/projects` | 11 -> 16 | 28 -> 38 | 218 -> 229 | 270 -> 298 |
+| `/api/sessions` | 16 -> 22 | 34 -> 39 | 89 -> 246 | 213 -> 374 |
+| `/` | 3.4 -> 4.3 | 7.7 -> 8.3 | 41 -> 53 | 66 -> 80 |
+
+A recorded session of the pages (2860 reads per server), replayed at three times
+its pace: median 36 -> 68, p95 632 -> 539.
+
+So one small answer costs about half a millisecond more, a board list about
+six. Many at once cost more: the front door is one thread in today's server's
+process, and each step of an answer waits while another thread holds the
+interpreter. The session list with eight clients shows it most, and did before
+the reads moved here (60 -> 260 in #500). A front door in a process of its own
+would not have that wait.
 
 ## In the app builds
 
