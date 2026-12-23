@@ -859,6 +859,33 @@ class TheSetting(with_lists._Rooms):
         self.status.write_text(json.dumps({"lists": {}}), encoding="utf-8")     # one that says no is believed
         self.assertFalse(dashboard.chats_leave_memory())
 
+    def test_one_failed_read_of_the_status_changes_nothing(self):
+        self.settings()
+        self.assertEqual(dashboard.chats_from(), "database")
+        real, reads = dashboard.state_db.read_status, []
+
+        def first_fails(folder):
+            reads.append(folder)
+            return {} if len(reads) == 1 else real(folder)
+        with mock.patch.object(dashboard.state_db, "read_status", first_fails):
+            self.assertEqual(dashboard.chats_from(), "database")
+        self.assertEqual(len(reads), 1)             # one decision, one read
+
+    def test_the_last_answer_stays_with_its_own_hub(self):
+        self.settings()
+        self.assertTrue(dashboard.chats_leave_memory())
+        other = self.path / "other"
+        other.mkdir()
+        with mock.patch.object(dashboard, "DASHBOARD_DIR", other), \
+                mock.patch.object(dashboard, "SETTINGS_FILE", other / "settings.json"):
+            self.settings()
+            with self.failing(dashboard.SETTINGS_FILE):
+                self.assertEqual(dashboard.chats_from(), "files")   # never read here
+                self.assertFalse(dashboard.chats_leave_memory())
+            self.assertEqual(dashboard.chats_from(), "side")        # no status in this folder
+        with self.failing(dashboard.SETTINGS_FILE):
+            self.assertTrue(dashboard.chats_leave_memory())         # and the first hub keeps its own
+
     def test_switched_while_the_hub_runs(self):
         rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]
         chatroom.post_message(rid, "claude", "one")
