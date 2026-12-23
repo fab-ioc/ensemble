@@ -55,6 +55,12 @@ def _workspace_search(argv: list[str]) -> None:
     sys.exit(workspace_search.main())
 
 
+def _folder_reader(argv: list[str]) -> None:
+    # Long folder walks, made outside the hub (ED-522).
+    import folder_reader
+    sys.exit(folder_reader.main())
+
+
 def _state_db(argv: list[str]) -> None:
     # The database beside the files: its check and the way back (docs/database.md).
     import state_db
@@ -127,6 +133,7 @@ SCRIPTS = {
     "workspace_search": _workspace_search,
     "global_search": _global_search,
     "indexer": _indexer,
+    "folder_reader": _folder_reader,
     "capture_tools": _capture_tools,
     "scheduler": _scheduler,
     "state_db": _state_db,
