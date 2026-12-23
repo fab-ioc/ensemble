@@ -20,10 +20,10 @@ def prev_of(path: Path) -> Path:
     return path.with_name(path.name + ".prev")
 
 
-def write_tmp(tmp: Path, text: str) -> None:
+def write_tmp(tmp: Path, text: str | bytes) -> None:
     """``tmp.write_text(text)``, on the disk before it returns: for callers
-    that rename the temp file themselves."""
-    with open(tmp, "w", encoding="utf-8") as f:
+    that rename the temp file themselves. Bytes are written as they are."""
+    with open(tmp, "wb") if isinstance(text, bytes) else open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())

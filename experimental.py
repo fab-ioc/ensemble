@@ -114,10 +114,11 @@ def is_owner() -> bool:
     return bool(name) and name_hash(name) in OWNER
 
 
-def switched_on() -> bool:
-    """Hub Settings' Experimental switch, whoever runs the hub."""
+def switched_on(settings: dict | None = None) -> bool:
+    """Hub Settings' Experimental switch, whoever runs the hub. ``settings``:
+    as the caller has just read them."""
     try:
-        return (_d.load_settings() or {}).get(SETTING) is True
+        return ((_d.load_settings() if settings is None else settings) or {}).get(SETTING) is True
     except Exception:                               # noqa: BLE001 — no settings: off
         return False
 
@@ -131,6 +132,6 @@ def switch_file() -> str:
         return ""
 
 
-def enabled() -> bool:
+def enabled(settings: dict | None = None) -> bool:
     """Allowed and switched on: the one check every experimental feature makes."""
-    return allowed() and switched_on()
+    return allowed() and switched_on(settings)

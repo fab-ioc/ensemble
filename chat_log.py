@@ -3,7 +3,7 @@
 With every read on the database, the hub keeps no whole chat in memory. A
 room's ``messages`` is then a :class:`LogMessages`: it looks like the list the
 hub had, but holds only where each message's line begins and ends in the log
-(16 bytes a message) and reads the lines that are asked for.
+and when it was sent (24 bytes a message) and reads the lines that are asked for.
 
 It is a chat as it was when it was read, as the list was: later messages go to
 the end of the log and are not in it, and before the log is written again (a
@@ -51,15 +51,19 @@ _VIEWED: dict[str, list] = {}               # log path -> [its _Lines, when it w
 class _Lines:
     """Where the messages of one log are. ``frozen``: the messages, once the
     log is about to be another. ``kept``: those read so far of a chat looked at
-    now, by their place (None: not read yet); None for any other chat."""
+    now, by their place (None: not read yet); None for any other chat.
+    ``lost``: the log became another before these could be read (#519)."""
 
-    __slots__ = ("path", "starts", "ends", "size", "frozen", "places", "kept", "kept_bytes", "__weakref__")
+    __slots__ = ("path", "starts", "ends", "sent", "size", "frozen", "lost", "places", "kept", "kept_bytes",
+                 "__weakref__")
 
     def __init__(self, path: Path):
         self.path = path
         self.starts, self.ends = array.array("Q"), array.array("Q")
+        self.sent = array.array("d")        # each message's ``ts``
         self.size = 0                       # the log's, when these were its lines
         self.frozen: list[dict] | None = None
+        self.lost = False
         self.places: dict[tuple, tuple] = {}    # words -> (lines looked at, those that hold one)
         self.kept: list[dict | None] | None = None
         self.kept_bytes = 0
@@ -108,6 +112,8 @@ class _Lines:
         """The lines a to b; None when ``frozen`` has the messages."""
         if a >= b:
             return []
+        if self.frozen is not None:
+            return None
         first, last = self.starts[a], self.ends[b - 1]
 
         def read():
@@ -118,6 +124,8 @@ class _Lines:
         # Looked at after the read: it is set before the log is replaced.
         if self.frozen is not None:
             return None
+        if self.lost:
+            raise OSError(f"{self.path.name}: written again before its messages were read")
         if len(data) != last - first:
             self._changed()
             return None
@@ -299,21 +307,37 @@ def parts(lines: _Lines, a: int, n: int):
 
 
 @contextlib.contextmanager
-def replacing(path: Path, must: bool = True):
+def replacing(path: Path, must: bool = True, stays: int = 0, known: tuple[_Lines, list[dict]] | None = None):
     """Around a log's replacing, cutting or removing: who holds its messages
     reads them first, and nobody begins to hold them meanwhile. A log that
     cannot be read raises, before anything is replaced; without ``must`` it is
-    replaced all the same."""
+    replaced all the same, and who holds messages after its first ``stays``
+    bytes, which stay as they are, has lost them: an error, never other
+    messages in their place (#519). ``known``: lines whose messages the caller
+    has read already."""
     with _SWAP:
         with _LOCK:
             held = list(_LIVE.get(str(path)) or ())
         for lines in held:
+            if lines.lost:
+                continue
             try:
-                lines.freeze()
+                if known and known[0] is lines:
+                    lines._freeze(known[1])
+                else:
+                    lines.freeze()
             except OSError:
                 if must:
                     raise
+                if lines.size > stays:
+                    lines.lost = True
         yield
+
+
+def lost(messages) -> bool:
+    """Whether these messages can never be read again: the chat is to be read anew."""
+    return (isinstance(messages, LogMessages) and messages._all is None
+            and messages._lines.lost and messages._lines.frozen is None)
 
 
 class LogMessages(collections.abc.MutableSequence):
@@ -411,6 +435,18 @@ class LogMessages(collections.abc.MutableSequence):
         got = self._lines.some(self._lines.holding(words, n)) if n else []
         return [m for m in got + self._tail[:total - n] if keep(m)]
 
+    def since(self, ts: float) -> list[dict]:
+        """The messages sent after ``ts``: only those are read."""
+        if self._all is None:
+            places = [i for i, at in enumerate(self._lines.sent[:self._had()]) if at > ts]
+            if places and places[-1] - places[0] == len(places) - 1:        # the end of the chat, as a rule
+                got = [m for a, b in parts(self._lines, places[0], places[-1] + 1) for m in self._lines.read(a, b)]
+            else:
+                got = self._lines.some(places)
+            if self._lines.frozen is None:
+                return got + [m for m in self._tail if m["ts"] > ts]
+        return [m for m in self if m["ts"] > ts]        # another log, maybe: the places are not of it
+
     def such(self, name: str, test) -> tuple[list[dict], set]:
         """The messages ``test`` says yes to, and every message's id: a chat
         that grew has only its new messages looked at (:meth:`_Lines.such`)."""
@@ -488,6 +524,54 @@ def added(old, new) -> list[dict] | None:
     return None
 
 
+def _sent(m: dict) -> float:
+    ts = m.get("ts")
+    return float(ts) if isinstance(ts, (int, float)) else 0.0
+
+
+class Without:
+    """A chat with one of its messages taken out, made from the bytes of its
+    log: nothing is parsed or written out again, so the hub's lock is not held
+    for that (#519). ``data``: the new log. ``messages``: what it holds, to
+    read once it is in place. ``known``: the messages as they were, for
+    :func:`replacing`."""
+
+    def __init__(self, old: LogMessages, place: int, whole: list[dict]):
+        was, raw = old._lines, old._lines._tried(old._lines.path.read_bytes)
+        if len(raw) != was.size or raw[was.ends[place]:was.ends[place] + 1] != b"\n":
+            raise ValueError("not the log these are the messages of")
+        first, after = was.starts[place], was.ends[place] + 1
+        self.data = raw[:first] + raw[after:]
+        self.known = (was, whole)
+        self._lines, cut = _Lines(was.path), after - first
+        for name in ("starts", "ends"):
+            at = getattr(was, name)
+            setattr(self._lines, name, at[:place] + array.array("Q", (x - cut for x in at[place + 1:])))
+        self._lines.sent = was.sent[:place] + was.sent[place + 1:]
+        self._lines.size = was.size - cut
+        self.messages = LogMessages(self._lines, len(self._lines.starts))
+
+    def in_place(self) -> None:
+        """The log is this one now (under :func:`replacing`)."""
+        self._lines.register()
+
+
+def without(old, place: int, before, read: list[dict]) -> Without | None:
+    """:class:`Without` for a chat as the log has it, None for any other.
+    ``read``: the messages of ``before``, the same chat a moment ago, read
+    before the caller took its lock; those that came since are read here."""
+    if not isinstance(old, LogMessages) or old._all is not None or old._tail:
+        return None
+    lines = old._lines
+    if (not isinstance(before, LogMessages) or before._lines is not lines or lines.frozen is not None
+            or lines.lost or old._n != len(lines.starts) or len(read) != before._n or len(read) > old._n):
+        return None
+    try:
+        return Without(old, place, read + lines.read(len(read), old._n))
+    except ValueError:
+        return None
+
+
 def scan(path: Path, raw: bytes) -> tuple[LogMessages, int]:
     """The messages of a log whose bytes these are, and how many of its lines
     are damaged. Each line is parsed once, to know that it can be. For
@@ -499,9 +583,11 @@ def scan(path: Path, raw: bytes) -> tuple[LogMessages, int]:
         line = raw[at:end]
         if line.strip():
             try:
-                if isinstance(json.loads(line), dict):
+                m = json.loads(line)
+                if isinstance(m, dict):
                     lines.starts.append(at)
                     lines.ends.append(end)
+                    lines.sent.append(_sent(m))
             except ValueError:
                 bad += 1
         at = end + 1
@@ -544,6 +630,7 @@ def saved(old, new, path: Path):
                 def commit():
                     lines.starts.extend(a for a, _b in ends)
                     lines.ends.extend(b for _a, b in ends)
+                    lines.sent.extend(_sent(m) for m in tail)
                     lines.size = at
                     return LogMessages(lines, len(lines.starts))
                 return commit
