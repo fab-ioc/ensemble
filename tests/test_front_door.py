@@ -1041,6 +1041,13 @@ class FrontDoorTests(unittest.TestCase):
         with mock.patch.object(front_door_app, "STOP_S", 0.2), self.assertNoLogs("uvicorn.error", "ERROR"), \
                 self.writes_do(what), serving(self.door) as s:
             self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1")[0], 200)
+            # And while another request waits for the end of the write.
+            for path in ("/api/health", "/api/changes"):
+                c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+                self.addCleanup(c.close)
+                self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1", conn=c)[0], 200)
+                c.request("GET", path)
+            time.sleep(0.2)
 
     def test_a_large_file_is_not_held_whole(self):
         most, sizes = [0], []

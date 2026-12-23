@@ -168,11 +168,16 @@ class Connection(H11Protocol):
             if self.lost:
                 self.drop_link()
 
-    async def written(self) -> None:
+    async def written(self) -> bool:
         """One request of a connection at a time, as today: the one before may
-        be a write whose handler still runs."""
-        if self.writing is not None:
-            await asyncio.wait({self.writing})
+        be a write whose handler still runs. False when the server stopped
+        meanwhile, and has ended the connection."""
+        try:
+            if self.writing is not None:
+                await asyncio.wait({self.writing})
+        except asyncio.CancelledError:
+            return False
+        return True
 
     def drop_link(self) -> None:
         link, self.link = self.link, None
@@ -576,7 +581,8 @@ class Answers:
     async def __call__(self, scope, receive, send) -> None:
         conn: Connection = scope["state"]["connection"]
         cycle = conn.cycle
-        await conn.written()
+        if not await conn.written():
+            return
         kind = self.takes(scope)
         if not kind:
             await pass_through(scope, receive, send)
@@ -667,7 +673,8 @@ class Native:
                 or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
             await self.otherwise(scope, receive, send)
             return
-        await scope["state"]["connection"].written()
+        if not await scope["state"]["connection"].written():
+            return
         began = time.monotonic()
         try:
             asked = _Asked(self.front, scope)
