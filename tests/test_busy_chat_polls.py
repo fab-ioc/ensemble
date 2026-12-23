@@ -13,6 +13,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -165,6 +166,150 @@ class BusyChat(tp._World):
         self.add("sid-1", tp.turn("assistant", "Move this one.", asked))
         with mock.patch.object(threads, "ready", return_value=None):
             self.assertIsNone(threads.index_after(self.rid, asked, wait_s=0.3))
+
+
+class OneBuildAtATime(tp._World):
+    """ED-522: whoever asks for a chat's threads while they are built waits and
+    shares the result, or its failure; nobody builds the same thing beside it."""
+
+    def setUp(self):
+        super().setUp()
+        threads.forget()
+        self.addCleanup(threads.forget)
+        self.rid = self.solo_room()
+        p = mock.patch.object(threads, "is_threaded", lambda rid, projects=None: rid == self.rid)
+        p.start()
+        self.addCleanup(p.stop)
+        self.add("sid-1", tp.turn("user", "Make the chart wider", self.t0 + 1),
+                 tp.turn("assistant", "Done, it is wider.", self.t0 + 2))
+        points.sync(self.rid, force=True)
+        threads._ensure_since(self.rid)
+        self.real, self.keeps, self.together, self.most = threads._build, [], 0, 0
+        self.go, self.began = threading.Event(), threading.Event()
+        self.addCleanup(self.go.set)
+        p = mock.patch.object(threads, "_build", self.held_build)
+        p.start()
+        self.addCleanup(p.stop)
+        self.fail_first = False
+        self.lock = threading.Lock()
+
+    def held_build(self, room_id, room, sig, keep, run):
+        with self.lock:
+            self.keeps.append(keep)
+            first = len(self.keeps) == 1
+            self.together += 1
+            self.most = max(self.most, self.together)
+        try:
+            self.began.set()
+            self.assertTrue(self.go.wait(20))
+            if first and self.fail_first:
+                raise OSError("disk gone")
+            return self.real(room_id, room, sig, keep, run)
+        finally:
+            with self.lock:
+                self.together -= 1
+
+    def ask(self, n=1, **kw):
+        """``n`` threads asking; their answers (or errors) in the list given back."""
+        out = []
+
+        def one():
+            try:
+                out.append(threads.build(self.rid, **kw))
+            except Exception as e:      # noqa: BLE001 — what the test looks at
+                out.append(e)
+        ts = [threading.Thread(target=one, daemon=True) for _ in range(n)]
+        for t in ts:
+            t.start()
+        return ts, out
+
+    def waiting(self, ts):
+        """Give the askers time to come to their wait; none of them is done."""
+        time.sleep(0.3)
+        self.assertTrue(all(t.is_alive() for t in ts))
+
+    def end(self, *groups):
+        self.go.set()
+        for ts in groups:
+            for t in ts:
+                t.join(20)
+                self.assertFalse(t.is_alive(), "nobody hangs")
+        self.assertEqual(threads._RUNS, {})
+        self.assertEqual(self.most, 1, "never two builds of one chat side by side")
+
+    def test_all_who_ask_during_a_build_share_it(self):
+        ts, out = self.ask()
+        self.assertTrue(self.began.wait(20))
+        more, got = self.ask(6)
+        looks, seen = self.ask(2, keep=False)
+        self.waiting(more + looks)
+        self.end(ts, more, looks)
+        self.assertEqual(self.keeps, [True])
+        self.assertEqual({id(x) for x in got + seen}, {id(out[0])})
+
+    def test_a_look_only_is_not_taken_for_a_build_to_keep(self):
+        ts, out = self.ask(keep=False)
+        self.assertTrue(self.began.wait(20))
+        more, got = self.ask(4)
+        self.waiting(more)
+        self.end(ts, more)
+        self.assertEqual(self.keeps, [False, True], "one more for the four of them")
+        self.assertEqual(len({id(x) for x in got}), 1)
+        self.assertIs(threads._INDEX[self.rid][1], got[0])
+
+    def test_a_chat_that_went_on_is_built_once_more_for_all(self):
+        ts, out = self.ask()
+        self.assertTrue(self.began.wait(20))
+        with mock.patch.object(threads, "_signature", lambda *a: ("gone on",)):
+            more, got = self.ask(5)
+            self.waiting(more)
+            self.end(ts, more)
+        self.assertEqual(self.keeps, [True, True])
+        self.assertEqual(len({id(x) for x in got}), 1)
+        self.assertIsNot(got[0], out[0])
+
+    def test_a_build_that_fails_fails_for_those_who_wait_and_the_next_ask_builds(self):
+        self.fail_first = True
+        ts, out = self.ask()
+        self.assertTrue(self.began.wait(20))
+        more, got = self.ask(6)
+        self.waiting(more)
+        self.end(ts, more)
+        self.assertEqual(self.keeps, [True], "they do not all start again")
+        self.assertIsInstance(out[0], OSError)
+        self.assertEqual({type(x) for x in got}, {threads.BuildFailed})
+        self.assertIn("disk gone", str(got[0]))
+        self.assertIn("threads", threads.build(self.rid))
+
+    def test_after_a_failed_look_one_of_those_waiting_builds_for_all(self):
+        self.fail_first = True
+        ts, out = self.ask(keep=False)
+        self.assertTrue(self.began.wait(20))
+        more, got = self.ask(5)
+        self.waiting(more)
+        self.end(ts, more)
+        self.assertEqual(self.keeps, [False, True])
+        self.assertEqual(len({id(x) for x in got}), 1)
+        self.assertIn("threads", got[0])
+
+    def test_a_wait_has_an_end(self):
+        ts, _out = self.ask()
+        self.assertTrue(self.began.wait(20))
+        with mock.patch.object(threads, "RUN_WAIT_S", 0.05), self.assertRaises(threads.BuildFailed):
+            threads.build(self.rid)
+        self.end(ts)
+
+    def test_a_build_that_asks_for_its_own_chat_does_not_wait_on_itself(self):
+        real, inner = self.real, []
+
+        def asks_itself(room_id, room, sig, keep, run):
+            if not inner:
+                inner.append(1)
+                inner.append(threads.build(self.rid, keep=False))
+            return real(room_id, room, sig, keep, run)
+        with mock.patch.object(threads, "_build", asks_itself), mock.patch.object(threads, "RUN_WAIT_S", 5):
+            self.assertIn("threads", threads.build(self.rid))
+        self.assertIn("threads", inner[1])
 
 
 class MissingSessions(unittest.TestCase):

@@ -170,6 +170,7 @@ _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed
 copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
 copies.share("threads.typing", _LOCK, _TYPING, own=True)
 _BUILDING: set = set()
+_RUNS: dict[str, "_Run"] = {}       # room id -> the build going on now, whoever asked for it (ED-522)
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
 _HELD: set = set()          # rooms whose pages are told when the gap after a build is over (#490)
@@ -2066,13 +2067,39 @@ def _archived_mids(out: dict) -> set[str]:
             if all(h in put for h in out["of"].get(m) or [])}
 
 
+RUN_WAIT_S = 600.0      # a guard only: a build ends or fails by itself, the slowest seen took 82 s
+
+
+class BuildFailed(Exception):
+    """The build of a chat's threads this one waited for failed."""
+
+
+class _Run:
+    """One build going on, for those who wait for it."""
+    __slots__ = ("sig", "keep", "show", "thread", "began", "done", "idx", "error")
+
+    def __init__(self, sig: tuple, keep: bool, show: bool):
+        self.sig, self.keep, self.show = sig, keep, show
+        self.thread, self.began = threading.get_ident(), time.monotonic()
+        self.done, self.idx, self.error = threading.Event(), None, None
+
+
 def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
           keep: bool = True) -> dict | None:
     """The chat's threads, worked out again only when one of its transcripts,
     its ledger or its record changed. None for a chat that is not threaded.
     ``keep=False`` (the inbox, #302): a look only — the record is not written
     (no ``since``, no replies paired for good) and the index is not kept for
-    the chat's own view, whose first build still does both."""
+    the chat's own view, whose first build still does both.
+
+    A chat is built once at a time (ED-522: after a start the page, the inbox
+    and a file's owner each built the largest one side by side, 40 to 80 s).
+    Whoever asks meanwhile waits, then takes that result, or its failure
+    (:class:`BuildFailed`), when it was made of what the chat is made of now
+    or was begun after the ask. Else, and for a build to keep after a look
+    only, the next one starts: one of those waiting makes it, the others
+    share it. So nobody waits for more than the build going on and one more
+    of each kind."""
     if room is None:
         room = _d.chatroom.get_room(room_id)
     if room is None:
@@ -2081,12 +2108,43 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
     # holds it, and the next poll does not build it again.
     if keep:
         _ensure_since(room_id)
-    lsig = _led_sig(room_id)
-    sig = _signature(room_id, room, lsig)
-    with _LOCK:
-        hit = _INDEX.get(room_id)
-        if hit is not None and hit[0] == sig:
-            return hit[1]
+    asked = time.monotonic()
+    while True:
+        sig = _signature(room_id, room, _led_sig(room_id))
+        with _LOCK:
+            hit = _INDEX.get(room_id)
+            if hit is not None and hit[0] == sig:
+                return hit[1]
+            run = _RUNS.get(room_id)
+            if run is None:
+                mine = _RUNS[room_id] = _Run(sig, keep, show_progress)
+                break
+            run.show = run.show or show_progress
+        if run.thread == threading.get_ident():     # a build that asks for its own chat: never wait on oneself
+            return _build(room_id, room, sig, keep, _Run(sig, keep, False))
+        if not run.done.wait(RUN_WAIT_S):
+            raise BuildFailed(f"{room_id}: the build going on did not end in {RUN_WAIT_S:.0f} s")
+        if (run.keep or not keep) and (run.sig == sig or run.began >= asked):
+            if run.error is not None:
+                raise BuildFailed(f"{room_id}: {run.error!r}") from run.error
+            return run.idx
+        # The chat may have gone on during the wait: the next build is made of what it is now.
+        now = _d.chatroom.get_room(room_id)
+        room = _d.chatroom.read_once(now) if now is not None else room
+    try:
+        mine.idx = _build(room_id, room, sig, keep, mine)
+        return mine.idx
+    except BaseException as e:
+        mine.error = e
+        raise
+    finally:
+        with _LOCK:
+            _RUNS.pop(room_id, None)
+        mine.done.set()
+
+
+def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
+    """:func:`build`'s work, for the one that makes it."""
     t0 = time.time()
     # The record's signature as of the names this build applies, taken before
     # they are read (issue 51 review 1): a rename saved while it runs then
@@ -2106,7 +2164,7 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
             w0 = time.monotonic()
             _d.yield_to_pages(most_s=min(1.0, YIELD_BUDGET_S - waited[0]))
             waited[0] += time.monotonic() - w0
-        if show_progress:
+        if run.show:
             progress.set_progress(key, phase, done, total)
 
     recs = balloons(room, led, lambda done, total:
