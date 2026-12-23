@@ -66,12 +66,12 @@ class Chats(Hubs):
         self.a.run(f"points.load({rid!r}); threads.load_side({rid!r})")
         for i in range(10):
             one, two = (self.a, self.b) if i % 2 else (self.b, self.a)
-            one.run(f"with points._LOCK:\n    led = points.load({rid!r}); led['seq'] = {i + 1}; points._save({rid!r}, led)\n"
-                    f"with threads._LOCK:\n    s = threads.load_side({rid!r}); s['names']['x'] = {{'name': 'n{i}'}}; "
+            one.run(f"with points._LOCK:\n    led = points.load({rid!r}); led['next'] = {i + 1}; points._save({rid!r}, led)\n"
+                    f"with threads._LOCK:\n    s = threads.load_side({rid!r}); s['names']['x'] = 'n{i}'; "
                     f"threads._save_side({rid!r}, s)")
-            self.assertEqual(two(f"points.load({rid!r})['seq']"), i + 1)
+            self.assertEqual(two(f"points.load({rid!r})['next']"), i + 1)
             two.run(f"with threads._LOCK: got = threads.load_side({rid!r})['names']")
-            self.assertEqual(two("got")["x"]["name"], f"n{i}")
+            self.assertEqual(two("got")["x"], f"n{i}")
         self.assertGreater(self.a(f"points.SAVES[{rid!r}]"), 5, "what is worked out of the ledger is stale")
 
     def test_who_types_a_notice(self):

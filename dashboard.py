@@ -28882,13 +28882,18 @@ def main():
         remote_host = host
     wildcard = remote_host in ("0.0.0.0", "::")
 
+    # Before any state is written: a rebuild of the files asks this whether a
+    # hub runs, whatever started it and on whatever port (ED-491).
+    state_db.mark_running(DASHBOARD_DIR)
+    share_state(port)
     # Access token: required for every request that is not local, at every
     # start, also without a remote listener: `tailscale serve` exposes a
     # loopback-only hub too (ED-341).
-    ACCESS_TOKEN = _load_access_token()
-    # From when an Ask: line asking an open card's question again makes no
-    # card (P325): fixed now, before the first card is read.
-    asks.mark_repeats_since()
+    with copies.Lock("start"):      # two copies on a new state: one token
+        ACCESS_TOKEN = _load_access_token()
+        # From when an Ask: line asking an open card's question again makes no
+        # card (P325): fixed now, before the first card is read.
+        asks.mark_repeats_since()
 
     def _announce_remote(ip: str) -> None:
         hub_links.listens(f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}")
@@ -28898,10 +28903,6 @@ def main():
             print(f"open from another device: http://{ip}:{port}/"
                   f"?token={ACCESS_TOKEN}", flush=True)
 
-    # Before any state is written: a rebuild of the files asks this whether a
-    # hub runs, whatever started it and on whatever port (ED-491).
-    state_db.mark_running(DASHBOARD_DIR)
-    share_state(port)
     # Starting before the first socket is bound: a probe between the bind and
     # the steps must never see "ready" (ED-227).
     startup.begin(steps=7)

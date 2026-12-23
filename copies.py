@@ -227,6 +227,9 @@ class Lock:
     def locked(self) -> bool:
         return self.depth > 0
 
+    def _is_owned(self) -> bool:            # as threading.RLock has it, for the tests
+        return self.inner._is_owned()
+
     def catch_up(self, shared: "_Shared") -> None:
         """What the other copies changed since. Holds the inner lock."""
         if self.forget:
