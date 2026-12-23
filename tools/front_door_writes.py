@@ -534,10 +534,11 @@ class Hub:
             return self.plain(text)
 
 
-# Values two hubs never share, by the address or file and the value's name: a theme drawn at random; the push key a hub makes; the bytes of a capture's own record, which holds times.
+# Values two hubs never share, by the address or file and the value's name: a theme drawn at random; the push key a hub makes; the bytes of a capture's own record, which holds times; the seconds a preview of old things took.
 CHANCE = [(re.compile(where), re.compile(name)) for where, name in (
     (r"/\.claude/settings\.json$", r"^\.theme$"),
     (r" /api/notify/", r"\.publicKey$"),
+    (r" /api/prune/", r"\.preview\.took$"),
     (r" /api/captures/", r"^\.?body\.capture\.(size|sizes\.other)$"))]
 
 
