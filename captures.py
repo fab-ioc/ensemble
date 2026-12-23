@@ -381,6 +381,16 @@ def transcript(state_dir, cid) -> dict:
             "language": _text(t.get("language"), 20), "lines": lines}
 
 
+def spoken(state_dir, cid) -> list[dict]:
+    """The transcript's lines, for a page. With no word in them any page would
+    pass the check, and the video is then the only record: no page is made."""
+    lines = transcript(state_dir, cid)["lines"]
+    if not capture_page.has_words(lines):
+        raise Refused(409, "no_speech", "Nothing was said in this recording, so its video is the only record and is kept: "
+                                        "no page takes its place. Only the person can delete it, in the Video captures panel.")
+    return lines
+
+
 def pictures(state_dir, cid) -> list[dict]:
     """Its pictures, in order: ``file``, ``time``, ``again`` in seconds, and ``path``."""
     d = _folder(state_dir, cid) / "pictures"
@@ -466,7 +476,7 @@ def page_made(state_dir, cid, projects: Collection[str], project: str, documents
         meta = _known(d)
         if not project or project not in projects or meta.get("project") != project:
             raise _gone()               # moved meanwhile
-        lines = transcript(state_dir, cid)["lines"]
+        lines = spoken(state_dir, cid)
         have = {x["file"]: x["path"] for x in pictures(state_dir, cid)}
 
         def picture(name):
@@ -481,7 +491,8 @@ def page_made(state_dir, cid, projects: Collection[str], project: str, documents
             if len(text.encode("utf-8")) > PAGE_MAX:
                 raise capture_page.Wrong(f"With its pictures the page is larger than {PAGE_MAX // 1048576} MB. "
                                          "Use fewer pictures.")
-            durable.write_text(f, text)     # also unchanged: on the disk for sure before the video goes
+            # Also unchanged: on the disk for sure before the video goes. As bytes: its line ends stay.
+            durable.write_text(f, text.encode("utf-8"))
             capture_page.check(_page_text(f), lines)
         except capture_page.Wrong as e:
             if _page(meta)["state"] != "made":

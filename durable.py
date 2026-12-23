@@ -29,7 +29,7 @@ def write_tmp(tmp: Path, text: str | bytes) -> None:
         os.fsync(f.fileno())
 
 
-def write_text(path: Path, text: str, *, keep_prev: bool = False, tries: int = 8) -> None:
+def write_text(path: Path, text: str | bytes, *, keep_prev: bool = False, tries: int = 8) -> None:
     """Replace ``path`` with ``text``: on the disk, then renamed into place.
     ``keep_prev`` keeps the file it replaces as ``<name>.prev``. A rename
     Windows refuses for a moment (a scanner or the indexer holding the file)

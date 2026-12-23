@@ -184,9 +184,14 @@ At the last one the hub (`capture_page.py`, `captures.page_made`):
 1. puts the transcript in place of `{{transcript}}`, and each picture in place of
    `{{picture:FILE}}` (an `<img>` address), so an agent copies neither;
 2. checks the page: an `.html` file really inside the project's Documents (links
-   followed), at most 48 MB of UTF-8, that loads nothing from outside itself and
-   shows every line of the transcript, in order, with its time;
+   followed), at most 48 MB of UTF-8, that is a plain document (no script, frame,
+   jump to another page or `hidden` part), loads nothing from outside itself (only
+   `data:` pictures and fonts) and holds every line of the transcript, in order,
+   with its time;
 3. saves it, and only then deletes the video.
+
+A recording in which nothing was said (`409 no_speech`) gets no page: its video is
+the only record, and only the person deletes it.
 
 A page that fails is left as the agent wrote it, the video stays, and the agent and
 the panel are told why. No tool deletes a video in any other way; the person can at

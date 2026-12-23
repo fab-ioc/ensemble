@@ -950,8 +950,8 @@ CAPTURE_TOOLS = [
         "name": "ensemble_capture_page",
         "description": "Say that a page in your project's Documents folder is made from a capture. The page is one "
                        "self-contained .html file; write {{transcript}} where the whole transcript goes and "
-                       "{{picture:<file>}} as an <img> src, and the hub puts them in. The hub then checks that the page "
-                       "opens and holds the whole transcript; if so it deletes the capture's video for good, "
+                       "{{picture:<file>}} as an <img> src, and the hub puts them in. No scripts, frames or hidden parts, "
+                       "and nothing loaded from outside. The hub then checks that the page opens and holds the whole transcript; if so it deletes the capture's video for good, "
                        "if not it answers why and the video stays.",
         "inputSchema": {"type": "object", "properties": {
             "captureId": {"type": "string"},
@@ -3028,6 +3028,8 @@ def _read_capture(ctx, args, handler):
 
 def _capture_page_made(ctx, args, handler):
     row = _capture_row(ctx, args)
+    if row["reading"]["state"] != "done":       # before let_go, which would end the program that is making it
+        raise ToolError("This recording has no transcript yet.")
     project = _projects()[ctx["projectId"]]
     try:
         with _d.capture_jobs.let_go(row["id"]):

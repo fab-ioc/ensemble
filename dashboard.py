@@ -26136,6 +26136,7 @@ class Handler(BaseHTTPRequestHandler):
         row = captures.status(DASHBOARD_DIR, cid, projects)
         if row["reading"]["state"] != "done":
             raise captures.Refused(409, "no_transcript", "This recording has no transcript yet.")
+        captures.spoken(DASHBOARD_DIR, cid)     # refuses one in which nothing was said
         pid = row["project"] or data.get("project")
         if not isinstance(pid, str) or pid not in projects:
             raise captures.Refused(400, "bad_project", "Say which project the page is for.")

@@ -423,7 +423,8 @@ class Page(Store):
         for page, why in (("", "not a web page"), ("<html><body>Soon", "whole transcript"),
                           (filled.replace("delete every", "keep every"), "the line at 1:23"),
                           (filled.replace("1:23", "1:24"), "the line at 1:23"),
-                          (filled.replace('<div class="transcript">', "<script>"), "line at 0:00"),
+                          (filled.replace('<div class="transcript">', "<script>"), "<script>"),
+                          (filled.replace('<div class="transcript">', "<template>"), "line at 0:00"),
                           (filled.replace('<div class="transcript">', "<!--"), "line at 0:00"),
                           (PAGE.replace("0001", "0009"), "does not have"),
                           (PAGE.replace("<h1>", "<img src='pictures/1.jpg'><h1>"), "outside itself"),
@@ -437,6 +438,46 @@ class Page(Store):
         self.assertEqual((r["page"]["state"], r["hasVideo"]), ("failed", True))
         self.assertIn("outside itself", r["page"]["reason"])
         self.assertEqual(self.made(page=PAGE)["page"]["state"], "made", "and once it is right it is taken")
+
+    def test_a_page_is_a_plain_document_with_everything_in_it(self):
+        lines = captures.transcript(self.dir, self.cid)["lines"]
+        base = captures.capture_page.fill(PAGE, lines, lambda n: "data:image/jpeg;base64,AA")
+        far = "https://example.com/a"
+        for extra in (f"<img srcset='data:image/png;base64,AA 1x, {far} 2x'>", f"<img srcset='data:image/png;base64,AA, {far}'>",
+                      f"<link rel=preload as=image imagesrcset='{far} 1x'>", f"<link rel=icon href={far}>",
+                      "<link rel=stylesheet href='data:text/css,@import %22x%22'>", "<video src='data:video/mp4;base64,AA'></video>",
+                      f"<style>p{{background:image-set('{far}' 1x)}}</style>", f"<style>p{{background:u\\72l({far})}}</style>",
+                      f"<style>@\\69mport '{far}'</style>", f"<style>p{{background:\\000075 rl('{far}')}}</style>",
+                      f"<p style='background:u\\rl({far})'>", "<style>p{background:url(data:text/html,x)}</style>",
+                      f"<svg><rect fill='url({far}#b)'/></svg>", f"<svg><use href='{far}#b'/></svg>",
+                      f"<svg><image xlink:href='{far}'/></svg>", f"<svg><style>@&#105;mport '{far}'</style></svg>"):
+            with self.subTest(extra):
+                self.assertIn("outside itself", self.refused("page_refused", self.made, page=base.replace("<h1>", extra + "<h1>")).message)
+        for extra, why in ((f"<meta http-equiv=Refresh content='0;url={far}'>", "meta refresh"), (f"<base href='{far}'>", "<base>"),
+                           (f"<iframe srcdoc='<img src={far}>'></iframe>", "<iframe>"), ("<iframe src='data:text/html,x'></iframe>", "<iframe>"),
+                           (f"<script>fetch('{far}')</script>", "<script>"), ("<script/>", "<script>"), ("<object data='x'></object>", "<object>"),
+                           ("<embed src='x'>", "<embed>"), ("<p onclick='x()'>", "onclick"), ("<p hidden>x</p>", "hidden part"),
+                           (f"<svg><image><set attributeName='href' to='{far}'/></image></svg>", "changes by itself")):
+            with self.subTest(extra):
+                self.assertIn(why, self.refused("page_refused", self.made, page=base.replace("<h1>", extra + "<h1>")).message)
+        self.assertTrue(self.video.exists())
+        good = (f"<a href='{far}'>A link</a><img alt='how url(x) works' srcset='data:image/png;base64,AA 1x, data:image/png;base64,BB 2x'>"
+                "<link rel=icon href='data:image/png;base64,AA'><style>@font-face{font-family:x;src:url('data:font/woff2;base64,AA')}"
+                "p::before{content:'\\201C'} i{background:url(data:image/png;base64,AA)}</style>"
+                "<svg><linearGradient id=g></linearGradient><use href='#g'/><rect fill='url(#g)'/></svg><details><summary>x</summary></details>")
+        self.assertEqual(self.made(page=base.replace("<h1>", good + "<h1>"))["page"]["state"], "made")
+
+    def test_where_nothing_was_said_the_video_is_the_only_record(self):
+        for lines in ([], [{"start": 1, "end": 2, "who": "me", "text": " \n\u00a0"}]):
+            (self.root / self.cid / "transcript.json").write_text(json.dumps({"lines": lines}), encoding="utf-8")
+            for page in ("<html></html>", PAGE):
+                self.assertIn("is kept", self.refused("no_speech", self.made, page=page).message)
+        self.assertTrue(self.video.exists())
+
+    def test_its_line_ends_stay(self):
+        (self.docs / "demo.html").write_bytes(PAGE.replace("<h1>", "\r\n<h1>").encode())
+        self.made()
+        self.assertEqual((self.docs / "demo.html").read_bytes().count(b"\r"), 1)
 
     @unittest.skipIf(os.name == "nt", "POSIX links")
     def test_a_link_out_of_documents_is_outside(self):

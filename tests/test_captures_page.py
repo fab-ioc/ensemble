@@ -174,6 +174,16 @@ class Tools(Hub):
         self.assertTrue(self.tool("ensemble_capture_page", captureId=cid, path="p.html")[1])
         self.assertTrue(captures.rows(self.state, self.pids)[0]["hasVideo"])
 
+    def test_a_call_too_early_does_not_end_the_program_that_reads_it(self):
+        cid = self.made(self.proj, lines=None)
+        with mock.patch.object(dashboard.capture_jobs, "let_go", side_effect=AssertionError("ended")):
+            for state in ({}, {"state": "working", "step": "transcript", "at": .5}):
+                if state:
+                    captures.note_reading(self.state, cid, **state)
+                text, err = self.tool("ensemble_capture_page", captureId=cid, path="p.html")
+                self.assertTrue(err)
+                self.assertIn("no transcript yet", text)
+
     def test_the_page_and_the_video(self):
         cid, page = self.made(self.proj), self.docs(self.proj) / "made.html"
         page.write_text("<html><body>Soon</body></html>", encoding="utf-8")
@@ -187,6 +197,7 @@ class Tools(Hub):
         self.assertFalse(err, got)
         self.assertEqual((got["picturesInPage"], got["videoDeleted"], Path(got["page"]).name), (1, True, "made.html"))
         self.assertFalse(captures.rows(self.state, self.pids)[0]["hasVideo"])
+        self.assertFalse(self.tool("ensemble_capture_page", captureId=cid, path=str(page))[1], "again, once the video is gone")
 
 
 class Asking(Hub):
@@ -240,6 +251,8 @@ class Asking(Hub):
     def test_without_a_transcript_nobody_is_asked(self):
         cid = self.made(self.proj, lines=None)
         self.assertEqual(self.ask("POST", "/api/captures/page", {"id": cid, "to": self.po})[0], 409)
+        st, r = self.ask("POST", "/api/captures/page", {"id": self.made("", lines=[]), "to": self.po, "project": self.proj})
+        self.assertEqual((st, r["error"]), (409, "no_speech"))
         self.assertEqual(self.sent, [])
 
 
