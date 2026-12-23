@@ -41,7 +41,7 @@ class Recording(unittest.TestCase):
     def test_the_comparison_of_reads_asks_no_write(self):
         with mock.patch.object(front_door_compare, "ask", return_value=(200, {}, b"{}")):
             try:
-                asked = front_door_compare.every_kind(1, Path("/none"), [{"id": "room-00000001"}])
+                asked = front_door_compare.every_kind(1, Path("/none"), ["room-00000001"])
             except (KeyError, IndexError, TypeError, OSError) as e:
                 self.fail(f"every_kind: {e!r}")
         writes = {(m, p) for m, p, kind, _ in request_kinds.KINDS if kind == request_kinds.WRITE}
@@ -76,7 +76,8 @@ class Replay(unittest.TestCase):
                 fw.W("/api/room/say", {"roomId": "<live>", "text": "from <side>"})])
         self.assertEqual([d["write"] for d in got["answersDiffer"]], [1])
         self.assertIn("from today", str(got["answersDiffer"]))
-        self.assertIn(f".ensemble/rooms/messages/{fw.LIVE}.jsonl", [d["file"] for d in got["stateDiffers"]])
+        # (The comparison names a room by its order, "room-id2": the two sides draw their own ids.)
+        self.assertRegex(" ".join(d["file"] for d in got["stateDiffers"]), r"\.ensemble/rooms/messages/room-id\d+\.jsonl")
         self.assertNotIn(".ensemble/settings.json", [d["file"] for d in got["stateDiffers"]])
 
 
