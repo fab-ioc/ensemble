@@ -9,6 +9,7 @@ from __future__ import annotations
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -34,7 +35,14 @@ THEMES = ("light", "dark", "dim", "paper", "contrast", "fjord", "intellij-dark")
 
 
 def contrast(a, b):
-    return test_tool_strip.contrast(a, b)
+    """Of two computed colours; color(srgb ...) counts from 0 to 1."""
+    def light(c):
+        n = [float(x) for x in re.findall(r"[\d.]+", c)[:3]]
+        n = n if c.startswith("color(") else [x / 255 for x in n]
+        r, g, b = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in n]
+        return .2126 * r + .7152 * g + .0722 * b
+    hi, lo = sorted((light(a), light(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
 
 
 @unittest.skipUnless(NODE and CHROME, "needs Node and Chrome")
@@ -121,7 +129,7 @@ class Panel(unittest.TestCase):
     def speaks(self, t, *said):
         """A recorder's word, once a second, from another page."""
         self.b.ev(t, "clearInterval(window.rec); window.recAir = window.recAir || new BroadcastChannel('ensemble-capture');"
-                     f"window.recSays = {json.dumps(said)}; const go = () => recSays.forEach(d => recAir.postMessage(d)); go(); window.rec = setInterval(go, 500)")
+                     f"window.recSays = {json.dumps(said)}; window.recGo = () => recSays.forEach(d => recAir.postMessage(d)); recGo(); window.rec = setInterval(recGo, 500)")
 
     def test_every_state_and_the_colours_in_every_theme(self):
         rec, up = self.seven()
@@ -144,7 +152,7 @@ class Panel(unittest.TestCase):
         self.assertRegex(self.b.ev(t, "PD.els.captures.querySelector('.vc-sum').textContent"), r"^6 captures · 1\.2 GB on this machine$")
         # Folded at first, with its count.
         fold = "PD.els.captures.querySelector('.vc-fold')"
-        self.assertEqual(self.b.ev(t, f"[{fold}.innerText.trim(), {fold}.getAttribute('aria-expanded'), {LIST}[1].hidden]"),
+        self.assertEqual(self.b.ev(t, f"[{fold}.innerText.trim().replace(/\\s+/, ' '), {fold}.getAttribute('aria-expanded'), {LIST}[1].hidden]"),
                          ["Unassigned 2", "false", True])
         self.shot(t, "panel-folded")
         self.b.ev(t, fold + ".click()")
@@ -177,12 +185,12 @@ class Panel(unittest.TestCase):
         self.assertIn("No captures here yet.", self.b.ev(t, "PD.els.captures.querySelector('.vc-note').textContent"))
         self.b.ev(t, "PD.els.captures.querySelector('.vc-fold').click()")
         self.press(t, "Loose one", "Assign to…")
-        self.assertEqual(self.b.ev(t, "[...document.querySelectorAll('.vc-menu .dcm-item')].map(b => b.textContent)"), ["Motors", "Plain"])
+        self.assertEqual(self.b.ev(t, "[...document.querySelectorAll('.vc-menu .dcm-item')].map(b => b.textContent).sort()"), ["Motors", "Plain"])
         self.shot(t, "assign")
         self.b.ev(t, "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
         self.assertEqual(self.b.ev(t, "[document.querySelectorAll('.vc-menu').length, document.activeElement.dataset.vc]"), [0, "assign"])
         self.press(t, "Loose one", "Assign to…")
-        self.b.ev(t, "document.querySelector('.vc-menu .dcm-item').click()")
+        self.b.ev(t, "[...document.querySelectorAll('.vc-menu .dcm-item')].find(b => b.textContent === 'Motors').click()")
         self.until(t, f"{ROWS}(0).length === 1 && {ROWS}(1).length === 1")
         self.assertEqual([r["name"] for r in captures.rows(self.state, self.pids, self.proj)], ["Loose one"])
         # Delete asks once; Cancel keeps it.

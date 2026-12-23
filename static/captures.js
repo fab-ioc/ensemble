@@ -162,7 +162,9 @@
   // ---- reading ----
   function shown() {
     const d = PD.dock;
+    if (PD.capturesSync) return false;      // being added it slides out for a moment
     if (!d || !document.body.classList.contains('po-dock') || d.title('captures') == null || !d.isShown('captures')) return false;
+    if (d.isAuto('captures') && d.flyOpen() !== 'captures') return false;      // on the strip, not slid out
     return !(document.hidden && el().ownerDocument.hidden);
   }
   async function get(url) {

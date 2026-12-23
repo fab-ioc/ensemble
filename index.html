@@ -18929,7 +18929,7 @@ function pdCapturesSync() {
     d.removePanel('captures');
     document.getElementById('po-dock-panels').appendChild(PD.els.captures);
     if (d.narrow() && front) d.activate('po-chat');
-  } finally { PD.capturesSync = false; }
+  } finally { PD.capturesSync = false; window.Captures?.sync(); }
 }
 // A click in a conversation's frame, told once it is over (session.html; the
 // frame is marked data-pressed meanwhile, which Dock's modalSelector counts as

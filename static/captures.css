@@ -27,7 +27,8 @@
 .vc-fold svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .vc-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 /* The transcript, in the page's dialog. */
-.vc-read { width: min(640px, calc(100vw - 80px)); }
+.vc-read { max-width: 100%; }
+.vc-read .actions { justify-content: flex-end; margin: 0; }
 .vc-lines { max-height: min(60vh, 560px); margin: var(--s-300) 0; padding-right: var(--s-200); overflow-y: auto; overscroll-behavior: contain; }
 .vc-lines:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); border-radius: var(--r-100); }
 .vc-lines p { display: flex; gap: var(--s-300); margin: 0 0 var(--s-200); font-size: var(--fs-300); line-height: 20px; }
