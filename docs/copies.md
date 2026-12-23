@@ -78,6 +78,11 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
   them has just ended.
 - **A lock with a `forget`** makes the other copies read the file again after every
   release, also one after which nothing was written.
+- **What a dead copy told** (its notes that a file changed) stays in the shared
+  database while any copy runs, and a copy that starts later reads all of it. Copies
+  that are replaced one after the other for weeks would let these rows grow.
+- **The window that picks a folder**: one at a time for each copy, so two copies can
+  each have one open on the hub's screen.
 - **The speed with the sharing on** was not measured on the whole hub, only off.
 - **An error of the sharing** never stops the hub's own work. It is printed once
   for each place, as `[copies] ...`.
