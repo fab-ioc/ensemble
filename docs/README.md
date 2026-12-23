@@ -24,6 +24,7 @@ These pages follow the dashboard as you use it. Every picture shows a fictional 
 - [Contributor guide](developer.md)
 - [What changed since N](changes.md): `/api/changes` and `/api/events`
 - [The front door](front-door.md): Starlette on uvicorn before today's server, off by default
+- [The requests the hub answers](requests.md): every kind, and which server answers it
 - [The database beside the files](database.md): what it holds, what is read from it, its checks and the way back
 - [The indexer helper](indexer.md): the program that reads transcripts and chats for the session list and the search
 - [Video captures](captures.md) (experimental): how recordings are stored, their transcripts and pictures, the addresses
