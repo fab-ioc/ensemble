@@ -13719,12 +13719,14 @@ def create_cs_session(description: str) -> tuple[bool, str, str]:
     return True, str(target), "ok"
 
 
-def _in_projects_root(path: str) -> bool:
-    """True if ``path`` is inside PROJECTS_ROOT (a layout-v2 project or task)."""
+def _in_projects_root(path: str, kept: bool = False) -> bool:
+    """True if ``path`` is inside PROJECTS_ROOT (a layout-v2 project or task).
+    ``kept``: a registered project's folder, asked for many times an answer, may
+    go through ``_real_root``; never a path a page sends."""
     if not path:
         return False
     try:
-        c = _real_root(path)
+        c = _real_root(path) if kept else os.path.normcase(os.path.realpath(path))
         r = _real_root(str(PROJECTS_ROOT))
     except OSError:
         return False
@@ -13778,7 +13780,7 @@ def project_home(project: dict, create: bool = True) -> str:
     place and never written to, and the project gets a home beside it."""
     ppath = project.get("path", "")
     home = project.get("home") or ""
-    if _in_projects_root(ppath) and (not home or _same_folder(home, ppath)):
+    if _in_projects_root(ppath, kept=True) and (not home or _same_folder(home, ppath)):
         return os.path.normpath(ppath)
     if not home:
         home = _free_home(project)

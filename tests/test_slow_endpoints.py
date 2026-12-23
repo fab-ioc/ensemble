@@ -100,6 +100,18 @@ class ReadableCheck(Hub):
         link.symlink_to(out)
         self.assertFalse(dashboard.workspace_access_ok(str(link)), "never from what was kept")
 
+    def test_a_new_project_s_folder_is_resolved_on_every_look(self):
+        home = Path(dashboard.find_project(self.ed)["path"])
+        out = Path(self.tmp.name) / "outside522b"
+        out.mkdir()
+        link = home / "link522b"
+        link.symlink_to(home)
+        with mock.patch.object(dashboard, "PROJECTS_ROOT", home):
+            self.assertTrue(dashboard._in_projects_root(str(link)))
+            link.unlink()
+            link.symlink_to(out)
+            self.assertFalse(dashboard._in_projects_root(str(link)))
+
     def test_same_answers_as_within(self):
         home = dashboard.find_project(self.ed)["path"]
         paths = [home, os.path.join(home, "a", "b.md"), str(Path(home).parent / "elsewhere"),

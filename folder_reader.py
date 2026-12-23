@@ -25,7 +25,7 @@ from pathlib import Path
 import app_version
 
 SMALL = 200         # entries walked in the hub itself; a folder with more goes to the program
-TIMEOUT_S = 60.0
+TIMEOUT_S = 20.0    # a walk of 43,000 files takes under a second; after this the hub walks by itself
 RUNS = 0            # programs started (the tests count them)
 
 
@@ -37,14 +37,17 @@ def run(what: str, *args):
     if not app_version.packaged():
         argv = [argv[0], "-X", "utf8", *argv[1:]]
     try:
-        with tempfile.TemporaryFile() as ask, tempfile.TemporaryFile() as answer:
+        with tempfile.TemporaryFile() as ask, tempfile.TemporaryFile() as answer, \
+                tempfile.TemporaryFile() as said:
             ask.write(json.dumps([what, *args]).encode("ascii"))
             ask.seek(0)
             RUNS += 1
-            code = subprocess.run(argv, stdin=ask, stdout=answer, stderr=subprocess.DEVNULL, timeout=TIMEOUT_S,
+            code = subprocess.run(argv, stdin=ask, stdout=answer, stderr=said, timeout=TIMEOUT_S,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
             if code != 0:
-                raise ValueError(f"exit code {code}")
+                said.seek(0)
+                last = said.read().decode("utf-8", "replace").strip().splitlines()[-1:]
+                raise ValueError(": ".join([f"exit code {code}", *last]))
             answer.seek(0)
             return marshal.loads(answer.read())
     except (OSError, ValueError, EOFError, TypeError, subprocess.SubprocessError) as e:

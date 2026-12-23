@@ -2,6 +2,7 @@
 do not queue for the hub's lock; the answers are the same as before."""
 import own_home  # noqa: F401  (first: this run gets its own home)
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -111,6 +112,19 @@ class BigFolder(unittest.TestCase):
             self.assertEqual(project_docs.list_documents_cached(str(self.docs)), want)
             self.assertEqual(file_refs._walk(str(self.docs), 40000)[1], 2 * self.N)
         self.assertIn("[folder-reader] documents: ", said.call_args_list[0][0][0])
+
+    def test_a_program_that_fails_is_named_and_the_hub_walks_itself(self):
+        want = project_docs.list_documents(str(self.docs))
+        for body, reason in (("import sys; sys.exit('no such module')", "exit code 1: no such module"),
+                             ("import sys; sys.stdout.buffer.write(b'{')", "EOFError"),
+                             ("pass", "EOFError"),
+                             ("import time; time.sleep(30)", "TimeoutExpired")):
+            prog = self.docs.parent / "prog.py"
+            prog.write_text(body, encoding="utf-8")
+            with mock.patch.object(folder_reader.app_version, "script_argv", lambda *a: [sys.executable, str(prog)]), \
+                    mock.patch.object(folder_reader, "TIMEOUT_S", 1.0), mock.patch("builtins.print") as said:
+                self.assertEqual(project_docs.list_documents_cached(str(self.docs)), want, reason)
+            self.assertIn(reason, said.call_args_list[0][0][0])
 
     def test_a_small_folder_starts_no_program(self):
         small = self.docs / "run1"
