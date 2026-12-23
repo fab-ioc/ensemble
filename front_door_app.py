@@ -1,8 +1,9 @@
 """The front door: Starlette on uvicorn, today's server behind it (ED-500).
 
 ``over(HubServer)`` is a HubServer whose ``serve_forever`` runs uvicorn on the
-listening socket. A few routes are answered here, on the event loop (NATIVE);
-every other request goes to today's server, unchanged, over a *link*.
+listening socket. Every read (request_kinds.moved) is answered here: two on the
+event loop (NATIVE), the rest by today's Handler on a thread (Reads). Every
+other request goes to today's server, unchanged, over a *link*.
 
 A link is a socket pair, not a port. Today's server gets one end as if it had
 accepted it, with the client's own address and the address the client
@@ -12,9 +13,9 @@ front door can make a link, and no header says who the client is, so passing
 through can neither gain nor lose a right. Each client connection has at most
 one link, kept between its requests, and it ends with the connection.
 
-The routes answered here ask today's Handler the same questions, not a copy of
-them: a Handler with no socket runs its own ``_gate`` and ``_startup_hold`` and
-writes its answer to memory (_Asked).
+What is answered here is today's Handler's own answer, not a copy of its code: a
+Handler with no socket runs its own ``_gate``, ``_startup_hold`` and ``do_GET``
+and writes to memory (_Asked).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import http.client
 import io
 import logging
 import os
+import queue
 import re
 import socket
 import sys
@@ -43,6 +45,7 @@ import change_watch
 import changes
 import front_door
 import hub_metrics
+import request_kinds
 
 HEAD_MAX = 1 << 18              # a request's or an answer's headers, at most
 CHUNK = 1 << 16
@@ -50,9 +53,12 @@ CHUNK = 1 << 16
 # as it can: each turn may wait for a busy thread to give up the interpreter.
 PIECE = 1 << 20
 STOP_S = 2.0                    # a stopping server waits this long for answers being sent
-# Answered here only as a GET of exactly this path; anything else about them
-# (a HEAD, an escaped spelling) is today's server's to answer.
-NATIVE = ("/api/health", "/api/metrics", "/api/changes", "/api/events")
+LINE_MAX = 1 << 16              # http.server's own limit of a request line
+BODY_MAX = 1 << 20              # a question's body, held here; a longer one passes through
+BODY_S = 30.0                   # and it has to be here, whole, this long after its headers
+# Answered on the event loop, only as a GET of exactly this path; anything else
+# about them (a HEAD, an escaped spelling) goes the way of every other request.
+NATIVE = ("/api/changes", "/api/events")
 
 
 def versions() -> str:
@@ -183,6 +189,13 @@ def _target(scope) -> str:
     return raw.decode("latin-1")
 
 
+def _refused(scope) -> bool:
+    """Whether today's server refuses the request line before its Handler has it
+    (a 414, a 505): it passes through, to be refused there."""
+    n = len(scope["method"]) + len(_target(scope)) + len("  HTTP/1.1\r\n")
+    return n > LINE_MAX or not scope["http_version"].startswith("1.")
+
+
 def _head_lines(scope, skip=()) -> bytes:
     return b"".join(k + b": " + v + b"\r\n" for k, v in scope["headers"] if k not in skip)
 
@@ -309,13 +322,45 @@ def _timed(scope, began: float) -> None:
 
 
 class _Address:
-    """What a Handler asks of its connection here: the hub's own address."""
+    """What a Handler asks of its connection here: the hub's own address, and
+    whether the client is still there (hub_metrics)."""
 
-    def __init__(self, here):
-        self._here = here
+    def __init__(self, conn: Connection):
+        self._conn = conn
 
     def getsockname(self):
-        return self._here
+        return self._conn.here
+
+    def gone(self) -> bool:
+        return self._conn.lost
+
+    def settimeout(self, seconds) -> None:
+        pass                        # a request's body is in memory: nothing to wait for
+
+
+class _Sink:
+    """What a Handler writes, kept as it wrote it: a list of ten megabytes is
+    not copied on its way out."""
+
+    def __init__(self, conn: Connection):
+        self.conn, self.pieces = conn, []
+
+    def write(self, data) -> int:
+        if self.conn.lost:
+            raise BrokenPipeError("the client left")    # as its socket would say
+        self.pieces.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def answer(self):
+        """(status, headers, body)."""
+        if not self.pieces:
+            raise BadHead(b"")
+        head, _, first = self.pieces[0].partition(b"\r\n\r\n")   # the head is one write
+        body = [p for p in (first, *self.pieces[1:]) if p]
+        return (*_parse_head(head), body[0] if len(body) == 1 else b"".join(body))
 
 
 class _Asked:
@@ -325,13 +370,18 @@ class _Asked:
     def __init__(self, front, scope):
         conn = scope["state"]["connection"]
         h = self.h = front.RequestHandlerClass.__new__(front.RequestHandlerClass)
-        h.server, h.client_address, h.connection = front, conn.peer, _Address(conn.here)
+        h.server, h.client_address, h.connection = front, conn.peer, _Address(conn)
         h.command, h.path = scope["method"], _target(scope)
         h.request_version = "HTTP/" + scope["http_version"]
         h.requestline = f"{h.command} {h.path} {h.request_version}"
         h.headers = http.client.parse_headers(io.BytesIO(_head_lines(scope) + b"\r\n"))
-        h.rfile, h.wfile = io.BytesIO(), io.BytesIO()
+        self.has_body(b"")
+        # Kept here too: a HEAD puts a sink of its own over h.wfile.
+        self.out = h.wfile = _Sink(conn)
         h.close_connection = False
+
+    def has_body(self, body: bytes) -> None:
+        self.h.rfile = self.h.server.hub._RequestBody(io.BytesIO(body), len(body))
 
     def let_in(self) -> bool:
         return self.h._gate() and not self.h._startup_hold()
@@ -340,22 +390,159 @@ class _Asked:
         return parse_qs(urlparse(self.h.path).query).get(name, [""])[0]
 
     async def send(self, send, more_body: bool = False) -> None:
-        head, _, body = self.h.wfile.getvalue().partition(b"\r\n\r\n")
-        status, headers = _parse_head(head)
+        status, headers, body = self.out.answer()
         await send({"type": "http.response.start", "status": status, "headers": headers})
         await send({"type": "http.response.body", "body": body, "more_body": more_body})
 
 
-class Native:
-    """A route answered here."""
+class Workers:
+    """Threads for answers that may wait for a file, git or a lock. One more
+    whenever none is free, as today's server has one per connection: a stuck
+    read holds up no other. Not an executor: that has a limit, and its threads
+    are waited for when the hub ends."""
 
-    def __init__(self, front, path: str, answer):
-        self.front, self.path, self.answer = front, path.encode(), answer
+    def __init__(self, idle_s: float = 15.0):
+        self.idle_s = idle_s
+        self._lock = threading.Lock()
+        self._jobs: queue.SimpleQueue = queue.SimpleQueue()
+        self._free = 0              # threads waiting for a job that no job was put for
+
+    def submit(self, job) -> None:
+        with self._lock:
+            if self._free:
+                self._free -= 1
+                self._jobs.put(job)
+                return
+        threading.Thread(target=self._run, args=(job,), name="front-door-read", daemon=True).start()
+
+    def _run(self, job) -> None:
+        while True:
+            job()
+            job = None              # its answer may be megabytes
+            with self._lock:
+                self._free += 1
+            while job is None:
+                try:
+                    job = self._jobs.get(timeout=self.idle_s)
+                except queue.Empty:
+                    with self._lock:
+                        if self._free:
+                            self._free -= 1
+                            return
+                    # A job was put as this thread gave up: it, or another free one, takes it.
+
+    async def run(self, what):
+        """``what()`` on a thread; its result, or what it raised."""
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+
+        def tell(result, error) -> None:
+            if done.done():
+                return              # nobody waits any more
+            if error is None:
+                done.set_result(result)
+            else:
+                done.set_exception(error)
+
+        def job() -> None:
+            result = error = None
+            try:
+                result = what()
+            except BaseException as e:  # noqa: BLE001 - raised where it is awaited
+                error = e if isinstance(e, Exception) else RuntimeError(repr(e))
+            with contextlib.suppress(RuntimeError):     # the loop has ended
+                loop.call_soon_threadsafe(tell, result, error)
+
+        self.submit(job)
+        return await done
+
+
+def _body_length(scope) -> int | None:
+    """The length of a request's body; None when its headers do not say."""
+    sent = {k: v for k, v in scope["headers"] if k in (b"content-length", b"transfer-encoding")}
+    raw = sent.get(b"content-length", b"" if scope["method"] == "POST" else b"0")
+    return int(raw) if raw.isdigit() and b"transfer-encoding" not in sent else None
+
+
+async def _whole_body(receive) -> bytes | None:
+    """A request's body; None when its client left before the end of it."""
+    pieces, more = [], True
+    while more:
+        msg = await receive()
+        if msg["type"] != "http.request":
+            return None
+        pieces.append(msg["body"])
+        more = msg["more_body"]
+    return b"".join(pieces)
+
+
+class Reads:
+    """Every request without a route of its own: a read (request_kinds.moved)
+    is answered here, by today's Handler on a thread; the rest passes through."""
+
+    def __init__(self, front):
+        self.front, self.workers = front, Workers()
+
+    def takes(self, scope) -> bool:
+        raw = scope["raw_path"]
+        if not raw.startswith(b"/") or raw.startswith(b"//") or _refused(scope):
+            return False            # today's server has its own reading of these
+        if not request_kinds.moved(scope["method"], urlparse(_target(scope)).path):
+            return False
+        length = _body_length(scope)
+        return length is not None and length <= (BODY_MAX if scope["method"] == "POST" else 0)
+
+    def _let_in(self, scope) -> bool:
+        """The access check alone, on a Handler of its own: what it writes is dropped."""
+        try:
+            return _Asked(self.front, scope).h.lets_in_post()
+        except BrokenPipeError:     # refused, and the client has left
+            return False
 
     async def __call__(self, scope, receive, send) -> None:
-        if (scope["method"] != "GET" or scope["raw_path"] != self.path
-                or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
+        if not self.takes(scope):
             await pass_through(scope, receive, send)
+            return
+        began = time.monotonic()
+        try:
+            asked = _Asked(self.front, scope)
+        except http.client.HTTPException:   # too many headers, or too long: a 431
+            await pass_through(scope, receive, send)
+            return
+        conn: Connection = scope["state"]["connection"]
+        # Who has no access is refused without waiting for the body, by the
+        # answer below: the same checks refuse there before they read it.
+        if scope["method"] == "POST" and self._let_in(scope):
+            try:
+                body = await asyncio.wait_for(_whole_body(receive), BODY_S)
+            except asyncio.TimeoutError:
+                body = None
+                await conn.hang_up()
+            if body is None:        # the client left, or stalled, before it had asked
+                hub_metrics.record(hub_metrics.route_of("POST", asked.h.path), time.monotonic() - began, True)
+                return
+            asked.has_body(body)
+        try:
+            if await self.workers.run(asked.h.answer_in_memory):
+                await asked.send(send)
+            else:
+                await conn.hang_up()
+        except BadHead:
+            await conn.hang_up()
+        finally:
+            _answered(scope, began)
+
+
+class Native:
+    """A route answered here, on the event loop."""
+
+    def __init__(self, front, path: str, answer, otherwise):
+        self.front, self.path, self.answer, self.otherwise = front, path.encode(), answer, otherwise
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (scope["method"] != "GET" or scope["raw_path"] != self.path or _refused(scope)
+                or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
+            await self.otherwise(scope, receive, send)
             return
         began = time.monotonic()
         try:
@@ -370,29 +557,11 @@ class Native:
                 await asked.send(send)
                 if self.answer is _events:
                     _timed(scope, began)
+        except BrokenPipeError:
+            pass                    # the client left meanwhile
         finally:
             if self.answer is not _events:      # it says so itself, at its first message
                 _timed(scope, began)
-
-
-async def _health(asked, scope, send, began) -> None:
-    # Off the loop: it reads the database's status file.
-    asked.h._send_json(200, await asyncio.to_thread(asked.h.server.hub.health_payload))
-    await asked.send(send)
-
-
-async def _metrics(asked, scope, send, began) -> None:
-    # Off the loop: it sorts every endpoint's samples.
-    asked.h._send_json(200, await asyncio.to_thread(_snapshot))
-    await asked.send(send)
-
-
-def _snapshot() -> dict:
-    hub_metrics.begin("GET", "/api/metrics")    # it lists itself among the open requests
-    try:
-        return hub_metrics.snapshot()
-    finally:
-        hub_metrics.end(None)                   # counted by _timed
 
 
 async def _changes(asked, scope, send, began) -> None:
@@ -441,14 +610,15 @@ async def _read(link: Link) -> bytes:
 
 
 def make_app(front) -> Starlette:
-    """The routes answered here, then today's server for everything else."""
-    routes = []
+    """What is answered here, then today's server for everything else."""
+    routes, default = [], pass_through
     if issubclass(front.RequestHandlerClass, front.hub.Handler):
-        for path, answer in zip(NATIVE, (_health, _metrics, _changes, _events)):
-            routes.append(Route(path, Native(front, path, answer)))
+        default = Reads(front)
+        for path, answer in zip(NATIVE, (_changes, _events)):
+            routes.append(Route(path, Native(front, path, answer, default)))
     app = Starlette(routes=routes)
     # Not a Mount("/"): "OPTIONS *" and "GET http://host/path" are outside it.
-    app.router.default = pass_through
+    app.router.default = default
     app.router.redirect_slashes = False
     return app
 

@@ -47,6 +47,12 @@ class Probe(dashboard.Handler):
             return
         if self.path == "/x/silent":
             return
+        if self.path == "/x/idle":
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"idle")
+            return
         super().do_GET()
 
 
@@ -136,14 +142,14 @@ class KeepAlive(Base):
         c = self.conn()
         r, body = self.ask(c, "GET", "/static/hl.js")
         self.assertEqual(r.status, 200)
-        etag = r.headers["ETag"]
+        etag, sock = r.headers["ETag"], c.sock
         r, body = self.ask(c, "GET", "/static/hl.js", headers={"If-None-Match": etag})
         self.assertEqual((r.status, body), (304, b""))
         r, body = self.ask(c, "GET", "/static/hl.js", headers={"If-None-Match": '"other", ' + etag})
         self.assertEqual(r.status, 304)
         r, body = self.ask(c, "GET", "/static/nothing-here.js")
         self.assertEqual(r.status, 404)
-        self.assertEqual(self.server.accepted, 1)
+        self.assertIs(c.sock, sock)
 
     def test_an_answer_without_a_length_closes_its_connection(self):
         c = self.conn()
@@ -209,13 +215,15 @@ class KeepAlive(Base):
 
 class IdleAndShutdown(Base):
     def idle_conns(self, n):
+        # An address the hub does not have: the front door answers the reads
+        # itself, and then no thread is held for the connection.
         socks = []
         for _ in range(n):
             s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
             self.addCleanup(s.close)
-            s.sendall(b"GET /api/projects?fields=po HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            s.sendall(b"GET /x/idle HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             got = b""
-            while not got.endswith(b"]}"):
+            while not got.endswith(b"idle"):
                 got += s.recv(4096)
             socks.append(s)
         return socks

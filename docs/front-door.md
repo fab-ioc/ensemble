@@ -5,8 +5,8 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 - **today's server alone** (the default): Python's own threaded HTTP server in
   `dashboard.py`;
 - **the front door**: Starlette on uvicorn (`front_door_app.py`), with today's
-  server behind it in the same process. It answers a few routes itself and
-  passes every other request on unchanged. Later steps move more routes over.
+  server behind it in the same process. It answers every read itself and
+  passes every other request on unchanged. Later steps move the rest over.
 
 ## Turn it on
 
@@ -34,10 +34,39 @@ is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
-A `GET` of exactly `/api/health`, `/api/metrics`, `/api/changes` or
-`/api/events`. Any other method or spelling goes to today's server. These routes
-run today's own access check and startup answer, so there is one set of rules.
-A live line (`/api/events`) holds no thread.
+Every read: the pages and their files, the lists, chats, files, git and settings
+([the whole list](requests.md), from `request_kinds.py`), and the live line.
+Writes, terminals' streams, downloads and captures' videos pass through.
+
+There is no second copy of an answer's code. The front door gives the request to
+today's own `Handler`, without a socket: it runs its access check, its startup
+answer and its `do_GET`, and what it writes is kept in memory and sent. So both
+servers have one set of rules and one answer.
+
+- `/api/changes` and `/api/events` are answered on the front door's own thread;
+  an open live line holds no thread.
+- Every other read runs on a thread of its own, because it may wait for a file,
+  git or a lock. A free one is used again and ends after 15 idle seconds. There
+  is no limit, so a stuck read holds up no other.
+- A read that fails ends the client's connection with no answer and leaves its
+  traceback in the log, as on today's server.
+- A question (`POST`) from a client without access is refused at once, without
+  waiting for its body; today's server waits up to 10 seconds for it first. A
+  client with access has 30 seconds to send the whole body, then its connection
+  ends without an answer; today's server waits without a limit.
+- `/api/metrics`, the `[slow]` lines and a read that stops because its client
+  left work as on today's server.
+
+A few reads still pass through: one that comes with a body it should not have, a
+question (`POST`) without a length or longer than 1 MiB, a target that is not
+a plain path (`http://host/…`, `//…`), and a request line today's server refuses
+(over 64 KiB, or not HTTP/1; for the second the client gets no answer, only the end).
+
+Three things differ from today's server, for reads and for what passes through:
+uvicorn refuses with a `400` what it cannot read (`HTTP/0.9`, a `Content-Length: +0`),
+sends no `100 Continue` before a request without a body, and gives no answer to a
+client that shuts down its sending side as soon as it has asked. No browser and no
+agent of the hub does any of them.
 
 ## How a request passes through
 
@@ -63,13 +92,28 @@ with it.
 
 ## What it costs
 
-One client: well under a millisecond an answer at the median, about one for
-the board's lists. Many at once cost more: the front door is one thread in
-today's server's process, and each step of an answer waits while another thread
-holds the interpreter. Eight clients asking for the whole session list
-(`/api/sessions`) at once waited about 260 ms each instead of 60 (12-22). The
-speed check, a browser on the PO's chat, passes. A front door in a process of
-its own would not have that wait.
+Measured on a copy of a real hub, 2026-12-23, with the reads answered here
+(#502), today's server -> front door, in ms:
+
+| Endpoint | 1 client, median | 1 client, p95 | 8 clients, median | 8 clients, p95 |
+|---|---|---|---|---|
+| `/api/health` | 0.8 -> 1.5 | 1.4 -> 2.1 | 9.9 -> 16.8 | 19 -> 29 |
+| `/api/changes` | 0.3 -> 0.4 | 0.4 -> 0.5 | 2.0 -> 8.0 | 3.3 -> 10 |
+| `/api/live` | 0.8 -> 1.3 | 0.8 -> 1.5 | 5.3 -> 9.2 | 11 -> 16 |
+| `/api/attention` | 0.8 -> 1.4 | 1.0 -> 1.6 | 6.5 -> 12 | 31 -> 35 |
+| `/api/projects` | 11 -> 16 | 28 -> 38 | 218 -> 229 | 270 -> 298 |
+| `/api/sessions` | 16 -> 22 | 34 -> 39 | 89 -> 246 | 213 -> 374 |
+| `/` | 3.4 -> 4.3 | 7.7 -> 8.3 | 41 -> 53 | 66 -> 80 |
+
+A recorded session of the pages (2860 reads per server), replayed at three times
+its pace: median 36 -> 68, p95 632 -> 539.
+
+So one small answer costs about half a millisecond more, a board list about
+six. Many at once cost more: the front door is one thread in today's server's
+process, and each step of an answer waits while another thread holds the
+interpreter. The session list with eight clients shows it most, and did before
+the reads moved here (60 -> 260 in #500). A front door in a process of its own
+would not have that wait.
 
 ## In the app builds
 
