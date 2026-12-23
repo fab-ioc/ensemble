@@ -52,10 +52,14 @@ PNG = base64.b64encode(bytes.fromhex(
     "0005fe02fea7354b0000000049454e44ae426082")).decode()
 
 
-def W(path, body=None, keep=None, method="POST", raw=None, who="page"):
+P256 = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"        # a key a browser could send
+
+
+def W(path, body=None, keep=None, method="POST", raw=None, who="page", until=None):
     """A write of the recording. <name> in its path or body is a name kept from an earlier answer; keep: {name:
-    where in this answer}. who: page, agent (the task's token) or live (that of the chat whose agent runs)."""
-    return {"path": path, "body": body, "keep": keep or {}, "method": method, "raw": raw, "who": who}
+    where in this answer}. who: page, agent (the task's token) or live (that of the chat whose agent runs).
+    until: (name, value) of the answer to ask again for, of what runs on after an answer."""
+    return {"path": path, "body": body, "keep": keep or {}, "method": method, "raw": raw, "who": who, "until": until}
 
 
 def tool(name, who="agent", **arguments):
@@ -93,7 +97,7 @@ WRITES = [
       {"po": "room.id"}),
     W("/api/projects/po", {"projectId": "<project>", "roomId": "<po>"}),
     W("/api/room/new", {"title": "A task <n>", "task": "Do it.", "projectId": "<project>", "agents": ONE,
-                        "start": False, "priority": 2}, {"task": "room.id", "who": "room.participants.1.identity"}),
+                        "start": False, "priority": 2}, {"task": "room.id", "who": "room.participants.0.identity"}),
     W("/api/room/new", {"title": "Loose <n>", "task": "x", "agents": ONE, "start": False}, {"loose": "room.id"}),
     W("/api/room/new", {"title": "", "task": "", "projectId": "none", "agents": []}),
     W("/api/projects/assign", {"sessionId": "<loose>", "projectId": "<second>"}),
@@ -112,7 +116,7 @@ WRITES = [
     card("When does the shop open tomorrow?"),
     card("Who pays for the paint?"),
     look("task", {"m0": "messages.-1.id"}),
-    look("live", {"m1": "messages.-3.id", "m2": "messages.-2.id", "m3": "messages.-1.id"}),
+    look("live", {"m1": "messages.asking.-3.id", "m2": "messages.asking.-2.id", "m3": "messages.asking.-1.id"}),
     W("/api/room/ask", {"roomId": "<live>", "mid": "<m1>", "n": 0, "option": "Red"}),
     W("/api/room/ask/undo", {"roomId": "<live>", "mid": "<m1>", "n": 0}),
     W("/api/room/ask/close", {"roomId": "<live>", "mid": "<m2>", "n": 0}),
@@ -123,17 +127,16 @@ WRITES = [
     W("/api/room/say", {"roomId": "<task>", "text": "One thing: é日本"}),
     W("/api/room/say", {"roomId": "<live>", "text": "First thread\n\nmore of it"}),
     W("/api/room/say", {"roomId": "<live>", "text": "Second"}),
-    W("/api/room/notify", {"roomId": "<live>", "sender": "build", "text": "The build is done"}),
     tool("chat_send", who="live", message="An answer of the PO", to="user"),
-    look("live", {"p1": "messages.-1.id"}),
+    W("/api/room/notify", {"roomId": "<live>", "sender": "build", "text": "The build is done"}),
     W("/api/room/attachment?room=<task>&name=note.txt", raw=b"some text\n" * 4000),
     W("/api/room/points", {"roomId": "<task>", "id": "P1", "action": "drop"}),
     W("/api/room/points", {"roomId": "<task>", "id": "P1", "action": "reopen"}),
     W("/api/room/points/seen", {"roomId": "<task>", "mids": ["<m0>"], "ids": ["P1"], "how": "screen"}),
     W("/api/room/points/decisions", {"roomId": "<task>", "action": "clear"}),
     W("/api/room/topics", {"roomId": "<live>"}),
-    W("/api/room/thread/suggest?id=<live>&mid=<p1>", keep={"offered": "items.0.id"}, method="GET"),
-    W("/api/room/thread/make", {"roomId": "<live>", "mid": "<p1>", "ids": ["<offered>"], "title": "Made"}, {"thread": "thread"}),
+    W("/api/room/thread/suggest?id=<live>&mid=<session>:2", keep={"offered": "items.0.id"}, method="GET"),
+    W("/api/room/thread/make", {"roomId": "<live>", "mid": "<session>:2", "ids": ["<offered>"], "title": "Made"}, {"thread": "thread"}),
     W("/api/room/thread/name", {"roomId": "<live>", "thread": "<thread>", "name": "Plan"}),
     W("/api/room/thread/seen", {"roomId": "<live>", "thread": "<thread>"}),
     W("/api/room/threads", {"roomId": "<live>", "action": "archive", "threads": ["<thread>"]}),
@@ -189,15 +192,16 @@ WRITES = [
     W("/api/chat-scheme", {"cwd": "<home>", "on": True}),
     W("/api/theme", {"cwd": "<home>", "theme": "none"}),
     W("/api/page-log", {"what": "page", "msg": "a line"}),
-    W("/api/notify/subscribe", {"endpoint": "https://push.example/<n>", "label": "Phone", "subscription": {
-        "endpoint": "https://push.example/<n>", "keys": {"p256dh": "BA" + "A" * 85, "auth": "A" * 22}}}),
-    W("/api/notify/seen", {"endpoint": "https://push.example/<n>", "front": True}),
-    W("/api/notify/remove", {"endpoint": "https://push.example/none", "id": "none"}),
-    W("/api/notify/test", {"endpoint": "https://push.example/none"}),
-    W("/api/notify/unsubscribe", {"endpoint": "https://push.example/<n>"}),
+    W("/api/notify/subscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/<n>", "label": "Phone", "subscription": {
+        "endpoint": "https://fcm.googleapis.com/fcm/send/<n>", "keys": {"p256dh": P256, "auth": "A" * 22}}}),
+    W("/api/notify/seen", {"endpoint": "https://fcm.googleapis.com/fcm/send/<n>", "front": True}),
+    W("/api/notify/remove", {"endpoint": "https://fcm.googleapis.com/fcm/send/none", "id": "none"}),
+    W("/api/notify/test", {"endpoint": "https://fcm.googleapis.com/fcm/send/none"}),
+    W("/api/notify/unsubscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/<n>"}),
     W("/api/move-check", {"repair": False}),
     W("/api/claude-retention/keep"),
-    W("/api/prune/scan", {"days": 0, "groups": None}),
+    W("/api/prune/scan", {"days": 3650, "groups": None}),
+    W("/api/prune", method="GET", until=("running", "")),
     W("/api/prune/run", {"ids": [], "actions": {}}),
     W("/api/prune/cancel"),
     W("/api/database", {"do": "check"}),
@@ -269,6 +273,7 @@ SETTINGS = {"experimental": True, "setupWizardDone": True, "backupRemote": ""}
 
 
 LIVE = "room-00000bee"      # the chat of a PO whose agent runs (perf_hub's stand-in)
+SESSION = "5e550000-0503-4503-8503-000000000503"     # its session, which the chat's threads are read from
 
 
 def seed(home: Path) -> None:
@@ -288,10 +293,20 @@ def seed(home: Path) -> None:
         "id": LIVE, "no": 9001, "title": "Bicycle", "spec": "", "projectId": "proj-replay", "createdAt": 5, "updatedAt": 5,
         "mode": "solo", "status": "active", "hopCount": 0, "maxHops": 24, "waitingFor": "",
         "tokens": {"replay-token": "claude"}, "participants": [
-            {"identity": "claude", "kind": "agent", "agent": "claude", "role": "ProductOwner"},
+            {"identity": "claude", "kind": "agent", "agent": "claude", "role": "ProductOwner",
+             "sessionId": SESSION},
             {"identity": "user", "kind": "human"}],
         "messages": [{"id": "m1", "ts": 100, "from": "user", "to": "claude", "text": "the brakes squeal"}]}),
         encoding="utf-8")
+    cwd = str(home / "demo")
+    turns = home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{SESSION}.jsonl"
+    turns.parent.mkdir(parents=True)
+    at = time.strftime("%Y-%m-%dT%H:%M:", time.gmtime(time.time() - 600))
+    turns.write_text("".join(json.dumps({
+        "type": role, "timestamp": f"{at}{n:02}.000Z", "sessionId": SESSION, "cwd": cwd, "uuid": f"{SESSION[:-2]}{n:02}",
+        "message": {"role": role, "content": text if role == "user" else [{"type": "text", "text": text}]}}) + "\n"
+        for n, (role, text) in enumerate([("user", "Paint the door"), ("assistant", "It is painted."),
+                                          ("user", "And the window?"), ("assistant", "Tomorrow.")], 1)), encoding="utf-8")
 
 
 def made_up(home: Path) -> None:
@@ -327,7 +342,7 @@ class Hub:
         with open(self.log, "wb") as log:
             self.process = subprocess.Popen(
                 [sys.executable, str(ROOT / "tools" / "perf_hub.py"), "--home", str(home), "--port", str(self.port),
-                 "--out", str(out), "--live", LIVE], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, cwd=str(ROOT))
+                 "--out", str(out), "--live", LIVE, "--backup"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, cwd=str(ROOT))
 
     def said(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
@@ -366,7 +381,7 @@ class Hub:
         f = self.home / ".ensemble" / "rooms" / f"{self.names.get(room)}.json"
         return next(iter(json.loads(f.read_text(encoding="utf-8")).get("tokens") or {}), "none")
 
-    def send(self, w: dict):
+    def send(self, w: dict, end: float = 0):
         """(the answer, the seconds it took)"""
         headers = {"Content-Type": "application/json"}
         if w["who"] == "page":
@@ -377,13 +392,23 @@ class Hub:
             None if w["body"] is None else json.dumps(self.fill(w["body"])).encode()
         path = self.fill(w["path"], as_url=True)
         t = time.perf_counter()
-        answer = ask(self.port, w["method"], path, headers, body, self.conn)
+        try:
+            answer = ask(self.port, w["method"], path, headers, body, self.conn)
+        except OSError as e:
+            raise SystemExit(f"{self.home}: {w['method']} {path}: {e!r}") from e
         took = time.perf_counter() - t
+        if w["until"] and json.loads(answer[2]).get(w["until"][0]) != w["until"][1]:
+            if time.monotonic() > (end or time.monotonic() + 60):
+                raise SystemExit(f"{w['path']} is still not {w['until']}: {answer[2][:600]!r}")
+            time.sleep(0.05)
+            return self.send(w, end or time.monotonic() + 60)
+        if answer[0] >= 400:        # today's server may hang up after a refusal, and does not say so
+            self.conn.close()
         for name, where in w["keep"].items():
             x = json.loads(answer[2] or b"null")
             try:
                 for k in where.split("."):
-                    x = x[int(k)] if isinstance(x, list) else x[k]
+                    x = [m for m in x if m.get("asks")] if k == "asking" else x[int(k)] if isinstance(x, list) else x[k]
             except (KeyError, IndexError, TypeError):
                 raise SystemExit(f"{w['path']} has no {where}: {answer[0]} {answer[2][:600]!r}")
             self.names[name] = str(x)
@@ -392,7 +417,8 @@ class Hub:
     # What a hub makes up: an id is named by when it was first seen, a time by being one.
     ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
                     r"|(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])|(?<![0-9A-Za-z])[0-9a-f]{32}(?![0-9A-Za-z])"
-                    r"|(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{8,16}(?![0-9A-Za-z])")
+                    r"|(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{8,24}(?![0-9A-Za-z])"
+                    r"|(?<=ensemble_captures_PORT=)[\w-]{43}(?=;)")
     WHEN = re.compile(r"\b20\d\d-\d\d-\d\d[T ]\d\d[:.]\d\d([:.]\d\d)?([.,]\d+)?(Z|[+-]\d\d:?\d\d)?")
 
     def plain(self, x):
@@ -411,6 +437,8 @@ class Hub:
         x = x.replace(str(self.home), "HOME").replace(str(self.home).replace("/", "-"), "HOME")
         x = re.sub(rf"\b{self.port}\b", "PORT", x)
         x = self.WHEN.sub("TIME", x)
+        x = re.sub(r":\d+:1[789]\d{17}\b", ":SIZE:TIME", x)       # a chat's file: its size is that of the times in it
+        x = re.sub(rf"\b(ensemble_\w+_){self.port}=", r"\1PORT=", x)
         x = re.sub(r"\b1[789]\d{8}(\d{3}|\.\d+)?\b", "TIME", x)
         for token, name in self.tokens().items():
             x = x.replace(token, name)
@@ -430,7 +458,7 @@ class Hub:
     # --- what it saved ---------------------------------------------------------
     # Its own process's, or measurements of it: not what a write saved.
     OWN = re.compile(r"^\.ensemble/(logs|cache|usage|update|pace-history\.json|geometries\.json|editors\.json"
-                     r"|access-token\.txt|hub\.lock|restart-drain\.json)(/|$)|/\.git/|-(wal|shm|journal)$|\.lock$|\.tmp$")
+                     r"|access-token\.txt|hub\.lock|restart-drain\.json)(/|$)|/\.(git|history)/|-(wal|shm|journal)$|\.lock$|\.tmp$")
 
     def files(self) -> dict:
         return {str(f.relative_to(self.home)): f for d in (self.home / x for x in os.listdir(self.home)) if not d.is_symlink()
@@ -468,6 +496,13 @@ class Hub:
             if before.get(n) == hashlib.sha256(data).hexdigest():
                 continue
             out[self.plain(n)] = self.contents(files[n], data)
+        for d in sorted(self.home.glob("EnsembleProjects/**/.*")):
+            if d.name in (".git", ".history") and d.is_dir():       # a repository: its commits and the files of each
+                git = subprocess.run(["git", "--git-dir", str(d), "log", "--name-status", "--format=commit %an: %B"],
+                                     capture_output=True, encoding="utf-8", errors="replace")
+                log = git.stdout or f"none: {git.returncode}"       # 128: nothing committed yet
+                out["history of " + self.plain(str(d.parent.relative_to(self.home)))] = [
+                    sorted(c.splitlines()) for c in self.plain(log).split("commit ")]
         out["(gone)"] = sorted(self.plain(n) for n in before if n not in files)
         return out
 
@@ -491,10 +526,21 @@ class Hub:
             return self.plain(text)
 
 
-def unlike(a, b) -> dict:
-    """{where: [today's, the front door's]} of the values that differ."""
+# Values two hubs never share, by the address or file and the value's name: a theme drawn at random; the push key a hub makes; the bytes of a capture's own record, which holds times.
+CHANCE = [(re.compile(where), re.compile(name)) for where, name in (
+    (r"/\.claude/settings\.json$", r"^\.theme$"),
+    (r" /api/notify/", r"\.publicKey$"),
+    (r" /api/captures/", r"^\.?body\.capture\.(size|sizes\.other)$"))]
+
+
+def unlike(where: str, a, b) -> dict:
+    """{its name: [today's, the front door's]} of the values that differ."""
     a, b = flat(a), flat(b)
-    return {k: [a.get(k, "(none)"), b.get(k, "(none)")] for k in sorted(differs(a, b))}
+    if " /api/room" in where and any(v is True and k.endswith(".needs.pending") for x in (a, b) for k, v in x.items()):
+        # A chat's open cards are read in the background; until then a hub answers the last list it had, and says so.
+        a, b = ({k: v for k, v in x.items() if ".needs." not in k} for x in (a, b))
+    return {k: [a.get(k, "(none)"), b.get(k, "(none)")] for k in sorted(differs(a, b))
+            if not any(w.search(where) and n.search(k) for w, n in CHANCE)}
 
 
 def replay(out: Path, snapshot: Path | None = None, rounds: int = 1, control: bool = False, writes=None,
@@ -519,30 +565,33 @@ def replay(out: Path, snapshot: Path | None = None, rounds: int = 1, control: bo
         before = [{n: hashlib.sha256(f.read_bytes()).hexdigest() for n, f in h.files().items()} for h in hubs]
         for n in range(1, rounds + 1):
             for h in hubs:
-                h.names.update(n=str(n), home=str(h.home), live=LIVE)
+                h.names.update(n=str(n), home=str(h.home), live=LIVE, session=SESSION)
                 (h.home / "EnsembleProjects" / f"replay-{n}").mkdir(parents=True)
             for i, w in enumerate(writes):
                 got = {}
                 for k in ((0, 1) if (n + i) % 2 else (1, 0)):
                     got[k] = hubs[k].send(w)
                 a, b = (hubs[k].answer(got[k][0]) for k in (0, 1))
-                if w["method"] != "GET":
-                    name = kind_of(w)
-                    both = times.setdefault(name, ([], []))
-                    both[0].append(got[0][1])
-                    both[1].append(got[1][1])
-                    statuses.setdefault(name, []).append(a["status"])
                 say(w["method"], w["path"], a["status"], got[0][0][2][:160])
-                if a != b:
-                    different.append({"round": n, "write": i, "asked": f"{w['method']} {w['path']}", "what": unlike(a, b)})
+                if w["method"] == "GET":        # a read, for its names: front_door_compare.py compares those
+                    continue
+                name = kind_of(w)
+                both = times.setdefault(name, ([], []))
+                both[0].append(got[0][1])
+                both[1].append(got[1][1])
+                statuses.setdefault(name, []).append(a["status"])
+                asked = f"{w['method']} {w['path']}"
+                what = unlike(asked, a, b)
+                if what:
+                    different.append({"round": n, "write": i, "asked": asked, "what": what})
         for h in hubs:
             h.settled()
     finally:
         for h in hubs:
             h.stop()
     a, b = (h.state(x) for h, x in zip(hubs, before))
-    state = [{"file": f, "what": unlike(a.get(f, "(none)"), b.get(f, "(none)"))}
-             for f in sorted(a.keys() | b.keys()) if a.get(f) != b.get(f)]
+    state = [{"file": f, "what": what} for f in sorted(a.keys() | b.keys())
+             if (what := unlike(f, a.get(f, "(none)"), b.get(f, "(none)")))]
     return {"writes": len(writes) * rounds, "answersDiffer": different, "files": len(a), "stateDiffers": state,
             "statuses": {k: sorted(set(v)) for k, v in statuses.items()},
             "times": {k: {"n": len(x), "today": {"p50": pct(x, .5), "p95": pct(x, .95)},

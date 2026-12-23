@@ -151,7 +151,14 @@ with it off. The Action runs it on Windows, macOS and Linux.
   suite against the front door: also the hubs a test makes itself, on a
   `ThreadingHTTPServer` with the hub's `Handler`.
 - `python3 tools/front_door_compare.py` asks both servers of one hub, on a copy
-  of the state, the same things, and prints what differs and both times.
+  of the state, the same reads, and prints what differs and both times.
+- `python3 tools/front_door_writes.py` sends the same writes, a list with every
+  kind that has moved, to two hubs on two copies of one state, one with each
+  server, and prints which answers and which saved files differ and both times.
+  `--control` runs today's server on both sides, `--snapshot` takes a copy of the
+  live state. It runs itself with no network and may write only to its own folder.
+  Writes that would reach a program, Slack or a push service are sent so that they
+  are refused.
 - `ENSEMBLE_FRONT_DOOR=1 python3 tools/speed_gate.py main BRANCH` is the speed
   check with the front door on for the branch. It times each answer at the front
   door, so its own time counts. If `main` has the front door too, both sides use it.

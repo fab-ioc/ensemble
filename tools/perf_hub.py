@@ -31,6 +31,7 @@ ap.add_argument("--home", required=True)
 ap.add_argument("--port", type=int, default=8798)
 ap.add_argument("--out", required=True)
 ap.add_argument("--live", default="")
+ap.add_argument("--backup", action="store_true", help="the projects folder is a git repository, as on a hub: a backup can be asked")
 ap.add_argument("--active", type=float, default=0,
                 help="every N s each --live chat's PO writes (a turn in its session, a message in the chat), "
                      "as a PO at work does (#484)")
@@ -301,10 +302,12 @@ D.start_boot_restore = lambda: None
 D.checkpoint_scheduler = lambda: None
 D._launch_file_pruner = lambda: None
 D._prune_auto_loop = lambda: None
-for mod, fn in ((D.backup, "start_scheduler"), (D.backup, "ensure_repo"), (D.file_history, "start_scheduler"),
+for mod, fn in ((D.backup, "start_scheduler"), (D.file_history, "start_scheduler"),
                 (D.usage, "start_scheduler"), (D.digest, "start_scheduler"), (D.rotation, "start_scheduler"),
                 (D.restart_drain, "start_monitor")):
     setattr(mod, fn, lambda *a, **k: {})
+if not args.backup:
+    D.backup.ensure_repo = lambda *a, **k: {}
 
 threading.Thread(target=_lag, daemon=True).start()
 
