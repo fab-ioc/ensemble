@@ -169,7 +169,7 @@ class ThreadNames(tp._World):
 
         def load_then_rename(rid):
             side = load(rid)
-            if not fired and sys._getframe(1).f_code.co_name == "build":
+            if not fired and sys._getframe(1).f_code.co_name == "_build":
                 fired.append(1)
                 late = load(rid)
                 late["names"]["P2"] = "Login"

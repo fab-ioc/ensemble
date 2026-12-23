@@ -1,11 +1,13 @@
 """The hub's slow answers, counted for /api/health (#265)."""
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
+import re
 import time
 import unittest
 from unittest import mock
 
 import dashboard
+import hub_metrics
 from tests.test_task_numbers import Hub
 
 
@@ -32,6 +34,28 @@ class SlowRequests(Hub):
         status, _, body = self.call("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["slow"]["by"]["GET /api/room"], {"n": 1, "maxS": 5.5})
+
+
+class WhatASlowAnswerWaitedOn(unittest.TestCase):
+    """ED-522: the [slow] line says what the answer computed, how often it
+    waited and what it read from the disk."""
+
+    @unittest.skipIf(hub_metrics.resource is None, "this system does not tell a thread's use")
+    def test_waits_and_computing_are_told_apart(self):
+        was = hub_metrics.thread_use()
+        for _ in range(30):
+            time.sleep(0.001)
+        words = hub_metrics.use_words(was, 12.0)
+        m = re.fullmatch(r" \(computed (\d+\.\d) s, waited (\d+\.\d) s in (\d+) waits, read (\d+) MB\)", words)
+        self.assertIsNotNone(m, words)
+        self.assertGreaterEqual(int(m[3]), 30)
+        self.assertAlmostEqual(float(m[1]) + float(m[2]), 12.0, delta=0.15)
+
+    def test_nothing_said_where_the_system_does_not_tell(self):
+        with mock.patch.object(hub_metrics, "resource", None):
+            self.assertIsNone(hub_metrics.thread_use())
+            self.assertEqual(hub_metrics.use_words((0.0, 0, 0), 6.0), "")
+        self.assertEqual(hub_metrics.use_words(None, 6.0), "")
 
 
 class GitChangedCount(unittest.TestCase):

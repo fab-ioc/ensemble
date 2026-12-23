@@ -33,6 +33,12 @@ import traceback
 
 import bounded
 
+try:
+    import resource
+    resource.RUSAGE_THREAD      # noqa: B018 (Linux has it; macOS does not)
+except (ImportError, AttributeError):
+    resource = None
+
 WINDOW_S = 900.0            # the readings' window: the last 15 minutes
 ROUTES_MAX = 200            # endpoints kept apart; more are counted as "other"
 SAMPLES_MAX = 50000         # answers kept per endpoint within the window
@@ -80,6 +86,30 @@ def route_of(method: str, path: str) -> str:
 
 # -- requests ----------------------------------------------------------------
 _REQ = threading.local()    # .sock (None: no check), .checked (monotonic), .gone, .shared (depth), .route
+
+
+def thread_use() -> tuple[float, int, int] | None:
+    """What this thread has used so far: (seconds computed, times it waited,
+    512-byte blocks read from the disk). None where the system does not tell
+    (Windows). Two calls to the kernel, about a microsecond."""
+    if resource is None:
+        return None
+    r = resource.getrusage(resource.RUSAGE_THREAD)
+    return r.ru_utime + r.ru_stime, r.ru_nvcsw, r.ru_inblock
+
+
+def use_words(was: tuple | None, took: float) -> str:
+    """What a slow answer spent its time on (ED-522), for its [slow] line:
+    `` (computed 0.4 s, waited 12.1 s in 9800 waits, read 0 MB)``. Thousands
+    of waits of a few ms with nothing read: Python's lock, taken again after
+    each file call. A few long waits: a hub lock, a child process or another
+    request's build. MB read: the disk."""
+    now = thread_use()
+    if was is None or now is None:
+        return ""
+    cpu = now[0] - was[0]
+    return (f" (computed {cpu:.1f} s, waited {max(0.0, took - cpu):.1f} s in {now[1] - was[1]} waits, "
+            f"read {(now[2] - was[2]) / 2048:.0f} MB)")
 
 
 def begin(method: str, path: str, sock=None) -> None:

@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+import folder_reader
 import fslinks
 
 SEARCH_SKIP = {"node_modules", ".venv", "venv", "__pycache__", "target", "dist",
@@ -108,6 +109,8 @@ def _parts(rel: str) -> list[str]:
 _INDEX: dict[str, tuple[float, dict[str, list[tuple[int, str]]], int, bool, int]] = {}
 _INDEX_LOCK = threading.Lock()
 _BUILDING: dict[str, threading.Event] = {}   # one walk of a folder at a time
+_LONG: set[str] = set()                      # folders whose walk goes to folder_reader at once
+SAME_NAME_MAX = 64   # files of one name looked at one by one; more come sorted from the walk
 WALKS = 0                                    # walks made (the tests count them)
 
 
@@ -195,8 +198,36 @@ def name_index(root: str, cap: int | None = None) -> tuple[dict[str, list[tuple[
 
 
 def _walk(top: str, cap: int) -> tuple[dict[str, list[tuple[int, str]]], int, bool]:
+    """walk_here, but a folder of more than folder_reader.SMALL entries is
+    walked by a program of its own (ED-522: inside the hub each of its file
+    calls queued for Python's lock, 10 s and more on a busy hub)."""
     global WALKS
     WALKS += 1
+    small = folder_reader.SMALL
+    if top not in _LONG:
+        idx, n, complete = walk_here(top, min(cap, small))
+        if complete or cap <= small:
+            return idx, n, complete
+        if len(_LONG) > 1000:
+            _LONG.clear()
+        _LONG.add(top)
+    return folder_reader.run("names", top, cap) or walk_here(top, cap)
+
+
+def _newest_first(entries: list[tuple[int, str]]) -> None:
+    """Sort files of one name: the shallowest, then the newest."""
+    def order(e):
+        try:
+            return e[0], -os.stat(e[1]).st_mtime
+        except OSError:
+            return e[0], 0.0
+    entries.sort(key=order)
+
+
+def walk_here(top: str, cap: int) -> tuple[dict[str, list[tuple[int, str]]], int, bool]:
+    """({lowercased name: [(depth, full path), ...]}, entries walked, whether
+    that was all of them). A name with more than SAME_NAME_MAX files has them
+    shallowest first, then newest, as they were at the walk."""
     idx: dict[str, list[tuple[int, str]]] = {}
     n = 0
     if not os.path.isdir(top):
@@ -210,8 +241,13 @@ def _walk(top: str, cap: int) -> tuple[dict[str, list[tuple[int, str]]], int, bo
         for fn in filenames:
             idx.setdefault(fn.lower(), []).append((depth, os.path.join(dirpath, fn)))
         if n >= cap:
-            return idx, n, False
-    return idx, n, True
+            break
+    else:
+        cap = n + 1
+    for entries in idx.values():
+        if len(entries) > SAME_NAME_MAX:
+            _newest_first(entries)
+    return idx, n, n < cap
 
 
 def _indexes(bases: list[str], budget: Budget | None):
@@ -264,7 +300,9 @@ def find_by_tail(rel: str, bases: list[str], budget: Budget | None = None) -> Pa
     then newest. A ``...`` folder in ``rel`` ("common/.../tws/X.java", the
     middle left out) matches any folders: the part after it is the tail, and
     the folders before it must appear in the path, in order. ``budget``:
-    the entries the request may still walk (a fresh Budget by default)."""
+    the entries the request may still walk (a fresh Budget by default).
+    Of a name with more than SAME_NAME_MAX files, "newest" is as of the walk
+    (ED-522: a look at each of thousands was seconds on a busy hub)."""
     parts = _parts(rel)
     lead: list[str] = []
     if any(x in _ELLIPSIS for x in parts):
@@ -276,7 +314,8 @@ def find_by_tail(rel: str, bases: list[str], budget: Budget | None = None) -> Pa
     name, tail = parts[-1].lower(), os.sep.join(parts).lower()
     best: tuple[int, float, str] | None = None
     for _b, idx in _indexes(bases, budget):
-        for depth, full in idx.get(name, []):
+        entries = idx.get(name, [])
+        for depth, full in entries:
             if not full.lower().endswith(tail):
                 continue
             # the tail must start at a folder boundary: "a.md" is not "data.md"
@@ -292,6 +331,8 @@ def find_by_tail(rel: str, bases: list[str], budget: Budget | None = None) -> Pa
             cand = (depth, -mtime, full)
             if best is None or cand[:2] < best[:2]:
                 best = cand
+            if len(entries) > SAME_NAME_MAX:    # sorted by the walk: the first one there is it
+                break
         if best is not None:      # the first folder in the order that has one: the task's own
             break                 # file before another task's under the project home
     return Path(best[2]) if best else None
