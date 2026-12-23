@@ -102,7 +102,6 @@ class LikeTheList(_Lean, with_lists._Rooms):
             chatroom.post_notice(rid, "hub", f"n{k}", {})
         msgs = chatroom.get_room(rid, public=False)["messages"]
         plain = [json.loads(x) for x in self.log_lines(rid)]
-        yes = lambda m: True        # noqa: E731
         notices = [m for m in plain if m.get("kind") == "notice"]
         self.assertTrue(notices)
         for _again in range(2):     # where they are is remembered
@@ -114,7 +113,7 @@ class LikeTheList(_Lean, with_lists._Rooms):
                     [m for m in plain[:below] if m.get("kind") == "notice"])
         self.assertEqual(list(chatroom.newest_with(msgs, "notice", lambda m: m.get("kind") == "notice")), notices[::-1])
         ids = [plain[1]["id"], plain[-1]["id"], "none"]
-        self.assertEqual(chatroom.messages_where(msgs, yes, chatroom.ROWS_IDS, (json.dumps(ids),)), [plain[1], plain[-1]])
+        self.assertEqual(chatroom.messages_where(msgs, lambda m: m["id"] in ids, chatroom.ROWS_IDS, (json.dumps(ids),)), [plain[1], plain[-1]])
         self.assertEqual(chatroom.message_by_id(msgs, plain[2]["id"]), plain[2])
         self.assertEqual(chatroom.read_once({"messages": msgs, "id": "x"}), {"messages": plain, "id": "x"})
 
@@ -283,7 +282,7 @@ class WhileItChanges(_Lean, with_lists._Rooms):
         wrong, stop = [], threading.Event()
 
         def reader():
-            while not stop.is_set():
+            while not stop.wait(0.001):       # a pause: the writer needs its turn
                 msgs = chatroom.get_room(rid, public=False)["messages"]
                 got = [m["id"] for m in msgs]
                 if len(got) != len(msgs) or len(set(got)) != len(got) or got != [m["id"] for m in reversed(msgs)][::-1]:
@@ -300,6 +299,211 @@ class WhileItChanges(_Lean, with_lists._Rooms):
             stop.set()
             [t.join() for t in ts]
         self.assertEqual(wrong, [])
+
+
+class _LookedAt:
+    """Every chat read is one somebody looks at."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(chat_log.let_go, True)
+        chat_log.let_go(True)
+        made = chat_log.LogMessages.__init__
+
+        def init(s, lines, n):
+            made(s, lines, n)
+            s._all = None
+            chat_log.viewed(s)
+        p = mock.patch.object(chat_log.LogMessages, "__init__", init)
+        p.start()
+        self.addCleanup(p.stop)
+
+
+class LikeTheListLookedAt(_LookedAt, LikeTheList):
+    pass
+
+
+class WhileItChangesLookedAt(_LookedAt, WhileItChanges):
+    # What is kept is not read again, so these see no fault in the log.
+    test_a_log_another_program_cut_short = None
+    test_a_log_that_cannot_be_read_is_not_an_empty_chat = None
+    test_a_log_that_cannot_be_read_is_not_replaced = None
+
+
+class LookedAt(_Lean, with_lists._Rooms):
+    """The messages read of a chat somebody looks at are kept (viewed)."""
+    chat = LikeTheList.chat
+    unreadable = WhileItChanges.unreadable
+
+    def setUp(self):
+        super().setUp()
+        chat_log.let_go(True)
+        self.addCleanup(chat_log.let_go, True)
+        self.now = 1000.0
+        p = mock.patch.object(chat_log.time, "monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @contextlib.contextmanager
+    def reads(self):
+        """The (a, b) read from a log."""
+        got, raw = [], chat_log._Lines.raw
+        with mock.patch.object(chat_log._Lines, "raw", lambda s, a, b: got.append((a, b)) or raw(s, a, b)):
+            yield got
+
+    def kept(self):
+        return {Path(p).stem for p in chat_log._VIEWED}
+
+    def test_only_a_chat_looked_at_is_kept(self):
+        _rid, msgs, plain = self.chat(20)
+        for looked_at in (False, True):
+            if looked_at:
+                chat_log.viewed(msgs)
+            self.assertEqual(list(msgs), plain)
+            with self.reads() as read:
+                self.assertEqual((list(msgs), msgs[-1], msgs[3:7]), (plain, plain[-1], plain[3:7]))
+                self.assertEqual(msgs._lines.some([2, 9]), [plain[2], plain[9]])
+                self.assertEqual(msgs.picked([plain[4]["id"]], lambda m: m == plain[4]), [(4, plain[4])])
+            self.assertEqual(not read, looked_at)
+
+    def test_only_what_is_missing_is_read(self):
+        rid, msgs, plain = self.chat(20)
+        n = len(plain)
+        chat_log.viewed(msgs)
+        self.assertEqual((msgs[5:8], msgs[12]), (plain[5:8], plain[12]))
+        with self.reads() as read:
+            self.assertEqual(msgs[4:13], plain[4:13])       # one read, from the first missing to the last
+            self.assertEqual(msgs[6:15], plain[6:15])
+            self.assertEqual(msgs._lines.some([1, 5, 14, 17]), [plain[i] for i in (1, 5, 14, 17)])
+        self.assertEqual(read, [(4, 12), (13, 15), (1, 18)])
+        self.assertEqual(list(msgs), plain)
+        chatroom.post_message(rid, "claude", "later")
+        now = chatroom.get_room(rid, public=False)["messages"]
+        chat_log.viewed(now)
+        with self.reads() as read:
+            self.assertEqual([m["text"] for m in now][-1], "later")
+            self.assertEqual(list(msgs), plain)
+        self.assertEqual(read, [(n, n + 1)])
+
+    def test_let_go_after_the_last_look(self):
+        rid, msgs, plain = self.chat(5)
+        chat_log.viewed(msgs)
+        list(msgs)
+        self.now += chat_log.KEPT_S - 1
+        chat_log.viewed(msgs)
+        self.now += chat_log.KEPT_S
+        chat_log.let_go()
+        self.assertEqual((self.kept(), msgs._lines.kept_bytes > 0), ({rid}, True))
+        self.now += 1
+        chat_log.let_go()
+        self.assertEqual((self.kept(), msgs._lines.kept, msgs._lines.kept_bytes), (set(), None, 0))
+        self.assertEqual(list(msgs), plain)
+        self.assertIsNone(msgs._lines.kept)
+        chat_log.viewed(msgs)
+        chat_log.let_go(True)               # the reads are on the files again
+        self.assertEqual(self.kept(), set())
+
+    def test_no_more_chats_than_the_limit(self):
+        chats = [self.chat(2)[:2] for _ in range(4)]
+        with mock.patch.object(chat_log, "KEPT_CHATS", 2):
+            for _rid, msgs in chats[:3]:
+                chat_log.viewed(msgs)
+                self.now += 1
+            self.assertEqual(self.kept(), {chats[0][0], chats[1][0]})   # both looked at now: neither makes room
+            self.now += chat_log.BUSY_S
+            chat_log.viewed(chats[1][1])
+            chat_log.viewed(chats[3][1])
+            self.assertEqual(self.kept(), {chats[1][0], chats[3][0]})
+        self.assertIsNone(chats[0][1]._lines.kept)
+
+    def test_no_more_bytes_than_the_limit(self):
+        (one, a, plain_a), (two, b, plain_b) = self.chat(10), self.chat(10)
+        size = sum(e - s for s, e in zip(a._lines.starts, a._lines.ends))
+        used = lambda: sum(v[0].kept_bytes for v in chat_log._VIEWED.values())      # noqa: E731
+        with mock.patch.object(chat_log, "KEPT_BYTES", int(size * 1.5)):
+            chat_log.viewed(a)
+            list(a)
+            self.assertEqual(used(), size)
+            chat_log.viewed(b)
+            for _again in range(2):
+                self.assertEqual(list(b), plain_b)          # no room: read again, and right
+            self.assertEqual((used(), self.kept()), (size, {one, two}))
+            self.now += chat_log.BUSY_S + 1
+            chat_log.viewed(b)
+            self.assertEqual((list(b), list(a)), (plain_b, plain_a))
+            self.assertEqual(self.kept(), {two})
+            self.assertLessEqual(used(), chat_log.KEPT_BYTES)
+
+    def test_a_message_taken_back(self):
+        rid, _msgs, _plain = self.chat(6)
+        gone = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]["id"]
+        old = chatroom.get_room(rid, public=False)["messages"]
+        chat_log.viewed(old)
+        plain = list(old)
+        self.assertTrue(chatroom.withdraw_message(rid, gone))
+        self.assertEqual((list(old), self.kept(), old._lines.kept), (plain, set(), None))
+        now = chatroom.get_room(rid, public=False)["messages"]
+        chat_log.viewed(old)                # by one who still holds the old one
+        self.assertEqual(self.kept(), set())
+        chat_log.viewed(now)
+        self.assertEqual((list(now), self.kept()), (plain[:-1], {rid}))
+
+    def test_a_log_cut_short_or_not_read(self):
+        rid, msgs, plain = self.chat(6)
+        chat_log.viewed(msgs)
+        self.assertEqual(msgs[:2], plain[:2])
+        with self.unreadable(rid):
+            self.assertEqual(msgs[:2], plain[:2])
+            self.assertRaises(OSError, lambda: list(msgs))
+        self.assertEqual(list(msgs[:4]), plain[:4])
+        path = self.path / "messages" / f"{rid}.jsonl"
+        path.write_bytes(b"".join(x + b"\n" for x in self.log_lines(rid)[:3]))
+        self.assertEqual((msgs[-1], list(msgs), len(msgs), self.kept()), (plain[2], plain[:3], 3, set()))
+
+    def test_kept_let_go_and_replaced_all_at_once(self):
+        rid, _msgs, _plain = self.chat(30)
+        wrong, stop = [], threading.Event()
+
+        def run(what):
+            while not stop.wait(0.001):       # a pause: the writer needs its turn
+                try:
+                    what()
+                except Exception as e:      # noqa: BLE001 — the test names it
+                    wrong.append(repr(e))
+                    return
+
+        def look():
+            msgs = chatroom.get_room(rid, public=False)["messages"]
+            chat_log.viewed(msgs)
+            got = [m["id"] for m in msgs]
+            places = list(range(0, len(msgs), 3))
+            some = [m["id"] for m in msgs._lines.some(places)]
+            if len(set(got)) != len(msgs) or some != [got[i] for i in places] or [m["id"] for m in msgs[5:20]] != got[5:20]:
+                wrong.append(got)
+        ts = [threading.Thread(target=run, args=(f,)) for f in (look, look, look, lambda: chat_log.let_go(True))]
+        [t.start() for t in ts]
+        try:
+            for i in range(60):
+                mid = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, f"x{i}")["message"]["id"]
+                if i % 2:
+                    self.assertTrue(chatroom.withdraw_message(rid, mid))
+        finally:
+            stop.set()
+            [t.join() for t in ts]
+        self.assertEqual(wrong, [])
+
+    def test_replaced_while_a_message_is_being_kept(self):
+        _rid, msgs, plain = self.chat(5)
+        chat_log.viewed(msgs)
+        raw = chat_log._Lines.raw
+
+        def replaced(s, a, b):
+            out = raw(s, a, b)
+            s._freeze(list(plain))          # another thread's, between the read and the keeping
+            return out
+        with mock.patch.object(chat_log._Lines, "raw", replaced):
+            self.assertEqual(msgs[1:3], plain[1:3])
+        self.assertEqual((msgs._lines.kept, msgs._lines.kept_bytes, self.kept()), (None, 0, set()))
 
 
 class OnlyWhatIsNew(_Lean, test_points._World):

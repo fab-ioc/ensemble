@@ -41,7 +41,7 @@ _LOCK = threading.Lock()
 _LIVE: dict[str, weakref.WeakSet] = {}      # log path -> the _Lines of it still held
 _SWAP = threading.RLock()   # held while a log becomes another, and while new _Lines are checked against theirs
 
-KEPT_CHATS = 4              # the chats looked at now whose messages are kept
+KEPT_CHATS = 8              # the chats looked at now whose messages are kept
 KEPT_BYTES = 64 << 20       # of their logs, all together
 KEPT_S = 180.0              # after the last look a chat's are let go
 BUSY_S = 30.0               # one looked at this lately does not make room for another
@@ -232,15 +232,20 @@ class _Lines:
                 continue
             if isinstance(m, dict):
                 out.append(m)
-        if self.frozen is None:
-            self.places = {}                # of the lines that were
-            self.frozen, self.kept = out, None
+        self._freeze(out)
 
     def freeze(self) -> None:
         if self.frozen is None:
-            got = self.read(0, len(self.starts))
+            self._freeze(self.read(0, len(self.starts)))
+
+    def _freeze(self, messages: list[dict]) -> None:
+        """These are the messages from now on, unless there are some already."""
+        with _LOCK:                         # nobody keeps one meanwhile
             if self.frozen is None:
-                self.frozen, self.kept = got, None
+                self.frozen, self.places = messages, {}     # the places are of the lines that were
+                held = _VIEWED.get(str(self.path))
+                if held and held[0] is self:
+                    _drop(str(self.path))
 
 
 def _drop(path: str) -> None:
@@ -252,10 +257,12 @@ def _drop(path: str) -> None:
 def viewed(messages) -> None:
     """Somebody looks at this chat now: what is read of it is kept, until
     KEPT_S after the last look."""
-    if not isinstance(messages, LogMessages) or messages._all is not None or messages._lines.frozen is not None:
+    if not isinstance(messages, LogMessages) or messages._all is not None:
         return
     lines, now = messages._lines, time.monotonic()
     with _LOCK:
+        if lines.frozen is not None:
+            return
         path = str(lines.path)
         held = _VIEWED.get(path)
         if held and held[0] is not lines:       # the log was written again since
@@ -264,8 +271,11 @@ def viewed(messages) -> None:
         if held:
             held[1] = now
             return
-        while len(_VIEWED) >= KEPT_CHATS:
-            _drop(min(_VIEWED, key=lambda p: _VIEWED[p][1]))
+        if len(_VIEWED) >= KEPT_CHATS:
+            oldest = min(_VIEWED, key=lambda p: _VIEWED[p][1])
+            if now - _VIEWED[oldest][1] <= BUSY_S:
+                return                          # else those looked at in turn would push each other out
+            _drop(oldest)
         lines.kept, lines.kept_bytes = [], 0
         _VIEWED[path] = [lines, now]
 
