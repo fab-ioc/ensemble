@@ -53,7 +53,7 @@ class ThroughTheFrontDoor(unittest.TestCase):
     @classmethod
     def own_hub(cls) -> str:
         start_hub(cls, prefix="ens-504-hub-")
-        cls.room = cls.task
+        cls.room = next(p["poRoomId"] for p in d.load_projects() if p["id"] == cls.proj)
         base = d.HubServer
         if os.environ.get("ENSEMBLE_FRONT_DOOR") != "1":       # else conftest has chosen it already
             with mock.patch.dict(os.environ, {"ENSEMBLE_FRONT_DOOR": "1"}):
@@ -114,7 +114,9 @@ class ThroughTheFrontDoor(unittest.TestCase):
             print(f"typed and shown after {took:.1f} s", file=sys.stderr)
 
     def test_the_file_view_and_its_download(self):
-        f, saved = self.dir / "notes.md", self.dir / "saved"
+        # Only a project's files are given out.
+        made = self.post("api/projects/new", {"name": f"Front door proof {time.time_ns()}"})["project"]
+        f, saved = Path(made["path"]) / "notes.md", self.dir / "saved"
         f.write_text("# Brakes\n\nQuiet now.\n" + "A line of it.\n" * 100_000, encoding="utf-8")
         saved.mkdir()
         self.b.downloads(saved)

@@ -637,7 +637,7 @@ class FrontDoorTests(unittest.TestCase):
             self.assertTrue(wait(lambda: sess.unsubscribe.called))
 
     def test_a_download_is_todays(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(dashboard, "workspace_access_ok", return_value=True):
             for name, data in (("a b.pdf", b"%PDF-1.4 x"), ("page.html", b"<p>hi</p>"), ("empty.txt", b""),
                                ("large.bin", os.urandom(1 << 20) * 5 + b"end")):
                 f = Path(d) / name

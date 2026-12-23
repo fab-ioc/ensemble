@@ -254,7 +254,7 @@ WRITES = [
     W("/api/pty/resize", {"id": "none", "cols": 100, "rows": 30}),
     W("/api/pty/kill", {"id": "none"}),
     W("/api/feedback/preview", {"title": "", "description": "x"}),
-    W("/api/feedback/preview", raw=LARGE),
+    W("/api/feedback/preview", raw=b"not json"),
     W("/api/feedback/send", {"id": "none"}),
     # bodies and callers that are refused
     W("/api/room/say", raw=b"not json"),

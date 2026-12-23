@@ -137,7 +137,8 @@ class KeepAlive(Base):
         r, body = self.ask(c, "GET", "/api/projects?fields=po")
         self.assertEqual(json.loads(body), {"projects": [{"id": "proj-1", "poRoomId": ""}]})
         self.assertIs(c.sock, sock, "the connection was closed on the way")
-        self.assertEqual(self.server.accepted, 1)
+        # The front door takes the connection itself: today's server gets none.
+        self.assertEqual(self.server.accepted, 0 if FRONT_DOOR else 1)
 
     def test_a_page_and_a_script_revalidate_on_the_same_connection(self):
         c = self.conn()

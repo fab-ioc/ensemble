@@ -70,10 +70,11 @@ def live_line(hub: Hub) -> None:
         c.close()
 
 
-def download(hub: Hub, home: Path) -> tuple:
-    """A file, whole: more than the front door holds at once."""
+def download(hub: Hub) -> tuple:
+    """A project's file, whole: more than the front door holds at once."""
     data = os.urandom(1 << 20) * 3
-    file = home / "big.bin"
+    made = hub.post("/api/projects/new", {"name": f"Download {time.time_ns()}"})["project"]
+    file = Path(made["path"]) / "big.bin"
     file.write_bytes(data)
     got = ask(hub.port, "GET", "/api/file/download?" + urllib.parse.urlencode({"path": str(file)}))
     if got[0] != 200 or got[2] != data:
@@ -124,7 +125,7 @@ def run(exe: Path, home: Path, on: bool) -> dict:
         if door["on"] is not on or door["error"] or door["missing"]:
             raise RuntimeError(f"{name}, but the hub says {door}")
         got = step(f"{name}: pages and endpoints", lambda: endpoints(port))
-        got["download"] = step(f"{name}: a download", lambda: download(hub, home))
+        got["download"] = step(f"{name}: a download", lambda: download(hub))
         step(f"{name}: the live line", lambda: live_line(hub))
         # Still the front door after all that: it did not fall back.
         if hub.get("/api/health")["frontDoor"] != door:
