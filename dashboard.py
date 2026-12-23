@@ -490,6 +490,7 @@ RESTART_REFUSED = (
     "restart the hub, or the CEO with the Update now button in the dashboard. "
     "If you think the hub needs a restart, tell your PO why.")
 _UI_KEY = secrets.token_urlsafe(32)
+_CAPTURE_PASS = secrets.token_urlsafe(32)     # see Handler._capture_pass_ok
 
 
 def may_restart_hub(room_id: str, identity: str) -> bool:
@@ -9731,7 +9732,7 @@ _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
 # Video captures (#510, captures.py; docs/captures.md).
 CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video",
-                          "/api/captures/tools"})
+                          "/api/captures/tools", "/api/captures/transcript"})
 CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete",
                                                              "read", "tools"))
 _CAPTURE_BODY_MAX = 64 * 1024
@@ -25787,7 +25788,7 @@ class Handler(BaseHTTPRequestHandler):
         name}, /delete {id, what: "video" | "all"}, /read {id} (its transcript
         again after a failure), /tools {do: "setup" | "cancel"}."""
         raw = self.headers.get("Content-Length")
-        ln = int(raw) if raw is not None and str(raw).strip().isdigit() else -1
+        ln = int(raw) if re.fullmatch(r"[0-9]{1,18}", str(raw or "").strip()) else -1
         got = [0]
 
         def read(n: int) -> bytes:
@@ -25796,14 +25797,16 @@ class Handler(BaseHTTPRequestHandler):
             return chunk
         try:
             op = p.rsplit("/", 1)[1]
-            # A piece comes every few seconds for hours, and looking up the
-            # process that sent it costs most of a second: for a piece the
-            # page's key and origin do, with an id only the page was told.
-            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if op == "piece" \
+            # Looking up the process that sent a request costs up to a second,
+            # and a piece comes every second for hours: one lookup, then the pass.
+            passed = op == "piece" and self._capture_pass_ok()
+            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if passed \
                 else self._page_refusal()
             if why:
                 raise captures.Refused(403, "page_only", why)
             if op == "piece":
+                if not passed:
+                    self._capture_pass_give()
                 q = parse_qs(u.query, keep_blank_values=True)
                 res = captures.piece(DASHBOARD_DIR, (q.get("id") or [""])[0], (q.get("n") or [""])[0], ln, read)
             else:
@@ -25811,7 +25814,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise captures.Refused(413, "too_large", "The request is too large.")
                 try:
                     data = json.loads(read(ln)) if ln > 0 else {}
-                except ValueError:
+                except (ValueError, RecursionError):
                     data = None
                 if not isinstance(data, dict):
                     raise captures.Refused(400, "bad_json", "The request was not understood.")
@@ -25831,6 +25834,19 @@ class Handler(BaseHTTPRequestHandler):
         """The cheap part of _page_refusal: the page's key, from its own origin."""
         key = self._cookie(self._ui_cookie())
         return bool(key) and not self._bearer_token() and self._same_origin_request() and _same_secret(key, _UI_KEY)
+
+    # A browser that was found to be no agent's keeps that finding for
+    # /api/captures in a cookie (docs/captures.md): the hub hands it only to a
+    # sender it looked up, and it is good until the hub stops.
+    def _capture_pass_name(self) -> str:
+        return f"ensemble_captures_{self.server.server_address[1]}"
+
+    def _capture_pass_ok(self) -> bool:
+        return _same_secret(self._cookie(self._capture_pass_name()), _CAPTURE_PASS)
+
+    def _capture_pass_give(self) -> None:
+        self._late_headers = [("Set-Cookie", f"{self._capture_pass_name()}={_CAPTURE_PASS}; HttpOnly; "
+                                             "SameSite=Strict; Path=/api/captures")]
 
     def _captures_do(self, op: str, data: dict) -> dict:
         projects = {x["id"] for x in load_projects()}
@@ -25864,6 +25880,7 @@ class Handler(BaseHTTPRequestHandler):
     def _captures_get(self, p: str, u) -> None:
         """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
         /api/captures/status?id=[&pieces=], /api/captures/video?id=,
+        /api/captures/transcript?id=,
         /api/captures/tools: what reads them, there or not. For the
         page only, as the writes."""
         q = parse_qs(u.query, keep_blank_values=True)
@@ -25871,8 +25888,14 @@ class Handler(BaseHTTPRequestHandler):
         def arg(k: str) -> str:
             return (q.get(k) or [""])[0]
         try:
-            if not self._page_read_ok() or self._agent_peer():
+            passed = self._capture_pass_ok()
+            if not self._page_read_ok() or (not passed and self._agent_peer()):
                 raise captures.Refused(403, "page_only", "Only the dashboard page can show this.")
+            if not passed:
+                self._capture_pass_give()
+            if p.endswith("/transcript"):
+                self._send_json(200, captures.transcript(DASHBOARD_DIR, arg("id")))
+                return
             if p.endswith("/video"):
                 self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
                 return
@@ -25925,6 +25948,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
+            if self.command == "HEAD":
+                return
             fh.seek(a)
             left = b - a + 1
             while left > 0:
