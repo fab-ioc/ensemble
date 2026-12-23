@@ -573,7 +573,7 @@ class FrontDoorTests(unittest.TestCase):
         asks = [(m, p, h) for m in ("GET", "HEAD") for h in ({}, gz, {"Connection": "close"}) for p in (
             "/", "/session", "/static/hub-line.js", "/static/nope.js", "/static/../dashboard.py", "/sw.js",
             "/api/projects", "/api/settings", "/api/rooms", "/api/room?id=room-0", "/api/room", "/api/file?path=/nope",
-            "/api/version#x", "/api/version?a=%zz")]
+            "/api/captures/makers?project=nope", "/api/version#x", "/api/version?a=%zz")]
         asks += [("POST", p, {}, b) for p in ("/api/links/check", "/api/notify/status", "/api/agent/artifact-check")
                  for b in (b"{}", b"not json", b"[]", b"")]
         for ask_, a, b in self.both(*asks):

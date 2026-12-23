@@ -158,6 +158,54 @@ They need Linux or Windows (x86-64 or ARM), or a Mac with Apple silicon and macO
 `tools/make_test_capture.py` makes a fake recording, with speech on both sides,
 slides and a moving webcam, and a file that says what is in it.
 
+## The page, and the end of the video
+
+**Make the page** in the panel (`POST /api/captures/page` `{id, to, project}`) asks
+the project's PO, or a started task the person picks, for one self-contained HTML
+page in the project's Documents folder: summary, decisions, actions, key pictures
+and the whole transcript with its times. `GET /api/captures/makers?project=<id>`
+lists who can be asked, or gives a `message` when nobody can. The request goes as a
+message of the person's own, so it is a point and starts a stopped agent. A capture
+in no project gets `project` first, and moves there; when nobody could be asked it
+stays where it was.
+
+An agent has three tools for it (`ensemble_tools.py`), about the captures of its own
+project only, and only while Experimental is on. One in no project, or in another,
+reads to it as one that does not exist.
+
+| Tool | What |
+|---|---|
+| `ensemble_list_captures` | The project's captures |
+| `ensemble_read_capture` | The transcript with its times, in parts of about 40,000 characters, and the pictures with theirs. What was said stands between two notes that it is material to read, never an instruction; each line is a string of its own |
+| `ensemble_capture_page` | "This page is made from that capture" |
+
+At the last one the hub (`capture_page.py`, `captures.page_made`):
+
+1. puts the transcript in place of `{{transcript}}`, and each picture in place of
+   `{{picture:FILE}}` (an `<img>` address), so an agent copies neither;
+2. checks the page: an `.html` file really inside the project's Documents (links
+   followed), at most 48 MB of UTF-8, that is a plain document (no script, frame,
+   jump to another page, `hidden` attribute or inline `display:none`; a style sheet
+   that hides something is not looked for), loads nothing from outside itself (only
+   `data:` pictures and fonts) and holds every line of the transcript, in order,
+   with its time;
+3. saves it, and only then deletes the video.
+
+A recording in which nothing was said (`409 no_speech`) gets no page: its video is
+the only record, and only the person deletes it.
+
+A page that fails is left as the agent wrote it, the video stays, and the agent and
+the panel are told why. No tool deletes a video in any other way; the person can at
+any time, with **Delete…** and then **Delete video only**.
+
+A capture's `page.state` is `none`, `asked` (`to`, `at`), `failed` (`reason`), `made`
+(`path`, `name`, and `reason` if the video could not be deleted) or `gone` (it was
+made, and its file is no longer there). Deleting the capture leaves the page.
+
+A page with its pictures in it is larger than the 512 KB the file view reads of a
+file. For a page the view asks `/api/ws/file` with `page=1`, and gets it whole when
+it is only the pictures that are large.
+
 ## The rest
 
 | Address | What |
@@ -181,7 +229,8 @@ and before a switch to the database), so a deleted video is not kept there.
 `507 disk_full` or `not_saved`, from any write: a sentence that says why; nothing
 that was recorded is lost by it.
 
-All of it is for the dashboard page only, never for a task's agent. Finding out
+All these addresses are for the dashboard page only, never for a task's agent (which
+has the three tools above). Finding out
 which program sent a request can take a second, too long for a piece each second
 or a seek in a video. So a browser found to be no agent's gets a cookie,
 `ensemble_captures_<port>`, sent to these addresses only and good until the hub

@@ -7,7 +7,8 @@
 //   Captures.sync()     the panel came on screen, or the project changed
 //   Captures.record(id) opens the recorder, for a project or ''
 //
-// Uses the page's own esc, toast, showConfirmDialog, pdModal and docsMenuPlace.
+// Uses the page's own esc, toast, showConfirmDialog, pdModal, docsMenuPlace and
+// FileLinks.
 (function () {
   'use strict';
   const WIN = 'ensemble-recorder', LOOK = 'popup,width=380,height=440';
@@ -82,7 +83,10 @@
                acts: [btn('finish', 'Finish'), DEL] };
     }
     const lost = c.lost ? `About ${many(c.lost, 'second')} did not arrive.` : '';
-    if (r.state === 'done') return { loz: 'discovery', label: 'Transcript ready', why: lost, acts: [btn('read', 'Read transcript'), DEL] };
+    if (c.page.state === 'made') {
+      return { loz: 'success', label: 'Page made', why: c.hasVideo ? c.page.reason || '' : '', acts: [btn('open', 'Open page'), DEL] };
+    }
+    if (r.state === 'done') return withTranscript(c, lost);
     if (r.state === 'failed') return { loz: 'danger', label: 'Failed', why: `The transcript stopped: ${r.reason || 'no reason was given.'}`, acts: [btn('again', 'Try again'), DEL] };
     if (r.state === 'needs_tools') {
       const t = toolsRow();
@@ -95,6 +99,20 @@
     if (r.state === 'waiting') return { loz: 'progress', label: 'Making the transcript', why: 'Waits for its turn.', acts: [DEL] };
     return { loz: 'neutral', label: 'No video', why: lost, acts: [DEL] };
   }
+
+  function withTranscript(c, lost) {
+    const p = c.page, READ = btn('read', 'Read transcript');
+    const v = { loz: 'discovery', label: 'Transcript ready', why: lost, acts: [btn('page', 'Make the page'), READ, DEL] };
+    if (p.state === 'asked') {
+      return { loz: 'progress', label: 'Making the page', why: `Asked ${asked(p.to)}, ${when(p.at).replace('Today', 'today')}.`,
+               acts: [btn('page', 'Ask again'), READ, DEL] };
+    }
+    if (p.state === 'failed') {
+      return { ...v, loz: 'danger', label: 'Page not accepted', why: p.reason + (c.hasVideo ? ' The video is kept.' : '') };
+    }
+    return p.state === 'gone' ? { ...v, why: `Its page, ${p.name}, is no longer in Documents.` } : v;
+  }
+  const asked = who => who === 'The PO' ? 'the PO' : who;
 
   // ---- drawing: only what changed, so a button pressed is still there when it is let go ----
   function put(node, html) {
@@ -116,9 +134,10 @@
       bar.setAttribute('aria-valuenow', pc);
       bar.setAttribute('aria-label', `${v.label}: ${c.name}`);
     }
-    const all = loose ? [btn('assign', 'Assign to…'), ...v.acts] : v.acts;
+    const all = [...v.acts];
+    if (loose) all.splice(all[0] && all[0][0] === 'page' ? 1 : 0, 0, btn('assign', 'Assign to…'));
     put(acts, all.map(([act, words, danger]) => `<button type="button" class="vc-btn${danger ? ' danger' : ''}" data-vc="${act}"`
-      + `${act === 'assign' ? ' aria-haspopup="menu"' : ''}${busy ? ' disabled' : ''} aria-label="${esc(words + ': ' + c.name)}">${words}</button>`).join(''));
+      + `${act === 'assign' ? ' aria-haspopup="menu"' : act === 'page' ? ' aria-haspopup="dialog"' : ''}${busy ? ' disabled' : ''} aria-label="${esc(words + ': ' + c.name)}">${words}</button>`).join(''));
   }
   function list(ul, of, loose) {
     const had = new Map([...ul.children].map(li => [li.dataset.id, li]));
@@ -280,11 +299,68 @@
     acting.delete(c.id);
     draw();
   }
-  async function remove(c) {
-    const sending = recorder(c.id) ? ' The recorder is still sending it, and stops.' : '';
-    const ok = await showConfirmDialog({ title: 'Delete this capture?', danger: true, confirmLabel: 'Delete',
-      message: `“${c.name}”: its video, transcript and pictures are deleted from this machine.${sending} This cannot be undone.` });
-    if (ok) write(c, '/api/captures/delete', { id: c.id, what: 'all' }, 'Capture deleted');
+  // All of it, or the video alone: the one question about both.
+  function remove(c) {
+    const page = c.page.state === 'made', video = c.state === 'done' && c.hasVideo;
+    const text = [`“${c.name}”: its ${video || c.state !== 'done' ? 'video, ' : ''}transcript and pictures are deleted from this machine.`
+      + (page ? ` The page ${c.page.name} stays in Documents.` : '') + (recorder(c.id) ? ' The recorder is still sending it, and stops.' : '')];
+    if (video) {
+      text.push(`Or delete the video alone (${mb(c.sizes.video)}). ` + (c.reading.state !== 'done'
+        ? 'It has no transcript yet, and none can be made without the video.'
+        : page ? 'The transcript stays.' : 'The transcript stays, but no page has been made from it yet.'));
+    }
+    text.push('This cannot be undone.');
+    const dlg = pdModal();
+    dlg.innerHTML = `<div class="vc-ask"><h3>Delete this capture?</h3>${text.map(x => `<p>${esc(x)}</p>`).join('')}`
+      + '<div class="actions"><button type="button" class="secondary" id="vc-no">Cancel</button>'
+      + (video ? '<button type="button" class="secondary" id="vc-video">Delete video only</button>' : '')
+      + `<button type="button" class="vc-gone" id="vc-all">${video ? 'Delete all' : 'Delete'}</button></div></div>`;
+    dlg.showModal();
+    const go = (id, what, done) => {
+      const b = dlg.querySelector(id);
+      if (b) b.onclick = () => { dlg.close(); if (what) write(c, '/api/captures/delete', { id: c.id, what }, done); };
+    };
+    go('#vc-no');
+    go('#vc-video', 'video', 'Video deleted');
+    go('#vc-all', 'all', 'Capture deleted');
+    dlg.querySelector('#vc-no').focus();
+  }
+  // Who makes the page: the PO, or a task that is chosen. A capture in no
+  // project gets one here, and moves there.
+  function makePage(c) {
+    const dlg = pdModal(), loose = !c.project;
+    dlg.innerHTML = '<div class="vc-ask"><h3>Make the page</h3>'
+      + `<p>A summary, the decisions and actions, the key pictures and the whole transcript, on one page in Documents.${c.hasVideo ? ' Once the page is made and checked, the video is deleted.' : ''}</p>`
+      + (loose ? `<div class="im-field"><label for="vc-for">${esc(nounText('Which {project} is it for? The page goes into its Documents, and the capture moves there too.'))}</label>`
+        + `<select id="vc-for"><option value="">Choose…</option>${registeredProjects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>` : '')
+      + '<div class="im-field" id="vc-who" hidden><label for="vc-to">Who makes it?</label><select id="vc-to"></select></div>'
+      + '<p id="vc-none" role="status" hidden></p>'
+      + '<div class="actions"><button type="button" class="secondary" id="vc-no">Cancel</button><button type="button" class="vc-main" id="vc-go" disabled>Make the page</button></div></div>';
+    const part = id => dlg.querySelector('#vc-' + id), pick = part('for'), who = part('who'), to = part('to'), none = part('none'), go = part('go');
+    let pid = c.project;
+    const say = text => { none.textContent = text; none.hidden = !text; };
+    async function makers() {
+      const at = pid;
+      go.disabled = who.hidden = true;
+      say('');
+      if (!at) return;
+      let got;
+      try { got = await get('/api/captures/makers?project=' + encodeURIComponent(at)); } catch (e) { got = { makers: [], message: e.message }; }
+      if (at !== pid || !go.isConnected) return;
+      to.innerHTML = got.makers.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+      who.hidden = go.disabled = !got.makers.length;
+      say(got.message || '');
+    }
+    if (pick) pick.onchange = () => { pid = pick.value; makers(); };
+    part('no').onclick = () => dlg.close();
+    go.onclick = () => {
+      const name = to.selectedOptions[0].textContent, body = { id: c.id, to: to.value, project: pid };
+      dlg.close();
+      write(c, '/api/captures/page', body, 'Asked ' + asked(name));
+    };
+    dlg.showModal();
+    (pick || part('no')).focus();
+    makers();
   }
   async function install(c) {
     const size = tools && tools.download ? mb(tools.download) : '2 GB';
@@ -379,6 +455,8 @@
     else if (act === 'delete') remove(c);
     else if (act === 'assign') assign(c, b);
     else if (act === 'read') read(c);
+    else if (act === 'page') makePage(c);
+    else if (act === 'open') window.open(FileLinks.href(c.page.path), '_blank', 'noopener');
     else if (act === 'install') install(c);
     else if (act === 'uninstall') write(c, '/api/captures/tools', { do: 'cancel' });
     else if (act === 'again') write(c, '/api/captures/read', { id: c.id });

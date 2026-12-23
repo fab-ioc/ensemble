@@ -48,7 +48,8 @@ _LIST = (
         /api/update-check /api/update-status /api/restart/drain /api/claude-retention /api/move-check
         /api/backup/status /api/prune /api/rotation/status /api/po/switch /api/digest/status /api/usage
         /api/feedback/who /api/notify /api/database/differences /api/debug/stacks /api/captures
-        /api/captures/status /api/captures/tools /api/captures/transcript /api/captures/room"""),
+        /api/captures/status /api/captures/tools /api/captures/transcript /api/captures/room
+        /api/captures/makers"""),
     # Questions asked with a body: they look something up and change nothing.
     (READ, "B5", "POST", "/api/links/check /api/notify/status /api/agent/artifact-check"),
 
@@ -81,7 +82,7 @@ _LIST = (
         /api/files/upload /api/files/mkdir /api/files/move /api/files/delete /api/history/snapshot
         /api/history/restore /api/checkpoints/restore /api/prune/scan /api/prune/run /api/prune/cancel
         /api/captures/start /api/captures/piece /api/captures/finish /api/captures/change
-        /api/captures/delete /api/captures/read /api/captures/tools"""),
+        /api/captures/delete /api/captures/read /api/captures/tools /api/captures/page"""),
     (WRITE, "B6", "PUT", "/api/settings /api/backup/now /api/label/* /api/jira-links/*"),
     (WRITE, "B6", "DELETE", "/mcp /api/label/* /api/session/*"),
 

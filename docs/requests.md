@@ -21,10 +21,10 @@ every address that starts that way.
 | Batch | Read | Write | Stream | All |
 |---|---|---|---|---|
 | B3 (#500, moved) | 3 | 0 | 1 | 4 |
-| B5 (#502, moved) | 110 | 0 | 0 | 110 |
-| B6 (#503) | 0 | 117 | 0 | 117 |
+| B5 (#502, moved) | 111 | 0 | 0 | 111 |
+| B6 (#503) | 0 | 118 | 0 | 118 |
 | B7 (#504) | 1 | 18 | 3 | 22 |
-| All | 114 | 135 | 4 | 253 |
+| All | 115 | 136 | 4 | 255 |
 
 ## B3 (#500, moved)
 
@@ -49,6 +49,7 @@ every address that starts that way.
 | GET | `/api/attention` | read |
 | GET | `/api/backup/status` | read |
 | GET | `/api/captures` | read |
+| GET | `/api/captures/makers` | read |
 | GET | `/api/captures/room` | read |
 | GET | `/api/captures/status` | read |
 | GET | `/api/captures/tools` | read |
@@ -165,6 +166,7 @@ every address that starts that way.
 | POST | `/api/captures/change` | write |
 | POST | `/api/captures/delete` | write |
 | POST | `/api/captures/finish` | write |
+| POST | `/api/captures/page` | write |
 | POST | `/api/captures/piece` | write |
 | POST | `/api/captures/read` | write |
 | POST | `/api/captures/start` | write |

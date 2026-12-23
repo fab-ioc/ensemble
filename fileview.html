@@ -3052,7 +3052,7 @@ async function loadText(path, rawSrc) {
   // though the raw reader resolves it.
   if (/^(?:[A-Za-z]:[\\\/]|\\\\|\/)/.test(path)) {
     try {
-      const r = await fetch('/api/ws/file?path=' + encodeURIComponent(path) + (AT_LINE ? '&line=' + AT_LINE : ''), { cache: 'no-store' });
+      const r = await fetch('/api/ws/file?path=' + encodeURIComponent(path) + (AT_LINE ? '&line=' + AT_LINE : '') + (/\.html?$/i.test(path) ? '&page=1' : ''), { cache: 'no-store' });
       if (r.ok) {
         const j = await r.json();
         return { ok: true, text: j.text || '', size: j.size, truncated: !!j.truncated, binary: !!j.binary };
@@ -3073,6 +3073,10 @@ async function loadText(path, rawSrc) {
              size: Number.isFinite(declared) ? declared : bytes.length };
   } catch (e) { return { ok: false, status: 0, why: String(e) }; }
 }
+// A page can hold its pictures itself, megabytes on one line (a capture's page,
+// #513). The frame gets them; the source, its lines and the comments do with
+// their beginning. No line is added or taken away.
+const slimPage = t => t.replace(/data:(?:image|font)\/[^"')\s]{1000,}/g, m => m.slice(0, 40) + '…');
 function showTrayItem(cid) {
   const it = document.querySelector(`#cmt-tray .cmt-item[data-cid="${cid}"]`);
   if (!it) return;
@@ -3801,13 +3805,15 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
                              'Use Raw to download it. You can still comment on it as a whole.']));
     return;
   }
-  let text = res.text;
+  // Only a page has a frame that shows the whole of it; any other file's text stays whole.
+  const slim = t => ext === 'html' || ext === 'htm' ? slimPage(t) : t;
+  let text = slim(res.text);      // res.text: with its pictures, for the frame
   const notes = [];
   // Everything about size is counted in bytes: res.size is bytes, and a
   // character count would under-report any file that isn't pure ASCII. How much
   // came back IS the hub's read cap, so quote that rather than a number
   // hard-coded here, which would start lying the day the cap moves.
-  const noteTruncated = () => { notes.length = 0; if (res.truncated) notes.push(`Showing the first ${fmtSize(byteLen(text))} of ${fmtSize(res.size)} — use Raw for the whole file.`); };
+  const noteTruncated = () => { notes.length = 0; if (res.truncated) notes.push(`Showing the first ${fmtSize(byteLen(res.text))} of ${fmtSize(res.size)} — use Raw for the whole file.`); };
   noteTruncated();
   const lang = HL.langOf(base, text);
   const setMeta = detail => { FV_NAME.detail = [detail, fmtSize(res.size)].filter(Boolean).join(' · '); fvNamePaint(); };
@@ -3927,7 +3933,7 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
       putBack();
       report();
     });
-    ifr.srcdoc = withFileAtBase(text, fileAtBase(FILE_BASE));
+    ifr.srcdoc = withFileAtBase(res.text, fileAtBase(FILE_BASE));
     main.appendChild(ifr);
   }
   const CSV_MAX = 5000;
@@ -4022,7 +4028,7 @@ document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload()
     if (!r.ok || r.binary) return false;
     const s = fvScrollOwner(main);
     const top = s ? Math.round(s.scrollTop) : 0;
-    res = r; text = r.text;
+    res = r; text = slim(r.text);
     noteTruncated();
     laidOut = layOut();
     if (!!views !== !!viewsOf()) { views = viewsOf(); viewButtons(); }

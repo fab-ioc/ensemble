@@ -1,18 +1,20 @@
 """The Video captures panel and New Video Capture (#512) in a real Chrome, on a
 hub in a thread: every state of a row, Unassigned and Assign to..., deleting,
-the transcript, the recorder's word on the channel, a phone, Experimental off,
+the transcript, Make the page and what comes of it (#513), the recorder's word on the channel, a phone, Experimental off,
 and the colours in every theme.
 
 ``ENSEMBLE_CAPTURE_SHOTS=<folder>`` keeps a picture of each."""
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import base64
 import json
 import os
 import re
 import tempfile
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +23,8 @@ import captures
 import dashboard
 import experimental
 from tests import live_browser, test_tool_strip
+from tests.test_captures import PAGE, transcribed
+from tests.test_captures_page import started, takes
 from tests.test_middle import CHROME, NODE
 
 SHOTS = os.environ.get("ENSEMBLE_CAPTURE_SHOTS")
@@ -113,7 +117,7 @@ class Panel(unittest.TestCase):
             self.b.shot(t, Path(SHOTS) / f"{name}.png")
 
     def seven(self):
-        """The list of the approved drawing, but for the page of #513."""
+        """The list of the approved drawing."""
         day = 86400
         rec = self.made("Garden planning", self.proj, done=False)
         up = self.made("Kite workshop", self.proj, done=False, ago=60)
@@ -143,7 +147,7 @@ class Panel(unittest.TestCase):
             ["Garden planning", "Recording", "", "Show the recorder", ""],
             ["Kite workshop", "Uploading", "62% sent. Keep the recorder open.", "Delete…", "62%"],
             ["Book club, chapter 4", "Making the transcript", "", "Delete…", "42%"],
-            ["Boat trip options", "Transcript ready", "", "Read transcript|Delete…", ""],
+            ["Boat trip options", "Transcript ready", "", "Make the page|Read transcript|Delete…", ""],
             ["Choir rehearsal", "Failed", "The transcript stopped: no sound in the file.", "Try again|Delete…", ""],
             ["Bike route talk", "Transcript not made", "Transcription is not installed on this machine. The video is kept.",
              "How to install|Delete…", ""]])
@@ -197,10 +201,17 @@ class Panel(unittest.TestCase):
         self.press(t, "Loose two", "Delete…")
         self.assertIn("“Loose two”", self.b.ev(t, "document.querySelector('#modal').innerText"))
         self.shot(t, "delete")
-        self.b.ev(t, "document.querySelector('#cf-cancel').click()")
+        self.b.ev(t, "document.querySelector('#vc-no').click()")
         self.assertTrue(captures._folder(self.state, gone).is_dir())
+        # The video alone: only the person can, at any time.
         self.press(t, "Loose two", "Delete…")
-        self.b.ev(t, "document.querySelector('#cf-ok').click()")
+        self.assertIn("It has no transcript yet, and none can be made without the video.", self.b.ev(t, "document.querySelector('#modal').innerText"))
+        self.b.ev(t, "document.querySelector('#vc-video').click()")
+        self.until(t, f"{ROWS}(1)[0][1] === 'No video'")
+        self.assertFalse(captures.status(self.state, gone, self.pids)["hasVideo"])
+        self.press(t, "Loose two", "Delete…")
+        self.assertEqual(self.b.ev(t, "[...document.querySelectorAll('.vc-ask button')].map(b => b.textContent)"), ["Cancel", "Delete"])
+        self.b.ev(t, "document.querySelector('#vc-all').click()")
         self.until(t, "PD.els.captures.querySelector('.vc-fold').hidden")
         self.assertEqual([r["name"] for r in captures.rows(self.state, self.pids)], ["Loose one"])
 
@@ -215,6 +226,122 @@ class Panel(unittest.TestCase):
         self.shot(t, "transcript")
         self.b.ev(t, "document.querySelector('#vc-close').click()")
         self.assertFalse(self.b.ev(t, "document.querySelector('#modal').open"))
+
+    def test_make_the_page_and_open_it(self):
+        docs = Path(dashboard.project_documents_dir(next(p for p in dashboard.load_projects() if p["id"] == self.proj)))
+        docs.mkdir(parents=True, exist_ok=True)
+        cid = self.made("Capture of 21 Dec, 16:10")
+        transcribed(self.state, cid)
+        sent = []
+        started(self.task, self.plain_task)
+        p = takes(sent)
+        p.start()
+        self.addCleanup(p.stop)
+        name = "Capture of 21 Dec, 16:10"
+        t = self.open(before="window.opened = []; const o = window.open; window.open = (...a) => a[0] ? (opened.push(a), null) : o(...a);")
+        self.until(t, "PD.els.captures.querySelector('.vc-fold').textContent.includes('1')")
+        self.b.ev(t, "PD.els.captures.querySelector('.vc-fold').click()")
+        self.assertEqual(self.b.ev(t, f"{ROWS}(1)[0][3]"), "Make the page|Assign to…|Read transcript|Delete…")
+        self.shot(t, "page-unassigned-row")
+        # In no project: it asks which, and then who.
+        self.press(t, name, "Make the page")
+        dlg = "document.querySelector('#modal')"
+        self.assertIn("Which initiative is it for? The page goes into its Documents, and the capture moves there too.",
+                      self.b.ev(t, dlg + ".innerText").replace("project", "initiative"))
+        self.assertEqual(self.b.ev(t, "[document.querySelector('#vc-go').disabled, document.querySelector('#vc-who').hidden, document.activeElement.id]"),
+                         [True, True, "vc-for"])
+        self.shot(t, "page-which")
+        pick = "(v => { const s = document.querySelector('#vc-for'); s.value = v; s.dispatchEvent(new Event('change')); })"
+        self.b.ev(t, f"{pick}({self.plain!r})")
+        self.b.until(t, "document.querySelector('#vc-to').textContent.includes('A plain task') && !document.querySelector('#vc-go').disabled")
+        self.b.ev(t, f"{pick}('')")
+        self.assertTrue(self.b.ev(t, "document.querySelector('#vc-go').disabled"))
+        self.b.ev(t, f"{pick}({self.proj!r})")
+        self.b.until(t, "document.querySelector('#vc-to').selectedOptions[0]?.textContent === 'The PO' && !document.querySelector('#vc-go').disabled")
+        self.assertTrue(self.b.ev(t, "document.querySelector('#vc-to').options.length === 2"))
+        self.shot(t, "page-who")
+        self.b.ev(t, "document.querySelector('#vc-go').click()")
+        self.until(t, f"{ROWS}(0).length === 1 && {ROWS}(0)[0][1] === 'Making the page'")
+        self.assertEqual(len(sent), 1)
+        row = self.b.ev(t, f"{ROWS}(0)[0]")
+        self.assertRegex(row[2], r"^Asked the PO, today \d\d:\d\d\.$")
+        self.assertEqual(row[3], "Ask again|Read transcript|Delete…")
+        self.shot(t, "page-asked")
+        # Not accepted: why, and the video is there.
+        (docs / "call.html").write_text("<html><body>Soon</body></html>", encoding="utf-8")
+        look = "new BroadcastChannel('ensemble-capture').postMessage({id: 'x', phase: 'saved'})"
+        with self.assertRaises(captures.Refused):
+            captures.page_made(self.state, cid, self.pids, self.proj, docs, "call.html")
+        self.b.ev(t, look)
+        self.until(t, f"{ROWS}(0)[0][1] === 'Page not accepted'")
+        row = self.b.ev(t, f"{ROWS}(0)[0]")
+        self.assertRegex(row[2], r"transcript.* The video is kept\.$")
+        self.assertEqual(row[3], "Make the page|Read transcript|Delete…")
+        self.shot(t, "page-failed")
+        # Asked of a project's own: straight to who.
+        self.press(t, name, "Make the page")
+        self.b.until(t, "!document.querySelector('#vc-go').disabled")
+        self.assertFalse(self.b.ev(t, "!!document.querySelector('#vc-for')"))
+        self.b.ev(t, "document.querySelector('#vc-no').click()")
+        (docs / "call.html").write_text(PAGE, encoding="utf-8")
+        captures.page_made(self.state, cid, self.pids, self.proj, docs, "call.html")
+        self.b.ev(t, look)
+        self.until(t, f"{ROWS}(0)[0][1] === 'Page made'")
+        self.assertEqual(self.b.ev(t, f"{ROWS}(0)[0].slice(2, 4)"), ["", "Open page|Delete…"])
+        self.shot(t, "page-made")
+        for theme in THEMES:
+            self.b.ev(t, f"document.documentElement.dataset.theme = {theme!r}")
+            time.sleep(.2)
+            fg, bg = self.b.ev(t, f"(s => [s.color, s.backgroundColor])(getComputedStyle({LIST}[0].querySelector('.loz')))")
+            self.assertGreaterEqual(contrast(fg, bg), 4.5, theme)
+        self.press(t, name, "Open page")
+        url = self.b.ev(t, "opened[0][0]")
+        self.assertIn("/fileview?path=", url)
+        # The page as the file view draws it, larger than the reader's usual 512 KB: its picture shows.
+        big = (docs / "call.html").read_text(encoding="utf-8").replace("data:image/jpeg;base64,", "data:image/svg+xml;base64,", 1)
+        svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><!--" + "x" * 600_000 + "--></svg>"
+        big = re.sub(r"(data:image/svg\+xml;base64,)[^\"']*", lambda m: m[1] + base64.b64encode(svg.encode()).decode(), big)
+        (docs / "call.html").write_text(big, encoding="utf-8")
+        v = self.b.tab(f"http://127.0.0.1:{self.server.server_address[1]}{url}", size=(900, 700))
+        self.addCleanup(self.b.close, v)
+        frame = "document.querySelector('iframe')"
+        self.b.until(v, f"!!{frame} && {frame}.srcdoc.includes('1:02:05')")
+        self.assertGreater(self.b.ev(v, frame + ".srcdoc.length"), 800_000)
+        self.assertNotIn("Showing the first", self.b.ev(v, "document.body.innerText"))
+        self.shot(v, "page-open")
+        # Deleting the capture leaves the page, and says so.
+        self.press(t, name, "Delete…")
+        self.assertIn("The page call.html stays in Documents.", self.b.ev(t, dlg + ".innerText"))
+        self.b.ev(t, "document.querySelector('#vc-all').click()")
+        self.until(t, f"{ROWS}(0).length === 0")
+        self.assertTrue((docs / "call.html").is_file())
+
+    def test_only_a_pages_source_is_shortened(self):
+        """A long data: value stays whole in every file but an HTML one, when it opens and when it reloads."""
+        docs = Path(dashboard.project_documents_dir(next(p for p in dashboard.load_projects() if p["id"] == self.proj)))
+        docs.mkdir(parents=True, exist_ok=True)
+        svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><!--" + "x" * 3000 + "--></svg>"
+        data = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+        main = "document.querySelector('main')"
+        for name, text, whole in (("a.md", "# WORD\n\n![kite](DATA)\n", True), ("a.json", '{"WORD": "DATA"}\n', True),
+                                  ("a.csv", 'name,picture\nWORD,"DATA"\n', True),
+                                  ("a.html", "<html><body><h1>WORD</h1>\n<img src='DATA'></body></html>\n", False)):
+            with self.subTest(name):
+                f = docs / name
+                f.write_text(text.replace("DATA", data).replace("WORD", "before"), encoding="utf-8")
+                line = "" if whole else "&line=1"          # the source of a page
+                v = self.b.tab(f"http://127.0.0.1:{self.server.server_address[1]}/fileview?path={urllib.parse.quote(str(f))}{line}", size=(900, 700))
+                self.addCleanup(self.b.close, v)
+                for word in ("before", "after"):
+                    if word == "after":
+                        f.write_text(text.replace("DATA", data).replace("WORD", word), encoding="utf-8")
+                        self.assertIsNot(self.b.ev(v, "FV_RELOAD()"), False)
+                    self.b.until(v, f"{main}.textContent.includes('{word}')")
+                    if name == "a.md":
+                        self.b.until(v, f"{main}.querySelector('img')?.naturalWidth === 40")
+                        self.assertEqual(self.b.ev(v, f"{main}.querySelector('img').src"), data)
+                    else:
+                        self.assertEqual(data in self.b.ev(v, f"{main}.textContent"), whole)
 
     def test_the_tools_again_and_finish(self):
         self.made("Talk", self.proj)
