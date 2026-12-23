@@ -4,10 +4,9 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 
 - **today's server alone** (the default): Python's own threaded HTTP server in
   `dashboard.py`;
-- **the front door**: Starlette on uvicorn (`front_door_app.py`), with today's
-  server behind it in the same process. It answers every read and
-  write itself and passes every other request on unchanged. A later step moves
-  the rest over.
+- **the front door**: Starlette on uvicorn (`front_door_app.py`). It answers
+  every request itself. Today's server is only the fallback: it takes requests
+  with the setting off, or when uvicorn stops.
 
 ## Turn it on
 
@@ -35,16 +34,20 @@ is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
-Every read: the pages and their files, the lists, chats, files, git and settings,
-and the live line. Every write: sends, cards, tasks, settings, uploads, the agents'
-tools and hooks ([the whole list](requests.md), from `request_kinds.py`).
-Terminals, downloads, captures' videos, feedback, and the restart and the update
-themselves pass through.
+Everything: reads (the pages and their files, the lists, chats, files, git,
+settings), writes (sends, cards, tasks, settings, uploads, the agents' tools and
+hooks, a terminal's input, feedback, the restart and the update) and streams (the
+live line, terminals, downloads, captures' videos). [The whole list](requests.md)
+comes from `request_kinds.py`. An address the hub does not have, or a request that
+is not valid, gets today's own refusal.
 
 There is no second copy of an answer's code. The front door gives the request to
-today's own `Handler`, without a socket: it runs its access check, its startup
-answer and its `do_GET`, `do_POST`, `do_PUT` or `do_DELETE`, and what it writes is
-kept in memory and sent. So both servers have one set of rules (token, origin,
+today's own `Handler`, without a socket, but with the client's own address and the address the client connected
+to: it runs its access check, its startup answer and its `do_GET`, `do_POST`,
+`do_PUT` or `do_DELETE`. So "is this from this machine?", "which program sent it?"
+and "which origin is the hub's?" read what they always read, and no header
+(`X-Forwarded-For` or another) can say who the client is. A read's or a write's
+answer is kept in memory and sent; the rest is sent as it is written (below). So both servers have one set of rules (token, origin,
 this machine only, page only, a room's token, who may restart), one way to save,
 and one answer.
 
@@ -76,38 +79,34 @@ Writes, beside that:
   answer is not lost to a reset connection.
 - A write without access is refused without waiting for its body.
 
-A chunked body passes through (today's server refuses it). A few reads do too: one that comes with a body it should not have, a
-question (`POST`) without a length or longer than 1 MiB, a target that is not
-a plain path (`http://host/…`, `//…`), and a request line today's server refuses
-(over 64 KiB, or not HTTP/1; for the second the client gets no answer, only the end).
+Everything else is sent as it comes:
 
-Three things differ from today's server, for reads and for what passes through:
-uvicorn refuses with a `400` what it cannot read (`HTTP/0.9`, a `Content-Length: +0`),
-sends no `100 Continue` before a request without a body, and gives no answer to a
-client that shuts down its sending side as soon as it has asked. No browser and no
-agent of the hub does any of them.
-
-## How a request passes through
-
-Today's server has no second port. For each client connection the front door
-makes a *link*: a socket pair, one end of which today's server gets as if it had
-accepted it, **with the client's own address** and the address the client
-connected to. So "is this from this machine?", "which program sent it?" and
-"which origin is the hub's?" read what they always read. A request from the
-tailnet does not turn into a local one by passing through, and no header
-(`X-Forwarded-For` or another) can say who the client is.
-
-A client connection has at most one link, kept between its requests and closed
-with it.
+- These are terminal streams, downloads, videos (with their byte ranges), unknown
+  addresses, and requests that are not plain: a chunked body, a read with a body it
+  should not have, a question (`POST`) without a length or longer than 1 MiB, a
+  target that is not a plain path (`http://host/…`, `//…`), a request line over
+  64 KiB, too many headers, a method the hub does not have.
+- The `Handler` reads the request from its first line, so every refusal is
+  today's own, and what it writes is sent as it writes it. No file is held whole:
+  the `Handler` waits while a megabyte is still to be sent.
+- Each holds a thread until it ends, as on today's server: an open terminal view
+  holds one.
+- When the client of a `GET` has left, its `Handler` learns it at its next write
+  and stops. A terminal stream writes at least every 15 seconds. Any other method
+  runs to its end.
 
 ## What differs for a client
 
+- uvicorn refuses with its own plain `400` what it cannot read as HTTP (`HTTP/0.9`,
+  a `Content-Length: +0`).
+- It sends no `100 Continue` before a request without a body.
 - An answer today's server sends without a length arrives in chunks
   (`Transfer-Encoding: chunked`); it still ends with the connection.
-- A request that is not valid HTTP gets uvicorn's plain `400`.
 - A client that shuts down its sending side and waits for the answer gets
   none: the front door takes the end of its input as the client leaving.
 - A custom status phrase becomes the standard one.
+
+No browser and no agent of the hub depends on any of these.
 
 ## What it costs
 
@@ -174,7 +173,7 @@ with it off. The Action runs it on Windows, macOS and Linux.
 - `python3 tools/front_door_compare.py` asks both servers of one hub, on a copy
   of the state, the same reads, and prints what differs and both times.
 - `python3 tools/front_door_writes.py` sends the same writes, a list with every
-  kind that has moved, to two hubs on two copies of one state, one with each
+  kind of write, to two hubs on two copies of one state, one with each
   server, and prints which answers and which saved files differ and both times.
   `--control` runs today's server on both sides, `--snapshot` takes a copy of the
   live state. It runs itself with no network and may write only to its own folder.

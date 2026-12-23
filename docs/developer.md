@@ -18,7 +18,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `capture.html` | The recorder's window, `/recorder` (experimental, [captures.md](captures.md#the-recorder)) |
 | `static/` | Scripts the pages share (syntax highlighting, comments), the Dock library, the web manifest and app icons |
 | `front_door.py`, `front_door_app.py` | Which server listens on the port, and the Starlette front door, off by default ([front-door.md](front-door.md)) |
-| `request_kinds.py` | Every kind of request the hub answers, read or write, and whether the front door answers it; a new address goes in here ([requests.md](requests.md)) |
+| `request_kinds.py` | Every kind of request the hub answers, read, write or stream; a new address goes in here ([requests.md](requests.md)) |
 | `changes.py` | The change counter: every save counted, "what changed since N" ([changes.md](changes.md)) |
 | `change_watch.py` | Looks, while a page listens, at what changes without a save (transcripts, clock states, page files) and counts it |
 | `static/hub-line.js` | The browser's one live line to the hub, and which list is read when |

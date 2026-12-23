@@ -949,11 +949,10 @@ class FrontDoorTests(unittest.TestCase):
         self.assertGreater(len(self.WRITES), 120)
         wrong = {"X-Ensemble-Token": TOKEN + "x"}
         asks = [(m, p, h, b"{}") for m, p in self.WRITES for h in ({}, wrong)]
-        with mock.patch.object(self.door, "open_link", side_effect=AssertionError("passed through")):
-            for ask_, a, b in self.both(*asks, peer=TAILNET):
-                with self.subTest(ask_[:3]):
-                    self.assertEqual(a, b)
-                    self.assertEqual(a[0], 403 if ask_[1] == "/api/agent/hook" else 401)
+        for ask_, a, b in self.both(*asks, peer=TAILNET):
+            with self.subTest(ask_[:3]):
+                self.assertEqual(a, b)
+                self.assertEqual(a[0], 403 if ask_[1] == "/api/agent/hook" else 401)
 
     def test_rule_a_proxy_or_another_host_name_is_not_this_machine(self):
         asks = [(m, p, h, b"{}") for m, p in self.WRITES
