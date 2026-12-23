@@ -26,6 +26,16 @@ class Recording(unittest.TestCase):
     def test_every_moved_write_is_in_it(self):
         self.assertEqual(fw.not_replayed(), set())
 
+    def test_a_write_refused_while_the_hub_types_is_sent_again(self):
+        hub = fw.Hub.__new__(fw.Hub)
+        hub.names, hub.busy, hub.cookie, hub.port, hub.conn = {}, 0, "", 1, mock.Mock()
+        busy = (409, {}, b'{"error": "not_typed", "cause": "busy"}')
+        for last in ((200, {}, b'{"ok": true}'), (409, {}, b'{"error": "not_running"}')):
+            hub.busy = 0
+            with mock.patch.object(fw, "ask", side_effect=[busy, busy, last]):
+                answer, _ = hub.send(fw.W("/api/room/command", {"text": "/compact"}))
+            self.assertEqual((answer, hub.busy), (last, 2))
+
     def test_a_value_left_out_is_only_that_value(self):
         a = {"theme": "dark", "other": 1}
         b = {"theme": "light", "other": 2}

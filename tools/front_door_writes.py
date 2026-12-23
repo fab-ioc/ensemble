@@ -343,7 +343,7 @@ class Hub:
         with closing(socket.socket()) as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        self.home, self.names, self.ids, self.sent_at = home, {}, {}, []
+        self.home, self.names, self.ids, self.sent_at, self.busy = home, {}, {}, [], 0
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("ENSEMBLE_", "DISPLAY", "WAYLAND", "DBUS", "SLACK"))}
         env.update(ENSEMBLE_FRONT_DOOR=door, ENSEMBLE_BIND="127.0.0.1", ENSEMBLE_FOLDER_PICKER="none",
@@ -411,6 +411,14 @@ class Hub:
         if w["until"] and json.loads(answer[2]).get(w["until"][0]) != w["until"][1]:
             if time.monotonic() > (end or time.monotonic() + 60):
                 raise SystemExit(f"{w['path']} is still not {w['until']}: {answer[2][:600]!r}")
+            time.sleep(0.05)
+            return self.send(w, end or time.monotonic() + 60)
+        # The hub types in the background too, and refuses a command meanwhile, asking to try again: on either
+        # server, by chance. Done as it asks, or one side would be a message short from then on.
+        if answer[0] == 409 and json.loads(answer[2] or b"{}").get("cause") == "busy":
+            if time.monotonic() > (end or time.monotonic() + 60):
+                raise SystemExit(f"{w['path']} is still busy: {answer[2][:600]!r}")
+            self.busy += 1
             time.sleep(0.05)
             return self.send(w, end or time.monotonic() + 60)
         if answer[0] >= 400:        # today's server may hang up after a refusal, and does not say so
@@ -607,6 +615,7 @@ def replay(out: Path, snapshot: Path | None = None, rounds: int = 1, control: bo
     state = [{"file": f, "what": what} for f in sorted(a.keys() | b.keys())
              if (what := unlike(f, a.get(f, "(none)"), b.get(f, "(none)")))]
     return {"writes": len(writes) * rounds, "answersDiffer": different, "files": len(a), "stateDiffers": state,
+            "sentAgainWhileBusy": [h.busy for h in hubs],
             "statuses": {k: sorted(set(v)) for k, v in statuses.items()},
             "times": {k: {"n": len(x), "today": {"p50": pct(x, .5), "p95": pct(x, .95)},
                           "door": {"p50": pct(y, .5), "p95": pct(y, .95)}} for k, (x, y) in times.items()}}
@@ -661,7 +670,7 @@ def main() -> int:
         print("STATE DIFFERS", d["file"], json.dumps(d["what"], ensure_ascii=False)[:600])
     missing = not_replayed()
     print(f"{got['writes']} writes, {len(got['answersDiffer'])} answers differ; {got['files']} changed files, "
-          f"{len(got['stateDiffers'])} differ; kinds not replayed: {sorted(missing) or 'none'}")
+          f"{len(got['stateDiffers'])} differ; sent again while busy: {got['sentAgainWhileBusy']}; kinds not replayed: {sorted(missing) or 'none'}")
     return 1 if got["answersDiffer"] or got["stateDiffers"] or missing else 0
 
 
