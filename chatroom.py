@@ -866,6 +866,10 @@ def _write(room: dict, *, removed: int = 0, cut: chat_log.Without | None = None)
     except BaseException:
         undo()
         raise
+    # The new messages as a read of the log gives them, not the poster's own
+    # dicts: what it changes in them afterwards must not reach the room held.
+    had = len((old or {}).get("messages") or [])
+    added = json.loads(json.dumps(msgs[had:])) if in_log is None and len(msgs) > had else []
     with _INDEX_LOCK:
         try:
             _replace(tmp, p)
@@ -879,6 +883,8 @@ def _write(room: dict, *, removed: int = 0, cut: chat_log.Without | None = None)
         held = _listed_copy(room if in_log is None else {**room, "messages": []})
         if in_log is not None:
             held["messages"] = in_log()
+        elif added:
+            held["messages"][had:] = added
         try:
             _INDEX[room["id"]] = _index_entry(room["id"], held, st)
         except OSError:             # its log cannot be read just now: saved all the same, read again when asked for
