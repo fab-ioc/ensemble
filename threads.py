@@ -140,6 +140,7 @@ YIELD_STEP_S = 0.02             # … never for less than this at a time
 YIELD_ANSWER_S = 20.0           # … for a page's request up to this old
 GATE_FROM_S = 1.0               # a build in the background expected to take this long waits its turn (ED-523)
 GATE_WAIT_S = 15.0              # … beside one that takes longer, one more goes each time this has passed
+GATE_MOST_S = 60.0              # … and one no page shows goes after this long, whatever is shown; one each GATE_WAIT_S
 SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
 # #484: a big PO chat (15,000 messages, 500 sessions) takes seconds to build,
 # and while its PO works it changes every few seconds: built again at once on
@@ -180,6 +181,7 @@ _BUILDING: set = set()
 _TURNS = threading.Condition()      # the long builds in the background take turns (ED-523):
 _QUEUE: list = []                   # … those waiting, first come first
 _GOING: list = [0, 0.0]             # … how many have a turn, and when the last one got it
+_UNSHOWN: list = [0.0]              # … and when the last one no page shows did
 _TURN = threading.local()           # mine: this thread builds in its turn
 _RUNS: dict[str, "_Run"] = {}       # room id -> the build going on now, whoever asked for it (ED-522)
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
@@ -2088,7 +2090,7 @@ class BuildFailed(OSError):
 
 class _Run:
     """One build going on, for those who wait for it."""
-    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error", "wanted", "asked", "queued")
+    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error", "wanted", "asked", "came", "queued")
 
     def __init__(self, sig: tuple, keep: bool, show: bool, rows: int):
         self.sig, self.keep, self.show, self.rows = sig, keep, show, rows
@@ -2096,6 +2098,7 @@ class _Run:
         self.done, self.idx, self.error = threading.Event(), None, None
         self.wanted = _d.answering()        # a page's request waits for it: it takes no turn
         self.asked = 0.0                    # when a page first read the chat meanwhile, an older index shown: it goes first
+        self.came = 0.0                     # when it began to wait for its turn
         self.queued = 0.0                   # seconds it waited for its turn
 
 
@@ -2189,6 +2192,8 @@ def _turn_to_build(last: dict | None, run: _Run):
     beside one that takes longer: one more at a time, never all together. A
     chat a page shows (``run.asked``) goes before those, and GATE_WAIT_S after
     the page's first read at the latest: its new messages wait for it (#266).
+    Three busy ones could keep all the others waiting for good (review 3): the
+    first of those goes after GATE_MOST_S, one each GATE_WAIT_S.
     Gives whether it had to wait."""
     if (run.wanted or getattr(_TURN, "mine", False) or _d.holds_a_lock()
             or (last is not None and _num(last.get("took")) < GATE_FROM_S)):
@@ -2196,14 +2201,19 @@ def _turn_to_build(last: dict | None, run: _Run):
         return
     held, waited = False, False
     with _TURNS:
+        run.came = time.monotonic()
         _QUEUE.append(run)
         try:
             while not run.wanted:
                 now = time.monotonic()
                 first = min((r for r in _QUEUE if r.asked), key=lambda r: r.asked, default=_QUEUE[0])
                 if (run.asked and now - run.asked >= GATE_WAIT_S
-                        or first is run and (not _GOING[0] or now - _GOING[1] >= GATE_WAIT_S)):
+                        or first is run and (not _GOING[0] or now - _GOING[1] >= GATE_WAIT_S)
+                        or not run.asked and now - run.came >= GATE_MOST_S and now - _UNSHOWN[0] >= GATE_WAIT_S
+                        and run is next(r for r in _QUEUE if not r.asked)):
                     held = True
+                    if not run.asked:
+                        _UNSHOWN[0] = now
                     _GOING[:] = [_GOING[0] + 1, time.monotonic()]
                     break
                 waited = True

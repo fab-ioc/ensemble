@@ -327,6 +327,42 @@ class OneBuildAtATime(tp._World):
         self.assertGreater(starts[1], starts[7], "the others keep their order behind it")
         self.assertEqual((threads._QUEUE, threads._GOING[0]), ([], 0))
 
+    def test_chats_shown_all_the_time_never_keep_the_others_waiting_for_good(self):
+        # Review 3: with three that kept coming back, another went only when they stopped.
+        stop, starts, lock = threading.Event(), {}, threading.Lock()
+        def shown():
+            while not stop.is_set():
+                run = threads._Run((), True, False, 0)
+                run.asked = time.monotonic()
+                with threads._turn_to_build(None, run):
+                    time.sleep(0.1)
+                time.sleep(0.1)
+        def other(i):
+            with threads._turn_to_build(None, threads._Run((), True, False, 0)):
+                with lock:
+                    starts[i] = time.monotonic()
+                time.sleep(0.1)
+        with mock.patch.object(threads, "GATE_WAIT_S", 0.5), mock.patch.object(threads, "GATE_MOST_S", 1.5):
+            busy = [threading.Thread(target=shown, daemon=True) for _ in range(4)]
+            for t in busy:
+                t.start()
+            time.sleep(0.3)
+            t0 = time.monotonic()
+            others = [threading.Thread(target=other, args=(i,), daemon=True) for i in range(3)]
+            for t in others:
+                t.start()
+                time.sleep(0.02)
+            for t in others:
+                t.join(6)
+            stop.set()
+            for t in busy:
+                t.join(5)
+        self.assertEqual(sorted(starts, key=starts.get), [0, 1, 2], "all of them, in their order")
+        self.assertLess(starts[0] - t0, 1.5 + 0.5)
+        self.assertLess(starts[2] - t0, 1.5 + 2 * 0.5 + 0.8)
+        self.assertGreater(starts[2] - starts[1], 0.45, "never all together")
+        self.assertEqual((threads._QUEUE, threads._GOING[0]), ([], 0))
+
     def test_a_new_message_in_a_chat_shown_by_an_older_index_does_not_queue_behind_the_others(self):
         self.go.set()
         first = threads.build(self.rid)
