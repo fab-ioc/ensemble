@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import copies
 import threading
 import time
 import unicodedata
@@ -59,7 +60,8 @@ REFUSALS = {
 }
 
 _BUSY: set[str] = set()
-_BUSY_LOCK = threading.Lock()
+_BUSY_LOCK = copies.Lock("icons")
+copies.share("icon_gen.busy", _BUSY_LOCK, _BUSY, own=True)
 MAX_RUNS = 2   # hub-wide: more at once answer "busy"
 
 # Windows: the CLI must not open a console window (as digest.py).

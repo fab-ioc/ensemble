@@ -70,11 +70,13 @@ TASK_EXCLUDES = ("task.json", "chat.json", "*.jsonl", ".claude/", "repo/", ".wt-
 
 _REV = re.compile(r"^[0-9a-f]{7,40}$")
 _STATE = {"lastError": "", "lastTick": 0.0}
+copies.share("history.state", None, _STATE)
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _REQS: dict[str, dict] = {}
-_REQS_LOCK = threading.Lock()
+_REQS_LOCK = copies.Lock("history requests")
 _WAKE = threading.Event()
+copies.share("history.requests", _REQS_LOCK, _REQS, loaded=lambda _key: _WAKE.set())
 
 
 def _key(home: str) -> str:

@@ -22,6 +22,7 @@ agent stopped) or an agent being handed to a fresh session.
 """
 from __future__ import annotations
 
+import copies
 import threading
 import time
 from collections import deque
@@ -47,10 +48,13 @@ CAUSES = {
 NEVER = {"own-seat"}
 NOT_FAULTS = {"gone", "rotating"}       # not counted at all
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("hub typing")
 _FAILS: dict[tuple, deque] = {}         # (room, identity) -> deque[(ts, cause)]
 _COUNTS: dict[tuple, dict] = {}         # (room, identity) -> {ok, refused, last, lastCause}
 _ALARMS: dict[str, dict] = {}           # cause -> {since, agents: {key: ts}, rooms: set}
+copies.share("hub_typing.fails", _LOCK, _FAILS, encode=list, decode=lambda v, _old: deque(v))
+copies.share("hub_typing.counts", _LOCK, _COUNTS)
+copies.share("hub_typing.alarms", _LOCK, _ALARMS)
 
 
 def bind(dashboard_module) -> None:

@@ -313,6 +313,8 @@ class Table:
         return {dumps(k): dumps(self.encode(v) if self.encode else v) for k, v in list(self.data.items())}
 
     def publish(self, shared, held: bool = False) -> None:
+        if self.seen == -1:                 # nothing read yet: what is there counts first
+            return
         with self.guard:
             try:
                 now = self._now()
@@ -336,23 +338,25 @@ class Table:
             rows = shared.read(self.name, self.rev)
             if rows is None:
                 return
-            self.seen = n
+            first, self.seen = self.seen == -1, n
             for rev, key, text, copy in rows:
                 self.rev = max(self.rev, rev)
                 if copy == shared.copy or self.base.get(key) == text:
                     continue
                 try:
-                    self._take(key, text)
+                    self._take(key, text, first)
                 except Exception:           # noqa: BLE001
                     _failed(f"table {self.name}")
 
-    def _take(self, key: str, text: str | None) -> None:
+    def _take(self, key: str, text: str | None, first: bool = False) -> None:
+        """``first``: this copy has just started, so what it holds is only what
+        the module begins with."""
         k, data = loads(key), self.data
         if not isinstance(data, dict):
             data.discard(k) if text is None else data.add(k)
         else:
             was = self.base.get(key)
-            if k in data and dumps(self.encode(data[k]) if self.encode else data[k]) != was:
+            if not first and k in data and dumps(self.encode(data[k]) if self.encode else data[k]) != was:
                 return                      # changed here without the lock and not handed on yet: that is newer
             if text is None:
                 data.pop(k, None)
@@ -459,6 +463,8 @@ class _Shared:
     def __init__(self, state_dir: Path, port: int):
         self.dir = Path(state_dir) / FOLDER
         self.dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(self.dir, 0o700)       # the database's side files too
         # Opened once in a process and never closed: closing any handle of a
         # file drops all the locks the process has on it (POSIX).
         self.file = _lock_file(self.dir / "locks")

@@ -265,9 +265,10 @@ def _key(sess) -> str:
 # One answer per terminal, ever: the launch watch and the stall tick may look
 # at the same seat at the same moment, and a second Enter would land on
 # whatever the CLI draws next.
-_GUARD = threading.Lock()
+_GUARD = copies.Lock("first run")
 _LOCKS: dict[str, threading.Lock] = {}
 _ANSWERED: dict[str, float] = {}
+copies.share("first_run.answered", _GUARD, _ANSWERED)
 
 
 def answered(sess) -> bool:

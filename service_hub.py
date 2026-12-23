@@ -106,8 +106,9 @@ _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 _LOCK = copies.RLock("services")       # the hub's files of every Service
-_RUN_LOCK = threading.Lock()
+_RUN_LOCK = copies.Lock("service checks")
 _RUNNING: set[str] = set()      # Services whose check is running now
+copies.share("service_hub.running", _RUN_LOCK, _RUNNING, own=True)
 _LAST_TICK = 0.0
 _MODULES: dict = {}             # check.py loaded, by path: (mtime, module)
 

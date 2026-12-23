@@ -88,6 +88,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import copies
 import threading
 import time
 from functools import lru_cache
@@ -134,8 +135,9 @@ _KEPT = ("attention", "report", "reportKind")
 _PROBLEMS = ("blocked", "agent_gone", "stalled")
 _WAITING = "waiting_for_you"
 
-_LOCK = threading.Lock()    # one check at a time: scheduler vs "check now"
+_LOCK = copies.Lock("digest", long=True)    # one check at a time: scheduler vs "check now"
 _STATE: dict[str, dict] = {}   # projectId -> {lastCheck, nextCheck, lastResult, ...}
+copies.share("digest.state", _LOCK, _STATE)
 
 
 # ---------------------------------------------------------------------------

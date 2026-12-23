@@ -77,6 +77,7 @@ import os
 import re
 import changes
 import db_inbox
+import copies
 import threading
 import time
 
@@ -1607,6 +1608,7 @@ def _room_level(room: dict, live_agents: list[str],
 # when it began, not from the restart, and it stays set aside (#352). Kept on
 # the room only while the trouble is: the sweep in ``_items`` drops the rest.
 _FIRST_SEEN: dict[tuple[str, str, str], float] = {}
+copies.share("attention.first_seen", None, _FIRST_SEEN)
 _FIRST_RUN = [True]     # no snapshot yet in this process: dealtSince may seed
 
 
@@ -1982,11 +1984,14 @@ def _items() -> list[dict]:
         items.append(item)
     # Forget states that have cleared, so the same trouble returning later
     # reads as new rather than inheriting an old start time.
-    for gone in [k for k in _FIRST_SEEN if k not in seen_now]:
+    for gone in [k for k in list(_FIRST_SEEN) if k not in seen_now]:
         _FIRST_SEEN.pop(gone, None)
     _FIRST_RUN[0] = False
-    global _TURNS_SEEN, _turns_looked
-    _TURNS_SEEN, _turns_looked = turns_seen, now
+    global _turns_looked
+    for gone in [k for k in list(_TURNS_SEEN) if k not in turns_seen]:
+        _TURNS_SEEN.pop(gone, None)
+    _TURNS_SEEN.update(turns_seen)      # the same dict: the copies of the hub share it
+    _turns_looked = now
     _prune_dealt_since(dealt_since, seen_now)
     items.sort(key=lambda it: (_SEVERITY.get(it["state"], 99), -(it.get("since") or 0)))
     return items
@@ -2012,6 +2017,7 @@ _DOING: dict[str, dict] = {}
 # What each terminal was doing at the last look, and since when (0: not seen
 # to begin): ``{ptyId: (turn, since)}``, and when that look was.
 _TURNS_SEEN: dict[str, tuple[str, float]] = {}
+copies.share("attention.turns_seen", None, _TURNS_SEEN)
 _turns_looked = 0.0
 # Two looks further apart than this do not say when a state began.
 _TURN_LOOK_MAX_S = 60.0
