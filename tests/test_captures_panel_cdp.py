@@ -265,7 +265,8 @@ class Panel(unittest.TestCase):
         for name, cid in (("Held", held), ("Left", left)):
             self.b.ev(t, f"{self.LEFT}('{cid}', 1, 10)")
         self.b.ev(t, f"new Promise(ok => navigator.locks.request('ensemble-capture-{held}', () => {{ ok(); return new Promise(r => {{ window.letGo = r; }}); }}))")
-        self.b.ev(t, "Captures.sync(); document.dispatchEvent(new Event('visibilitychange'))")
+        # A recorder's word about a capture the panel does not know makes it look again.
+        self.b.ev(t, "new BroadcastChannel('ensemble-capture').postMessage({id: 'x', phase: 'saved'})")
         # Left with no recorder, it is sent and finished by itself, whole.
         self.until(t, "fetch('/api/captures').then(r => r.json()).then(r => r.captures.some(c => c.name === 'Left' && c.state === 'done'))")
         row = {r["name"]: r for r in captures.rows(self.state, self.pids)}

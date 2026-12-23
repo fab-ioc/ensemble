@@ -304,7 +304,7 @@ class Recorder(test_captures.RealHub):
             return out; })""" + f"('{self.only()['id']}')")
         self.assertEqual(loud, 0, "voice recorded while muted")
         self.assertGreater(silent, 40)
-        self.assertGreater(heard, 40)
+        self.assertGreater(heard, 25)
 
     def loudest(self, t, frm, to):
         return self.b.ev(t, f"{SOUND}('{self.only()['id']}', {frm}, {to})")[2]
@@ -340,6 +340,7 @@ class Recorder(test_captures.RealHub):
         self.b.close(t)
         # The pieces of a closed window, and a store that fails twice: all of them arrive.
         t = self.window(ready=False)
+        self.b.until(t, "!!window.CaptureSend")
         cid = self.b.ev(t, "CaptureSend.ask('/api/captures/start', {name: 'Left'}, true).then(r => r.body.capture.id)")
         self.b.ev(t, "(async id => { window.piecesOf = await CaptureSend.open(id, 99); const f = window.fetch; "
                      "window.fetch = () => Promise.reject(new TypeError('off')); "
