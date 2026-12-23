@@ -1621,23 +1621,56 @@ function screenNow() {
 }
 let SCREEN, HAND = null, DEST_SEQ = 0;
 const screenKey = c => c ? c.room + '|' + c.thread : '';
-async function loadDest() {
+// ED-523: just after a hub start the chat a file belongs to may not be read
+// yet (409 threads_not_read). Only then the hub is asked again, DEST_AGAIN_MS
+// after each such answer and DEST_WAIT_MS in all, one request at a time; the
+// tray says "Finding…" and has no Send meanwhile. ``wait``: such a wait going
+// on, {until}. A new loadDest() (another conversation on screen) ends it, and
+// so does leaving the page: another file is another page. A dashboard tab
+// behind another keeps its page (its frame inert): it asks nothing until shown.
+const DEST_AGAIN_MS = 2000, DEST_WAIT_MS = 30000;
+let DEST_ASK = null, DEST_TIMER = 0;
+function destStop() { DEST_SEQ++; clearTimeout(DEST_TIMER); if (DEST_ASK) DEST_ASK.abort(); DEST_ASK = null; }
+function destAgain(w) {
+  let behind = false;
+  try { behind = !!(window.frameElement && window.frameElement.inert); } catch (e) {}
+  if (!behind) return loadDest(w);
+  w.until += DEST_AGAIN_MS;
+  DEST_TIMER = setTimeout(() => destAgain(w), DEST_AGAIN_MS);
+}
+async function loadDest(wait) {
   if (!PATH_Q) { DEST_STATE = 'failed'; return; }
+  destStop();
   SCREEN = screenNow();
   const panel = SCREEN !== undefined;
   const saved = panel ? HAND : destSaved();
   const thread = panel ? SCREEN.thread : THREAD;
-  const seq = ++DEST_SEQ;
-  let j = null;
+  const seq = DEST_SEQ, ask = DEST_ASK = new AbortController();
+  const late = wait ? setTimeout(() => ask.abort(), Math.max(0, wait.until - Date.now())) : 0;
+  let j = null, notRead = false;
   try {
     const r = await fetch('/api/file/owner?path=' + encodeURIComponent(PATH_Q) + CTX
       + (panel && SCREEN.room ? '&at=' + encodeURIComponent(SCREEN.room) : '')
       + (thread ? '&thread=' + encodeURIComponent(thread) : '')
-      + (saved && saved.thread ? '&pick=' + encodeURIComponent(saved.thread) : ''), { cache: 'no-store' });
+      + (saved && saved.thread ? '&pick=' + encodeURIComponent(saved.thread) : ''), { cache: 'no-store', signal: ask.signal });
     if (r.ok) j = await r.json();
+    else if (r.status === 409) notRead = (await r.json()).error === 'threads_not_read';
   } catch (e) {}
+  clearTimeout(late);
   if (seq !== DEST_SEQ) return;                   // a newer ask is on its way: its answer counts
   if (panel && HAND !== saved) return loadDest();  // picked by hand meanwhile: asked again with it (review 1)
+  if (notRead) {
+    const w = wait || { until: Date.now() + DEST_WAIT_MS };
+    if (Date.now() + DEST_AGAIN_MS < w.until) {
+      // The place shown before was another conversation's: nothing goes there meanwhile.
+      if (DEST_STATE !== 'pending' || DEST.room) {
+        DEST = { room: '', name: '' }; DEST_CHOICES = []; DEST_NONE = false; DEST_GONE = null; DEST_STATE = 'pending';
+        if (typeof renderTray === 'function') renderTray();
+      }
+      DEST_TIMER = setTimeout(() => destAgain(w), DEST_AGAIN_MS);
+      return;
+    }
+  }
   if (!j || !Array.isArray(j.choices)) {         // not found, not allowed, or no answer: Copy only
     DEST_STATE = 'failed';
     if (typeof renderTray === 'function') renderTray();
@@ -1674,6 +1707,10 @@ async function loadDest() {
 }
 let SHARE = null;      // #434: GET /api/file/owner's share: {projectId, collaborator, received}
 loadDest();
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', destStop);
+  window.addEventListener('pageshow', e => { if (e.persisted) loadDest(); });      // back to it
+}
 function setDest(key) {
   const c = DEST_CHOICES.find(x => destKey(x) === key);
   DEST = c ? { ...c } : { room: '', name: '' };

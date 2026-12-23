@@ -304,6 +304,71 @@ class OneBuildAtATime(tp._World):
         self.assertTrue(any("legend" in r["turn"].get("text", "") for r in out[0]["recs"]))
         self.assertIs(threads.build(self.rid), out[0], "and kept as what it is made of")
 
+    def test_a_chat_a_page_shows_goes_before_the_others_and_within_the_wait(self):
+        # Review 2: with the turns in order alone, the eighth of eight long builds began after seven waits.
+        starts, lock, runs = {}, threading.Lock(), [threads._Run((), True, False, 0) for _ in range(8)]
+        def one(i):
+            with threads._turn_to_build(None, runs[i]):
+                with lock:
+                    starts[i] = time.monotonic()
+                time.sleep(1.2)
+        with mock.patch.object(threads, "GATE_WAIT_S", 0.6):
+            ts = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(8)]
+            for t in ts:
+                t.start()
+                time.sleep(0.02)
+            t0 = runs[7].asked = time.monotonic()
+            runs[6].asked = t0 + 0.001
+            for t in ts:
+                t.join(20)
+        self.assertEqual(len(starts), 8)
+        self.assertLess(starts[7] - t0, 0.6 + 0.3)
+        self.assertLess(starts[6] - t0, 0.6 + 0.3, "each chat shown, not one more a wait")
+        self.assertGreater(starts[1], starts[7], "the others keep their order behind it")
+        self.assertEqual((threads._QUEUE, threads._GOING[0]), ([], 0))
+
+    def test_a_new_message_in_a_chat_shown_by_an_older_index_does_not_queue_behind_the_others(self):
+        self.go.set()
+        first = threads.build(self.rid)
+        first["took"] = 99.0                    # a long one last time: it takes a turn
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 5))
+        self.another_is_going_on()
+        others = [threads._Run((), True, False, 0) for _ in range(5)]
+        threads._QUEUE.extend(others)           # queued before it, and going nowhere
+        self.addCleanup(threads._QUEUE.clear)
+        room = lambda: dashboard.chatroom.get_room(self.rid)
+        with mock.patch.object(threads, "GATE_WAIT_S", 1.0):
+            t, shown = time.monotonic(), False
+            threads.ready(self.rid, room())     # started by no page
+            while not shown and time.monotonic() < t + 10:
+                with mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is threading.main_thread()):
+                    idx = threads.ready(self.rid, room(), shown=True)
+                shown = any("legend" in r["turn"].get("text", "") for r in idx["recs"])
+                time.sleep(0.02)
+        self.assertTrue(shown)
+        self.assertLess(time.monotonic() - t, 1.0 + 0.7)
+
+    def test_a_build_is_dated_from_the_read_after_its_turn(self):
+        self.go.set()
+        self.another_is_going_on()
+        with mock.patch.object(threads, "GATE_WAIT_S", 0.6):
+            t = time.time()
+            threads.ready(self.rid, dashboard.chatroom.get_room(self.rid))
+            while self.rid in threads._BUILDING and time.time() < t + 10:
+                time.sleep(0.01)
+        self.assertGreater(threads._KEPT_FROM[self.rid] - t, 0.4)
+
+    def test_one_that_holds_a_lock_hurries_the_build_it_waits_for(self):
+        self.go.set()
+        self.another_is_going_on()
+        ts, out = self.ask()
+        self.waiting(ts)
+        t = time.monotonic()
+        with mock.patch.object(dashboard, "holds_a_lock", lambda: threading.current_thread() is threading.main_thread()):
+            threads.build(self.rid)
+        self.assertLess(time.monotonic() - t, 2.0)
+        ts[0].join(5)
+
     def test_a_chat_opened_with_nothing_to_show_takes_no_turn(self):
         self.another_is_going_on()
         self.go.set()

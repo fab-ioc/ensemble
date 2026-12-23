@@ -12297,8 +12297,9 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 403, {"error": "path_not_allowed"}
     try:
         out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
-    except threads.NotRead:     # ED-523: the tray says it could not find where they go, and sends nothing
-        return 503, {"error": "threads_not_read"}
+    except threads.NotRead:     # ED-523: the tray asks again, then says it could not find where they go; it sends nothing
+        # Not 503: the pages take that for a hub that is away.
+        return 409, {"error": "threads_not_read"}
     # #434 (P511): "Share with <collaborator>…", or comments that go back to
     # the hub that shared this copy.
     try:

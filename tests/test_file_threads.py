@@ -163,7 +163,7 @@ class FileThreads(tp._World):
         for q in ({"thread": "P9"}, {"pick": "m:new"}):
             status, j = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}"
                                  + "".join(f"&{k}={v}" for k, v in q.items()))
-            self.assertEqual((status, j), (503, {"error": "threads_not_read"}), q)
+            self.assertEqual((status, j), (409, {"error": "threads_not_read"}), q)
         j = self.owner(room=self.rid)
         self.assertNotIn("P1", [c.get("thread") for c in j["choices"]], "put away since: not offered")
 
@@ -199,7 +199,7 @@ class FileThreads(tp._World):
         self.assertEqual(self.places(j), [("po", "", "opener")])
         self.assertEqual(j["threadRoom"], "")
         status, _ = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}&thread=P2")
-        self.assertEqual(status, 503)
+        self.assertEqual(status, 409)
 
     def test_a_kept_build_has_the_shape_the_next_code_reads(self):
         """Another set of fields: raise warm_cache.THREADS_FORMAT, and change it here."""
@@ -210,6 +210,22 @@ class FileThreads(tp._World):
         for r in idx["recs"]:
             self.assertEqual(sorted(r), REC_FIELDS[r["role"]])
         self.assertTrue(all(isinstance(m, str) for m in idx["channel"]))
+
+    def test_a_chat_that_cannot_be_read_is_said_at_once(self):
+        # Review 2: 26,000 passes and as many log lines in a second.
+        room, asked = dashboard.chatroom.get_room(self.rid), []
+        def unread(*_a):
+            asked.append(1)
+            raise OSError("gone")
+        with mock.patch.object(threads, "_signature", unread), self.assertRaises(threads.NotRead):
+            threads.file_places(self.rid, room, ["P1"], wait_s=2.0)
+        self.assertLessEqual(len(asked), 3)
+        self.building()
+        self.went_on()
+        t = time.monotonic()
+        with mock.patch.object(dashboard.chatroom, "get_room", lambda *_a, **_k: None), self.assertRaises(threads.NotRead):
+            threads.file_places(self.rid, room, ["P9"], wait_s=2.0)
+        self.assertLess(time.monotonic() - t, 1.0, "deleted meanwhile")
 
     # ---- a thread gone since ---------------------------------------------
 
