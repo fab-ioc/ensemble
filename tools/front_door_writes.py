@@ -68,7 +68,8 @@ def tool(name, who="agent", **arguments):
 
 
 def card(what):
-    return tool("ensemble_ask", who="live", context="It is painted next.", questions=[
+    """<n>: the same call within a minute gets the first one's answer, and posts nothing."""
+    return tool("ensemble_ask", who="live", context="It is painted next, round <n>.", questions=[
         {"question": what, "options": [{"label": "Red"}, {"label": "Blue"}]}])
 
 
@@ -259,6 +260,9 @@ WRITES = [
     W("/api/projects/close", {"projectId": "<second>", "check": True}),
     W("/api/projects/close", {"projectId": "<second>"}),
     W("/api/projects/delete", {"projectId": "none"}),
+    # no card stays open: a question still open is not posted again in the next round, and `look` would find none
+    W("/api/room/ask/close-many", {"items": [{"roomId": "<live>", "mid": "<m1>", "n": 0},
+                                             {"roomId": "<live>", "mid": "<m3>", "n": 0}], "quiet": True}),
 ]
 
 
