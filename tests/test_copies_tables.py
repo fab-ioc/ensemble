@@ -228,6 +228,35 @@ class Requests(Hubs):
             one.soon("[d.load_settings()['backupIntervalMin'], d.load_settings()['backupRemote']]", [59, "n19"])
 
 
+class OtherCopy(Hubs):
+    """What a copy that does not lead starts for its own requests."""
+    def test_notifications_have_one_key(self):
+        for one in (self.a, self.b):
+            one.run("d._start_other_copy()")
+        got = [one("(notify.status()['available'], notify.status()['publicKey'], bool(d.digest._STARTED), "
+                   "d.digest._HUB_CODE)") for one in (self.a, self.b)]
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(got[0][0], bool(got[0][1]))
+        self.assertTrue(got[0][2] and got[0][3]["head"])
+
+    def test_a_capture_deleted_in_one_copy_is_not_read_in_the_other(self):
+        self.a.run("import sys, capture_jobs as cj\nj = cj._Jobs(d.DASHBOARD_DIR); j.cid = 'cap-1'; ended = []\n"
+                   "def read():\n"
+                   "    with cj._WORK: cj._READING[copies.me()] = 'cap-1'\n"
+                   "    j.run([sys.executable, '-c', 'import sys; sys.stdin.read()'], lambda said: True, {})\n"
+                   "    ended.append(time.time())\n"
+                   "    with cj._WORK: cj._READING.pop(copies.me())\n"
+                   "threading.Thread(target=read, daemon=True).start()")
+        self.b.run("import capture_jobs as cj")
+        self.b.soon("list(cj._READING.values())", ["cap-1"])
+        self.assertEqual(self.a("ended"), [])
+        self.b.run("at = time.time()\nwith cj.let_go('cap-1'): inside = time.time()")
+        self.assertTrue(self.a("bool(ended)"))
+        self.assertLess(self.a("ended[0]"), self.b("inside"), "removed while it was read")
+        self.assertLess(self.b("inside - at"), 5)
+        self.a.soon("len(cj._AWAY)", 0)
+
+
 class WhenACopyEnds(Hubs):
     """Each test ends one of its own two copies."""
     def setUp(self):

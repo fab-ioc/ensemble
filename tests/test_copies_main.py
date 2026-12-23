@@ -38,15 +38,22 @@ class Hub:
                                       "--log", str(self.log)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def ask(self, path: str, body: dict | None = None):
+    def ask(self, path: str, body: dict | None = None, method: str | None = None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
                                      data=None if body is None else json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json"}, method=method)
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             raise AssertionError(f"{path}: {e.code} {e.read()[:500]!r}") from e
+
+    def cookie(self) -> tuple:
+        """The page's cookie, name and value."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/", headers={
+            "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "none", "Accept": "text/html"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.headers["Set-Cookie"].split(";")[0].split("=", 1)[0], r.headers["Set-Cookie"].split(";")[0]
 
     def ready(self) -> dict:
         end = time.monotonic() + 60
@@ -131,6 +138,12 @@ class Main(unittest.TestCase):
                 "title": f"task {i}", "projectId": project["id"], "start": False,
                 "agents": [{"identity": "claude", "agent": "claude"}]})["room"], range(8)))
         self.assertEqual(sorted(r["no"] for r in made), list(range(1, 9)))
+        # What a copy that does not lead has ready of its own for a request.
+        self.assertEqual(a.cookie(), b.cookie(), "a page one copy served writes through the other")
+        tried = first.ask("/api/backup/now", {}, "PUT")
+        self.assertIn("ok", tried)
+        soon(lambda: other.ask("/api/backup/status")["lastRun"], first.ask("/api/backup/status")["lastRun"], 1.0)
+        self.assertTrue(other.ask("/api/backup/status")["lastRun"])
         want = sorted(r["id"] for r in made)
         for h in (a, b):
             soon(lambda h=h: sorted(r["id"] for r in h.ask("/api/rooms")), want, 1.0)

@@ -491,6 +491,10 @@ RESTART_REFUSED = (
     "restart the hub, or the CEO with the Update now button in the dashboard. "
     "If you think the hub needs a restart, tell your PO why.")
 _UI_KEY = secrets.token_urlsafe(32)
+_UI_PORT = 0            # several copies of the hub: the port their cookie is named by
+_PAGE_KEYS: dict = {}   # what several copies must answer the same page with (share_state)
+_PAGE_KEYS_LOCK = copies.Lock("dashboard.page_keys")
+copies.share("dashboard.page_keys", _PAGE_KEYS_LOCK, _PAGE_KEYS)
 
 
 def may_restart_hub(room_id: str, identity: str) -> bool:
@@ -21495,7 +21499,7 @@ class Handler(BaseHTTPRequestHandler):
     def _ui_cookie(self) -> str:
         # Named per port: cookies ignore the port, so two hubs on one machine
         # would otherwise overwrite each other's key in the same browser.
-        return f"ensemble_ui_{self.server.server_address[1]}"
+        return f"ensemble_ui_{_UI_PORT or self.server.server_address[1]}"
 
     def _is_page_navigation(self) -> bool:
         # Browsers send Sec-Fetch-* only to secure origins (https, or this
@@ -28836,9 +28840,14 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
 def share_state(port: int) -> None:
     """Several copies of the hub on this state (copies.py): on when the
     ``sharedState`` setting or ENSEMBLE_SHARED_STATE says so."""
+    global _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not copies.wanted(load_settings().get("sharedState")):
         return
     n = copies.start(DASHBOARD_DIR, port)
+    with _PAGE_KEYS_LOCK:       # a page one copy served writes through any of them
+        for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN)):
+            _PAGE_KEYS.setdefault(name, mine)
+        _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN = (_PAGE_KEYS[k] for k in ("ui", "port", "drag"))
     print(f"[copies] this is copy {n} of the hub on {DASHBOARD_DIR}", flush=True)
 
 
@@ -28896,8 +28905,17 @@ def _once_before_requests() -> None:
     points.migrate_all()
 
 
-def _start_every_copy() -> None:
-    """What each copy of the hub needs running for its own requests."""
+def _start_other_copy() -> None:
+    """What a copy that does not lead needs for its own requests: the part of
+    :func:`_start_once` that is not for one copy only. That one runs whole when
+    this copy takes the lead over."""
+    backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
+    start_name_notes()
+    digest.note_start()
+    # A video finished here is read here, or by the copy that is reading one.
+    capture_jobs.HUB = True
+    switch_database()           # the indexer helper is the lead's (index_reader.HUB)
+    notify._vapid()
 
 
 def _start_once() -> None:
@@ -29225,10 +29243,13 @@ def main():
     threading.Thread(target=_warm_first_lists, name="warm-first-lists", daemon=True).start()
     threading.Thread(target=_warm_rooms_at_start, name="warm-rooms", daemon=True).start()
 
-    _start_every_copy()
     if lead:
         _start_once()
     else:
+        try:
+            _start_other_copy()
+        except Exception as e:      # noqa: BLE001 — it serves without
+            print(f"[copies] failed to start all of this copy: {e!r}", flush=True)
         threading.Thread(target=_await_lead, name="await-lead", daemon=True).start()
 
     # The listeners serve on their threads; this one waits for Ctrl+C.

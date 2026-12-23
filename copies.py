@@ -304,6 +304,7 @@ class Table:
             if isinstance(data, dict) else (None, None)
         self.encode, self.decode, self.own, self.loaded = encode, decode, own, loaded
         self.base: dict[str, str] = {}      # key -> value as text, as last read or handed on
+        self.begun: dict[str, str] = {}     # what the module began with: nobody's change (start)
         self.rev = 0
         self.seen = 0
         self.slot = _slot("table:" + name)
@@ -331,9 +332,14 @@ class Table:
                 _failed(f"table {self.name}")
                 return
             rows = [(k, v) for k, v in now.items() if self.base.get(k) != v]
-            rows += [(k, None) for k in self.base if k not in now]
-            if rows and shared.write(self, rows):
-                self.base = now
+            rows += [(k, None) for k in {**self.begun, **self.base} if k not in now]
+            # What a module begins with never takes the place of another copy's
+            # value that was not read here yet (two copies started at once).
+            begun = [r for r in rows if r[0] not in self.base and self.begun.get(r[0]) == r[1]]
+            if begun:
+                rows = [r for r in rows if r not in begun]
+            if (rows or begun) and shared.write(self, rows, begun):
+                self.base, self.begun = now, {}     # from here on every value is somebody's change
 
     def load(self, shared) -> None:
         n = shared.count(self.slot)
@@ -346,7 +352,7 @@ class Table:
             first, self.seen = self.seen == -1, n
             for rev, key, text, copy in rows:
                 self.rev = max(self.rev, rev)
-                if copy == shared.copy or self.base.get(key) == text:
+                if copy == shared.copy or self.base.get(key) == text and key not in self.begun:
                     continue
                 try:
                     self._take(key, text, first)
@@ -360,7 +366,7 @@ class Table:
         if not isinstance(data, dict):
             data.discard(k) if text is None else data.add(k)
         else:
-            was = self.base.get(key)
+            was = self.base.get(key, self.begun.get(key))
             if not first and k in data and dumps(self.encode(data[k]) if self.encode else data[k]) != was:
                 return                      # changed here without the lock and not handed on yet: that is newer
             if text is None:
@@ -373,6 +379,7 @@ class Table:
             self.base.pop(key, None)
         else:
             self.base[key] = text
+        self.begun.pop(key, None)
         if self.loaded:
             self.loaded(k)
 
@@ -646,13 +653,17 @@ class _Shared:
         # One that ended is buried already, perhaps: then nobody would take the row away.
         return int(n) if run_id == self.run[0] and n.isdigit() and self.alive(int(n)) else self.copy
 
-    def write(self, table, rows: list[tuple[str, str | None]]) -> bool:
+    def write(self, table, rows: list[tuple[str, str | None]], begun=()) -> bool:
+        """``begun``: rows that count only where no copy wrote one."""
         owner = "excluded.owner" if callable(table.own) else \
             "CASE WHEN value IS NULL THEN excluded.owner ELSE owner END"
         try:
-            rows = [(table.name, k, v, self.copy, self._owner(table, v)) for k, v in rows]
+            rows, begun = ([(table.name, k, v, self.copy, self._owner(table, v)) for k, v in some]
+                           for some in (rows, begun))
             with self._change() as c:
                 rev = self._next()
+                c.executemany("INSERT INTO shared VALUES(?,?,?,?,?,?) ON CONFLICT(name, key) DO NOTHING",
+                              [(*row, rev) for row in begun])
                 c.executemany("INSERT INTO shared VALUES(?,?,?,?,?,?) ON CONFLICT(name, key) DO UPDATE SET "
                               f"owner={owner}, "
                               "value=excluded.value, copy=excluded.copy, rev=excluded.rev",
@@ -769,6 +780,10 @@ def start(state_dir: Path, port: int = 0) -> int:
                 t.rev, t.seen = 0, -1       # everything there is
                 if isinstance(t, Table):
                     t.base = {}
+                    try:
+                        t.begun = t._now()
+                    except Exception:       # noqa: BLE001 — its first publish says why
+                        t.begun = {}
         for t in _SIGNALS:
             t.rev, t.seen = 0, shared.count(t.slot)     # nothing is remembered yet
         if CHANGES:

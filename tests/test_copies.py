@@ -198,6 +198,34 @@ class TwoCopies(unittest.TestCase):
         self.assertEqual(c("copies.run()"), self.a("copies.run()"))
 
 
+class BothAtOnce(unittest.TestCase):
+    def test_what_a_module_begins_with_is_no_change(self):
+        """A copy that began when nothing was shared yet hands its start values
+        on after the other one's real change: the change stays."""
+        with tempfile.TemporaryDirectory() as home:
+            begun = """
+state = {'last': 0.0, 'same': 1, 'gone': 1}
+copies.share('t.state', lock, state)
+copies.SWEEP_S = 0.5
+"""
+            with copies_of_hub(Path(home), SETUP + begun) as (a, b):
+                b.soon("[t.seen >= 0 and not t.base for t in lock.tables if t.name == 't.state'][0]")
+                a.run("with lock: state['last'] = 5.0; del state['gone']")
+                time.sleep(1.2)
+                for one in (a, b):
+                    self.assertEqual(one("state"), {"last": 5.0, "same": 1})
+                b.run("with lock: state['last'] = 0.0")
+                a.soon("state['last']", 0.0)
+                # A start value that went and came back is a change like any other.
+                b.run("with lock: state['gone'] = 1")
+                a.soon("state.get('gone')", 1)
+                a.run("with lock: del state['same']")
+                a.run("with lock: state['same'] = 1")
+                time.sleep(1.2)
+                for one in (a, b):
+                    self.assertEqual(one("state"), {"last": 0.0, "same": 1, "gone": 1})
+
+
 class OneAfterAnother(unittest.TestCase):
     def test_nothing_outlives_the_last_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
