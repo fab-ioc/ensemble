@@ -5,8 +5,9 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 - **today's server alone** (the default): Python's own threaded HTTP server in
   `dashboard.py`;
 - **the front door**: Starlette on uvicorn (`front_door_app.py`), with today's
-  server behind it in the same process. It answers every read itself and
-  passes every other request on unchanged. Later steps move the rest over.
+  server behind it in the same process. It answers every read and
+  write itself and passes every other request on unchanged. A later step moves
+  the rest over.
 
 ## Turn it on
 
@@ -34,14 +35,18 @@ is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
-Every read: the pages and their files, the lists, chats, files, git and settings
-([the whole list](requests.md), from `request_kinds.py`), and the live line.
-Writes, terminals' streams, downloads and captures' videos pass through.
+Every read: the pages and their files, the lists, chats, files, git and settings,
+and the live line. Every write: sends, cards, tasks, settings, uploads, the agents'
+tools and hooks ([the whole list](requests.md), from `request_kinds.py`).
+Terminals, downloads, captures' videos, feedback, and the restart and the update
+themselves pass through.
 
 There is no second copy of an answer's code. The front door gives the request to
 today's own `Handler`, without a socket: it runs its access check, its startup
-answer and its `do_GET`, and what it writes is kept in memory and sent. So both
-servers have one set of rules and one answer.
+answer and its `do_GET`, `do_POST`, `do_PUT` or `do_DELETE`, and what it writes is
+kept in memory and sent. So both servers have one set of rules (token, origin,
+this machine only, page only, a room's token, who may restart), one way to save,
+and one answer.
 
 - `/api/changes` and `/api/events` are answered on the front door's own thread;
   an open live line holds no thread.
@@ -57,7 +62,18 @@ servers have one set of rules and one answer.
 - `/api/metrics`, the `[slow]` lines and a read that stops because its client
   left work as on today's server.
 
-A few reads still pass through: one that comes with a body it should not have, a
+Writes, beside that:
+
+- A write runs to its end also when its client has left, with what it does after
+  its answer: an agent's hook hangs up without reading it.
+- Its body is read as it arrives, so an upload is never held whole in memory. It
+  may take any time, but after 120 seconds without a byte the write ends as one
+  that did not arrive; today's server waits without a limit.
+- Its answer leaves as soon as it is complete. The next request of the same
+  connection waits until the write's handler has ended, as on today's server.
+- A write without access is refused without waiting for its body.
+
+A chunked body passes through (today's server refuses it). A few reads do too: one that comes with a body it should not have, a
 question (`POST`) without a length or longer than 1 MiB, a target that is not
 a plain path (`http://host/…`, `//…`), and a request line today's server refuses
 (over 64 KiB, or not HTTP/1; for the second the client gets no answer, only the end).
