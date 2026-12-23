@@ -1,10 +1,11 @@
-"""Every kind of request the hub answers, and which server answers it when the
-front door is on (#502, P547 phase 3).
+"""Every kind of request the hub answers (#502, #504, P547 phase 3).
 
-The front door (front_door_app.py) asks ``moved`` for each request. The list
-people read, docs/requests.md, is this one printed: ``python3 request_kinds.py
-> docs/requests.md``. tests/test_request_kinds.py compares both with
-dashboard.py's Handler, so a new address there must be added here.
+The front door (front_door_app.py) answers a READ or a WRITE as one, and
+everything else as it comes. The list people read, docs/requests.md, is this
+one printed: ``python3 request_kinds.py > docs/requests.md``.
+tests/test_request_kinds.py compares both with dashboard.py's Handler, so a new
+address there must be added here; tests/test_front_door.py asks one of each at
+the front door, with today's server not to be reached.
 
 A path that ends in ``*`` is every address that starts with what is before it.
 A HEAD is answered as the GET of its address, without the body.
@@ -12,8 +13,7 @@ A HEAD is answered as the GET of its address, without the body.
 from __future__ import annotations
 
 READ, WRITE, STREAM = "read", "write", "stream"
-# The steps that move them: B3 is #500, B5 #502, B6 #503, B7 #504.
-DONE = ("B3", "B5", "B6")
+# The steps that moved them to the front door: B3 is #500, B5 #502, B6 #503, B7 #504.
 
 # (kind, batch, method, paths). READ: one answer, nothing the person or an
 # agent did is changed. It is not pure: the hub may keep something of its own on
@@ -84,7 +84,7 @@ _LIST = (
         /api/captures/start /api/captures/piece /api/captures/finish /api/captures/change
         /api/captures/delete /api/captures/read /api/captures/tools /api/captures/page"""),
     # What surrounds a restart or an update: who may, the wait for a safe
-    # point, the helper's calls. The restart and the update themselves are B7.
+    # point, the helper's calls. The restart and the update themselves came with B7.
     (WRITE, "B6", "POST", """
         /api/restart/drain /api/restart/snapshot /api/restart/restore /api/restart/prepare
         /api/restart/host-stop /api/restart/external-drain /api/restart/external-cancel
@@ -93,31 +93,25 @@ _LIST = (
     (WRITE, "B6", "DELETE", "/mcp /api/label/* /api/session/*"),
 
     (STREAM, "B7", "GET", "/api/pty/stream /api/file/download /api/captures/video"),
-    (READ, "B7", "GET", "/mcp"),        # a 405: the hub offers agents no stream; moves with the streams
+    (READ, "B7", "GET", "/mcp"),        # a 405: the hub offers agents no stream
     (WRITE, "B7", "POST", """
         /api/pty/create /api/pty/input /api/pty/resize /api/pty/kill /api/feedback/preview
         /api/feedback/send /api/update /api/update-skip /api/app/autostart /api/restart"""),
 )
 
 KINDS = tuple((method, path, kind, batch) for kind, batch, method, paths in _LIST for path in paths.split())
-_EXACT = {(m, p): (k, b) for m, p, k, b in KINDS if not p.endswith("*")}
-_UNDER = {m: tuple((p[:-1], (k, b)) for n, p, k, b in KINDS if n == m and p.endswith("*"))
+_EXACT = {(m, p): k for m, p, k, _ in KINDS if not p.endswith("*")}
+_UNDER = {m: tuple((p[:-1], k) for n, p, k, _ in KINDS if n == m and p.endswith("*"))
           for m in {k[0] for k in KINDS}}
 
 
-def find(method: str, path: str) -> tuple[str, str] | None:
-    """(kind, batch) of a request, None for an address the hub does not have."""
+def find(method: str, path: str) -> str | None:
+    """The kind of a request, None for an address the hub does not have."""
     method = "GET" if method == "HEAD" else method
     found = _EXACT.get((method, path))
     if found is None:
         found = next((what for start, what in _UNDER.get(method, ()) if path.startswith(start)), None)
     return found
-
-
-def moved(method: str, path: str) -> bool:
-    """Whether the front door answers this read or write itself."""
-    kind, batch = find(method, path) or ("", "")
-    return kind in (READ, WRITE) and batch in DONE
 
 
 def document() -> str:
@@ -128,9 +122,8 @@ def document() -> str:
 `request_kinds.py`, never here; a test compares the two, and both with the
 addresses in `dashboard.py`.*
 
-With [the front door](front-door.md) on, the kinds of the batches marked
-**moved** are answered by it; every other request passes through to today's
-server. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
+With [the front door](front-door.md) on, it answers every one of them; the
+batches are the steps that moved them there. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
 every address that starts that way.
 
 - **read**: one answer; nothing the person or an agent did is changed. Not
@@ -142,7 +135,7 @@ every address that starts that way.
 - **write**: changes something, or makes the hub do something.
 - **stream**: sent in pieces, as they come or as the client takes them.
 """]
-    batches = (("B3", "#500, moved"), ("B5", "#502, moved"), ("B6", "#503, moved"), ("B7", "#504"))
+    batches = (("B3", "#500"), ("B5", "#502"), ("B6", "#503"), ("B7", "#504"))
     out.append("| Batch | Read | Write | Stream | All |\n|---|---|---|---|---|")
     for b, what in (*batches, ("", "all")):
         of = [k for _, _, k, x in KINDS if x == b or not b]
@@ -155,7 +148,7 @@ every address that starts that way.
 ## Any other address
 
 A `404` (a `GET` or a write), or a `501` (a method the hub does not have, such as
-`OPTIONS`), from today's server. B7 moves these too.
+`OPTIONS`). The front door answers these too.
 """)
     return "\n".join(out)
 

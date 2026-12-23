@@ -53,13 +53,14 @@ class RequestKindsTests(unittest.TestCase):
         self.assertEqual((ROOT / "docs" / "requests.md").read_text(encoding="utf-8"), request_kinds.document(),
                          "python3 request_kinds.py > docs/requests.md")
 
-    def test_what_moved(self):
+    def test_the_kind_of_a_request(self):
+        read, write, stream = request_kinds.READ, request_kinds.WRITE, request_kinds.STREAM
         for method, path, want in (
-                ("GET", "/api/room", True), ("HEAD", "/api/room", True), ("GET", "/static/x/y.js", True),
-                ("GET", "/api/session/abc", True), ("POST", "/api/links/check", True),
-                ("DELETE", "/api/session/abc", True), ("POST", "/api/room/say", True),
-                ("PUT", "/api/settings", True), ("PUT", "/api/room/say", False), ("POST", "/api/restart/drain", True),
-                ("POST", "/api/restart", False), ("POST", "/api/pty/input", False),
-                ("GET", "/api/pty/stream", False), ("GET", "/api/events", False), ("GET", "/api/nothing", False),
-                ("GET", "/api/rooms/x", False), ("OPTIONS", "/api/room", False), ("GET", "", False)):
-            self.assertIs(request_kinds.moved(method, path), want, (method, path))
+                ("GET", "/api/room", read), ("HEAD", "/api/room", read), ("GET", "/static/x/y.js", read),
+                ("GET", "/api/session/abc", read), ("POST", "/api/links/check", read), ("GET", "/mcp", read),
+                ("DELETE", "/api/session/abc", write), ("POST", "/api/room/say", write),
+                ("PUT", "/api/settings", write), ("PUT", "/api/room/say", None), ("POST", "/api/restart/drain", write),
+                ("POST", "/api/restart", write), ("POST", "/api/pty/input", write),
+                ("GET", "/api/pty/stream", stream), ("GET", "/api/events", stream), ("GET", "/api/nothing", None),
+                ("GET", "/api/rooms/x", None), ("OPTIONS", "/api/room", None), ("GET", "", None)):
+            self.assertEqual(request_kinds.find(method, path), want, (method, path))

@@ -4,9 +4,8 @@
 `request_kinds.py`, never here; a test compares the two, and both with the
 addresses in `dashboard.py`.*
 
-With [the front door](front-door.md) on, the kinds of the batches marked
-**moved** are answered by it; every other request passes through to today's
-server. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
+With [the front door](front-door.md) on, it answers every one of them; the
+batches are the steps that moved them there. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
 every address that starts that way.
 
 - **read**: one answer; nothing the person or an agent did is changed. Not
@@ -20,13 +19,13 @@ every address that starts that way.
 
 | Batch | Read | Write | Stream | All |
 |---|---|---|---|---|
-| B3 (#500, moved) | 3 | 0 | 1 | 4 |
-| B5 (#502, moved) | 111 | 0 | 0 | 111 |
-| B6 (#503, moved) | 0 | 126 | 0 | 126 |
+| B3 (#500) | 3 | 0 | 1 | 4 |
+| B5 (#502) | 111 | 0 | 0 | 111 |
+| B6 (#503) | 0 | 126 | 0 | 126 |
 | B7 (#504) | 1 | 10 | 3 | 14 |
 | All | 115 | 136 | 4 | 255 |
 
-## B3 (#500, moved)
+## B3 (#500)
 
 | Method | Path | Kind |
 |---|---|---|
@@ -35,7 +34,7 @@ every address that starts that way.
 | GET | `/api/metrics` | read |
 | GET | `/api/events` | stream |
 
-## B5 (#502, moved)
+## B5 (#502)
 
 | Method | Path | Kind |
 |---|---|---|
@@ -151,7 +150,7 @@ every address that starts that way.
 | POST | `/api/links/check` | read |
 | POST | `/api/notify/status` | read |
 
-## B6 (#503, moved)
+## B6 (#503)
 
 | Method | Path | Kind |
 |---|---|---|
@@ -304,4 +303,4 @@ every address that starts that way.
 ## Any other address
 
 A `404` (a `GET` or a write), or a `501` (a method the hub does not have, such as
-`OPTIONS`), from today's server. B7 moves these too.
+`OPTIONS`). The front door answers these too.

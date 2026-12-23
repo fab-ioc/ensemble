@@ -1,9 +1,10 @@
 """Which server listens on the hub's port (P547 phase 3, ED-500).
 
-Today's stdlib server (dashboard.HubServer) alone, or the new front door
-(front_door_app.py: Starlette on uvicorn) with today's server behind it in the
-same process. Off unless the ``frontDoor`` setting or ENSEMBLE_FRONT_DOOR says
-so; read once, when the hub starts. docs/front-door.md has the whole picture.
+Today's stdlib server (dashboard.HubServer), or the new front door
+(front_door_app.py: Starlette on uvicorn), which answers everything itself and
+leaves today's server as the fallback. Off unless the ``frontDoor`` setting or
+ENSEMBLE_FRONT_DOOR says so; read once, when the hub starts. docs/front-door.md
+has the whole picture.
 
 This module needs nothing installed: with the front door's packages missing
 the hub says what to install and starts with today's server.
@@ -30,7 +31,7 @@ PACKAGES = ("starlette", "uvicorn", "anyio", "h11", "click", "idna", "typing_ext
 _STATE = {"wanted": False, "on": False, "missing": [], "error": None}
 
 # Called with (method, target, seconds) for each answer, measured at the front
-# door: its own time and today's server's together (tools/perf_hub.py sets it).
+# door: its own time and the Handler's together (tools/perf_hub.py sets it).
 ON_ANSWER = None
 
 
@@ -90,6 +91,6 @@ def choose(base: type, setting=False) -> type:
         print(f"[front door] on, but not started: {type(e).__name__}: {e}. "
               f"Starting with today's server.", flush=True)
         return base
-    print(f"[front door] on: {front_door_app.versions()}, today's server behind it", flush=True)
+    print(f"[front door] on: {front_door_app.versions()}", flush=True)
     _set(True, True)
     return cls
