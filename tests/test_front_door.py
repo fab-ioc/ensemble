@@ -23,6 +23,7 @@ import changes  # noqa: E402
 import dashboard  # noqa: E402
 import experimental  # noqa: E402
 import front_door  # noqa: E402
+import request_kinds  # noqa: E402
 import startup  # noqa: E402
 
 try:
@@ -800,6 +801,325 @@ class FrontDoorTests(unittest.TestCase):
                 time.sleep(0.001)
         self.assertTrue(wait(lambda: len(ran) == 3000), len(ran))
         self.assertTrue(wait(lambda: w._free == 0))
+
+    # --- the writes (#503) ------------------------------------------------------
+    WRITES = [(m, p.replace("*", "nobody")) for m, p, kind, batch in request_kinds.KINDS
+              if kind == request_kinds.WRITE and batch == "B6"]
+
+    def page(self, server, **more) -> dict:
+        """The headers of the dashboard page's own request."""
+        port = server.server_address[1]
+        return {"Cookie": f"ensemble_ui_{port}={dashboard._UI_KEY}", "Origin": f"http://127.0.0.1:{port}", **more}
+
+    def codes(self, method, path, body, headers=None, peer=None, page=False):
+        """[(status, body)] of a write at today's server and at the door, where it makes no link."""
+        got = []
+        for cls in (PLAIN, self.door):
+            with serving(cls, peer) as s, mock.patch.object(dashboard, "_UI_PORT", None):
+                sent = {**(self.page(s) if page else {}), **(headers or {})}
+                with mock.patch.object(s, "open_link", side_effect=AssertionError("passed through"),
+                                       create=cls is PLAIN):
+                    code, _, answer = ask(s, method, path, sent, body)
+                got.append((code, answer))
+        return got
+
+    def refused(self, code, error, *asked, **how):
+        a, b = self.codes(*asked, **how)
+        self.assertEqual(a, b)
+        self.assertEqual((a[0], json.loads(a[1]).get("error")), (code, error), asked)
+
+    def test_rule_every_write_needs_the_token_from_elsewhere(self):
+        self.assertGreater(len(self.WRITES), 120)
+        wrong = {"X-Ensemble-Token": TOKEN + "x"}
+        asks = [(m, p, h, b"{}") for m, p in self.WRITES for h in ({}, wrong)]
+        with mock.patch.object(self.door, "open_link", side_effect=AssertionError("passed through")):
+            for ask_, a, b in self.both(*asks, peer=TAILNET):
+                with self.subTest(ask_[:3]):
+                    self.assertEqual(a, b)
+                    self.assertEqual(a[0], 403 if ask_[1] == "/api/agent/hook" else 401)
+
+    def test_rule_a_proxy_or_another_host_name_is_not_this_machine(self):
+        asks = [(m, p, h, b"{}") for m, p in self.WRITES
+                for h in ({"X-Forwarded-For": "127.0.0.1"}, {"Host": "evil.example"})]
+        for ask_, a, b in self.both(*asks):
+            with self.subTest(ask_[:3]):
+                self.assertEqual(a, b)
+                self.assertIn(a[0], (401, 403))
+
+    def test_rule_the_token_lets_a_write_in(self):
+        for h in ({"X-Ensemble-Token": TOKEN}, {"Cookie": f"ensemble_token={TOKEN}"},
+                  {"Authorization": f"Bearer {TOKEN}"}):
+            a, b = self.codes("POST", "/api/page-log", b'{"what": "test", "msg": "x"}', h, peer=TAILNET)
+            self.assertEqual((a, a[0]), (b, 200))
+
+    def test_rule_hooks_are_for_this_machine_only(self):
+        self.refused(403, "loopback_only", "POST", "/api/agent/hook", b"{}", {"X-Ensemble-Token": TOKEN}, peer=TAILNET)
+
+    def test_rule_no_page_of_another_site(self):
+        evil = {"Origin": "https://evil.example"}
+        for path in ("/api/agent/hook", "/api/page-log"):
+            self.refused(403, "cross_origin", "POST", path, b"{}", evil)
+        for path in ("/api/files/upload?project=p&path=a", "/api/files/mkdir", "/api/room/attachment?room=room-0"):
+            a, b = self.codes("POST", path, b"{}", evil)
+            self.assertEqual((a, a[0]), (b, 403), path)
+
+    PAGE_ONLY = (("PUT", "/api/settings", b'{"projectsRoot": "/nope"}', "forbidden"),
+                 ("PUT", "/api/settings", b'{"remoteAccessEnabled": true}', "forbidden"),
+                 ("PUT", "/api/settings", b'{"experimental": true}', "forbidden"),
+                 ("PUT", "/api/settings", b'{"database": true}', "forbidden"),
+                 ("POST", "/api/notify/remove", b'{"id": "nobody"}', "page_only"),
+                 ("POST", "/api/database", b'{"do": "check"}', "forbidden"))
+
+    def test_rule_page_only(self):
+        """Not for a program without the page's key, one with a room's token,
+        a page of another origin, or an agent's process that has the key."""
+        for method, path, body, error in self.PAGE_ONLY:
+            with self.subTest(path, body=body):
+                self.refused(403, error, method, path, body)
+                self.refused(403, error, method, path, body, {"Authorization": "Bearer nobody"}, page=True)
+                self.refused(403, error, method, path, body, {"Origin": "http://127.0.0.1:1"}, page=True)
+                with mock.patch.object(dashboard.peer_process, "from_agent", return_value="an agent sent it"):
+                    self.refused(403, error, method, path, body, page=True)
+        with mock.patch.object(dashboard.peer_process, "from_agent", return_value=""):
+            a, b = self.codes("POST", "/api/notify/remove", b'{"id": "nobody"}', page=True)
+            self.assertEqual((a, a[0]), (b, 200))
+
+    def test_rule_the_sender_is_looked_up_by_its_own_connection(self):
+        seen = []
+        with serving(self.door) as s, mock.patch.object(dashboard, "_UI_PORT", None), mock.patch.object(
+                dashboard.peer_process, "from_agent", side_effect=lambda *a: seen.append(a[:2]) or ""):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
+            self.assertEqual(ask(s, "POST", "/api/notify/remove", self.page(s), b'{"id": "x"}', conn=c)[0], 200)
+            self.assertEqual(seen, [(c.sock.getsockname(), c.sock.getpeername())])
+            c.close()
+
+    def test_rule_agents_tools_need_a_rooms_token(self):
+        call = b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+        self.refused(401, "unauthorized", "POST", "/mcp", call)
+        self.refused(401, "unauthorized", "POST", "/mcp", call, {"Authorization": "Bearer nobody"})
+        with mock.patch.object(dashboard.chatroom, "resolve_token",
+                               side_effect=lambda t: ("room-0", "claude") if t == "a-room" else None):
+            a, b = self.codes("POST", "/mcp", call, {"Authorization": "Bearer a-room"})
+        self.assertEqual((a, a[0]), (b, 200))
+        self.assertIn(b"ensemble_whoami", a[1])
+
+    def test_rule_who_may_restart(self):
+        a, b = self.codes("POST", "/api/restart/drain", b"{}")
+        self.assertEqual((a, a[0]), (b, 403))
+        a, b = self.codes("POST", "/api/restart/drain", b"{}", {"Authorization": "Bearer nobody"}, page=True)
+        self.assertEqual((a, a[0]), (b, 403))
+        for op in ("snapshot", "restore", "host-stop", "prepare", "external-drain", "external-cancel", "typing-check"):
+            for held in ("", "the-lease"):
+                with mock.patch.object(dashboard, "_current_restart_lease", return_value=held):
+                    self.refused(403, "not_allowed", "POST", "/api/restart/" + op, b'{"lease": "another"}', page=True)
+
+    def test_rule_a_hub_that_only_looks_takes_no_write(self):
+        with mock.patch.dict(os.environ, ENSEMBLE_PTY_PREFLIGHT="1"):
+            for method, path in (("POST", "/api/room/say"), ("PUT", "/api/settings"), ("DELETE", "/api/label/x")):
+                self.refused(503, "read_only_preflight", method, path, b"{}")
+
+    def test_rule_a_hub_still_starting_holds_a_write(self):
+        with mock.patch.object(startup, "is_ready", lambda: False), \
+                mock.patch.object(startup, "is_booted", lambda: False), \
+                mock.patch.object(startup, "wait_booted", lambda s: False):
+            for method, path in (("POST", "/api/room/say"), ("PUT", "/api/settings"), ("POST", "/api/agent/hook")):
+                a, b = self.codes(method, path, b"{}")
+                self.assertEqual((a[0], json.loads(a[1])["error"]), (503, "starting"))
+                self.assertEqual((b[0], json.loads(b[1])["error"]), (503, "starting"))
+
+    @contextlib.contextmanager
+    def writes_do(self, what):
+        """/api/page-log runs ``what(handler, body)`` instead."""
+        def do_post(h):
+            what(h, h.rfile.read(int(h.headers.get("Content-Length") or 0)))
+        with mock.patch.object(Echo, "do_POST", do_post):
+            yield
+
+    def test_a_write_of_a_client_that_leaves_is_done_to_its_end(self):
+        """Also what comes after its answer: an agent's hook hangs up at once."""
+        done = []
+
+        def what(h, body):
+            time.sleep(0.05)
+            h._send_json(200, {"ok": True})
+            done.append(body)
+        with self.writes_do(what), serving(self.door) as s:
+            for size in (5, 300_000):
+                for wait_s in (0, 0.01):
+                    with self.subTest(size=size, wait_s=wait_s), \
+                            mock.patch.object(dashboard.hub_metrics, "record") as record:
+                        done.clear()
+                        body = os.urandom(size)
+                        with socket.create_connection(s.server_address[:2], timeout=5) as c:
+                            c.sendall(self.question("/api/page-log", size))
+                            time.sleep(wait_s)
+                            c.sendall(body)
+                        self.assertTrue(wait(lambda: done), "the write was lost")
+                        self.assertEqual(done, [body])
+                        self.assertTrue(wait(lambda: record.called))
+                        self.assertEqual([(r.args[0], r.args[2]) for r in record.call_args_list],
+                                         [("POST /api/page-log", True)])
+
+    def test_an_answer_leaves_before_what_comes_after_it(self):
+        """And the connection's next request waits for the end of that."""
+        go, order = threading.Event(), []
+
+        def what(h, body):
+            h._send_json(200, {"ok": True})
+            if body == b"1":
+                go.wait(5)
+            order.append(body)
+        with self.writes_do(what), serving(self.door) as s:
+            c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1", conn=c)[0], 200)
+            self.assertEqual(order, [])
+            threading.Timer(0.3, go.set).start()
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"2", conn=c)[0], 200)
+            self.assertTrue(wait(lambda: len(order) == 2))
+            self.assertEqual(order, [b"1", b"2"])
+            # Also one that is answered on the event loop (Native).
+            go.clear()
+            order.clear()
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1", conn=c)[0], 200)
+            threading.Timer(0.3, go.set).start()
+            self.assertEqual(ask(s, "GET", "/api/changes", conn=c)[0], 200)
+            self.assertEqual(order, [b"1"])
+            c.close()
+
+    def test_a_refused_upload_gets_its_answer(self):
+        """Also when most of its body is still to come: today's server reads
+        and drops the rest, so the client is not reset before it has read why."""
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.realpath(d)
+            Path(home, "there.bin").write_bytes(b"x")
+            with mock.patch.object(dashboard, "files_target", lambda p: ({"id": "p"}, home)):
+                for size in (3_000_000, 30_000_000):
+                    body = b"x" * size
+                    for path, code in (("/api/files/upload?project=p&path=there.bin", 409),
+                                       ("/api/files/upload?project=p&path=../out.bin", 400),
+                                       ("/api/room/attachment?room=room-none&name=a.bin", 404),
+                                       ("/api/projects/icon", 413)):
+                        for _ in range(3):
+                            with self.subTest(path, size=size):
+                                a, b = self.codes("POST", path, body, page=True)
+                                self.assertEqual(a, b)
+                                self.assertEqual(a[0], code, a[1][:200])
+            self.assertEqual(os.listdir(home), ["there.bin"])
+
+    def test_a_refused_upload_that_stalls_is_ended(self):
+        def what(h, body):
+            h._send_json(409, {"error": "exists"})
+            h._files_drain(h.rfile.left)
+        with mock.patch.object(Echo, "do_POST", lambda h: what(h, b"")), serving(self.door) as s, \
+                mock.patch.object(front_door_app, "STALL_S", 0.4), \
+                socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(self.question("/api/files/upload?project=p&path=a", 3_000_000) + b"some")
+            got = b""
+            while not got.endswith(b"}"):
+                got += c.recv(65536) or self.fail(f"ended early: {got!r}")
+            self.assertEqual(got.split(b" ")[1], b"409")
+            self.assertLess(self.ended_after(c), 3)
+
+    def test_an_answer_that_does_not_say_its_length_is_whole(self):
+        """Not even when its text looks like a head."""
+        def what(h, body):
+            h.send_response(200)
+            h.send_header("Connection", "close")
+            h.end_headers()
+            h.wfile.write(b"a\r\nContent-Length: 1\r\n\r\nb")
+            h.wfile.write(b"the end")
+        with self.writes_do(what), serving(self.door) as s:
+            self.assertTrue(ask(s, "POST", "/api/page-log", {}, b"1")[2].endswith(b"bthe end"))
+
+    def test_a_stop_while_a_write_runs_is_quiet(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def what(h, body):
+            h._send_json(200, {"ok": True})
+            go.wait(10)
+        with mock.patch.object(front_door_app, "STOP_S", 0.2), self.assertNoLogs("uvicorn.error", "ERROR"), \
+                self.writes_do(what), serving(self.door) as s:
+            self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1")[0], 200)
+            # And while another request waits for the end of the write.
+            for path in ("/api/health", "/api/changes"):
+                c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+                self.addCleanup(c.close)
+                self.assertEqual(ask(s, "POST", "/api/page-log", {}, b"1", conn=c)[0], 200)
+                c.request("GET", path)
+            time.sleep(0.2)
+
+    def test_a_large_file_is_not_held_whole(self):
+        most, sizes = [0], []
+
+        def what(h, body):
+            sizes.append(len(body))
+            left = int(h.headers["X-Left"])
+            while left:
+                got = h.rfile.raw.read(min(left, 1 << 20))
+                self.assertTrue(got)
+                left -= len(got)
+                most[0] = max(most[0], len(h.rfile.raw._have))
+            h._send_json(200, {"ok": True})
+        n = 30_000_000
+        with self.writes_do(lambda h, b: None), serving(self.door) as s:
+            def do_post(h):
+                h.rfile.left = 0
+                what(h, b"")
+            with mock.patch.object(Echo, "do_POST", do_post):
+                self.assertEqual(ask(s, "POST", "/api/files/upload", {"X-Left": str(n)}, b"x" * n)[0], 200)
+        self.assertLess(most[0], 1 << 20)
+
+    def test_a_write_without_access_is_refused_without_its_body(self):
+        with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.6), serving(self.door, TAILNET) as s:
+            for path, code in (("/api/room/say", b"401"), ("/api/files/upload", b"401"), ("/api/agent/hook", b"403")):
+                with self.subTest(path), socket.create_connection(s.server_address[:2], timeout=3) as c:
+                    c.sendall(self.question(path, 1 << 20))
+                    self.assertEqual(c.recv(65536).split(b" ")[1], code)
+
+    def test_a_long_write_without_access_is_told_that_the_connection_ends(self):
+        for size, ends in ((dashboard.BODY_DRAIN_MAX + 1, True), (2, False)):
+            for cls in (PLAIN, self.door):
+                with self.subTest(size=size, door=cls is self.door), serving(cls) as s, \
+                        socket.create_connection(s.server_address[:2], timeout=5) as c:
+                    c.sendall(self.question("/api/agent/hook", size, "Origin: http://elsewhere.example")
+                              + (b"" if ends else b"{}"))
+                    got = b""
+                    while not got.endswith(b"}"):
+                        got += c.recv(65536) or self.fail(f"ended early: {got!r}")
+                    self.assertEqual(got.split(b" ")[1], b"403")
+                    self.assertEqual(b"\r\nconnection: close\r\n" in got.lower(), ends, got)
+                    if ends:
+                        self.assertLess(self.ended_after(c), 3)
+
+    def test_a_write_that_stalls_ends_and_does_nothing(self):
+        done = []
+        with mock.patch.object(front_door_app, "STALL_S", 0.4), serving(self.door) as s, \
+                self.writes_do(lambda h, body: done.append(body)), \
+                socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(self.question("/api/page-log", 5000) + b"some")
+            self.assertLess(self.ended_after(c), 3)
+        self.assertEqual(done, [])
+
+    def test_a_write_says_continue_and_takes_no_length_as_none(self):
+        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+            c.sendall(self.question("/api/page-log", 2, "Expect: 100-continue"))
+            self.assertTrue(c.recv(100).startswith(b"HTTP/1.1 100"))
+            c.sendall(b"{}")
+            self.assertTrue(c.recv(4000).startswith(b"HTTP/1.1 200"))
+        for cls in (PLAIN, self.door):
+            with serving(cls) as s:
+                got = self.raw(s, b"POST /api/files/upload?project=p&path=a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertIn(b" 411 ", got.split(b"\r\n")[0])
+
+    def test_a_write_that_fails_ends_the_connection(self):
+        def what(h, body):
+            raise ValueError("no such luck")
+        with self.writes_do(what), serving(self.door) as s, \
+                mock.patch.object(s, "handle_error") as told:
+            with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
+                ask(s, "POST", "/api/page-log", {}, b"{}")
+            self.assertTrue(told.called)
 
     def test_todays_server_takes_the_port_if_the_door_fails(self):
         with mock.patch.object(front_door_app, "make_app", side_effect=RuntimeError("broken")), \

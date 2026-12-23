@@ -243,8 +243,8 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
         "/api/agent/artifact-check": {"room": room, "identity": who, "ptyId": "none", "sessionId": session},
     }
     out = []
-    for method, path, _, _ in request_kinds.KINDS:
-        if not request_kinds.moved(method, path):
+    for method, path, kind, _ in request_kinds.KINDS:
+        if kind == request_kinds.WRITE or not request_kinds.moved(method, path):    # front_door_writes.py sends the writes
             continue
         if method == "POST":
             out += [(method, path, None, json.dumps(bodies[path]).encode()), (method, path, None, b"not json")]

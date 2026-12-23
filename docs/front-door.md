@@ -5,8 +5,9 @@ The hub's port can be served in two ways (#500, P547 phase 3):
 - **today's server alone** (the default): Python's own threaded HTTP server in
   `dashboard.py`;
 - **the front door**: Starlette on uvicorn (`front_door_app.py`), with today's
-  server behind it in the same process. It answers every read itself and
-  passes every other request on unchanged. Later steps move the rest over.
+  server behind it in the same process. It answers every read and
+  write itself and passes every other request on unchanged. A later step moves
+  the rest over.
 
 ## Turn it on
 
@@ -34,14 +35,18 @@ is there but incomplete is named only in `error`.
 
 ## What the front door answers
 
-Every read: the pages and their files, the lists, chats, files, git and settings
-([the whole list](requests.md), from `request_kinds.py`), and the live line.
-Writes, terminals' streams, downloads and captures' videos pass through.
+Every read: the pages and their files, the lists, chats, files, git and settings,
+and the live line. Every write: sends, cards, tasks, settings, uploads, the agents'
+tools and hooks ([the whole list](requests.md), from `request_kinds.py`).
+Terminals, downloads, captures' videos, feedback, and the restart and the update
+themselves pass through.
 
 There is no second copy of an answer's code. The front door gives the request to
 today's own `Handler`, without a socket: it runs its access check, its startup
-answer and its `do_GET`, and what it writes is kept in memory and sent. So both
-servers have one set of rules and one answer.
+answer and its `do_GET`, `do_POST`, `do_PUT` or `do_DELETE`, and what it writes is
+kept in memory and sent. So both servers have one set of rules (token, origin,
+this machine only, page only, a room's token, who may restart), one way to save,
+and one answer.
 
 - `/api/changes` and `/api/events` are answered on the front door's own thread;
   an open live line holds no thread.
@@ -57,7 +62,21 @@ servers have one set of rules and one answer.
 - `/api/metrics`, the `[slow]` lines and a read that stops because its client
   left work as on today's server.
 
-A few reads still pass through: one that comes with a body it should not have, a
+Writes, beside that:
+
+- A write runs to its end also when its client has left, with what it does after
+  its answer: an agent's hook hangs up without reading it.
+- Its body is read as it arrives, so an upload is never held whole in memory. It
+  may take any time, but after 120 seconds without a byte the write ends as one
+  that did not arrive; today's server waits without a limit.
+- Its answer leaves as soon as it is complete. The next request of the same
+  connection waits until the write's handler has ended, as on today's server.
+- An upload refused before all of it came gets its answer at once; the rest is
+  read and dropped before the connection ends, within today's limits, so the
+  answer is not lost to a reset connection.
+- A write without access is refused without waiting for its body.
+
+A chunked body passes through (today's server refuses it). A few reads do too: one that comes with a body it should not have, a
 question (`POST`) without a length or longer than 1 MiB, a target that is not
 a plain path (`http://host/…`, `//…`), and a request line today's server refuses
 (over 64 KiB, or not HTTP/1; for the second the client gets no answer, only the end).
@@ -108,6 +127,24 @@ Measured on a copy of a real hub, 2026-12-23, with the reads answered here
 A recorded session of the pages (2860 reads per server), replayed at three times
 its pace: median 36 -> 68, p95 632 -> 539.
 
+The writes (#503), one client, 2026-12-23, `tools/front_door_writes.py
+--snapshot --rounds 30` on a copy of a real hub; 30 to 210 of each kind:
+
+| Write | median | p95 |
+|---|---|---|
+| `PUT /api/settings` | 1.0 -> 1.5 | 1.3 -> 2.1 |
+| `POST /api/room/workflow` | 1.2 -> 1.8 | 1.9 -> 3.0 |
+| `POST /api/room/attachment` | 1.2 -> 2.6 | 2.0 -> 3.6 |
+| `POST /api/room/say` | 2.6 -> 3.6 | 13 -> 14 |
+| `POST /api/files/upload` | 4.9 -> 6.5 | 30 -> 32 |
+| `POST /api/room/ask` | 22 -> 23 | 35 -> 36 |
+| `POST /mcp` | 32 -> 43 | 85 -> 105 |
+| `POST /api/attention/done` | 84 -> 93 | 105 -> 120 |
+| `PUT /api/backup/now` | 1622 -> 1639 | 1745 -> 1742 |
+
+Over all kinds the middle of the added medians is 0.6 ms (0.0 with today's
+server on both sides).
+
 So one small answer costs about half a millisecond more, a board list about
 six. Many at once cost more: the front door is one thread in today's server's
 process, and each step of an answer waits while another thread holds the
@@ -135,7 +172,16 @@ with it off. The Action runs it on Windows, macOS and Linux.
   suite against the front door: also the hubs a test makes itself, on a
   `ThreadingHTTPServer` with the hub's `Handler`.
 - `python3 tools/front_door_compare.py` asks both servers of one hub, on a copy
-  of the state, the same things, and prints what differs and both times.
+  of the state, the same reads, and prints what differs and both times.
+- `python3 tools/front_door_writes.py` sends the same writes, a list with every
+  kind that has moved, to two hubs on two copies of one state, one with each
+  server, and prints which answers and which saved files differ and both times.
+  `--control` runs today's server on both sides, `--snapshot` takes a copy of the
+  live state. It runs itself with no network and may write only to its own folder.
+  Writes that would reach a program, Slack or a push service are sent so that they
+  are refused.
+  What the hub typed into an agent is compared line by line, not in its order: a
+  thread types the lines that wait, on either server a little sooner or later.
 - `ENSEMBLE_FRONT_DOOR=1 python3 tools/speed_gate.py main BRANCH` is the speed
   check with the front door on for the branch. It times each answer at the front
   door, so its own time counts. If `main` has the front door too, both sides use it.
