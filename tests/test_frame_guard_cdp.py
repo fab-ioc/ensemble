@@ -227,6 +227,10 @@ class _Rules:
                     return r[0]
         return ''
 
+    def waiting(self, kind):
+        with self.lock:
+            return any(k == kind and n > 0 for k, n in self.rules.values())
+
     def hits(self, m):
         with self.lock:
             return sum(1 for p in self.seen if re.search(m, p))
@@ -315,10 +319,10 @@ class FrameGuard(unittest.TestCase):
             mock.patch.object(dashboard.Handler, 'log_message', lambda *a, **k: None),
             mock.patch.object(dashboard.Handler, 'do_GET', do_get),
             # _SlowWriter pauses in the middle of the hub's own write. The front
-            # door sends a read when it is whole, so there the page is asked
+            # door sends a read when it is whole, so there that one page is asked
             # through it of today's server, whose writes reach the browser as made.
             mock.patch.object(request_kinds, 'moved', lambda method, path, real=request_kinds.moved:
-                              path != '/session' and real(method, path)),
+                              not (path == '/session' and rules.waiting('slow')) and real(method, path)),
             mock.patch.dict(os.environ, {'CODEX_HOME': str(base / 'codex')}),
         ]
         for p in cls.patches:
