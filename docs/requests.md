@@ -22,8 +22,8 @@ every address that starts that way.
 |---|---|---|---|---|
 | B3 (#500, moved) | 3 | 0 | 1 | 4 |
 | B5 (#502, moved) | 111 | 0 | 0 | 111 |
-| B6 (#503) | 0 | 118 | 0 | 118 |
-| B7 (#504) | 1 | 18 | 3 | 22 |
+| B6 (#503, moved) | 0 | 126 | 0 | 126 |
+| B7 (#504) | 1 | 10 | 3 | 14 |
 | All | 115 | 136 | 4 | 255 |
 
 ## B3 (#500, moved)
@@ -151,7 +151,7 @@ every address that starts that way.
 | POST | `/api/links/check` | read |
 | POST | `/api/notify/status` | read |
 
-## B6 (#503)
+## B6 (#503, moved)
 
 | Method | Path | Kind |
 |---|---|---|
@@ -219,6 +219,14 @@ every address that starts that way.
 | POST | `/api/prune/cancel` | write |
 | POST | `/api/prune/run` | write |
 | POST | `/api/prune/scan` | write |
+| POST | `/api/restart/drain` | write |
+| POST | `/api/restart/external-cancel` | write |
+| POST | `/api/restart/external-drain` | write |
+| POST | `/api/restart/host-stop` | write |
+| POST | `/api/restart/prepare` | write |
+| POST | `/api/restart/restore` | write |
+| POST | `/api/restart/snapshot` | write |
+| POST | `/api/restart/typing-check` | write |
 | POST | `/api/roadmap` | write |
 | POST | `/api/room/agents` | write |
 | POST | `/api/room/ask` | write |
@@ -290,14 +298,6 @@ every address that starts that way.
 | POST | `/api/pty/kill` | write |
 | POST | `/api/pty/resize` | write |
 | POST | `/api/restart` | write |
-| POST | `/api/restart/drain` | write |
-| POST | `/api/restart/external-cancel` | write |
-| POST | `/api/restart/external-drain` | write |
-| POST | `/api/restart/host-stop` | write |
-| POST | `/api/restart/prepare` | write |
-| POST | `/api/restart/restore` | write |
-| POST | `/api/restart/snapshot` | write |
-| POST | `/api/restart/typing-check` | write |
 | POST | `/api/update` | write |
 | POST | `/api/update-skip` | write |
 

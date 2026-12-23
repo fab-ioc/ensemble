@@ -21458,7 +21458,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             hub_metrics.begin(self.command, self.path, self.connection)
             getattr(self, "do_" + self.command)()
-            gone = False
+            # A write is not told that its client left (_Sink), only counted so.
+            gone = self.command not in ("GET", "HEAD") and self.connection.gone()
             return True
         except Exception as e:      # noqa: BLE001 - told as today's server tells it
             gone = hub_metrics.is_gone_error(e)
@@ -26727,9 +26728,9 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def lets_in_post(self) -> bool:
-        """The access check do_POST makes before it reads the body of one of
-        the reads that are POSTs, by itself (front_door_app.Reads)."""
-        if urlparse(self.path).path == ARTIFACT_CHECK_PATH:
+        """The access check do_POST, do_PUT and do_DELETE make before they read
+        a body, by itself (front_door_app.Answers)."""
+        if self.command == "POST" and urlparse(self.path).path in ("/api/agent/hook", ARTIFACT_CHECK_PATH):
             return self._hook_gate()
         return self._gate()
 

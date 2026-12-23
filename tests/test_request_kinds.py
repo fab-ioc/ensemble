@@ -57,7 +57,9 @@ class RequestKindsTests(unittest.TestCase):
         for method, path, want in (
                 ("GET", "/api/room", True), ("HEAD", "/api/room", True), ("GET", "/static/x/y.js", True),
                 ("GET", "/api/session/abc", True), ("POST", "/api/links/check", True),
-                ("DELETE", "/api/session/abc", False), ("POST", "/api/room/say", False),
+                ("DELETE", "/api/session/abc", True), ("POST", "/api/room/say", True),
+                ("PUT", "/api/settings", True), ("PUT", "/api/room/say", False), ("POST", "/api/restart/drain", True),
+                ("POST", "/api/restart", False), ("POST", "/api/pty/input", False),
                 ("GET", "/api/pty/stream", False), ("GET", "/api/events", False), ("GET", "/api/nothing", False),
                 ("GET", "/api/rooms/x", False), ("OPTIONS", "/api/room", False), ("GET", "", False)):
             self.assertIs(request_kinds.moved(method, path), want, (method, path))
