@@ -624,6 +624,16 @@ _CODEX_SID_RETRY = 5.0
 ROTATION_LAUNCH_S = 600.0
 
 
+def _seat_ran(pp: dict) -> bool:
+    """Whether the seat ever had a run, by anything a run leaves on its record.
+    A draft's seat has none: it has no conversation, so none in its folder is
+    looked for. Taking one would record a person's own as the draft's, and
+    deleting the draft would then delete it (ED-524). Its ``cwd`` tells
+    nothing: a draft can have one."""
+    return any(pp.get(k) for k in ("ptyId", "pid", "lastExit", "ended", "rotations", "rotatedAt", "cleared",
+                                   "hubStarted", "specSeen", "resumedAt", "review"))
+
+
 def _seat_since(room: dict, pp: dict) -> float:
     """When the run a Codex seat is on began, as the record tells: the earliest
     its conversation can have started. Not the room's making once the seat was
@@ -655,8 +665,8 @@ def _seat_ended(pp: dict) -> float:
 def _codex_resume_guess(ag, room: dict, part: dict, cwd: str) -> str:
     """The conversation a Codex seat with no id on record goes on with: the
     newest in its folder that started during its last run, never another
-    seat's."""
-    if not hasattr(ag, "latest_session_id_for_cwd"):
+    seat's. "" for one that never had a run."""
+    if not _seat_ran(part) or not hasattr(ag, "latest_session_id_for_cwd"):
         return ""
     return ag.latest_session_id_for_cwd(
         cwd, skip=_other_seats_session_ids(room, part),
@@ -685,7 +695,7 @@ def _backfill_codex_session_ids(room: dict) -> None:
     """
     pending = [pp for pp in room.get("participants", [])
                if pp.get("kind") == "agent" and pp.get("agent") == "codex"
-               and (not (pp.get("sessionId") or "").strip() or _pending_new(pp))]
+               and ((not (pp.get("sessionId") or "").strip() and _seat_ran(pp)) or _pending_new(pp))]
     if not pending:
         return
     rid = room.get("id", "")
@@ -14800,6 +14810,8 @@ def _find_hub_own():
                 cs = None
             if cs is not None and cs.subagent:      # its parent's work, no conversation of its own (ED-524)
                 return True
+            if cs is not None and cs.hub_brief:     # a one-agent task's, on no record
+                return True
             if cs is not None:
                 first, cwd = cs.first, cs.cwd or cwd
             one_shot = lambda: loose_sessions.codex_one_shot(path)     # noqa: E731
@@ -16904,7 +16916,9 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
 
     # The same window as above: a task's rollouts and empty shells do not count.
     def _codex_hidden(cs) -> bool:
-        return hidden(cs.first, cs.cwd, lambda: loose_sessions.codex_one_shot(cs.transcript_path))
+        # A one-agent task's, also when no one opened its chat and its id is on
+        # no record: the hub's note ends its first message (ED-524).
+        return cs.hub_brief or hidden(cs.first, cs.cwd, lambda: loose_sessions.codex_one_shot(cs.transcript_path))
 
     def _codex_unclaimed(cs) -> bool:
         """It may be the conversation of a Codex seat just launched in a folder

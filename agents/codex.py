@@ -46,6 +46,18 @@ def _own_id(meta: dict) -> str:
     return meta.get("id") or meta.get("session_id") or ""
 
 
+# What the hub's note to a one-agent task (dashboard.SOLO_REPORT_NOTE) has said
+# in every version of it, after a rule, at the end of the task's spec.
+HUB_BRIEF_WORDS = "with the ensemble_report tool (kind completed | blocked | question)"
+
+
+def _is_hub_brief(text: str) -> bool:
+    """Whether a first message is a task's spec as the hub sends it. The spec
+    comes first and reads as a person's words; `first` keeps only its start."""
+    _spec, rule, note = text.replace("\r\n", "\n").partition("\n---\n")
+    return bool(rule) and HUB_BRIEF_WORDS in note
+
+
 def _is_subagent(meta: dict) -> bool:
     """Whether Codex itself started this rollout's conversation (a spawned
     agent, a review, VS Code's automatic guardian): ``source`` is then an
@@ -351,9 +363,9 @@ def _parse_rollout(path: Path, sig: tuple | None = None) -> AgentSession | None:
             return copy.copy(res)
         # What an earlier hub read of this file, while it is unchanged (ED-200).
         kept = filefacts.get("rollout", path, (sig[1], sig[0]))
-        # One without the sub-agent mark is from before ED-524 and may carry the
+        # One without these marks is from before ED-524 and may carry the
         # parent's id: the file is read again, once.
-        if isinstance(kept, dict) and "subagent" in kept:
+        if isinstance(kept, dict) and "subagent" in kept and "hub_brief" in kept:
             try:
                 res = AgentSession(**kept)
             except TypeError:
@@ -378,12 +390,12 @@ class Rollout:
     """A rollout's session, taken line by line (the hub reads a whole file; the
     indexer helper, #493, reads on from where its last look ended)."""
 
-    FIELDS = ("session_id", "cwd", "started", "first", "last", "turns", "subagent")
+    FIELDS = ("session_id", "cwd", "started", "first", "last", "turns", "subagent", "hub_brief")
 
     def __init__(self, kept: dict | None = None):
         self.session_id = self.cwd = self.first = self.last = ""
         self.started, self.turns = 0.0, 0
-        self.subagent = False
+        self.subagent = self.hub_brief = False
         for k in self.FIELDS:
             if kept and k in kept:
                 setattr(self, k, kept[k])
@@ -420,6 +432,7 @@ class Rollout:
         self.turns += 1
         if not self.first:
             self.first = text[:200]
+            self.hub_brief = _is_hub_brief(text)
         self.last = text[:200]
 
     def session(self, path: Path, mtime: float | None) -> AgentSession:
@@ -440,6 +453,7 @@ class Rollout:
             transcript_path=str(path),
             is_live=False,
             subagent=self.subagent,
+            hub_brief=self.hub_brief,
         )
 
 

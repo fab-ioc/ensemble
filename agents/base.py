@@ -38,6 +38,7 @@ class AgentSession:
     transcript_path: str = ""     # absolute path to the transcript/rollout file
     is_live: bool = False         # discovery can't always know; default False
     subagent: bool = False        # started by the agent itself, not by a person (Codex)
+    hub_brief: bool = False       # its first message ends with the hub's note to a one-agent task (Codex)
 
     def to_row(self) -> dict:
         """Shape used by the HTTP layer / web UI."""

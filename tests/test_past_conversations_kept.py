@@ -375,11 +375,61 @@ class SharedFolder(Case):
                 {"alive": True, "meta": {"room": "room-po", "agent": "claude", "sessionId": "cl-2"}}]):
             self.assertEqual(self.load(), self.left("cl-2"))
 
+    # The note's first wording (2026), still in older rollouts.
+    OLD_NOTE = ("\n\n---\nWhen you finish this task, or get blocked and need help, report it "
+                "with the ensemble_report tool (kind completed | blocked | question) — it "
+                "reaches the project's PO, who otherwise cannot see your reply.")
+
+    def test_a_solo_task_no_one_opened_makes_no_row(self):
+        start = codex._iso_to_epoch(STAMP)
+        spec = "Make the basket total right.\n\n---\n" + "Details. " * 60
+        self.assertIn(codex.HUB_BRIEF_WORDS, dashboard.SOLO_REPORT_NOTE)
+        for name, note in (("now", dashboard.SOLO_REPORT_NOTE + "\n\nmore notes"), ("older", self.OLD_NOTE),
+                           ("windows", self.OLD_NOTE.replace("\n", "\r\n"))):
+            with self.subTest(name):
+                self.b.rooms.clear()
+                dashboard._HOLDS.clear()
+                p = self.later(7, spec + note, 2)
+                self.later(8, "mine", 2)
+                self.room("codex", "", createdAt=start)
+                self.b.rooms[0]["participants"][0].update(
+                    ptyId="pty-1", lastExit={"ptyId": "pty-1", "endedAt": start + 2 * DAY})
+                self.assertEqual(self.load(), {uid(8): "mine"})
+                with mock.patch.object(dashboard.chatroom, "gone_sessions", return_value=frozenset()), \
+                        mock.patch.object(dashboard.chatroom, "list_rooms", return_value=[]), \
+                        mock.patch.object(dashboard, "load_projects", return_value=[]), \
+                        mock.patch.object(ls, "TEMP_RULE", False):
+                    own = dashboard._find_hub_own()
+                    self.assertTrue(own({"sessionId": uid(7), "agent": "codex", "path": str(p), "cwd": self.proj}))
+                p.unlink()
+
+    def test_a_persons_words_about_the_tool_are_theirs(self):
+        for i, text in enumerate(("Explain: report it " + codex.HUB_BRIEF_WORDS, "One\n\n---\nTwo, a rule in my text")):
+            self.main(i + 1, text)
+        self.assertEqual(set(self.load()), {uid(1), uid(2)})
+
+    def test_a_draft_claims_no_conversation(self):
+        """Opening a draft's chat, then deleting it, leaves the person's own."""
+        start = codex._iso_to_epoch(STAMP)
+        mine = self.later(7, "mine", 5)
+        for cwd in (self.proj, ""):
+            with self.subTest(cwd=cwd):
+                room = {"id": "room-draft", "cwd": self.proj, "createdAt": start,
+                        "participants": [self.seat(cwd=cwd, fresh=True)]}
+                self.assertEqual(self.backfill(room), "")
+                self.assertEqual(dashboard._codex_resume_guess(self.cx, room, room["participants"][0], self.proj), "")
+        self.assertTrue(mine.exists())
+        # Once it has run, what started in its run is found, also with its terminal off the record.
+        for ran in ({"ptyId": "pty-1"}, {"specSeen": {"rev": "x"}}, {"hubStarted": True}):
+            with self.subTest(ran=ran):
+                room = {"id": "room-po", "createdAt": start, "participants": [self.seat(**ran)]}
+                self.assertEqual(self.backfill(room), uid(7))
+
     def test_the_backfill_never_takes_the_persons_older_conversation(self):
         start = codex._iso_to_epoch(STAMP)
         self.main(1, "mine, gone on with", age=0, source="cli")
         room = {"id": "room-po", "createdAt": start + 3600, "participants": [
-            {"kind": "agent", "agent": "codex", "identity": "codex", "cwd": self.proj, "sessionId": ""}]}
+            self.seat(ptyId="pty-1")]}
         dashboard._CODEX_SID_TRIED.clear()
         with mock.patch.object(dashboard.chatroom, "change_room") as change:
             dashboard._backfill_codex_session_ids(room)
