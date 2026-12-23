@@ -74,11 +74,13 @@ class Bench:
         return p
 
     def room(self, rid: str, agent: str, cwd: str, session_id: str = "", **fields) -> None:
+        """A task in its own folder (``taskDir``, as the hub records it), unless
+        ``fields`` says another: a folder no task has is a person's (ED-524)."""
         self.rooms.append({
             "id": rid, "title": rid, "createdAt": 1, "updatedAt": 2, "messages": [],
             "participants": [{"kind": "agent", "agent": agent, "identity": agent,
                               "cwd": cwd, "sessionId": session_id}],
-            **fields,
+            "taskDir": cwd, **fields,
         })
 
     def load(self, n: int, extra=(), own_cap: int | None = None) -> list[dict]:

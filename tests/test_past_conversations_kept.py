@@ -85,7 +85,7 @@ class Case(unittest.TestCase):
             **{uid(i + 1): f"codex ask {i}" for i in range(3)}}
 
     def room(self, agent, sid, cwd=None, **fields):
-        self.b.room("room-po", agent, cwd or self.proj, session_id=sid, **fields)
+        self.b.room("room-po", agent, cwd or self.proj, session_id=sid, **{"taskDir": "", **fields})
         self.b.rooms[-1]["cwd"] = cwd or self.proj
 
 
