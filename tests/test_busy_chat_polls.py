@@ -247,6 +247,96 @@ class OneBuildAtATime(tp._World):
         self.assertEqual(self.keeps, [True])
         self.assertEqual({id(x) for x in got + seen}, {id(out[0])})
 
+    def test_long_builds_behind_the_pages_take_turns_and_a_page_takes_none(self):
+        # ED-523: some ten side by side after a start, each request queueing behind all.
+        self.assertTrue(threads._GATE.acquire(timeout=1))       # another chat's build is going on
+        self.addCleanup(lambda: threads._GATE.release() if threads._GATE._is_owned() else None)
+        self.go.set()
+        ts, out = self.ask()
+        self.waiting(ts)
+        self.assertFalse(self.began.is_set())
+        with mock.patch.object(dashboard, "answering", lambda: True):
+            more, got = self.ask()              # a page asks for this chat: it goes at once
+            for t in ts + more:
+                t.join(5)
+        self.assertIs(got[0], out[0])
+        with mock.patch.object(threads, "_signature", lambda *a: ("gone on",)):
+            more, got = self.ask()              # it took no time last: it takes no turn
+            more[0].join(5)
+        self.assertEqual(len(got), 1)
+        threads.forget(self.rid)
+        with mock.patch.object(threads, "GATE_WAIT_S", 0.5):
+            more, got = self.ask()              # nor does it wait for ever
+            more[0].join(5)
+        self.assertEqual(len(got), 1)
+
+    def test_a_build_ends_under_a_steady_stream_of_requests(self):
+        # #266: one that always stood aside left the chat minutes old.
+        self.go.set()
+        dashboard._ANSWERING[-523] = time.monotonic() + 3600      # always one being answered
+        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
+        work, steps = 0.004, 100
+
+        def slow(room, led, on_session=None, on_turn=None):
+            for i in range(steps):
+                end = time.monotonic() + work
+                while time.monotonic() < end:
+                    pass
+                on_session(i + 1, steps)
+            return real(room, led)
+        real = threads.balloons
+        with mock.patch.object(threads, "balloons", slow), mock.patch.object(threads, "YIELD_BUDGET_S", 0.1):
+            t = time.monotonic()
+            ts, out = self.ask()
+            ts[0].join(20)
+            took = time.monotonic() - t
+        self.assertEqual(len(out), 1)
+        self.assertGreater(took, 1.5 * work * steps, "it does stand aside")
+        self.assertLess(took, 4 * work * steps + 0.5, "about twice its work, no more")
+        with mock.patch.object(threads, "balloons", slow), mock.patch.object(threads, "YIELD_MAX_S", 0.05):
+            threads.forget(self.rid)
+            t = time.monotonic()
+            ts, out = self.ask()
+            ts[0].join(20)
+        self.assertLess(time.monotonic() - t, 1.5 * work * steps + 0.4, "never more than YIELD_MAX_S in all")
+
+    def test_waiting_and_standing_aside_do_not_put_off_the_next_build(self):
+        # The gap before the next build grows with the last one's work (#484), not with its waits.
+        self.go.set()
+        dashboard._ANSWERING[-523] = time.monotonic() + 3600
+        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
+        self.assertTrue(threads._GATE.acquire(timeout=1))
+        self.addCleanup(threads._GATE.release)
+        with mock.patch.object(threads, "GATE_WAIT_S", 1.0), mock.patch.object(threads, "YIELD_BUDGET_S", 0.5):
+            t = time.monotonic()
+            threads.ready(self.rid, dashboard.chatroom.get_room(self.rid))
+            while self.rid in threads._BUILDING and time.monotonic() < t + 20:
+                time.sleep(0.01)
+        self.assertGreater(time.monotonic() - t, 1.4)
+        self.assertLess(threads._BUILT[self.rid][1], 0.5)
+
+    def test_a_build_a_page_may_be_locked_out_by_takes_no_turn(self):
+        self.go.set()
+        self.assertTrue(threads._GATE.acquire(timeout=1))
+        self.addCleanup(threads._GATE.release)
+        with mock.patch.object(dashboard, "holds_a_lock", lambda: True):
+            ts, out = self.ask()
+            ts[0].join(5)
+        self.assertEqual(len(out), 1)
+
+    def test_a_new_message_shows_while_requests_keep_coming(self):
+        self.go.set()
+        dashboard._ANSWERING[-523] = time.monotonic() + 3600
+        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
+        threads.build(self.rid)
+        self.add("sid-1", tp.turn("user", "And the legend?", self.t0 + 5))
+        end, shown = time.monotonic() + 10, False
+        while not shown and time.monotonic() < end:
+            idx = threads.ready(self.rid, dashboard.chatroom.get_room(self.rid))
+            shown = any("legend" in r["turn"].get("text", "") for r in idx["recs"])
+            time.sleep(0.02)
+        self.assertTrue(shown)
+
     def test_a_look_only_is_not_taken_for_a_build_to_keep(self):
         ts, out = self.ask(keep=False)
         self.assertTrue(self.began.wait(20))

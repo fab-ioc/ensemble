@@ -94,6 +94,7 @@ from __future__ import annotations
 import bounded
 import changes
 import functools
+import contextlib
 import hashlib
 import json
 import math
@@ -132,7 +133,13 @@ MADE_WINDOW_S = 3600            # #452: a thread made afterwards is picked from 
 MADE_WIDEN_S = 3600             # … and each "Show an hour earlier" adds this
 MADE_UNDO_S = 600               # … and Undo is offered this long after it was made
 MADE_MAX = 300                  # … from a window of this many messages at most
-YIELD_BUDGET_S = 1.0            # a build stands aside for the pages this long in all (#266)
+YIELD_BUDGET_S = 1.0            # a build stands aside for the pages this long in any case (#266),
+YIELD_SHARE = 1.0               # … then as long again as it has worked (ED-523),
+YIELD_MAX_S = 20.0              # … and at most this in all: a build always ends
+YIELD_STEP_S = 0.02             # … never for less than this at a time
+YIELD_ANSWER_S = 20.0           # … for a page's request up to this old
+GATE_FROM_S = 1.0               # a build in the background expected to take this long waits its turn (ED-523)
+GATE_WAIT_S = 15.0              # … for at most this long, then goes on beside the other
 SLOW_BUILD_S = 2.0              # a build taking longer says so in the log
 # #484: a big PO chat (15,000 messages, 500 sessions) takes seconds to build,
 # and while its PO works it changes every few seconds: built again at once on
@@ -170,6 +177,7 @@ _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed
 copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
 copies.share("threads.typing", _LOCK, _TYPING, own=True)
 _BUILDING: set = set()
+_GATE = threading.RLock()           # the long build in the background going on now (ED-523)
 _RUNS: dict[str, "_Run"] = {}       # room id -> the build going on now, whoever asked for it (ED-522)
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
@@ -2077,12 +2085,13 @@ class BuildFailed(OSError):
 
 class _Run:
     """One build going on, for those who wait for it."""
-    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error")
+    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error", "wanted")
 
     def __init__(self, sig: tuple, keep: bool, show: bool, rows: int):
         self.sig, self.keep, self.show, self.rows = sig, keep, show, rows
         self.thread, self.began = threading.get_ident(), time.monotonic()
         self.done, self.idx, self.error = threading.Event(), None, None
+        self.wanted = _d.answering()        # a page's request waits for it: it takes no turn
 
 
 def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
@@ -2121,6 +2130,7 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
                 mine = _RUNS[room_id] = _Run(sig, keep, show_progress, rows)
                 break
             run.show = run.show or show_progress
+            run.wanted = run.wanted or _d.answering()
         if run.thread == threading.get_ident():     # a build that asks for its own chat: never wait on oneself
             return _build(room_id, room, sig, keep, _Run(sig, keep, False, rows))
         if not run.done.wait(RUN_WAIT_S):
@@ -2134,7 +2144,8 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         now = _d.chatroom.get_room(room_id)
         room = _d.chatroom.read_once(now) if now is not None else room
     try:
-        mine.idx = _build(room_id, room, sig, keep, mine)
+        with _turn_to_build(hit[1] if hit is not None else None, mine):
+            mine.idx = _build(room_id, room, sig, keep, mine)
         return mine.idx
     except BaseException as e:
         mine.error = e
@@ -2143,6 +2154,26 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         with _LOCK:
             _RUNS.pop(room_id, None)
         mine.done.set()
+
+
+@contextlib.contextmanager
+def _turn_to_build(last: dict | None, run: _Run):
+    """Long builds in the background go one after the other (ED-523): after a
+    start some ten ran side by side, and at each file a page's request looked
+    at, it queued behind all of them for the interpreter. A build a request
+    waits for, one that took under GATE_FROM_S last time, and one made under a
+    lock a page may wait on go at once; the others wait GATE_WAIT_S at most."""
+    if (last is not None and _num(last.get("took")) < GATE_FROM_S) or _d.holds_a_lock():
+        yield
+        return
+    end, held = time.monotonic() + GATE_WAIT_S, False
+    while not (held or run.wanted or time.monotonic() >= end):
+        held = _GATE.acquire(timeout=0.1)
+    try:
+        yield
+    finally:
+        if held:
+            _GATE.release()
 
 
 def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
@@ -2157,14 +2188,18 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
     led = held[0] if held else points.load(room_id)
     side = held[1] if held else load_side(room_id)
     key = "thread:" + room_id
-    waited = [0.0]
+    waited, began = [0.0], time.monotonic()
     def announce(phase, done=0, total=0):
-        # A build stands aside for the pages only up to YIELD_BUDGET_S in all:
-        # it yields ~500 times, and a hub always answering something kept a
-        # PO chat's index ~5.5 min old, its sends and replies not shown (#266).
-        if waited[0] < YIELD_BUDGET_S:
-            w0 = time.monotonic()
-            _d.yield_to_pages(most_s=min(1.0, YIELD_BUDGET_S - waited[0]))
+        # A build stands aside for the pages, but never for good: it yields
+        # ~500 times, and a hub always answering something kept a PO chat's
+        # index ~5.5 min old, its sends and replies not shown (#266). So for
+        # YIELD_BUDGET_S, then as long as it has worked, YIELD_MAX_S in all:
+        # under a steady stream of requests it takes about twice its work.
+        w0 = time.monotonic()
+        worked = w0 - began - waited[0]
+        left = min(YIELD_MAX_S, YIELD_BUDGET_S + YIELD_SHARE * worked) - waited[0]
+        if left >= YIELD_STEP_S:
+            _d.yield_to_pages(most_s=min(1.0, left), answer_s=YIELD_ANSWER_S)
             waited[0] += time.monotonic() - w0
         if run.show:
             progress.set_progress(key, phase, done, total)
@@ -2277,7 +2312,7 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
             th["archived"] = put
     _slack_threads(out, room, side)
     hidden |= _archived_mids(out)
-    idx = {**out, "sig": sig, "builtAt": time.time(), "took": round(time.time() - t0, 3),
+    idx = {**out, "sig": sig, "builtAt": time.time(), "took": round(max(0.0, time.time() - t0 - waited[0]), 3),
            "by_mid": by_mid, "recs": recs, "hidden": hidden,
            "stepOf": step_of, "openMid": open_mid,
            # The sends confirmed whose turns this index holds: a channel that
@@ -2294,8 +2329,8 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
         with _LOCK:
             _INDEX[room_id] = (sig, idx)
         progress.clear(key)     # a look only does not end the line: it may be another build's; who waits to see it builds next, and ends it
-    if idx["took"] >= SLOW_BUILD_S:
-        _log(f"{room_id}: built in {idx['took']:.1f} s ({waited[0]:.1f} s standing aside)")
+    if idx["took"] + waited[0] >= SLOW_BUILD_S:
+        _log(f"{room_id}: built in {idx['took'] + waited[0]:.1f} s ({waited[0]:.1f} s standing aside)")
     return idx
 
 
@@ -2490,6 +2525,9 @@ def index_after(room_id: str, since: float, wait_s: float | None = None) -> dict
         with _LOCK:
             hit = _INDEX.get(room_id)
             began = _KEPT_FROM.get(room_id, 0.0)
+            run = _RUNS.get(room_id)
+            if run is not None and _d.answering():
+                run.wanted = True       # a request waits for it: it takes no turn
         if hit is not None and (hit[0] == sig or began >= since):
             return _names_now(room_id, hit[1])
         if time.time() >= end:
@@ -2771,9 +2809,9 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
     room = {**room, "messages": msgs if hasattr(msgs, "where") else msgs.copy()}
 
     def run():
-        t0 = time.time()
+        t0, made = time.time(), None
         try:
-            build(room_id, _d.chatroom.read_once(room), show_progress=hit is None)
+            made = build(room_id, _d.chatroom.read_once(room), show_progress=hit is None)
             with _LOCK:
                 _KEPT_FROM[room_id] = t0
         except Exception as e:      # noqa: BLE001 — the next poll tries again
@@ -2782,7 +2820,10 @@ def ready(room_id: str, room: dict, hold: bool = True) -> dict | None:
             progress.clear("thread:" + room_id)
             with _LOCK:
                 _BUILDING.discard(room_id)
-                _BUILT[room_id] = (time.time(), time.time() - t0)
+                # Its work alone: its turn waited for and its standing aside
+                # must not put off the next build, and a new message (ED-523).
+                took = time.time() - t0
+                _BUILT[room_id] = (time.time(), min(took, _num(made.get("took"))) if made else took)
                 _QUICK.pop(room_id, None)
                 now = _INDEX.get(room_id)
             if now is not None and now is not hit:
@@ -2934,7 +2975,42 @@ def _listed(idx: dict, tids) -> list[dict]:
 FILE_THREADS = 5                # the PO chat's threads the file view's chooser lists (#414)
 
 
-def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS) -> dict | None:
+class NotRead(Exception):
+    """The chat's threads are not read yet, or not since a thread asked for changed."""
+
+
+def _surely_live(idx: dict, side: dict, tid: str) -> bool:
+    """Whether a thread is live by an index that may be from before the chat's
+    latest messages: it is there, and nobody put it away or deleted it since."""
+    if tid in side["deleted"]:
+        return False
+    th = idx["threads"].get(tid)
+    if th is None:
+        return tid.startswith("m:") and tid[2:] in idx["by_mid"] and tid[2:] not in idx.get("hidden", ())
+    put = _num(side["archived"].get(tid))
+    return not th.get("archived") and not (put and _num(th.get("updatedAt")) <= put)
+
+
+def _places_index(room_id: str, room: dict, asked: list[str], wait_s: float) -> dict:
+    """The index :func:`file_places` answers from without waiting for a build
+    (ED-523): the last one, a new one started behind it. It is believed about a
+    thread asked for only when that is live in it; that one is closed, gone or
+    not there yet is for a current index to say, waited for ``wait_s`` at
+    most. :class:`NotRead` when it did not come."""
+    since = time.time()
+    idx = ready(room_id, room, hold=False)
+    if idx is not None:
+        side = load_side(room_id)
+        if all(_surely_live(idx, side, t) for t in asked):
+            return idx
+    idx = index_after(room_id, since, wait_s)
+    if idx is None:
+        raise NotRead(room_id)
+    return idx
+
+
+def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS,
+                wait_s: float | None = None) -> dict | None:
     """The threads a comment made in the file view may go to (#414, the
     CEO's P444): ``listed``, the chat's live threads as the Threads list
     shows them (latest message first, so the one used last leads), at most
@@ -2943,18 +3019,22 @@ def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS
     (a thread started on a balloon and not written in yet too, as
     :func:`thread_view` opens it), else ``{"gone": "closed", "title"}``
     (put away) or ``{"gone": "gone"}`` (deleted, or never one). None for a chat that
-    is not threaded or cannot be read."""
+    is not threaded or cannot be read. ``wait_s``: answered from the last
+    index, waiting no longer than that for a newer one (:func:`_places_index`);
+    None builds the current one, however long it takes."""
     if not is_threaded(room_id):
         return None
-    idx = build(room_id, room, show_progress=False)
+    asked = [t for t in dict.fromkeys(str(t or "") for t in asked) if t and t != "team:activity"]
+    if wait_s is not None and room is not None:
+        idx = _places_index(room_id, room, asked, wait_s)
+    else:
+        idx = build(room_id, room, show_progress=False)
     if idx is None:
         return None
     idx = _names_now(room_id, idx) or idx
     names = None
     out: dict = {}
-    for tid in dict.fromkeys(str(t or "") for t in asked):
-        if not tid or tid == "team:activity":
-            continue
+    for tid in asked:
         th = idx["threads"].get(tid)
         if th is not None:
             out[tid] = {"gone": "closed", "title": th.get("title") or ""} if th.get("archived") else _meta(th)
@@ -2966,7 +3046,9 @@ def file_places(room_id: str, room: dict | None, asked=(), n: int = FILE_THREADS
                         "points": [], "updatedAt": r["ts"], "new": True}
         else:
             out[tid] = {"gone": "gone"}
-    return {"listed": _listed(idx, _replied(idx))[:max(0, n)], "asked": out}
+    side = load_side(room_id)
+    listed = [m for m in _listed(idx, _replied(idx)) if _surely_live(idx, side, m["id"])]
+    return {"listed": listed[:max(0, n)], "asked": out}
 
 
 def _unread(th: dict) -> bool:

@@ -7,6 +7,7 @@ reply, as one typed in the thread's own box."""
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import threading
 import time
 from urllib.parse import quote
 from unittest import mock
@@ -15,8 +16,17 @@ import chatroom
 import dashboard
 import points
 import threads
+import warm_cache
 from tests import test_points as tp
 from tests.test_threads import http_get
+
+# What a chat's build holds, as kept over a restart (warm_cache.THREADS_FORMAT).
+IDX_FIELDS = sorted("""also answered builtAt by_mid cards channel checks hidden namesSig notices of openMid order
+    outside paired parent placed pointHomes recs sendMids sig slackRows split stepOf taskHomes threads took via
+    work""".split())
+THREAD_FIELDS = sorted("""autoTitle chosen id lastAt lastMid lastPoAt lastPoMid lastWho members named openPoints
+    openQuestions poUnread points replies root rootTs rootWho state task title unread updatedAt who whoLabels
+    workCount workLastMid""".split())
 
 
 class FileThreads(tp._World):
@@ -111,6 +121,65 @@ class FileThreads(tp._World):
             j = self.owner(room=self.rid, thread="P2")
         self.assertEqual(self.places(j), [("po", "", "opener")])
         self.assertEqual((j["thread"], j["threadRoom"]), ("", ""))
+
+    # ---- while the chat's threads are being built (ED-523) ---------------
+
+    def building(self):
+        """No build ends until the test does."""
+        go, real = threading.Event(), threads._build
+
+        def held(*a, **kw):
+            go.wait(20)
+            return real(*a, **kw)
+
+        def end():
+            go.set()
+            for _ in range(200):
+                if not threads._RUNS and not threads._BUILDING:
+                    return
+                time.sleep(0.05)
+        for p in (mock.patch.object(threads, "_build", held), mock.patch.object(dashboard, "OWNER_WAIT_S", 0.3)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(end)
+
+    def went_on(self):
+        self.add("sid-1", tp.turn("user", "And the colours?", self.t0 + 900))
+
+    def test_a_live_thread_is_answered_from_the_last_index(self):
+        self.building()
+        self.went_on()
+        t = time.monotonic()
+        j = self.owner(room=self.rid, thread="P2")
+        self.assertLess(time.monotonic() - t, 0.3, "nothing is waited for")
+        self.assertEqual(self.places(j)[0], ("thread", "P2", "opener"))
+
+    def test_a_thread_the_last_index_cannot_speak_for_is_not_guessed(self):
+        self.building()
+        self.went_on()
+        threads.archive(self.rid, ["P1"], now=time.time())
+        for q in ({"thread": "P9"}, {"pick": "m:new"}, {"thread": "P1"}):
+            status, j = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}"
+                                 + "".join(f"&{k}={v}" for k, v in q.items()))
+            self.assertEqual((status, j), (503, {"error": "threads_not_read"}), q)
+        j = self.owner(room=self.rid)
+        self.assertNotIn("P1", [c.get("thread") for c in j["choices"]], "put away since: not offered")
+
+    def test_a_chat_never_read_offers_its_main_chat_and_no_thread(self):
+        self.building()
+        threads.forget()
+        j = self.owner(room=self.rid)
+        self.assertEqual(self.places(j), [("po", "", "opener")])
+        self.assertEqual(j["threadRoom"], "")
+        status, _ = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}&thread=P2")
+        self.assertEqual(status, 503)
+
+    def test_a_kept_build_has_the_shape_the_next_code_reads(self):
+        """Another set of fields: raise warm_cache.THREADS_FORMAT, and change it here."""
+        idx = threads.build(self.rid)
+        self.assertEqual(warm_cache.THREADS_FORMAT, 1)
+        self.assertEqual(sorted(idx), IDX_FIELDS)
+        self.assertEqual(sorted(idx["threads"]["P2"]), THREAD_FIELDS)
 
     # ---- a thread gone since ---------------------------------------------
 

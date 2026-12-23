@@ -175,6 +175,54 @@ class WarmCacheTest(unittest.TestCase):
             self.assertTrue(dashboard.save_restart_caches(why="periodic"))
             self.assertEqual(copies.call_count, 2)
 
+    def test_another_shape_is_refused_part_by_part(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            builds = {"index": {"room-one": ((1,), {"items": []})}, "threadSaves": {"room-one": 3}}
+            warm_cache.save(home, state, {"300": [{"id": "one"}]}, {"s": home / "s.jsonl"}, builds)
+            with mock.patch.object(warm_cache, "THREADS_FORMAT", warm_cache.THREADS_FORMAT + 1):
+                got = warm_cache.load(home, state)
+                self.assertEqual(got["threads"], {"index": {}, "threadSaves": {"room-one": 3}})
+                self.assertEqual(got["sessions"], {"300": [{"id": "one"}]})
+            with mock.patch.object(warm_cache, "ROWS_FORMAT", warm_cache.ROWS_FORMAT + 1):
+                got = warm_cache.load(home, state)
+                self.assertEqual(got["sessions"], {})
+                self.assertEqual(set(got["threads"]["index"]), {"room-one"})
+                self.assertEqual(got["transcripts"], {"s": home / "s.jsonl"})
+
+    def start_from(self, code_after):
+        """A hub's save, then the next hub's load with ``code_after`` running."""
+        import points
+        import threads
+        idx = {"threads": {}, "sig": (1,)}
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td, \
+             mock.patch.object(dashboard, "HOME", Path(td)), \
+             mock.patch.object(dashboard, "DASHBOARD_DIR", Path(td) / ".ensemble"), \
+             mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_BOOT", set()), \
+             mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", ("", 0.0, {})), \
+             mock.patch.object(threads, "_INDEX", {}), mock.patch.object(threads, "SAVES", {}), \
+             mock.patch.object(points, "SAVES", {}), mock.patch.object(dashboard, "_restart_log") as log:
+            with mock.patch.object(warm_cache, "_code_version", return_value="before"):
+                warm_cache.save(dashboard.HOME, dashboard.DASHBOARD_DIR, {"300": [{"id": "one"}]}, {},
+                                {"index": {"room-one": ((1,), idx)}, "threadSaves": {}, "pointSaves": {}})
+            with mock.patch.object(warm_cache, "_code_version", return_value=code_after):
+                dashboard.load_restart_caches()
+            return dict(threads._INDEX), dict(dashboard._SESS_CACHE), log.call_args.args[0]
+
+    def test_a_start_with_new_code_shows_the_saved_threads_and_builds_them_again(self):
+        # ED-523: 25 starts in a row, each with a merge, read everything anew.
+        index, lists, said = self.start_from("after")
+        self.assertEqual(lists[300][2], [{"id": "one"}])
+        sig, idx = index["room-one"]
+        self.assertNotEqual(sig, (1,), "never taken for current")
+        self.assertEqual(idx["sig"], sig, "a page asks again once the new build is there")
+        self.assertIn("1 thread builds; made by earlier code", said)
+
+    def test_a_start_with_the_same_code_takes_a_build_as_current(self):
+        index, _lists, said = self.start_from("before")
+        self.assertEqual(index["room-one"][0], (1,))
+        self.assertNotIn("earlier code", said)
+
     def test_a_bad_cache_never_stops_the_start(self):
         # PO item 3: a .py locked while the code hash is read, or anything
         # else the load raises, is logged and the hub reads the files.

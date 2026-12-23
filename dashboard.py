@@ -11628,6 +11628,9 @@ def _thread_gone(room_id: str, room: dict | None, tid: str) -> str:
     return str(((places or {}).get("asked") or {}).get(tid, {}).get("gone") or "")
 
 
+OWNER_WAIT_S = 2.0          # a file's owner waits this long for a chat's threads, at most (ED-523)
+
+
 def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = "", pick: str = "") -> dict:
     """GET /api/file/owner (#297): where a comment made on this file in the
     file view goes. The path is the one the viewer shows (resolved as
@@ -11648,7 +11651,13 @@ def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = ""
     (FILE_THREADS at most; why "thread"), then a new thread named after the
     file (kind "new"). ``pick`` is the thread the tray last sent to: listed
     too while live. Each of the two that is gone is in ``gone``
-    ({id, title, why: closed | gone}); the main chat then stands in for it."""
+    ({id, title, why: closed | gone}); the main chat then stands in for it.
+
+    It never waits for a whole build of the chat (ED-523): the threads are
+    those of its last index. When that cannot say whether ``thread`` or
+    ``pick`` is live and a newer one does not come within OWNER_WAIT_S,
+    :class:`threads.NotRead` is raised, for the main chat would be a guess;
+    with neither asked for, the chats are offered without the threads."""
     fp, _ = resolve_file_ref_how(raw, room_id=room_id, cwd=cwd, dirs=True) if raw else (None, "")
     path = str(fp) if fp is not None else ""
     projects = load_projects()
@@ -11702,7 +11711,10 @@ def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = ""
     if thr_room:
         try:
             places = threads.file_places(thr_room, chatroom.get_room(thr_room, public=False),
-                                         [t for t in (thread, pick) if t])
+                                         [t for t in (thread, pick) if t], wait_s=OWNER_WAIT_S)
+        except threads.NotRead:
+            if thread or pick:
+                raise
         except Exception as e:      # noqa: BLE001 — no thread offered; the rooms still are
             print(f"[file-owner] {thr_room}: threads not read: {e!r}", flush=True)
     asked = (places or {}).get("asked") or {}
@@ -12283,7 +12295,10 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 404, {"error": "not_found"}
     if not workspace_access_ok(str(fp)):
         return 403, {"error": "path_not_allowed"}
-    out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    try:
+        out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    except threads.NotRead:     # ED-523: the tray says it could not find where they go, and sends nothing
+        return 503, {"error": "threads_not_read"}
     # #434 (P511): "Share with <collaborator>…", or comments that go back to
     # the hub that shared this copy.
     try:
@@ -18139,13 +18154,19 @@ def _load_restart_caches() -> None:
         # Listed again on its first miss: it may predate files made since.
         _TRANSCRIPT_INDEX = (str(PROJ_DIR), 0.0, cached["transcripts"])
     thread_cache = cached["threads"]
+    index = thread_cache.get("index", {})
+    if not cached.get("sameCode"):
+        # Shown at once, but never taken for current: this code builds each again (ED-523).
+        index = {rid: (("earlier code", sig), {**idx, "sig": ("earlier code", sig)})
+                 for rid, (sig, idx) in index.items()}
     with threads._LOCK:
-        threads._INDEX.update(thread_cache.get("index", {}))
+        threads._INDEX.update(index)
         threads.SAVES.update(thread_cache.get("threadSaves", {}))
     points.SAVES.update(thread_cache.get("pointSaves", {}))
     _restart_log(f"warm caches loaded: {len(_SESS_BOOT)} session lists, "
                  f"{len(cached['transcripts'])} transcripts, "
-                 f"{len(thread_cache.get('index', {}))} thread builds")
+                 f"{len(index)} thread builds"
+                 + ("" if cached.get("sameCode") else "; made by earlier code, each made again behind"))
 
 
 def _read_restart_snapshot() -> dict | None:
@@ -21210,6 +21231,8 @@ def install_agent_skills() -> list[str]:
 # when the last one was answered (#247).
 _ANSWERING: dict[int, float] = {}
 _ANSWERED = [0.0]
+LONG_PATHS = ("/api/pty/stream", "/api/events", "/mcp")
+_LONG: set[int] = set()     # the threads answering one of these, long by nature: nothing stands aside for them
 PAGE_ANSWER_S = 3.0         # a request answering longer is a stream: not waited for
 _HOLDING = threading.local()    # n: the locks a page may wait on this thread holds
 
@@ -21232,21 +21255,33 @@ def holding(lock):
         lock.release()
 
 
-def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0) -> None:
+def answering() -> bool:
+    """Whether this thread is answering a request: a page waits for what it does."""
+    return threading.get_ident() in _ANSWERING
+
+
+def holds_a_lock() -> bool:
+    """Whether this thread holds a lock a page may wait on (:func:`holding`)."""
+    return bool(getattr(_HOLDING, "n", 0))
+
+
+def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0, answer_s: float | None = None) -> None:
     """A read the hub does behind the pages (a chat read ahead, a thread
     build) stands aside while a page's request is being answered: both need
     the one interpreter, and a one-agent chat opened while the hub just
     started read its chats ahead took ~2.6 s for ~0.17 s of work (#247).
     ``quiet_s``: and until no page asked for that long (a page opening asks
-    several things in a row). Never waits on a request thread, nor for more
-    than ``most_s``."""
+    several things in a row). ``answer_s``: for a request up to this old
+    (PAGE_ANSWER_S): one already slow needs it most (ED-523). Never waits on a
+    request thread, nor for more than ``most_s``."""
+    answer_s = PAGE_ANSWER_S if answer_s is None else answer_s
     me = threading.get_ident()
-    if me in _ANSWERING or getattr(_HOLDING, "n", 0):
+    if me in _ANSWERING or holds_a_lock():
         return
     end = time.monotonic() + most_s
     while True:
         now = time.monotonic()
-        if now >= end or (not any(now - t < PAGE_ANSWER_S for t in list(_ANSWERING.values()))
+        if now >= end or (not any(now - t < answer_s for i, t in list(_ANSWERING.items()) if i not in _LONG)
                           and now - _ANSWERED[0] >= quiet_s):
             return
         time.sleep(0.005)
@@ -21363,6 +21398,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise
         finally:
             self._waiting = False
+            _LONG.discard(threading.get_ident())
             began = _ANSWERING.pop(threading.get_ident(), None)
             hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
             if began is not None:
@@ -21398,6 +21434,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if not super().parse_request():
             return False
+        if self.path.split("?", 1)[0] in LONG_PATHS:
+            _LONG.add(threading.get_ident())
         hub_metrics.begin(self.command, self.path, self.connection)
         raw = self.headers.get("Content-Length")
         try:

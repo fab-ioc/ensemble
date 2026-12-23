@@ -151,11 +151,11 @@ class HostSafetyTest(unittest.TestCase):
         self.assertEqual(proxy.last_output, 43)
         client.call.assert_called_once_with("get", id="one")
 
-    def test_warm_cache_rejects_different_python_code_version(self):
+    def test_warm_cache_says_when_different_python_code_made_it(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with mock.patch.object(warm_cache, "_code_version", return_value="before"):
                 warm_cache.save(root, root / ".ensemble", {}, {}, {})
-                self.assertIsNotNone(warm_cache.load(root, root / ".ensemble"))
+                self.assertIs(warm_cache.load(root, root / ".ensemble")["sameCode"], True)
             with mock.patch.object(warm_cache, "_code_version", return_value="after"):
-                self.assertIsNone(warm_cache.load(root, root / ".ensemble"))
+                self.assertIs(warm_cache.load(root, root / ".ensemble")["sameCode"], False)
