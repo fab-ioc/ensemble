@@ -2070,16 +2070,17 @@ def _archived_mids(out: dict) -> set[str]:
 RUN_WAIT_S = 600.0      # a guard only: a build ends or fails by itself, the slowest seen took 82 s
 
 
-class BuildFailed(Exception):
-    """The build of a chat's threads this one waited for failed."""
+class BuildFailed(OSError):
+    """The build of a chat's threads this one waited for failed. An OSError, as
+    the builder's own mostly is: a rename or a delete answers it as not saved."""
 
 
 class _Run:
     """One build going on, for those who wait for it."""
-    __slots__ = ("sig", "keep", "show", "thread", "began", "done", "idx", "error")
+    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error")
 
-    def __init__(self, sig: tuple, keep: bool, show: bool):
-        self.sig, self.keep, self.show = sig, keep, show
+    def __init__(self, sig: tuple, keep: bool, show: bool, rows: int):
+        self.sig, self.keep, self.show, self.rows = sig, keep, show, rows
         self.thread, self.began = threading.get_ident(), time.monotonic()
         self.done, self.idx, self.error = threading.Event(), None, None
 
@@ -2096,7 +2097,7 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
     and a file's owner each built the largest one side by side, 40 to 80 s).
     Whoever asks meanwhile waits, then takes that result, or its failure
     (:class:`BuildFailed`), when it was made of what the chat is made of now
-    or was begun after the ask. Else, and for a build to keep after a look
+    or was begun after the ask with no fewer of its room's rows. Else, and for a build to keep after a look
     only, the next one starts: one of those waiting makes it, the others
     share it. So nobody waits for more than the build going on and one more
     of each kind."""
@@ -2110,21 +2111,22 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
         _ensure_since(room_id)
     asked = time.monotonic()
     while True:
-        sig = _signature(room_id, room, _led_sig(room_id))
+        sig, rows = _signature(room_id, room, _led_sig(room_id)), len(room.get("messages") or [])
         with _LOCK:
             hit = _INDEX.get(room_id)
             if hit is not None and hit[0] == sig:
                 return hit[1]
             run = _RUNS.get(room_id)
             if run is None:
-                mine = _RUNS[room_id] = _Run(sig, keep, show_progress)
+                mine = _RUNS[room_id] = _Run(sig, keep, show_progress, rows)
                 break
             run.show = run.show or show_progress
         if run.thread == threading.get_ident():     # a build that asks for its own chat: never wait on oneself
-            return _build(room_id, room, sig, keep, _Run(sig, keep, False))
+            return _build(room_id, room, sig, keep, _Run(sig, keep, False, rows))
         if not run.done.wait(RUN_WAIT_S):
             raise BuildFailed(f"{room_id}: the build going on did not end in {RUN_WAIT_S:.0f} s")
-        if (run.keep or not keep) and (run.sig == sig or run.began >= asked):
+        # Begun after the ask, but its room was read before that: it must hold the rows this one has.
+        if (run.keep or not keep) and (run.sig == sig or (run.began >= asked and run.rows >= rows)):
             if run.error is not None:
                 raise BuildFailed(f"{room_id}: {run.error!r}") from run.error
             return run.idx
@@ -2291,7 +2293,7 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
     if keep:
         with _LOCK:
             _INDEX[room_id] = (sig, idx)
-        progress.clear(key)     # a look only never touches the chat's own progress line
+        progress.clear(key)     # a look only does not end the line: it may be another build's; who waits to see it builds next, and ends it
     if idx["took"] >= SLOW_BUILD_S:
         _log(f"{room_id}: built in {idx['took']:.1f} s ({waited[0]:.1f} s standing aside)")
     return idx

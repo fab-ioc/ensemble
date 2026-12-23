@@ -268,6 +268,32 @@ class OneBuildAtATime(tp._World):
         self.assertEqual(len({id(x) for x in got}), 1)
         self.assertIsNot(got[0], out[0])
 
+    def test_a_build_begun_after_the_ask_from_an_older_room_is_not_shared(self):
+        # Review 3: the builder read the room, a row came, someone asked with
+        # it, and only then the build began.
+        room = threads._d.chatroom.get_room(self.rid)
+        newer = {**room, "messages": [*(room.get("messages") or []), {"mid": "m-new", "from": "user", "text": "One more"}]}
+        real, asked, held = threads._signature, threading.Event(), threading.Event()
+        self.addCleanup(held.set)
+
+        def signature(rid, r, led):
+            sig = real(rid, r, led)
+            if r is newer and not asked.is_set():
+                asked.set()
+                self.assertTrue(held.wait(20))
+            return sig
+        with mock.patch.object(threads, "_signature", signature):
+            late, got = self.ask(room=newer)
+            self.assertTrue(asked.wait(20))
+            ts, out = self.ask(room=room)       # begins after the ask, with the older room
+            self.assertTrue(self.began.wait(20))
+            held.set()
+            self.waiting(late)
+            with mock.patch.object(threads._d.chatroom, "get_room", lambda *a, **k: newer):
+                self.end(ts, late)
+        self.assertEqual(self.keeps, [True, True])
+        self.assertIsNot(got[0], out[0])
+
     def test_a_build_that_fails_fails_for_those_who_wait_and_the_next_ask_builds(self):
         self.fail_first = True
         ts, out = self.ask()
@@ -278,6 +304,7 @@ class OneBuildAtATime(tp._World):
         self.assertEqual(self.keeps, [True], "they do not all start again")
         self.assertIsInstance(out[0], OSError)
         self.assertEqual({type(x) for x in got}, {threads.BuildFailed})
+        self.assertIsInstance(got[0], OSError, "a rename or a delete answers it as its own")
         self.assertIn("disk gone", str(got[0]))
         self.assertIn("threads", threads.build(self.rid))
 
