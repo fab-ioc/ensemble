@@ -17487,7 +17487,7 @@ def start_app_update() -> dict:
 # hub, resumes the PO and types it a note. Same lock as /api/update.
 RESTART_GRACE_S = 45
 RESTART_BUSY_S = 180            # a second request this soon is refused
-_RESTART_LOCK = threading.Lock()
+_RESTART_LOCK = copies.Lock("restart lease")
 
 
 # The restart lease: a file in the state dir, created exclusively, so two
@@ -18629,12 +18629,15 @@ BOOT_RESTORE_GAP_S = 2.0        # between rooms, so 27 rooms do not start at onc
 # listener): whether this start is cold is decided there, not BOOT_RESTORE_DELAY_S
 # later, when a replayed page action or a message may already have started one.
 _BOOT_HOST_ROOMS: set | None = None
-# A restart's own restore (/api/restart/restore) began in this process: it
-# brings the rooms back, even when its lease has aged past RESTART_BUSY_S.
-_RESTART_RESTORING = False
+# The copies of the hub (copies.me) in which a restart's own restore
+# (/api/restart/restore) began: it brings the rooms back, even when its lease
+# has aged past RESTART_BUSY_S.
+_RESTART_RESTORING: set[str] = set()
 _RESTORE_LOCK = copies.Lock("restore of a snapshot")    # one restore of a snapshot: the hub's or the helper's
-_ROOMS_RESTORING = 0            # _bring_back_rooms running now: idle.py calls no room stopped
-_RESTORE_COUNT_LOCK = threading.Lock()
+_ROOMS_RESTORING: dict[str, int] = {}   # copy -> its _bring_back_rooms running now: idle.py calls no room stopped
+_RESTORE_COUNT_LOCK = copies.Lock("dashboard.restoring")
+copies.share("dashboard.restart_restoring", _RESTORE_COUNT_LOCK, _RESTART_RESTORING, own=True)
+copies.share("dashboard.rooms_restoring", _RESTORE_COUNT_LOCK, _ROOMS_RESTORING, own=True)
 
 
 _BOOT_HOST_UNKNOWN = False      # that lookup failed: no boot restore this start
@@ -24950,7 +24953,6 @@ class Handler(BaseHTTPRequestHandler):
         restart.log, with a summary (in update.log too for an update).
         ``by_hub``: the hub restores a snapshot no helper did
         (restore_left_snapshot). Returns {ok, rooms: [{roomId, outcome}], note}."""
-        global _RESTART_RESTORING
         with _RESTORE_LOCK:
             # Read and claim at once: the hub and a late helper never both restore.
             snap = _read_restart_snapshot()
@@ -24967,7 +24969,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Not replaced: a later start must not restore this snapshot.
                 retire_own_snapshot(lease)
                 return {"ok": True, "rooms": [], "note": note}
-            _RESTART_RESTORING = True       # the boot restore leaves the rooms to this
+            with _RESTORE_COUNT_LOCK:
+                _RESTART_RESTORING.add(copies.me())     # the boot restore leaves the rooms to this
             path = _restart_snapshot_path()
             with contextlib.suppress(OSError):
                 os.replace(path, path.with_name("restart-snapshot.last.json"))
@@ -25003,14 +25006,16 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "rooms": out, "note": line}
 
     def _bring_back_rooms(self, *a, **k) -> list[dict]:
-        global _ROOMS_RESTORING
+        me = copies.me()
         with _RESTORE_COUNT_LOCK:
-            _ROOMS_RESTORING += 1
+            _ROOMS_RESTORING[me] = _ROOMS_RESTORING.get(me, 0) + 1
         try:
             return self._bring_back_rooms_now(*a, **k)
         finally:
             with _RESTORE_COUNT_LOCK:
-                _ROOMS_RESTORING -= 1
+                _ROOMS_RESTORING[me] -= 1
+                if not _ROOMS_RESTORING[me]:
+                    del _ROOMS_RESTORING[me]
 
     def _bring_back_rooms_now(self, entries: list[dict], *, fresh: bool, wake_room: str,
                           po_rooms: set, drained=None, drain_notes: dict | None = None,

@@ -33,7 +33,7 @@ class _Boot(_Hub):
         super().setUp()
         for p in (mock.patch.object(running_rooms, "_ACTIVE", True),
                   mock.patch.object(dashboard, "_BOOT_HOST_ROOMS", None),
-                  mock.patch.object(dashboard, "_RESTART_RESTORING", False),
+                  mock.patch.object(dashboard, "_RESTART_RESTORING", set()),
                   mock.patch.object(dashboard, "_BOOT_HOST_UNKNOWN", False),
                   mock.patch.object(dashboard, "_BOOT_HOST_EXISTED", False)):
             p.start()

@@ -322,6 +322,61 @@ class Requests(Hubs):
         b.soon("ran", [1, 0])
         a.soon("d.prune_state()['running']", "")
 
+    def test_one_restart_lease(self):
+        """Both see the expired lease; the slower one must not remove the other's new one."""
+        for one, wait in ((self.a, 0.1), (self.b, 0.4)):
+            one.run("real_age = d._restart_lease_age\n"
+                    f"def slow(p):\n    age = real_age(p); time.sleep({wait}); return age\n"
+                    "d._restart_lease_age = slow")
+        self.a.run("d._restart_lease_path().write_text('{\"id\": \"old\", \"at\": 1}')")
+        for one in (self.a, self.b):
+            one.send("d._take_restart_lease()[0]", "eval")
+        got = [one.answer() for one in (self.a, self.b)]
+        self.assertEqual(len([x for x in got if x]), 1, got)
+        for one in (self.a, self.b):
+            one.run("d._restart_lease_age = real_age")
+        self.a.run(f"d._drop_restart_lease({(got[0] or got[1])!r})")
+
+    def test_one_folder_trusted_by_two_launches(self):
+        for one, wait in ((self.a, 0.1), (self.b, 0.3)):
+            one.run("import os, tomllib, agents.codex as cx, agents.claude as cl\n"
+                    "os.environ['CODEX_HOME'] = str(d.HOME / 'cx'); os.environ['CLAUDE_CONFIG_DIR'] = str(d.HOME)\n"
+                    "real_states = cx._trust_states\n"
+                    f"def slow(*a):\n    got = real_states(*a); time.sleep({wait}); return got\n"
+                    "cx._trust_states = slow; launch = cx.CodexAgent().ensure_trusted")
+        for one in (self.a, self.b):
+            one.send("launch(str(d.HOME / 'work'))", "eval")
+        self.assertEqual([one.answer() for one in (self.a, self.b)], [True, True])
+        self.a.run("cfg = tomllib.loads((d.HOME / 'cx' / 'config.toml').read_text())")
+        self.assertEqual(self.a("len(cfg['projects'])"), 1)
+        # Claude's file is written whole: neither copy loses the other's folders.
+        for one, name in ((self.a, "a"), (self.b, "b")):
+            one.send(f"ok = all([cl.ClaudeAgent().ensure_trusted('/{name}%d' % i) for i in range(60)])", "exec")
+        for one in (self.a, self.b):
+            one.answer()
+            self.assertTrue(one("ok"))
+        self.assertEqual(self.a("len(__import__('json').loads((d.HOME / '.claude.json').read_text())['projects'])"), 120)
+
+    def test_a_dry_run_is_applied_through_the_other_copy(self):
+        for one in (self.a, self.b):
+            one.run("import importlib.util, pathlib\n"
+                    "spec = importlib.util.spec_from_file_location('act', pathlib.Path(d.__file__).parent "
+                    "/ 'services' / 'slack-router' / 'actions.py')\n"
+                    "act = importlib.util.module_from_spec(spec); spec.loader.exec_module(act)\n"
+                    "act.migrate.plan = lambda *a, **k: {'rows': 1}; act.migrate.apply = lambda planned: {'done': 1}")
+        self.a.run("token = act.preview('/s', [], {'folder': '/old'})['previewToken']")
+        token = self.a("token")
+        self.assertEqual(self.b(f"act.do_import('/s', [], {{'previewToken': {token!r}}})['done']"), 1)
+        self.a.soon(f"{token!r} in act._IMPORT_PREVIEWS", False)
+
+    def test_rooms_coming_back_count_in_every_copy(self):
+        self.b.run("go = threading.Event(); h = d.Handler.__new__(d.Handler)\n"
+                   "d.Handler._bring_back_rooms_now = lambda *a, **k: go.wait(10)\n"
+                   "threading.Thread(target=h._bring_back_rooms, args=([],)).start()")
+        self.a.soon("sum(d._ROOMS_RESTORING.values())", 1)
+        self.b.run("go.set()")
+        self.a.soon("d._ROOMS_RESTORING", {})
+
 
 class OtherCopy(Hubs):
     """What a copy that does not lead starts for its own requests."""
