@@ -400,7 +400,7 @@ class TheHubSide(unittest.TestCase):
         self.assertIn("SESS_FEED.get('/api/sessions?n=300'", INDEX, "the page's task list")
         src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
         grouping = src[src.index("def build_projects() -> dict:"):src.index("# ---- Workspace file browsing")]
-        self.assertIn("rows = load_sessions(500)", grouping, "the project grouping")
+        self.assertIn("rows = shown_sessions(500)", grouping, "the project grouping")
 
     def test_the_check_never_loads_the_list_itself(self):
         # A refused path on a hub just started costs no listing; any open page loads it.
