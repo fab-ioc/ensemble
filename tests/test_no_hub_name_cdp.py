@@ -126,7 +126,7 @@ async function main() {
   out.errors = c.errors;
   console.log(JSON.stringify(out));
   ch.kill();
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main().catch(e => { console.error(e && e.stack || e); process.exit(1); });
 """

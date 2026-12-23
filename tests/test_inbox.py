@@ -88,6 +88,7 @@ class World:
 
 def bind(test, mod):
     """The Inbox, and what reads its ledgers (db_inbox.py), on this hub."""
+    test.addCleanup(inbox.bind, inbox._d)   # the real hub again, for the test files after this one
     inbox.bind(mod)
     p = mock.patch.object(db_inbox, "points", mod.points)
     p.start()

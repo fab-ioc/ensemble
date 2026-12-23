@@ -187,7 +187,7 @@ async function main() {
   }
   console.log(JSON.stringify(out));
   ch.kill();
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main();
 """

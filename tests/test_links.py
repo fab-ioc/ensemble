@@ -1456,7 +1456,7 @@ setInterval(() => {}, 1000);
   await refresh({ now: true, until: Date.now() + 300 });
   out.waitedBehindHung = Date.now() - t0;
   console.log(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 })().catch(e => { console.error(e); process.exit(1); });
 """
 

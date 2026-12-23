@@ -7,16 +7,20 @@ person's home is a stand-in folder here, never the real one.
 import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from backends import ptyhost  # noqa: E402
 
 WAYS = {
     "pytest": ["-m", "pytest", "-q", "-p", "no:cacheprovider", "{tests}/{name}.py"],
@@ -139,6 +143,72 @@ class AForgottenLine(unittest.TestCase):
                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(Path(out.stdout.strip()), Path.home() / ".ensemble")
+
+
+class TheEnd(unittest.TestCase):
+    """However a run ends, its home and what it started are gone, and only those (ED-518)."""
+
+    RUN = """\
+        import own_home
+        import os, sys, tempfile, time
+        from pathlib import Path
+        from backends import get_backend, ptyhost
+        state = Path.home() / ".ensemble"
+        (state / "logs").mkdir()
+        closed = tempfile.mkdtemp()
+        Path(closed, "file").touch()
+        os.chmod(closed, 0)
+        print(own_home.TEST_HOME, ptyhost.connect(state, get_backend()).pid, flush=True)
+        if sys.argv[1] == "wait":
+            time.sleep(120)
+        """
+
+    def start(self, how):
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "tests"), str(ROOT)])}
+        run = subprocess.Popen([sys.executable, "-c", textwrap.dedent(self.RUN), how], cwd=ROOT, env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(run.stdout.close)
+        self.addCleanup(run.wait, 60)
+        self.addCleanup(run.kill)
+        home, _, host = run.stdout.readline().strip().rpartition(" ")
+        self.assertTrue(Path(home).name.startswith("ens-home-") and Path(home).is_dir(), home)
+        return run, Path(home), int(host)
+
+    def test_the_home_and_the_terminal_host_are_gone_and_another_runs_are_not(self):
+        other, other_home, other_host = self.start("wait")
+        ways = ["ends", "SIGTERM"] + (["SIGINT", "SIGKILL"] if os.name != "nt" else [])
+        for how in ways:
+            with self.subTest(how):
+                run, home, host = self.start("ends" if how == "ends" else "wait")
+                self.assertNotEqual(home, other_home)
+                if how != "ends":
+                    run.send_signal(getattr(signal, how))
+                run.wait(60)
+                if how not in ("ends", "SIGINT"):       # those two wait for it themselves
+                    end = time.monotonic() + 30
+                    while home.exists() and time.monotonic() < end:
+                        time.sleep(0.05)
+                self.assertFalse(home.exists(), home)
+                self.assertFalse(ptyhost._pid_alive(host), "a terminal host is left")
+        self.assertIsNone(other.poll())
+        self.assertTrue((other_home / ".ensemble" / "settings.json").exists())
+        self.assertTrue(ptyhost._pid_alive(other_host))
+
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "elsewhere no environment is read")
+    def test_a_persons_program_started_from_a_shell_in_the_home_is_left_alone(self):
+        run, home, host = self.start("wait")
+        env = {"PATH": os.environ["PATH"], "HOME": str(own_home.REAL_HOME), "PWD": str(home), "OLDPWD": str(home / "tmp")}
+        theirs = subprocess.Popen(["sleep", "120"], cwd=home, env=env, start_new_session=True)
+        self.addCleanup(theirs.wait, 10)
+        self.addCleanup(theirs.kill)
+        run.terminate()
+        run.wait(60)
+        end = time.monotonic() + 30
+        while home.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(home.exists(), home)
+        self.assertFalse(ptyhost._pid_alive(host), "a terminal host is left")
+        self.assertIsNone(theirs.poll(), "a person's program was ended")
 
 
 class TheLine(unittest.TestCase):
