@@ -90,5 +90,40 @@ class Chats(Hubs):
         self.assertEqual(self.b(f"sends.reconcile({rid!r})[0]['state']"), "failed")
 
 
+class LeanChats(Hubs):
+    """With whole chats out of memory: a list holds places in the log, which another copy may replace."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for one in (cls.a, cls.b):
+            one.run("import chat_log\nchatroom.LEAN = lambda: True")
+
+    def test_a_log_another_copy_replaced(self):
+        rid = self.a("room()")
+        self.a.run(f"for i in range(12): chatroom.post_message({rid!r}, 'user', 'm%d' % i)")
+        self.a.run(f"ids = [m['id'] for m in chatroom.get_room({rid!r})['messages'] if m['text'][0] == 'm']")
+        texts = "[m['text'] for m in held if m['text'][0] == 'm']"
+        want = [f"m{i}" for i in range(12)]
+        for gone in (3, 5, 7):          # again and again: a new file may get the number of one before
+            self.b.run(f"held = chatroom.get_room({rid!r}, public=False, copy_room=False)['messages']")
+            self.assertEqual(self.b("type(held).__name__"), "LogMessages")
+            self.assertIsNone(self.b("held._lines.frozen"), "a fresh list was taken for an old one")
+            self.assertTrue(self.a(f"chatroom.withdraw_message({rid!r}, ids[{gone}])"))
+            want.remove(f"m{gone}")
+            self.assertEqual(self.b(texts), want)
+            self.b.run(f"now = chatroom.get_room({rid!r}, public=False, copy_room=False)['messages']")
+            self.assertEqual(self.b("[m['text'] for m in now if m['text'][0] == 'm']"), want)
+
+    def test_replaced_twice_while_held(self):
+        rid = self.a("room()")
+        self.a.run(f"for i in range(12): chatroom.post_message({rid!r}, 'user', 'm%d' % i)")
+        self.a.run(f"ids = [m['id'] for m in chatroom.get_room({rid!r})['messages'] if m['text'][0] == 'm']")
+        self.b.run(f"held = chatroom.get_room({rid!r}, public=False, copy_room=False)['messages']")
+        self.assertTrue(self.a(f"chatroom.withdraw_message({rid!r}, ids[2])"))
+        self.assertTrue(self.a(f"chatroom.withdraw_message({rid!r}, ids[4])"))
+        got = self.b("[m['text'] for m in held if m['text'][0] == 'm']")
+        self.assertEqual(got, [f"m{i}" for i in range(12) if i not in (2, 4)])
+
+
 if __name__ == "__main__":
     unittest.main()

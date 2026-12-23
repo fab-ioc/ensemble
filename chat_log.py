@@ -35,6 +35,8 @@ import time
 import weakref
 from pathlib import Path
 
+import copies
+
 CHUNK = 1 << 18             # bytes read at a time by one who goes through a chat
 
 _LOCK = threading.Lock()
@@ -55,7 +57,7 @@ class _Lines:
     ``lost``: the log became another before these could be read (#519)."""
 
     __slots__ = ("path", "starts", "ends", "sent", "size", "frozen", "lost", "places", "kept", "kept_bytes",
-                 "__weakref__")
+                 "ino", "other", "__weakref__")
 
     def __init__(self, path: Path):
         self.path = path
@@ -67,6 +69,8 @@ class _Lines:
         self.places: dict[tuple, tuple] = {}    # words -> (lines looked at, those that hold one)
         self.kept: list[dict | None] | None = None
         self.kept_bytes = 0
+        self.ino = 0                        # the file they were read from, and whether
+        self.other = False                  # another copy of the hub made it another since
 
     def register(self) -> None:
         """From now on :func:`replacing` knows of them."""
@@ -118,6 +122,8 @@ class _Lines:
 
         def read():
             with open(self.path, "rb") as f:
+                if copies.on() and os.fstat(f.fileno()).st_ino != self.ino:
+                    self.other = True
                 f.seek(first)
                 return f.read(last - first)
         data = self._tried(read)
@@ -126,7 +132,8 @@ class _Lines:
             return None
         if self.lost:
             raise OSError(f"{self.path.name}: written again before its messages were read")
-        if len(data) != last - first:
+        _REPLACED.now()
+        if len(data) != last - first or self.other:
             self._changed()
             return None
         return [data[self.starts[i] - first:self.ends[i] - first] for i in range(a, b)]
@@ -331,7 +338,22 @@ def replacing(path: Path, must: bool = True, stays: int = 0, known: tuple[_Lines
                     raise
                 if lines.size > stays:
                     lines.lost = True
-        yield
+        try:
+            yield
+        finally:
+            _REPLACED.touch(str(path))
+
+
+def _replaced_elsewhere(path: str) -> None:
+    """Another copy of the hub made this log another: who holds messages of it
+    here could not be told before, and reads what the log holds now. (The file's
+    number alone does not tell: the one after next may have the same.)"""
+    with _LOCK:
+        for lines in list(_LIVE.get(path) or ()):
+            lines.other = True
+
+
+_REPLACED = copies.Signal("chat_log.replaced", (), _replaced_elsewhere)
 
 
 def lost(messages) -> bool:
@@ -599,6 +621,7 @@ def load(path: Path) -> tuple[LogMessages, int, bytes]:
     """The messages of the log, how many of its lines are damaged, and its
     bytes. A log replaced or cut while it was read is read again: these
     messages would have their places in one and their words in the other."""
+    _REPLACED.now()                         # what was replaced so far is not news for these
     for _ in range(20):
         with open(path, "rb") as f:         # open: another file cannot get its number
             raw = path.read_bytes()
@@ -609,6 +632,7 @@ def load(path: Path) -> tuple[LogMessages, int, bytes]:
                 except FileNotFoundError:
                     continue
                 if os.path.samestat(now, os.fstat(f.fileno())) and now.st_size >= len(raw):
+                    out._lines.ino = now.st_ino
                     out._lines.register()
                     return out, bad, raw
     raise OSError(f"{path.name}: written again each time it was read")
