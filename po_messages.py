@@ -718,10 +718,11 @@ def tick(now: float | None = None) -> list[str]:
     with _LOCK:
         state = _load()
         # A PO room that is gone has nobody to tell: its messages stay in the
-        # sender's chat, and leave the queue.
+        # sender's chat, and leave the queue. One that only cannot be read
+        # just now is not gone (#519): they wait.
         alive = []
         for p in state["pending"]:
-            if _d.chatroom.get_room(p.get("toRoomId", "")) is not None:
+            if not _d.chatroom.is_gone(p.get("toRoomId", "")):
                 alive.append(p)
             else:
                 _log(f"{p['id']}: the PO room {p.get('toRoomId')} is gone — dropped from the queue")
