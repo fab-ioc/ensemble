@@ -51,8 +51,8 @@ restart repeats nothing but a line typed in the moment before it died.
 """
 from __future__ import annotations
 
+import copies
 import json
-import threading
 import time
 from pathlib import Path
 import changes
@@ -81,7 +81,7 @@ PREFIX = "[idle] "              # how the typed line starts (HUB_INPUT_KINDS)
 WAIT_KINDS = ("card", "time", "task", "background")
 _REPORT_WORDS = 80
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("idle", forget=lambda: _forget())
 _LAST = 0.0
 MERGE_MOVE_S = 300              # a card moved this soon after its merge: the merge's move
 _STARTED = time.time()
@@ -97,6 +97,12 @@ def _log(msg: str) -> None:
 
 def _state_file() -> Path:
     return _d.DASHBOARD_DIR / "idle.json"
+
+
+def _forget() -> None:
+    """Another copy of the hub wrote the file: newer than what this one could not save."""
+    global _UNSAVED
+    _UNSAVED = None
 
 
 def _load() -> dict | None:

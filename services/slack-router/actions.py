@@ -12,9 +12,10 @@ import hashlib
 import json
 import re
 import secrets
-import threading
 import time
 from pathlib import Path
+
+import copies
 
 _spec = importlib.util.spec_from_file_location("slack_router_migrate", Path(__file__).with_name("migrate.py"))
 migrate = importlib.util.module_from_spec(_spec)
@@ -24,8 +25,10 @@ _check_spec = importlib.util.spec_from_file_location("slack_router_check", Path(
 check = importlib.util.module_from_spec(_check_spec)
 _check_spec.loader.exec_module(check)
 
+# A dry run made through one copy of the hub may be applied through another.
 _IMPORT_PREVIEWS = {}
-_IMPORT_PREVIEWS_LOCK = threading.Lock()
+_IMPORT_PREVIEWS_LOCK = copies.Lock("slack router previews")
+copies.share("slack_router.previews", _IMPORT_PREVIEWS_LOCK, _IMPORT_PREVIEWS)
 _IMPORT_PREVIEW_TTL = 15 * 60
 
 

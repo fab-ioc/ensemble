@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -125,6 +126,7 @@ import bringfiles
 import fslinks
 import chat_log
 import chatroom
+import copies
 # The PO's timed progress digest (only when something changed).
 import digest
 import board
@@ -490,6 +492,10 @@ RESTART_REFUSED = (
     "restart the hub, or the CEO with the Update now button in the dashboard. "
     "If you think the hub needs a restart, tell your PO why.")
 _UI_KEY = secrets.token_urlsafe(32)
+_UI_PORT = 0            # several copies of the hub: the port their cookie is named by
+_PAGE_KEYS: dict = {}   # what several copies must answer the same page with (share_state)
+_PAGE_KEYS_LOCK = copies.Lock("dashboard.page_keys")
+copies.share("dashboard.page_keys", _PAGE_KEYS_LOCK, _PAGE_KEYS)
 
 
 def may_restart_hub(room_id: str, identity: str) -> bool:
@@ -779,8 +785,9 @@ def seat_ptys(room_id: str, ident: str) -> list[str]:
             if (x.get("meta") or {}).get("identity") == ident]
 
 
-_INTERRUPT_LOCK = threading.Lock()
-_LAST_INTERRUPT: dict[tuple[str, str], float] = {}
+_INTERRUPT_LOCK = copies.Lock("dashboard.interrupt")
+_LAST_INTERRUPT: dict[tuple[str, str], float] = {}      # time.monotonic: one clock for every process here
+copies.share("dashboard.last_interrupt", _INTERRUPT_LOCK, _LAST_INTERRUPT)
 
 
 def interrupt_agent(room_id: str, identity: str = "") -> tuple[int, dict]:
@@ -2223,6 +2230,11 @@ def load_labels() -> dict[str, str]:
         return {}
 
 
+# Around each reading, change and writing of the small files a request changes:
+# labels, archived, project links, parents, geometries, Jira links, themes.
+_SMALL_FILES_LOCK = copies.RLock("small files")
+
+
 def save_labels(labels: dict[str, str]) -> None:
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
     tmp = LABELS_FILE.with_suffix(".json.tmp")
@@ -2476,6 +2488,9 @@ _SETTINGS_DEFAULTS = {
     # The new front door (front_door.py, docs/front-door.md) on the hub's port.
     # Read when the hub starts; not in Settings, ENSEMBLE_FRONT_DOOR wins over it.
     "frontDoor": False,
+    # Several copies of the hub on one state (copies.py, docs/copies.md). Read
+    # when the hub starts; not in Settings, ENSEMBLE_SHARED_STATE wins over it.
+    "sharedState": False,
     "startAtSignIn": False,
     "notifyDeviceChoices": {},
 }
@@ -2572,8 +2587,9 @@ _SETTINGS_ALLOWED_VALUES = {
 
 # One read-merge-write at a time: two partial PUTs at once (a page hands up its
 # theme and its accent together) must both land. Reads take it too, so this
-# process never holds the file open while a save replaces it.
-_SETTINGS_LOCK = threading.RLock()
+# process never holds the file open while a save replaces it (its inner part:
+# the other copies of the hub replace it whole).
+_SETTINGS_LOCK = copies.RLock("settings")
 
 
 def load_settings() -> dict:
@@ -2581,7 +2597,7 @@ def load_settings() -> dict:
     the caller after we add new preferences later."""
     out = dict(_SETTINGS_DEFAULTS)
     try:
-        with _SETTINGS_LOCK:
+        with _SETTINGS_LOCK.inner:
             text = durable.read_kept(SETTINGS_FILE)
         saved = json.loads(text)
         if isinstance(saved, dict):
@@ -2916,7 +2932,12 @@ _CP_RUNNING: dict[str, bool] = {}                  # room -> another turn end ca
 _CP_BASED: set[str] = set()                        # rooms whose checkpoint 0 exists
 _CP_CODEX: dict[tuple[str, str], int] = {}         # (room, identity) -> rollout size last seen at a turn end
 _CP_RESTORING: dict[str, threading.Event] = {}     # room -> set when its restore is over
-_CP_LOCK = threading.Lock()
+_CP_LOCK = copies.Lock("dashboard.checkpoints")
+copies.share("dashboard.cp_running", _CP_LOCK, _CP_RUNNING, own=True)
+# Another copy's restore: its event is never set here, see checkpoint_wait_restore.
+copies.share("dashboard.cp_restoring", rotation.GATE, _CP_RESTORING, own=True,
+             encode=lambda _ev: True, decode=lambda _v, here: here or threading.Event())
+_CP_SAVED = copies.Signal("dashboard.cp_saved", (), lambda room_id: _CP_LIST.pop(room_id, None))
 CHECKPOINT_RESTORE_WAIT_S = 600                    # input to a task waits at most this for its restore
 
 
@@ -2945,6 +2966,12 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def _cp_changed(room_id: str) -> None:
+    """The task's checkpoints are not what the list for the page says, in any copy of the hub."""
+    _CP_LIST.pop(room_id, None)
+    _CP_SAVED.touch(room_id)
+
+
 def checkpoint_restoring(room_id: str) -> bool:
     return room_id in _CP_RESTORING
 
@@ -2952,9 +2979,11 @@ def checkpoint_restoring(room_id: str) -> bool:
 def checkpoint_wait_restore(room_id: str) -> None:
     """Input to a task whose code is being put back waits for that (only
     this task's input; the hub's gate is not held meanwhile)."""
-    ev = _CP_RESTORING.get(room_id or "")
-    if ev is not None:
-        ev.wait(CHECKPOINT_RESTORE_WAIT_S)
+    end = time.monotonic() + CHECKPOINT_RESTORE_WAIT_S
+    while (ev := _CP_RESTORING.get(room_id or "")) is not None and time.monotonic() < end:
+        # It may be another copy's restore, whose end is seen in the table alone.
+        if ev.wait(0.1 if copies.on() else CHECKPOINT_RESTORE_WAIT_S):
+            return
 
 
 def _cp_target(room_id: str) -> tuple[str, tuple]:
@@ -2993,7 +3022,7 @@ def checkpoint_turn(room_id: str, identity: str = "", kind: str = "turn") -> Non
                     msg_id = (mine[-1].get("id") or "") if mine else ""
                 checkpoints.take(folder, room_id, kind=kind, msg_id=msg_id, identity=identity)
                 _CP_BASED.add(room_id)
-                _CP_LIST.pop(room_id, None)
+                _cp_changed(room_id)
                 with _CP_LOCK:
                     if not _CP_RUNNING.get(room_id):
                         _CP_RUNNING.pop(room_id, None)
@@ -3126,9 +3155,10 @@ def checkpoint_restore(room_id: str, n=None, undo=None) -> tuple[int, dict]:
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             return 500, {"error": "failed", "message": f"The restore failed: {str(e)[:200]}"}
         finally:
-            _CP_RESTORING.pop(room_id, None)
+            with rotation.GATE:
+                _CP_RESTORING.pop(room_id, None)
             done.set()
-            _CP_LIST.pop(room_id, None)
+            _cp_changed(room_id)
             invalidate_session_listing()
     at = 0.0
     if undo is not None:
@@ -3182,7 +3212,7 @@ def checkpoint_forget(room: dict | None) -> int:
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
     finally:
-        _CP_LIST.pop(room.get("id", ""), None)
+        _cp_changed(room.get("id", ""))
 
 
 def _checkpoint_codex_tick() -> None:
@@ -3430,7 +3460,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                 continue
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
-                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
+                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "sharedState", "startAtSignIn",
                  "experimental", "database", "indexer", "scheduler"):
             v = bool(v)
         if k in READ_SETTINGS and v not in db_lists.MODES:
@@ -3517,6 +3547,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         with contextlib.suppress(OSError):
             tmp.unlink()
     changes.note("settings")
+    _SETTINGS_SAVED.touch("agents" if agents_switched else "")
     # The pool Codex is judged by follows the model chosen here.
     usage.remark_codex()
     if agents_switched:
@@ -3525,6 +3556,27 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         PROJECTS_ROOT = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
         PROJECTS_ROOT_IGNORED = {}
     return current
+
+
+def _settings_saved_elsewhere(what: str) -> None:
+    """Another copy of the hub saved the settings: what this one worked out of
+    them follows. Each step does nothing when its part did not change."""
+    global PROJECTS_ROOT, PROJECTS_ROOT_IGNORED
+    current = load_settings()
+    root = Path(current["projectsRoot"]) if current["projectsRoot"] else HOME / f"{APP_NAME}Projects"
+    if root != PROJECTS_ROOT and str(root) != PROJECTS_ROOT_IGNORED.get("value"):
+        PROJECTS_ROOT, PROJECTS_ROOT_IGNORED = root, {}
+    usage.remark_codex()
+    if what == "agents":
+        usage.wake()
+    switch_database()
+    if copies.lead():
+        switch_scheduler()
+
+
+# On a thread: a follower's look must not wait for a database to open.
+_SETTINGS_SAVED = copies.Signal("settings.saved", (), lambda what: threading.Thread(
+    target=_settings_saved_elsewhere, args=(what,), name="settings-elsewhere", daemon=True).start())
 
 
 _GIT_NAME_CACHE: list = []
@@ -3781,7 +3833,7 @@ def _script_command(name: str, path: Path) -> str:
     return app_version.command_line(app_version.script_argv(name, path))
 RTK_TELEMETRY_ENV = "RTK_TELEMETRY_DISABLED"
 RTK_RECALL_DB = RTK_DIR / "recall.db"
-_RTK_SETTINGS_LOCK = threading.Lock()
+_RTK_SETTINGS_LOCK = copies.Lock("rtk settings")
 RTK_BRIEF = {
     "claude": (
         "RTK is enabled for this task. Bash git/test/search commands are rewritten "
@@ -4483,6 +4535,14 @@ class _Resume:
         self.queue: list[dict] = []
         self.resumed: list[dict] = []  # [{identity, ptyId}] once launched
         self.targets: list[tuple] = []
+        self.by = copies.me()          # the copy of the hub that runs it
+
+    @staticmethod
+    def shared(plain: dict, here: "_Resume | None") -> "_Resume":
+        """As another copy of the hub has it now, in the object this one holds of it."""
+        res = here if here is not None and (here.by, here.started) == (plain["by"], plain["started"]) else _Resume()
+        copies.merge(vars(res), plain)
+        return res
 
     def fail(self, why: str) -> None:
         self.state = "failed"
@@ -4516,12 +4576,15 @@ class _Resumes(dict):
 
 
 _RESUMES: dict[str, _Resume] = _Resumes()      # room id -> the resume in flight (or failed)
-_RESUMES_LOCK = threading.Lock()
+_RESUMES_LOCK = copies.Lock("dashboard.resumes")
+# Quiet: the copy that changed one has counted it. A Retry makes it the copy's that retries.
+copies.share("dashboard.resumes", _RESUMES_LOCK, _RESUMES, encode=vars, decode=_Resume.shared,
+             own=lambda plain: plain["by"], quiet=True)
 # Keep each quick PTY text write beside its provenance append. Slow Enter
 # pauses and visible-console injection stay outside: a page-terminal keystroke
 # must never wait seconds on unrelated delivery. Those paths therefore retain
 # the narrow ordering gaps documented in the provenance report.
-_INPUT_WRITE_LOCK = threading.RLock()
+_INPUT_WRITE_LOCK = copies.RLock("dashboard.input_write")      # after rotation.GATE, never before it
 
 
 def _drop_made_po_input(room_id: str, key: str, made_room: bool) -> None:
@@ -4971,7 +5034,9 @@ def _verify_codex_submit(sess, writer, text: str, path=None, before=-1) -> None:
 # which the chats show and agents never read (chatroom.is_command_record).
 _COMMANDS: dict[tuple[str, str], dict] = {}      # (room, key) -> {identity, text, at, reply, output}
 _COMMANDS_MAX = 200
-_COMMANDS_LOCK = threading.Lock()
+_COMMANDS_LOCK = copies.Lock("dashboard.commands")
+# One not typed yet goes with the copy that types it; one typed stays, so its key is not typed twice.
+copies.share("dashboard.commands", _COMMANDS_LOCK, _COMMANDS, own=lambda c: "" if c.get("reply") else c.get("by"))
 _COMMAND_WAIT_S = 5.0         # a second request with the key waits this long for the first
 COMMAND_OUTPUT_MAX = 8000
 
@@ -5105,10 +5170,11 @@ def send_command(room_id: str, text: str, identity: str = "", key: str = "") -> 
             held = _COMMANDS.get((room_id, key))
             if held is None:
                 _COMMANDS[(room_id, key)] = {"identity": ident, "text": text, "at": time.time(),
-                                             "reply": None, "output": None}
+                                             "reply": None, "output": None, "by": copies.me()}
         if held is not None:
             end = time.time() + _COMMAND_WAIT_S
-            while not held.get("reply") and not held.get("failed") and time.time() < end:
+            while (not held.get("reply") and not held.get("failed") and time.time() < end
+                   and _COMMANDS.get((room_id, key)) is held):
                 time.sleep(0.1)
             if held.get("reply"):
                 return 200, dict(held["reply"], duplicate=True)
@@ -5177,8 +5243,14 @@ _MENUS: dict[str, dict] = {}            # ptyId -> {typed, seen, open, opened, l
 _MENU_HELD: dict[str, list] = {}        # ptyId -> [(text, provenance, record, parts, now)]
 _MENU_WHO: dict[str, tuple] = {}        # ptyId -> (roomId, identity) of its held lines
 _MENU_RESTORE: dict[tuple, dict] = {}   # (roomId, identity) -> {items, opened, at}: from the hub before
-_MENU_RESTORING = [False]               # _menu_restore runs
-_MENU_LOCK = threading.Lock()
+_MENU_RESTORING = [False]               # _menu_restore runs (in this copy of the hub: two may, each line goes once)
+_MENU_DRAINS: set[str] = set()          # ptyIds a thread types held lines into (_menu_drain)
+_MENU_LOCK = copies.Lock("dashboard.menus")
+copies.share("dashboard.menus", _MENU_LOCK, _MENUS)
+copies.share("dashboard.menu_held", _MENU_LOCK, _MENU_HELD)
+copies.share("dashboard.menu_who", _MENU_LOCK, _MENU_WHO)
+copies.share("dashboard.menu_restore", _MENU_LOCK, _MENU_RESTORE)
+copies.share("dashboard.menu_drains", _MENU_LOCK, _MENU_DRAINS, own=True)
 MENU_LEASE_S = 6.0          # the page renews every 2 s
 MENU_COMMAND_S = 10.0       # a command typed, before the page has looked
 MENU_HOLD_MAX_S = 1800.0
@@ -5272,9 +5344,11 @@ def _menu_lapse(sess, st: dict) -> bool:
     pid = str(getattr(sess, "id", "") or "")
     with _MENU_LOCK:
         cur = _MENUS.get(pid)
-        if cur is None or cur.get("lapsed") or cur.get("lapsing") or cur.get("opened") != st.get("opened"):
+        by = (cur or {}).get("lapsing")         # True, or the copy of the hub that presses Esc
+        if (cur is None or cur.get("lapsed") or by is True or copies.lives(by)
+                or cur.get("opened") != st.get("opened")):
             return bool(cur and cur.get("lapsed"))
-        cur["lapsing"] = True
+        cur["lapsing"] = copies.me() or True
     closed, why = False, ""
     for _ in range(MENU_ESC_TRIES):
         why = _menu_esc(sess)
@@ -5412,6 +5486,8 @@ def _menu_restore_once(now: float | None = None) -> None:
             pid = str(sess.id)
             _MENU_RESTORE.pop(key, None)
             start = pid not in _MENU_HELD
+            if start:
+                _MENU_DRAINS.add(pid)
             _MENU_HELD.setdefault(pid, []).extend(ent["items"])
             _MENU_WHO[pid] = key
             _MENUS.setdefault(pid, {"typed": 0.0, "seen": now, "open": False,
@@ -5466,6 +5542,8 @@ def _menu_hold(sess, text, provenance, record, parts, now="") -> bool:
         return False
     with _MENU_LOCK:
         start = pid not in _MENU_HELD
+        if start:
+            _MENU_DRAINS.add(pid)
         _MENU_HELD.setdefault(pid, []).append((text, provenance, record, parts, now))
         _MENU_WHO[pid] = (str(meta.get("room") or ""), str(meta.get("identity") or ""))
         _menu_save()
@@ -5498,6 +5576,7 @@ def _menu_drain(sess) -> None:
             with _MENU_LOCK:
                 left = _MENU_HELD.pop(pid, [])
                 _MENU_WHO.pop(pid, None)
+                _MENU_DRAINS.discard(pid)
             kept = [it for it in left if rid and ident and rotation.hold_wake(rid, ident, it[0], it[1])]
             # The rest wait for the seat's next terminal (a resume), as after a restart.
             rest = [it for it in left if not any(it is k for k in kept)]
@@ -5523,6 +5602,7 @@ def _menu_drain(sess) -> None:
             if not items:
                 _MENU_HELD.pop(pid, None)
                 _MENU_WHO.pop(pid, None)
+                _MENU_DRAINS.discard(pid)
                 _menu_save()
                 return
             head = items[0]
@@ -5543,6 +5623,34 @@ def _menu_drain(sess) -> None:
                 items.pop(0)
                 _menu_save()
 
+
+def _menu_adopt() -> None:
+    """The lines whose thread ended with its copy of the hub: typed by this one."""
+    drain = []
+    with _MENU_LOCK:
+        for pid in [p for p in _MENU_HELD if p not in _MENU_DRAINS]:
+            sess = ptyrun.get(pid)
+            if sess is not None:
+                _MENU_DRAINS.add(pid)
+                drain.append(sess)
+                continue
+            items, who = _MENU_HELD.pop(pid), _MENU_WHO.pop(pid, None)
+            if who and all(who):
+                _MENU_RESTORE.setdefault(who, {
+                    "items": [], "opened": float((_MENUS.get(pid) or {}).get("opened") or 0),
+                    "at": time.time()})["items"].extend(items)
+        if drain or _MENU_RESTORE:
+            _menu_save()
+        begin = bool(_MENU_RESTORE) and not _MENU_RESTORING[0]
+        if begin:
+            _MENU_RESTORING[0] = True
+    for sess in drain:
+        threading.Thread(target=_menu_drain, args=(sess,), daemon=True).start()
+    if begin:
+        threading.Thread(target=_menu_restore, name="menu-restore", daemon=True).start()
+
+
+copies.gone(_menu_adopt)
 
 _HELD_HUB = threading.local()    # the room whose held line was only the hub's
 
@@ -6808,13 +6916,14 @@ REVIEW_VERDICTS = {"approve": "approved", "changes_requested": "changes requeste
 # its task to In review. The quiet verdict is in the PO's room like any
 # report; the PO sees it when it next reads its chat.
 VERDICT_WAKES_FROM = 3
-_REVIEW_LAUNCH_LOCK = threading.Lock()
-_REVIEW_LOG_LOCK = threading.Lock()
+_REVIEW_LAUNCH_LOCK = copies.Lock("review launch")
+_REVIEW_LOG_LOCK = copies.Lock("review log")
 # A message said with a key (review comments carry one made from the comments
 # they send) is posted once: the same key again, from another tab or a retry
 # whose first answer was lost, is answered ok and posts nothing. Kept a day.
 _SAY_KEYS: dict = {}
-_SAY_KEYS_LOCK = threading.Lock()
+_SAY_KEYS_LOCK = copies.Lock("dashboard.say_keys", long=True)      # held over a send, a start with it
+copies.share("dashboard.say_keys", _SAY_KEYS_LOCK, _SAY_KEYS)
 _SAY_KEY_TTL = 24 * 3600
 
 
@@ -6848,11 +6957,15 @@ def notify_per_hour(rid: str, sender: str) -> int:
     """How many lines an hour ``sender`` may post into room ``rid``."""
     return NOTIFY_PER_HOUR_FOR.get((rid, sender.lower()), NOTIFY_PER_HOUR)
 NOTIFY_WINDOW_S = 3600
-_NOTIFY_LOCK = threading.Lock()
+_NOTIFY_LOCK = copies.Lock("dashboard.notify")
 _NOTIFY_KEYS: dict = {}         # (room, key) -> when posted; kept a day like _SAY_KEYS
 _NOTIFY_SENT: dict = {}         # (room, sender lowercased) -> [when posted]
 _NOTIFY_UNSTORED: dict = {}     # (room, key) -> when: typed to the agent, not kept in the chat
 _NOTIFY_INFLIGHT: set = set()   # (room, key) being posted: not yet stored, nor failed
+copies.share("dashboard.notify_keys", _NOTIFY_LOCK, _NOTIFY_KEYS)
+copies.share("dashboard.notify_sent", _NOTIFY_LOCK, _NOTIFY_SENT)
+copies.share("dashboard.notify_unstored", _NOTIFY_LOCK, _NOTIFY_UNSTORED)
+copies.share("dashboard.notify_inflight", _NOTIFY_LOCK, _NOTIFY_INFLIGHT, own=True)
 _NOTIFY_UNSTORED_TEXT = ("The agent was typed the line, but it could not be kept in the chat; "
                          "do not send it again.")
 # Labels that would read as the hub's own words or the person's.
@@ -7072,7 +7185,7 @@ def review_limit_question(room: dict) -> dict:
     return hit
 
 
-_REVIEW_LIMIT_LOCK = threading.Lock()
+_REVIEW_LIMIT_LOCK = copies.Lock("review limit")
 
 
 def claim_review_limit_note(room_id: str, limit: int) -> bool:
@@ -7182,6 +7295,9 @@ def switch_database(*, by_person: bool = False) -> None:
         capture_jobs.switch(experimental.enabled(), DASHBOARD_DIR)
     except Exception as e:      # noqa: BLE001 — the hub does without
         print(f"[captures] not switched: {e!r}", flush=True)
+
+
+state_db.AGAIN.append(switch_database)      # started again in another copy of the hub
 
 
 def _lists_switched() -> None:
@@ -8254,6 +8370,7 @@ def _load_projects_uncached(dirs: list[str], codes: list[str], texts=None) -> li
 
 
 def save_projects(projects: list[dict]) -> None:
+    """Held by the caller since it read them: _PROJECT_META_LOCK."""
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         return
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
@@ -8480,34 +8597,35 @@ def register_project(path: str, name: str = "", kind: str = "code",
     # Never a folder that was there already: only one this call made.
     made_repo = init_git and not existed and (kind or "code") != "documents" \
         and not _git_init_new(norm)
-    projects = load_projects()
-    sharing = projects_on_folder(norm, projects)
-    new_name = name.strip() or os.path.basename(norm.rstrip("/\\")) or norm
-    if sharing and not name.strip():
-        # No name: the caller means the folder's project (the first one).
-        return True, sharing[0], "already registered"
-    for existing in sharing:
-        # The same name (or a name that makes the same home) again is the
-        # same project: registering it twice never makes a duplicate.
-        if _same_project_name(existing.get("name") or "", new_name):
-            return True, existing, "already registered"
-    proj = {
-        "id": "proj-" + uuid.uuid4().hex[:8],
-        "name": new_name,
-        "path": norm,
-        "isGit": path_is_git(norm),
-        "createdAt": int(time.time()),
-    }
-    projects.append(proj)
-    # Its key now, so a project added later never changes this one's.
-    proj["key"] = task_numbers.project_keys(projects)[proj["id"]]
-    # A folder another project already uses keeps that project's files: the
-    # new one always gets a home of its own (named after it, _free_home).
-    kept_apart = (_in_projects_root(norm) and (existed or made_repo) and (kind or "code") != "documents") \
-        or (bool(sharing) and _in_projects_root(norm)) or bool(home)
-    if kept_apart:
-        proj["home"] = home or _free_home(proj)
-    save_projects(projects)
+    with _PROJECT_META_LOCK:
+        projects = load_projects()
+        sharing = projects_on_folder(norm, projects)
+        new_name = name.strip() or os.path.basename(norm.rstrip("/\\")) or norm
+        if sharing and not name.strip():
+            # No name: the caller means the folder's project (the first one).
+            return True, sharing[0], "already registered"
+        for existing in sharing:
+            # The same name (or a name that makes the same home) again is the
+            # same project: registering it twice never makes a duplicate.
+            if _same_project_name(existing.get("name") or "", new_name):
+                return True, existing, "already registered"
+        proj = {
+            "id": "proj-" + uuid.uuid4().hex[:8],
+            "name": new_name,
+            "path": norm,
+            "isGit": path_is_git(norm),
+            "createdAt": int(time.time()),
+        }
+        projects.append(proj)
+        # Its key now, so a project added later never changes this one's.
+        proj["key"] = task_numbers.project_keys(projects)[proj["id"]]
+        # A folder another project already uses keeps that project's files: the
+        # new one always gets a home of its own (named after it, _free_home).
+        kept_apart = (_in_projects_root(norm) and (existed or made_repo) and (kind or "code") != "documents") \
+            or (bool(sharing) and _in_projects_root(norm)) or bool(home)
+        if kept_apart:
+            proj["home"] = home or _free_home(proj)
+        save_projects(projects)
     if kept_apart and make_home:
         home_existed = home_was if home else os.path.isdir(proj["home"])
         try:
@@ -8560,7 +8678,7 @@ MADE_PO_PREFIX = "[product owner] "
 # One such request at a time: what it checks (the session is nobody's task, the
 # project has no PO, the folder is no project) holds until it has finished or
 # taken everything back. Two tabs, or a program, cannot fork a conversation.
-_MAKE_PO_LOCK = threading.Lock()
+_MAKE_PO_LOCK = copies.Lock("make a PO")
 
 
 class MakePoError(Exception):
@@ -10010,7 +10128,7 @@ def files_delete(proj: dict, home: str, path) -> dict:
         return {"path": rel, "snapshot": _files_snapshot(proj, home, "delete")}
 
 
-_PROJECT_META_LOCK = threading.RLock()
+_PROJECT_META_LOCK = copies.RLock("project files")      # each project.json, and projects.json
 
 
 def _set_project_meta(project_id: str, key: str, value) -> tuple[bool, str]:
@@ -10075,7 +10193,7 @@ def _replace_retrying(tmp: Path, dest: Path, attempts: int = 8) -> None:
 # project's project.json; the task's number is ``no`` in its room (and its
 # task.json), with ``noProjectId`` saying which project it counts in.
 
-_NUMBERS_LOCK = threading.RLock()
+_NUMBERS_LOCK = copies.RLock("numbers")
 KEY_REFUSALS = {
     "bad_key": "A key is a letter followed by up to five letters or digits, such as ED or OT2.",
     "key_taken": "Another project already has that key.",
@@ -11044,11 +11162,12 @@ def qualify_task_refs(text: str, project_id: str) -> str:
 
 def unregister_project(project_id: str) -> bool:
     """Drop a project from the registry (does NOT touch its folder or sessions)."""
-    projects = load_projects()
-    kept = [p for p in projects if p.get("id") != project_id]
-    if len(kept) == len(projects):
-        return False
-    save_projects(kept)
+    with _PROJECT_META_LOCK:
+        projects = load_projects()
+        kept = [p for p in projects if p.get("id") != project_id]
+        if len(kept) == len(projects):
+            return False
+        save_projects(kept)
     return True
 
 
@@ -11063,7 +11182,7 @@ def unregister_project(project_id: str) -> bool:
 # under its id: tasks, numbers, chats, PO, key, icon and settings as they were.
 
 _CLOSED_CACHE: dict = {}
-_CLOSED_LOCK = threading.RLock()
+_CLOSED_LOCK = copies.RLock("closed projects", forget=lambda: _CLOSED_CACHE.pop("hit", None))
 
 
 def _closed_file() -> Path:
@@ -11176,12 +11295,14 @@ def closed_start_refusal(room: dict) -> str:
 # _CLOSED_LOCK, until its terminal is up; a close, under the same lock, sees
 # it as running. So a start either is refused (the close came first) or is
 # named by the close: never stopped unannounced, never left running after.
-_LAUNCHING: dict[str, int] = {}
+_LAUNCHING: dict[tuple[str, str], int] = {}      # (room, the copy of the hub that launches) -> how many
+copies.share("dashboard.launching", _CLOSED_LOCK, _LAUNCHING, own=True)
 # The projects being closed now, {id: the record a close will save}: a close
 # stops their running work outside _CLOSED_LOCK (stop_task waits for a room's
 # launch lock, which a launcher holds while it takes _CLOSED_LOCK), so while it
 # does, their starts are refused here rather than queued behind the close.
 _CLOSING: dict[str, dict] = {}
+copies.share("dashboard.closing", _CLOSED_LOCK, _CLOSING, own=True)
 
 
 @contextlib.contextmanager
@@ -11194,16 +11315,17 @@ def closed_launch_gate(room: dict):
         why = closed_start_refusal(room)
         if why:
             raise StartRoomError(why)
-        _LAUNCHING[rid] = _LAUNCHING.get(rid, 0) + 1
+        key = (rid, copies.me())
+        _LAUNCHING[key] = _LAUNCHING.get(key, 0) + 1
     try:
         yield
     finally:
         with _CLOSED_LOCK:
-            n = _LAUNCHING.get(rid, 0) - 1
+            n = _LAUNCHING.get(key, 0) - 1
             if n > 0:
-                _LAUNCHING[rid] = n
+                _LAUNCHING[key] = n
             else:
-                _LAUNCHING.pop(rid, None)
+                _LAUNCHING.pop(key, None)
 
 
 def project_running_rooms(project_id: str, projects: list[dict] | None = None) -> list[dict]:
@@ -11215,7 +11337,7 @@ def project_running_rooms(project_id: str, projects: list[dict] | None = None) -
         return []
     live = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")} - {None, ""}
     with _CLOSED_LOCK:
-        starting = set(_LAUNCHING)
+        starting = {rid for rid, _copy in _LAUNCHING}
     live |= starting
     if not live:
         return []
@@ -12283,12 +12405,13 @@ def save_session_projects(m: dict[str, str]) -> None:
 
 
 def assign_session_project(sid: str, project_id: str) -> None:
-    m = load_session_projects()
-    if project_id:
-        m[sid] = project_id
-    else:
-        m.pop(sid, None)
-    save_session_projects(m)
+    with _SMALL_FILES_LOCK:
+        m = load_session_projects()
+        if project_id:
+            m[sid] = project_id
+        else:
+            m.pop(sid, None)
+        save_session_projects(m)
 
 
 def _project_for_cwd(cwd: str, projects: list[dict]) -> str:
@@ -12645,6 +12768,9 @@ def workspace_access_ok(path: str) -> bool:
 # is rebound whole by that size's next load, so a reader never sees one half
 # made and a folder whose session is gone stops being read with that load.
 _SESSION_FOLDERS: dict[int, frozenset[str]] = {}
+_SESSION_FOLDERS_LOCK = copies.Lock("dashboard.session_folders")
+copies.share("dashboard.session_folders", _SESSION_FOLDERS_LOCK, _SESSION_FOLDERS,
+             decode=lambda v, _here: frozenset(v))
 # Only the sizes the hub's own page keeps loading are noted: its task list
 # (index.html's refresh, /api/sessions?n=300) and the project grouping
 # (build_projects, 500). A size asked for once (a script's ?n=5, the default
@@ -12709,7 +12835,8 @@ def _note_session_folders(n: int, rows: list[dict]) -> None:
         if isinstance(own, str) and own and seen.get(own) == "":
             r["folderWide"] = True
     if n in SESSION_FOLDER_SIZES:
-        _SESSION_FOLDERS[n] = frozenset(f for f in seen.values() if f)
+        with _SESSION_FOLDERS_LOCK:
+            _SESSION_FOLDERS[n] = frozenset(f for f in seen.values() if f)
 
 
 def session_folder_ok(path: str) -> bool:
@@ -12717,7 +12844,8 @@ def session_folder_ok(path: str) -> bool:
     shows. Its real path is what counts, so ``..`` and a link cannot walk out.
     Nothing is until the list has been loaded once (any open page does that):
     the check itself never loads it, so a refused path costs no listing."""
-    folders = list(_SESSION_FOLDERS.values())
+    with _SESSION_FOLDERS_LOCK:
+        folders = list(_SESSION_FOLDERS.values())
     if not any(folders):
         return False
     try:
@@ -13409,8 +13537,19 @@ def _ws_titles(root: str, files: list[str]) -> tuple[dict[str, str], bool]:
 
 # tag -> (the highest seq seen, its child while it runs)
 _WS_SEARCHES: dict[str, tuple[int, subprocess.Popen | None]] = {}
-_WS_SEARCHES_LOCK = threading.Lock()
+_WS_SEARCHES_LOCK = copies.Lock("workspace searches")
 _WS_SEARCHES_KEEP = 500    # finished tags remembered; past this the finished ones are forgotten
+
+
+def _ws_search_elsewhere(seq: int, here: tuple | None) -> tuple[int, subprocess.Popen | None]:
+    """Another copy of the hub heard of a box's count: a child that runs here for an older one ends."""
+    if here is not None and here[0] == seq:
+        return here
+    _ws_stop(here[1] if here else None)
+    return seq, None
+
+
+copies.share("dashboard.searches", _WS_SEARCHES_LOCK, _WS_SEARCHES, encode=lambda v: v[0], decode=_ws_search_elsewhere)
 
 
 def _search_argv(name: str, module) -> list[str]:
@@ -13646,16 +13785,17 @@ def load_chat_scheme_cwds() -> set[str]:
 
 
 def set_chat_scheme(cwd: str, on: bool) -> bool:
-    cwds = load_chat_scheme_cwds()
     key = _cwd_key(cwd)
-    if on:
-        cwds.add(key)
-    else:
-        cwds.discard(key)
-    DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CHAT_SCHEME_FILE.with_suffix(".json.tmp")
-    durable.write_tmp(tmp, json.dumps(sorted(cwds), indent=2))
-    tmp.replace(CHAT_SCHEME_FILE)
+    with _SMALL_FILES_LOCK:
+        cwds = load_chat_scheme_cwds()
+        if on:
+            cwds.add(key)
+        else:
+            cwds.discard(key)
+        DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CHAT_SCHEME_FILE.with_suffix(".json.tmp")
+        durable.write_tmp(tmp, json.dumps(sorted(cwds), indent=2))
+        tmp.replace(CHAT_SCHEME_FILE)
     changes.note("settings")
     return key in cwds
 
@@ -13832,7 +13972,7 @@ def _drop_home(project: dict, existed: bool) -> None:
 # a conflict because nothing would be lost.
 ROADMAP_NAME = "ROADMAP.md"
 ROADMAP_MAX_BYTES = 1_000_000
-_ROADMAP_LOCK = threading.Lock()
+_ROADMAP_LOCK = copies.Lock("roadmap")
 
 
 def roadmap_path(project: dict, create: bool = False) -> Path:
@@ -14763,23 +14903,24 @@ def delete_session(sid: str) -> dict:
             deleted["files"].append(str(jsonl))
         except OSError as e:
             deleted.setdefault("errors", []).append(str(e))
-    labels = load_labels()
-    if labels.pop(sid, None) is not None:
-        save_labels(labels)
-        deleted["label"] = True
-    parents = load_parents()
-    if parents.pop(sid, None) is not None:
-        save_parents(parents)
-        deleted["parent_ref"] = True
-    g = load_geometries()
-    if g.pop(sid, None) is not None:
-        save_geometries(g)
-        deleted["geometry"] = True
-    arch = load_archived()
-    if sid in arch:
-        arch.discard(sid)
-        save_archived(arch)
-        deleted["archived"] = True
+    with _SMALL_FILES_LOCK:
+        labels = load_labels()
+        if labels.pop(sid, None) is not None:
+            save_labels(labels)
+            deleted["label"] = True
+        parents = load_parents()
+        if parents.pop(sid, None) is not None:
+            save_parents(parents)
+            deleted["parent_ref"] = True
+        g = load_geometries()
+        if g.pop(sid, None) is not None:
+            save_geometries(g)
+            deleted["geometry"] = True
+        arch = load_archived()
+        if sid in arch:
+            arch.discard(sid)
+            save_archived(arch)
+            deleted["archived"] = True
     changes.note("sessions", sid)
     return deleted
 
@@ -17161,7 +17302,19 @@ def source_update_keeps_host(fetch: bool = True) -> bool:
 # lease, so an update and a restart never run at once.
 UPDATE_DIR = DASHBOARD_DIR / "update"
 _APP_UPDATE: dict = {"stage": "idle"}
-_APP_UPDATE_LOCK = threading.Lock()
+_APP_UPDATE_LOCK = copies.Lock("dashboard.app_update")
+copies.share("dashboard.app_update", _APP_UPDATE_LOCK, _APP_UPDATE)
+
+
+def _app_update_left() -> None:
+    """The copy of the hub that got the new release ended before its helper had it."""
+    with _APP_UPDATE_LOCK:
+        by = _APP_UPDATE.get("by")
+        if by and _APP_UPDATE.get("stage") not in ("idle", "failed", "restarting") and not copies.lives(by):
+            _APP_UPDATE.update(stage="failed", error="the hub that was getting the update stopped")
+
+
+copies.gone(_app_update_left)
 
 
 def _update_log(msg: str) -> None:
@@ -17194,6 +17347,7 @@ def update_status() -> dict:
 # idle | fetching (the page's request pulls the checkout) | checking (the helper starts the new code on a spare port) |
 # restarting (the helper stops this hub) | failed (``error``: this hub runs on).
 _SRC_UPDATE: dict = {"stage": "idle"}
+copies.share("dashboard.src_update", _APP_UPDATE_LOCK, _SRC_UPDATE)
 
 
 def src_update_stage(stage: str, lease: str = "", **more) -> None:
@@ -17255,7 +17409,7 @@ def update_plan(rel: dict, new_app: Path, lease: str) -> dict:
 def _run_app_update(rel: dict, lease: str) -> None:
     def stage(name: str, **more) -> None:
         with _APP_UPDATE_LOCK:
-            _APP_UPDATE.update(stage=name, **more)
+            _APP_UPDATE.update(stage=name, **({"by": copies.me()} if copies.on() else {}), **more)
     # The download, unpack and helper copy can outlast the lease on a slow
     # line: renew it until the helper has it, so no restart or second update
     # takes it meanwhile.
@@ -17340,7 +17494,8 @@ def start_app_update() -> dict:
     if not lease:
         return {"started": False,
                 "error": f"a restart or an update began {int(since)}s ago and is still under way"}
-    _LEASE_PURPOSE[lease] = "update"
+    with _LEASE_PURPOSE_LOCK:
+        _LEASE_PURPOSE[lease] = "update"
     threading.Thread(target=_run_app_update, args=(rel, lease), daemon=True).start()
     return {"started": True, "leaseId": lease, "version": rel["version"], "pid": os.getpid(),
             "log": str(DASHBOARD_DIR / "logs" / "update.log")}
@@ -17355,7 +17510,7 @@ def start_app_update() -> dict:
 # hub, resumes the PO and types it a note. Same lock as /api/update.
 RESTART_GRACE_S = 45
 RESTART_BUSY_S = 180            # a second request this soon is refused
-_RESTART_LOCK = threading.Lock()
+_RESTART_LOCK = copies.Lock("restart lease")
 
 
 # The restart lease: a file in the state dir, created exclusively, so two
@@ -17403,6 +17558,18 @@ def _take_restart_lease() -> tuple[str, float]:
 # What each lease of this process is for ("update" | "restart"): the snapshot
 # records it, so the hub that comes back says how an update went in update.log.
 _LEASE_PURPOSE: dict[str, str] = {}
+_LEASE_PURPOSE_LOCK = copies.Lock("dashboard.lease_purpose")
+copies.share("dashboard.lease_purpose", _LEASE_PURPOSE_LOCK, _LEASE_PURPOSE)
+
+
+def _lease_purpose(lease: str) -> str:
+    with _LEASE_PURPOSE_LOCK:       # a restart's next request may reach another copy of the hub
+        return _LEASE_PURPOSE.get(lease) or ""
+
+
+def _lease_ended(lease: str) -> None:
+    with _LEASE_PURPOSE_LOCK:
+        _LEASE_PURPOSE.pop(lease, None)
 
 
 def _renew_restart_lease(lease: str, done: threading.Event, every: float = 20) -> None:
@@ -17418,7 +17585,7 @@ def _renew_restart_lease(lease: str, done: threading.Event, every: float = 20) -
 
 
 def _drop_restart_lease(lease: str) -> None:
-    _LEASE_PURPOSE.pop(lease, None)
+    _lease_ended(lease)
     with _RESTART_LOCK:
         app_update.drop_lease_file(str(_restart_lease_path()), lease)
 
@@ -17523,7 +17690,7 @@ def _warm_sig(sessions: dict, transcript: dict, thread_cache: dict, builds: int 
     return rows, len(transcript), builds
 
 
-_WARM_SAVE_LOCK = threading.Lock()
+_WARM_SAVE_LOCK = copies.Lock("warm save")
 
 
 def save_restart_caches(*, why: str = "restart") -> bool:
@@ -17696,7 +17863,7 @@ def _launch_file_pruner() -> None:
 # Freeing disk space (#260): Settings' preview and delete (prune.py), and the
 # optional retention rule for Done tasks.
 # ---------------------------------------------------------------------------
-PRUNE_JOB = prune.Job()
+PRUNE_JOB = prune.Job("prune job")
 PRUNE_AUTO_FILE = DASHBOARD_DIR / "prune-auto.json"
 PRUNE_AUTO_CHECK_S = 3600
 
@@ -17791,7 +17958,7 @@ def _prune_hub() -> prune.Hub:
                 f"conversations, its folder and its worktree were removed. Its spec, its last "
                 f"report and its number are kept; what it put in the Documents folder stays there.")
         ok = chatroom.slim_room(rid, meta, text)
-        _CP_LIST.pop(rid, None)
+        _cp_changed(rid)
         return ok
 
     return prune.Hub(
@@ -18042,7 +18209,7 @@ def take_restart_snapshot(lease: str, wake_room: str | None = None,
              if e is not None]
     snap = {"leaseId": lease, "at": time.time(), "hubPid": os.getpid(),
             "wakeRoom": wake_room or "", "rooms": rooms, "keepAgents": bool(keep),
-            "purpose": _LEASE_PURPOSE.get(lease) or prior.get("purpose") or "restart"}
+            "purpose": _lease_purpose(lease) or prior.get("purpose") or "restart"}
     path = _restart_snapshot_path()
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -18217,6 +18384,9 @@ def _count_local_ptys() -> None:
     ptyrun.create, ptyrun.kill = create, kill
 
 
+_ATTACH_LOCK = copies.Lock("dashboard.attach", long=True)
+
+
 def attach_pty_host() -> None:
     """The web hub must serve even when the detached PTY owner fails."""
     global _PTY_HOST_MODE, _BOOT_HOST_UNKNOWN, _BOOT_HOST_EXISTED, _PTY_HOST_CLIENT
@@ -18260,7 +18430,7 @@ def attach_pty_host() -> None:
 PTY_HOST_WATCH_S = 10.0
 PTY_HOST_NOTICE_KIND = "pty-host"
 _PTY_HOST_CLIENT = None             # the attached host (OneProxyPerPty)
-_PTY_HOST_RECOVERY = threading.Lock()
+_PTY_HOST_RECOVERY = copies.Lock("terminal host recovery")
 # The rooms the host ran at its last good check, and when: a room the record
 # keeps that it no longer ran then is not brought back.
 _PTY_HOST_LIVE: tuple[float, set] | None = None
@@ -18482,12 +18652,15 @@ BOOT_RESTORE_GAP_S = 2.0        # between rooms, so 27 rooms do not start at onc
 # listener): whether this start is cold is decided there, not BOOT_RESTORE_DELAY_S
 # later, when a replayed page action or a message may already have started one.
 _BOOT_HOST_ROOMS: set | None = None
-# A restart's own restore (/api/restart/restore) began in this process: it
-# brings the rooms back, even when its lease has aged past RESTART_BUSY_S.
-_RESTART_RESTORING = False
-_RESTORE_LOCK = threading.Lock()    # one restore of a snapshot: the hub's or the helper's
-_ROOMS_RESTORING = 0            # _bring_back_rooms running now: idle.py calls no room stopped
-_RESTORE_COUNT_LOCK = threading.Lock()
+# The copies of the hub (copies.me) in which a restart's own restore
+# (/api/restart/restore) began: it brings the rooms back, even when its lease
+# has aged past RESTART_BUSY_S.
+_RESTART_RESTORING: set[str] = set()
+_RESTORE_LOCK = copies.Lock("restore of a snapshot")    # one restore of a snapshot: the hub's or the helper's
+_ROOMS_RESTORING: dict[str, int] = {}   # copy -> its _bring_back_rooms running now: idle.py calls no room stopped
+_RESTORE_COUNT_LOCK = copies.Lock("dashboard.restoring")
+copies.share("dashboard.restart_restoring", _RESTORE_COUNT_LOCK, _RESTART_RESTORING, own=True)
+copies.share("dashboard.rooms_restoring", _RESTORE_COUNT_LOCK, _ROOMS_RESTORING, own=True)
 
 
 _BOOT_HOST_UNKNOWN = False      # that lookup failed: no boot restore this start
@@ -18586,7 +18759,7 @@ def restore_after_boot(handler=None, gap: float | None = None) -> dict:
 def retire_own_snapshot(lease: str) -> None:
     """The restart of ``lease`` ended and this hub still runs: its snapshot
     describes no restart, so no hub that starts later restores from it."""
-    _LEASE_PURPOSE.pop(lease, None)     # the restart is over: nothing will ask again
+    _lease_ended(lease)     # the restart is over: nothing will ask again
     snap = _read_restart_snapshot()
     if snap and snap.get("leaseId") == lease and snap.get("hubPid") == os.getpid():
         path = _restart_snapshot_path()
@@ -18946,7 +19119,8 @@ def trigger_restart(room_id: str = "", drain: bool = False, identity: str = "",
                                  else "classic drain and resume"))
         # A hub-only restart too: should its agents die anyway, the hub that
         # comes back brings them back from it (restore_left_snapshot).
-        _LEASE_PURPOSE[lease] = purpose
+        with _LEASE_PURPOSE_LOCK:
+            _LEASE_PURPOSE[lease] = purpose
         try:
             take_restart_snapshot(lease, wake_room=room_id if plan["wakeRoom"] else "",
                                   keep=plan["keepAgents"])
@@ -20572,10 +20746,11 @@ def update_task(rid: str, title=None, spec=None, priority=None, workflow=None,
             return False, None, "empty_title"
         new["title"] = t
         patch["title"] = t
-        labels = load_labels()
-        if rid in labels:              # a UI rename would otherwise mask the change
-            labels[rid] = t
-            save_labels(labels)
+        with _SMALL_FILES_LOCK:
+            labels = load_labels()
+            if rid in labels:          # a UI rename would otherwise mask the change
+                labels[rid] = t
+                save_labels(labels)
     if spec is not None:
         s = str(spec).strip()
         if not s:
@@ -20963,10 +21138,11 @@ def delete_task(rid: str, members=None) -> dict:
                     pass
     if rid:
         chatroom.delete_room(rid)
-        links = load_session_projects()
-        if rid in links:
-            links.pop(rid, None)
-            save_session_projects(links)
+        with _SMALL_FILES_LOCK:
+            links = load_session_projects()
+            if rid in links:
+                links.pop(rid, None)
+                save_session_projects(links)
     seen: set[str] = set()
     for c in cwds:
         folder = _delete_scratch_root(c)
@@ -21123,7 +21299,8 @@ def health_payload() -> dict:
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
             "database": database_health(), "indexer": index_reader.health(),
-            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health()}
+            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health(),
+            **({"copies": copies.health()} if copies.on() else {})}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -21381,7 +21558,7 @@ class Handler(BaseHTTPRequestHandler):
     def _ui_cookie(self) -> str:
         # Named per port: cookies ignore the port, so two hubs on one machine
         # would otherwise overwrite each other's key in the same browser.
-        return f"ensemble_ui_{self.server.server_address[1]}"
+        return f"ensemble_ui_{_UI_PORT or self.server.server_address[1]}"
 
     def _is_page_navigation(self) -> bool:
         # Browsers send Sec-Fetch-* only to secure origins (https, or this
@@ -23223,39 +23400,41 @@ class Handler(BaseHTTPRequestHandler):
             if not (add or remove):
                 self._send_json(400, {"error": "need_add_or_remove"})
                 return
-            links = load_jira_links()
-            unlinks = load_jira_unlinks()
-            link_set = set(links.get(sid, []))
-            unlink_set = set(unlinks.get(sid, []))
-            if add and _JIRA_TICKET_RE.fullmatch(add):
-                link_set.add(add)
-                unlink_set.discard(add)  # re-adding clears any prior denial
-            if remove:
-                # Both forget any manual link AND record a denial so the
-                # auto-scan can't bring it back on the next refresh.
-                link_set.discard(remove)
-                unlink_set.add(remove)
-            if link_set:
-                links[sid] = sorted(link_set)
-            else:
-                links.pop(sid, None)
-            if unlink_set:
-                unlinks[sid] = sorted(unlink_set)
-            else:
-                unlinks.pop(sid, None)
-            save_jira_links(links)
-            save_jira_unlinks(unlinks)
+            with _SMALL_FILES_LOCK:
+                links = load_jira_links()
+                unlinks = load_jira_unlinks()
+                link_set = set(links.get(sid, []))
+                unlink_set = set(unlinks.get(sid, []))
+                if add and _JIRA_TICKET_RE.fullmatch(add):
+                    link_set.add(add)
+                    unlink_set.discard(add)  # re-adding clears any prior denial
+                if remove:
+                    # Both forget any manual link AND record a denial so the
+                    # auto-scan can't bring it back on the next refresh.
+                    link_set.discard(remove)
+                    unlink_set.add(remove)
+                if link_set:
+                    links[sid] = sorted(link_set)
+                else:
+                    links.pop(sid, None)
+                if unlink_set:
+                    unlinks[sid] = sorted(unlink_set)
+                else:
+                    unlinks.pop(sid, None)
+                save_jira_links(links)
+                save_jira_unlinks(unlinks)
             self._send_json(200, {"sessionId": sid, "linked": sorted(link_set), "unlinked": sorted(unlink_set)})
             return
         if p.startswith("/api/label/"):
             sid = p[len("/api/label/"):]
             label = (data.get("label") or "").strip()[:120]
-            labels = load_labels()
-            if label:
-                labels[sid] = label
-            else:
-                labels.pop(sid, None)
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                if label:
+                    labels[sid] = label
+                else:
+                    labels.pop(sid, None)
+                save_labels(labels)
             push_label_to_iterm(sid, label)
             self._send_json(200, {"sessionId": sid, "label": label})
             return
@@ -23288,9 +23467,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p.startswith("/api/label/"):
             sid = p[len("/api/label/"):]
-            labels = load_labels()
-            labels.pop(sid, None)
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels.pop(sid, None)
+                save_labels(labels)
             self._send_json(200, {"sessionId": sid, "label": ""})
             return
         if p.startswith("/api/session/"):
@@ -24799,7 +24979,6 @@ class Handler(BaseHTTPRequestHandler):
         restart.log, with a summary (in update.log too for an update).
         ``by_hub``: the hub restores a snapshot no helper did
         (restore_left_snapshot). Returns {ok, rooms: [{roomId, outcome}], note}."""
-        global _RESTART_RESTORING
         with _RESTORE_LOCK:
             # Read and claim at once: the hub and a late helper never both restore.
             snap = _read_restart_snapshot()
@@ -24816,7 +24995,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Not replaced: a later start must not restore this snapshot.
                 retire_own_snapshot(lease)
                 return {"ok": True, "rooms": [], "note": note}
-            _RESTART_RESTORING = True       # the boot restore leaves the rooms to this
+            with _RESTORE_COUNT_LOCK:
+                _RESTART_RESTORING.add(copies.me())     # the boot restore leaves the rooms to this
             path = _restart_snapshot_path()
             with contextlib.suppress(OSError):
                 os.replace(path, path.with_name("restart-snapshot.last.json"))
@@ -24852,14 +25032,16 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "rooms": out, "note": line}
 
     def _bring_back_rooms(self, *a, **k) -> list[dict]:
-        global _ROOMS_RESTORING
+        me = copies.me()
         with _RESTORE_COUNT_LOCK:
-            _ROOMS_RESTORING += 1
+            _ROOMS_RESTORING[me] = _ROOMS_RESTORING.get(me, 0) + 1
         try:
             return self._bring_back_rooms_now(*a, **k)
         finally:
             with _RESTORE_COUNT_LOCK:
-                _ROOMS_RESTORING -= 1
+                _ROOMS_RESTORING[me] -= 1
+                if not _ROOMS_RESTORING[me]:
+                    del _ROOMS_RESTORING[me]
 
     def _bring_back_rooms_now(self, entries: list[dict], *, fresh: bool, wake_room: str,
                           po_rooms: set, drained=None, drain_notes: dict | None = None,
@@ -26664,18 +26846,21 @@ class Handler(BaseHTTPRequestHandler):
             verify_codex = None
             # P469: a person's line that asks for a claude.ai publication is
             # checked for its sender here, outside the gate (a process lookup).
-            line_now = (getattr(sess, "person_line_text", "")
+            if copies.on():
+                with rotation.GATE:     # the keys before may have reached another copy of the hub
+                    pass
+            line_now = (rotation.line_mark(sess, "person_line_text")
                         + re.split(r"[\r\n]", str(typed), maxsplit=1)[0]) if submits else ""
             agent_line = bool(line_now) and not hub_line and self._agent_asks_as_ceo(line_now)
             # Discover the rollout before taking the rotation gate: on a miss
             # this may inspect old rollouts, and no other terminal should wait.
             codex_rollout = ((None, -1) if (sess.meta or {}).get("agent") != "codex"
-                             or not (hub_line or getattr(sess, "hub_line_typed", False))
+                             or not (hub_line or rotation.line_mark(sess, "hub_line_typed"))
                              else _codex_rollout_start(sess))
             # One step with a rotation's mark (rotation.GATE): input to a task
             # being handed over is refused rather than reach the session being
             # ended, and input before it is seen by the rotation's last check.
-            with rotation.GATE, _INPUT_WRITE_LOCK:
+            with rotation.line_marks(sess), _INPUT_WRITE_LOCK:
                 if rotation.room_rotating((sess.meta or {}).get("room", "")):
                     self._send_json(409, {"error": "handing over to a fresh session, "
                                                    "try again shortly"})
@@ -26925,7 +27110,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send_json(200, preflight_typing_check())
                 return
-            if p in ("/api/restart/snapshot", "/api/restart/prepare") and _LEASE_PURPOSE.get(lease) == "update":
+            if p in ("/api/restart/snapshot", "/api/restart/prepare") and _lease_purpose(lease) == "update":
                 src_update_stage("restarting", lease)    # the helper stops this hub now
             if p == "/api/restart/snapshot":
                 snap = take_restart_snapshot(lease)
@@ -28465,9 +28650,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(409, {"error": "not_signed_in", "message": str(e)})
                 return
             new_sid = str(uuid.uuid4())
-            labels = load_labels()
-            labels[new_sid] = desc
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels[new_sid] = desc
+                save_labels(labels)
             combined = "\n\n".join(p for p in (desc, user_prompt) if p)
             # `model` from the client picker overrides the model Settings chose
             # for Claude; missing → that one → no --model flag. open_mode
@@ -28515,12 +28701,13 @@ class Handler(BaseHTTPRequestHandler):
             if not theme:
                 self._send_json(400, {"error": "missing_theme"})
                 return
-            favs = load_favorite_themes()
-            if favorite and theme not in favs:
-                favs.append(theme)
-            elif not favorite and theme in favs:
-                favs.remove(theme)
-            save_favorite_themes(favs)
+            with _SMALL_FILES_LOCK:
+                favs = load_favorite_themes()
+                if favorite and theme not in favs:
+                    favs.append(theme)
+                elif not favorite and theme in favs:
+                    favs.remove(theme)
+                save_favorite_themes(favs)
             self._send_json(200, {"favorites": favs})
             return
         if p == "/api/archived":
@@ -28529,12 +28716,13 @@ class Handler(BaseHTTPRequestHandler):
             if not sid:
                 self._send_json(400, {"error": "missing_session_id"})
                 return
-            arch = load_archived()
-            if archived:
-                arch.add(sid)
-            else:
-                arch.discard(sid)
-            save_archived(arch)
+            with _SMALL_FILES_LOCK:
+                arch = load_archived()
+                if archived:
+                    arch.add(sid)
+                else:
+                    arch.discard(sid)
+                save_archived(arch)
             self._send_json(200, {"archived": sorted(arch)})
             return
         if p == "/api/chat-scheme":
@@ -28591,9 +28779,10 @@ class Handler(BaseHTTPRequestHandler):
             if not label:
                 self._send_json(500, {"error": "rename_failed"})
                 return
-            labels = load_labels()
-            labels[sid] = label
-            save_labels(labels)
+            with _SMALL_FILES_LOCK:
+                labels = load_labels()
+                labels[sid] = label
+                save_labels(labels)
             push_label_to_iterm(sid, label)
             self._send_json(200, {"sessionId": sid, "label": label})
             return
@@ -28716,6 +28905,183 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
         raise PortTaken(errno.EADDRINUSE, msg) from e
 
 
+def share_state(port: int) -> None:
+    """Several copies of the hub on this state (copies.py): on when the
+    ``sharedState`` setting or ENSEMBLE_SHARED_STATE says so."""
+    global _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN
+    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not copies.wanted(load_settings().get("sharedState")):
+        return
+    n = copies.start(DASHBOARD_DIR, port)
+    with _PAGE_KEYS_LOCK:       # a page one copy served writes through any of them
+        for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN)):
+            _PAGE_KEYS.setdefault(name, mine)
+        _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN = (_PAGE_KEYS[k] for k in ("ui", "port", "drag"))
+    print(f"[copies] this is copy {n} of the hub on {DASHBOARD_DIR}", flush=True)
+
+
+def _once_before_requests() -> None:
+    """The steps of a start that change the state: by one copy of the hub,
+    before any copy answers a request."""
+    startup.step("Tidying renamed sessions")
+    cleaned = cleanup_rename_artifacts()
+    if cleaned:
+        print(f"cleaned up {cleaned} rename artifact session(s)", flush=True)
+    startup.step("Installing the agent skills")
+    # Refresh the agent skills (the 'ensemble' skill teaches agents the task
+    # tools) into each installed agent's user-level skills folder.
+    try:
+        for pth in install_agent_skills():
+            print(f"installed agent skill: {pth}", flush=True)
+    except Exception as e:
+        print(f"agent skill install skipped: {e}", flush=True)
+    startup.step("Numbering tasks")
+    # Tasks from before numbers existed get theirs, and every project a key.
+    try:
+        done = backfill_task_numbers()
+        if done["numbered"] or done["keys"]:
+            print(f"task numbers: {done['numbered']} task(s) numbered, {done['keys']} project key(s) set", flush=True)
+        for r in done["renumbered"]:
+            was = f"#{r['old']} -> " if r["old"] else ""
+            print(f"task numbers: {r['project']}: {r['id']} \u201c{r['title'][:60]}\u201d {was}#{r['no']} ({r['why']})",
+                  flush=True)
+    except Exception as e:
+        print(f"task numbers backfill skipped: {e}", flush=True)
+    startup.step("Moving finished tasks to In review")
+    # After the terminals are attached, so a running task reads as running.
+    try:
+        for name, n in sorted(settle_finished_at_start().items()):
+            print(f"finished tasks moved to In review: {name}: {n}", flush=True)
+    except Exception as e:
+        print(f"finished tasks not moved to In review: {e!r}", flush=True)
+    # Seats an older hub moved to its fallback folder (~/cs) when a worktree
+    # task's folder was missing go back to the task's folder (ED-344). Once
+    # per seat: a repaired seat is the task's folder. A running one is left.
+    try:
+        for r in seat_folders.repair_at_start():
+            what = f"left ({r['skipped']})" if r.get("skipped") else f"-> {r['now']}"
+            print(f"seat folders: {r['room']} #{r.get('no') or '?'} {r['identity']}: "
+                  f"{r['was']} {what}", flush=True)
+    except Exception as e:
+        print(f"seat folders not repaired: {e!r}", flush=True)
+
+    startup.step("Updating questions and points")
+    # Answers recorded before an ask of two questions became two asks (#195)
+    # move to the ask they answer, before any answer can come in.
+    asks.realign_all()
+    # Needs you (#209): answers older than three days, and than the person's
+    # latest message, close once (the backlog of ticks the old list held).
+    points.migrate_all()
+
+
+def _start_other_copy() -> None:
+    """What a copy that does not lead needs for its own requests: the part of
+    :func:`_start_once` that is not for one copy only. That one runs whole when
+    this copy takes the lead over."""
+    backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
+    start_name_notes()
+    digest.note_start()
+    # A video finished here is read here, or by the copy that is reading one.
+    capture_jobs.HUB = True
+    switch_database()           # the indexer helper is the lead's (index_reader.HUB)
+    notify._vapid()
+
+
+def _start_once() -> None:
+    """The schedulers and all else that must run in one copy of the hub only."""
+    threading.Thread(target=_warm_saver, name="warm-saver", daemon=True).start()
+    threading.Thread(target=_launch_file_pruner, name="launch-file-pruner", daemon=True).start()
+    threading.Thread(target=_prune_auto_loop, name="prune-auto", daemon=True).start()
+
+    # Projects backup: the app owns the projects-root repo. Init it now
+    # (idempotent; remote only if configured) and start the scheduler, which
+    # re-reads settings every tick so changes apply without a restart.
+    try:
+        backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
+        _bs = load_settings()
+        _r = backup.ensure_repo(PROJECTS_ROOT, _bs.get("backupRemote", ""))
+        if _r.get("notes"):
+            print("projects backup: " + "; ".join(_r["notes"]), flush=True)
+    except Exception as e:
+        print(f"projects backup init skipped: {e}", flush=True)
+
+    def _backup_config():
+        s = load_settings()
+        return (PROJECTS_ROOT, s.get("backupRemote", ""), s.get("backupIntervalMin", 60),
+                bool(s.get("backupEnabled")))
+    backup.start_scheduler(_backup_config, _export_task_chats)
+
+    # Documents projects: every version of every file, snapshotted on its own
+    # thread (a task's turn or report, a scan every few minutes, Snapshot now).
+    file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
+    start_name_notes()
+    checkpoint_scheduler()
+
+    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
+
+    # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
+    usage.start_scheduler()
+
+    # The PO's progress digest: checks each project with a PO on its interval,
+    # wakes the PO only when something changed.
+    digest.start_scheduler()
+    # The database beside the files (#491), when its setting is on, and the
+    # indexer helper (#493).
+    index_reader.HUB = capture_jobs.HUB = True
+    switch_database()
+    # The scheduler helper (#499), when its setting is on: it asks for the
+    # jobs of the loops started here, which then leave them to it.
+    scheduler_hub.HUB = True
+    switch_scheduler()
+    # Services (#437, service_hub.py): each one that is on is checked on its
+    # schedule, only while Experimental is on.
+    service_hub.start_scheduler()
+
+    # The PO's rotation: a fresh session from its handover when it gets long.
+    rotation.start_scheduler()
+
+    # Notifications on the person's devices: new Inbox cards, PO replies (#359).
+    try:
+        notify.start()
+    except Exception as e:      # noqa: BLE001 — the hub runs without them
+        print(f"notify off: {e!r}", flush=True)
+
+    # Goals for the tasks that have none, written once from their specs (#316).
+    task_brief.start_backfill()
+
+    # A message typed into an agent that never took it in: typed again once
+    # it is idle, then shown as not delivered (sends.py).
+    sends.start_redeliverer()
+
+    # The restart monitor tells working agents, watches them and restarts
+    # when all are ready.
+    restart_drain.start_monitor(restart_drain.drain_tick)
+
+    # The move check (#331): code folders, task folders, worktrees and
+    # conversations the state copied from another machine still points at
+    # there. Repaired where safe before any room comes back below.
+    if not os.environ.get("ENSEMBLE_NO_MOVE_CHECK"):
+        try:
+            move_check.run_check(repair=True)
+        except Exception as e:      # noqa: BLE001 — never stops the hub
+            print(f"[move] check skipped: {e!r}", flush=True)
+
+    # A cold start (the machine booted, the PTY host died) brings back the
+    # rooms that were running, as a restart would (P190).
+    start_boot_restore()
+
+
+def _await_lead() -> None:
+    """In a copy that does not lead: takes the schedulers over when the lead ends."""
+    while not copies.lead():
+        time.sleep(1)
+    print("[copies] the copy that ran the schedulers ended: this one runs them now", flush=True)
+    chatroom.CARDS_WRITER = True
+    try:
+        _start_once()
+    except Exception:       # noqa: BLE001 — said, not lost with this thread
+        print(f"[copies] not all the schedulers started: {traceback.format_exc()}", flush=True)
+
+
 def main():
     global _BIND_OVERRIDE
     global _LOG_FILE, ACCESS_TOKEN, HUB_PORT, HubServer
@@ -28780,13 +29146,18 @@ def main():
         remote_host = host
     wildcard = remote_host in ("0.0.0.0", "::")
 
+    # Before any state is written: a rebuild of the files asks this whether a
+    # hub runs, whatever started it and on whatever port (ED-491).
+    state_db.mark_running(DASHBOARD_DIR)
+    share_state(port)
     # Access token: required for every request that is not local, at every
     # start, also without a remote listener: `tailscale serve` exposes a
     # loopback-only hub too (ED-341).
-    ACCESS_TOKEN = _load_access_token()
-    # From when an Ask: line asking an open card's question again makes no
-    # card (P325): fixed now, before the first card is read.
-    asks.mark_repeats_since()
+    with copies.Lock("start"):      # two copies on a new state: one token
+        ACCESS_TOKEN = _load_access_token()
+        # From when an Ask: line asking an open card's question again makes no
+        # card (P325): fixed now, before the first card is read.
+        asks.mark_repeats_since()
 
     def _announce_remote(ip: str) -> None:
         hub_links.listens(f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}")
@@ -28796,9 +29167,6 @@ def main():
             print(f"open from another device: http://{ip}:{port}/"
                   f"?token={ACCESS_TOKEN}", flush=True)
 
-    # Before any state is written: a rebuild of the files asks this whether a
-    # hub runs, whatever started it and on whatever port (ED-491).
-    state_db.mark_running(DASHBOARD_DIR)
     # Starting before the first socket is bound: a probe between the bind and
     # the steps must never see "ready" (ED-227).
     startup.begin(steps=7)
@@ -28900,6 +29268,7 @@ def main():
             return
 
     startup.step("Opening the saved state")
+    lead = copies.lead_or_booted()
     # Moving from claude-dashboard: copy its state in once, and say so in the
     # log, however this hub was started (see legacy_install).
     try:
@@ -28919,155 +29288,40 @@ def main():
     # This process is a hub: from here its launches start real agents. Never
     # earlier, and never in a test's in-process hub (agent_launch.py).
     agent_launch.allow()
-    chatroom.CARDS_WRITER = True    # and it keeps the finished tasks' cards file
-    attach_pty_host()
+    chatroom.CARDS_WRITER = lead    # and one keeps the finished tasks' cards file
+    with _ATTACH_LOCK:              # one copy starts the host, the others find it
+        attach_pty_host()
     # Cold or warm start, decided before startup.booted() lets a request launch.
     note_host_at_attach()
     running_rooms.activate()     # this process keeps the running-rooms record
 
-    startup.step("Tidying renamed sessions")
-    cleaned = cleanup_rename_artifacts()
-    if cleaned:
-        print(f"cleaned up {cleaned} rename artifact session(s)", flush=True)
-    startup.step("Installing the agent skills")
-    # Refresh the agent skills (the 'ensemble' skill teaches agents the task
-    # tools) into each installed agent's user-level skills folder.
-    try:
-        for pth in install_agent_skills():
-            print(f"installed agent skill: {pth}", flush=True)
-    except Exception as e:
-        print(f"agent skill install skipped: {e}", flush=True)
-    startup.step("Numbering tasks")
-    # Tasks from before numbers existed get theirs, and every project a key.
-    try:
-        done = backfill_task_numbers()
-        if done["numbered"] or done["keys"]:
-            print(f"task numbers: {done['numbered']} task(s) numbered, {done['keys']} project key(s) set", flush=True)
-        for r in done["renumbered"]:
-            was = f"#{r['old']} -> " if r["old"] else ""
-            print(f"task numbers: {r['project']}: {r['id']} \u201c{r['title'][:60]}\u201d {was}#{r['no']} ({r['why']})",
-                  flush=True)
-    except Exception as e:
-        print(f"task numbers backfill skipped: {e}", flush=True)
-    startup.step("Moving finished tasks to In review")
-    # After the terminals are attached, so a running task reads as running.
-    try:
-        for name, n in sorted(settle_finished_at_start().items()):
-            print(f"finished tasks moved to In review: {name}: {n}", flush=True)
-    except Exception as e:
-        print(f"finished tasks not moved to In review: {e!r}", flush=True)
-    # Seats an older hub moved to its fallback folder (~/cs) when a worktree
-    # task's folder was missing go back to the task's folder (ED-344). Once
-    # per seat: a repaired seat is the task's folder. A running one is left.
-    try:
-        for r in seat_folders.repair_at_start():
-            what = f"left ({r['skipped']})" if r.get("skipped") else f"-> {r['now']}"
-            print(f"seat folders: {r['room']} #{r.get('no') or '?'} {r['identity']}: "
-                  f"{r['was']} {what}", flush=True)
-    except Exception as e:
-        print(f"seat folders not repaired: {e!r}", flush=True)
-
-    startup.step("Updating questions and points")
-    # Answers recorded before an ask of two questions became two asks (#195)
-    # move to the ask they answer, before any answer can come in.
-    asks.realign_all()
-    # Needs you (#209): answers older than three days, and than the person's
-    # latest message, close once (the backlog of ticks the old list held).
-    points.migrate_all()
+    if lead:
+        _once_before_requests()
     startup.step("Loading the last task list")
     load_restart_caches()
-    # A restart at a safe point (restart_drain.py): a drain on file from the
-    # hub before this one is closed or waits for its restore, before any
-    # request may act on it.
-    restart_drain.on_startup()
-    # Lines the hub before this one held while a menu was open (#253).
-    try:
-        menu_restore_at_start()
-    except Exception as e:
-        print(f"held lines from before the restart skipped: {e}", flush=True)
+    if lead:
+        # A restart at a safe point (restart_drain.py): a drain on file from the
+        # hub before this one is closed or waits for its restore, before any
+        # request may act on it.
+        restart_drain.on_startup()
+        # Lines the hub before this one held while a menu was open (#253).
+        try:
+            menu_restore_at_start()
+        except Exception as e:
+            print(f"held lines from before the restart skipped: {e}", flush=True)
+    copies.booted()
     startup.booted()
     threading.Thread(target=_warm_first_lists, name="warm-first-lists", daemon=True).start()
-    threading.Thread(target=_warm_saver, name="warm-saver", daemon=True).start()
-    threading.Thread(target=_launch_file_pruner, name="launch-file-pruner", daemon=True).start()
-    threading.Thread(target=_prune_auto_loop, name="prune-auto", daemon=True).start()
     threading.Thread(target=_warm_rooms_at_start, name="warm-rooms", daemon=True).start()
 
-    # Projects backup: the app owns the projects-root repo. Init it now
-    # (idempotent; remote only if configured) and start the scheduler, which
-    # re-reads settings every tick so changes apply without a restart.
-    try:
-        backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
-        _bs = load_settings()
-        _r = backup.ensure_repo(PROJECTS_ROOT, _bs.get("backupRemote", ""))
-        if _r.get("notes"):
-            print("projects backup: " + "; ".join(_r["notes"]), flush=True)
-    except Exception as e:
-        print(f"projects backup init skipped: {e}", flush=True)
-
-    def _backup_config():
-        s = load_settings()
-        return (PROJECTS_ROOT, s.get("backupRemote", ""), s.get("backupIntervalMin", 60),
-                bool(s.get("backupEnabled")))
-    backup.start_scheduler(_backup_config, _export_task_chats)
-
-    # Documents projects: every version of every file, snapshotted on its own
-    # thread (a task's turn or report, a scan every few minutes, Snapshot now).
-    file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
-    start_name_notes()
-    checkpoint_scheduler()
-
-    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
-
-    # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
-    usage.start_scheduler()
-
-    # The PO's progress digest: checks each project with a PO on its interval,
-    # wakes the PO only when something changed.
-    digest.start_scheduler()
-    # The database beside the files (#491), when its setting is on, and the
-    # indexer helper (#493).
-    index_reader.HUB = capture_jobs.HUB = True
-    switch_database()
-    # The scheduler helper (#499), when its setting is on: it asks for the
-    # jobs of the loops started here, which then leave them to it.
-    scheduler_hub.HUB = True
-    switch_scheduler()
-    # Services (#437, service_hub.py): each one that is on is checked on its
-    # schedule, only while Experimental is on.
-    service_hub.start_scheduler()
-
-    # The PO's rotation: a fresh session from its handover when it gets long.
-    rotation.start_scheduler()
-
-    # Notifications on the person's devices: new Inbox cards, PO replies (#359).
-    try:
-        notify.start()
-    except Exception as e:      # noqa: BLE001 — the hub runs without them
-        print(f"notify off: {e!r}", flush=True)
-
-    # Goals for the tasks that have none, written once from their specs (#316).
-    task_brief.start_backfill()
-
-    # A message typed into an agent that never took it in: typed again once
-    # it is idle, then shown as not delivered (sends.py).
-    sends.start_redeliverer()
-
-    # The restart monitor tells working agents, watches them and restarts
-    # when all are ready.
-    restart_drain.start_monitor(restart_drain.drain_tick)
-
-    # The move check (#331): code folders, task folders, worktrees and
-    # conversations the state copied from another machine still points at
-    # there. Repaired where safe before any room comes back below.
-    if not os.environ.get("ENSEMBLE_NO_MOVE_CHECK"):
+    if lead:
+        _start_once()
+    else:
         try:
-            move_check.run_check(repair=True)
-        except Exception as e:      # noqa: BLE001 — never stops the hub
-            print(f"[move] check skipped: {e!r}", flush=True)
-
-    # A cold start (the machine booted, the PTY host died) brings back the
-    # rooms that were running, as a restart would (P190).
-    start_boot_restore()
+            _start_other_copy()
+        except Exception as e:      # noqa: BLE001 — it serves without
+            print(f"[copies] failed to start all of this copy: {e!r}", flush=True)
+        threading.Thread(target=_await_lead, name="await-lead", daemon=True).start()
 
     # The listeners serve on their threads; this one waits for Ctrl+C.
     try:

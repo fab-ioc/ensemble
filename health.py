@@ -124,7 +124,7 @@ def tell(d, rec: dict, room_id: str, sender: str, subject: str, kind: str, text:
     closing the subject's earlier card if the person left it open. ``d``: the
     dashboard module (its chatroom, asks and points). ``detail``: the line
     under Seen. Returns the card's message, or None when the room is gone."""
-    close(d, rec, now)
+    close(d, rec, now, "over" if kind == "up" else "replaced")
     asks = d.asks.validated([{"question": question, "options": [
         {"label": SEEN, "detail": detail}]}])
     msg = d.chatroom.post_hub_card(room_id, sender, text, asks,
@@ -136,12 +136,15 @@ def tell(d, rec: dict, room_id: str, sender: str, subject: str, kind: str, text:
     return msg
 
 
-def close(d, rec: dict, now: float) -> None:
-    """Close the subject's open card, if the person has not answered it."""
+def close(d, rec: dict, now: float, why: str = "over") -> None:
+    """Close the subject's open card, if the person has not answered it.
+    ``why`` is kept with it and shown on the card: ``over`` (the problem is
+    over) or ``replaced`` (a newer card says the latest)."""
     card = rec.pop("card", None)
     if not isinstance(card, dict) or not card.get("mid"):
         return
     try:
-        d.points.close_ask(card["room"], card["mid"], int(card.get("n") or 0), str(card.get("question") or ""), now)
+        d.points.close_ask(card["room"], card["mid"], int(card.get("n") or 0), str(card.get("question") or ""), now,
+                           hub_why=why)
     except Exception as e:  # noqa: BLE001 — a card left open is no failure of the check
         print(f"[health] the earlier card {card.get('mid')} was not closed: {e!r}", flush=True)

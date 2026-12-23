@@ -88,6 +88,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import copies
 import threading
 import time
 from functools import lru_cache
@@ -134,8 +135,9 @@ _KEPT = ("attention", "report", "reportKind")
 _PROBLEMS = ("blocked", "agent_gone", "stalled")
 _WAITING = "waiting_for_you"
 
-_LOCK = threading.Lock()    # one check at a time: scheduler vs "check now"
+_LOCK = copies.Lock("digest", long=True)    # one check at a time: scheduler vs "check now"
 _STATE: dict[str, dict] = {}   # projectId -> {lastCheck, nextCheck, lastResult, ...}
+copies.share("digest.state", _LOCK, _STATE)
 
 
 # ---------------------------------------------------------------------------
@@ -948,14 +950,22 @@ def _live_words(sha: str) -> str:
             f"in its own folder, which does not have this work)")
 
 
-def start_scheduler() -> None:
-    """Background loop; settings and project.json are re-read every tick."""
+def note_start() -> None:
+    """When this hub started and from what code."""
     global _STARTED
-    _STARTED = time.time()
+    # A copy of the hub that takes the schedulers over noted both at its own
+    # start: its checkout may be ahead of what it runs by now.
+    _STARTED = _STARTED or time.time()
     try:
-        note_hub_code()
+        if not _HUB_CODE["root"]:
+            note_hub_code()
     except Exception:       # noqa: BLE001 — unknown code: nothing is called live
         pass
+
+
+def start_scheduler() -> None:
+    """Background loop; settings and project.json are re-read every tick."""
+    note_start()
 
     def loop():
         while True:

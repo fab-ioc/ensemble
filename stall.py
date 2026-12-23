@@ -45,9 +45,9 @@ Two more ways a task stops without saying so (ED-159):
 """
 from __future__ import annotations
 
+import copies
 import bounded
 import json
-import threading
 import time
 from pathlib import Path
 import changes
@@ -76,7 +76,7 @@ NUDGE_COMMAND = (PREFIX + "Your background command has run for 2 h and your scre
 _OWN_SUBMIT_S = 60          # a submit this close after the nudge is the nudge itself
 _QUIET = ("inreview", "done")
 
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("stall")
 _LAST = 0.0
 
 # An owner that has produced nothing for this long is silent (ED-159 point 4).

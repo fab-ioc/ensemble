@@ -1,6 +1,7 @@
 """Retry an idle agent whose last turn was refused by the model provider."""
 from __future__ import annotations
 
+import copies
 import json
 import hashlib
 import re
@@ -11,7 +12,7 @@ import changes
 import durable
 
 _d = None
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("provider retry")
 _PATH_LOCK = threading.Lock()
 _SEEN = {}
 _PATHS = {}
@@ -234,8 +235,8 @@ def reason(rec, *, retry_enabled=True):
 
 def _input_pending(sess):
     """A terminal editor already holds text that a retry must not overwrite."""
-    if (_d.rotation.hub_line_pending(sess) or getattr(sess, "person_line_text", "")
-            or getattr(sess, "hub_line_typed", False)):
+    if (_d.rotation.hub_line_pending(sess) or _d.rotation.line_mark(sess, "person_line_text")
+            or _d.rotation.line_mark(sess, "hub_line_typed")):
         return True
     try:
         tail = sess.tail() if callable(getattr(sess, "tail", None)) else ""

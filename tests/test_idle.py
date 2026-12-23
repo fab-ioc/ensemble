@@ -178,12 +178,12 @@ class ReviewOne(_Hub):
         seen = []
 
         def now(*a, **k):
-            seen.append(dashboard._ROOMS_RESTORING)
+            seen.append(sum(dashboard._ROOMS_RESTORING.values()))
             raise ValueError("no")
         with mock.patch.object(dashboard.Handler, "_bring_back_rooms_now", now), \
                 self.assertRaises(ValueError):
             h._bring_back_rooms([], fresh=True, wake_room="", po_rooms=set())
-        self.assertEqual((seen, dashboard._ROOMS_RESTORING), ([1], 0))
+        self.assertEqual((seen, dashboard._ROOMS_RESTORING), ([1], {}))
 
     def test_after_the_grace_two_looks_still_stop_it(self):
         rid = self.marked()

@@ -105,6 +105,7 @@ from pathlib import Path
 
 import points
 import chat_store
+import copies
 import turn_steps
 
 _d = None   # the dashboard module, set by bind()
@@ -158,7 +159,7 @@ _HOUSEKEEPING = re.compile(
 _INLINE_RE = re.compile(r"(?i)\bre\s+P\d+\b")
 _CEO_REQUEST = re.compile(r"(?i)\bplease\b|\byour answer on\b")
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("threads")
 _BAL_MAX = 1500                 # sessions; a long-lived PO chat has a few hundred
 _BAL_WEIGHT_MAX = 400_000       # balloons in all (#485)
 _BAL: dict[str, tuple] = bounded.BoundedDict(  # session id -> (stat, its balloons, read at)
@@ -166,6 +167,8 @@ _BAL: dict[str, tuple] = bounded.BoundedDict(  # session id -> (stat, its balloo
 _INDEX: dict[str, tuple] = bounded.BoundedDict(200, name="threads.index")       # PO chats; room id -> (signature, index)
 _NOT_TYPED: dict[tuple[str, str], None] = {}    # #482: notices refused once (logged once), oldest first
 _TYPING: set[tuple[str, str]] = set()       # #482 review 2: notices being typed now (one typist each)
+copies.share("threads.not_typed", _LOCK, _NOT_TYPED)
+copies.share("threads.typing", _LOCK, _TYPING, own=True)
 _BUILDING: set = set()
 _BUILT: dict[str, tuple[float, float]] = {}     # room id -> (its last build ended at, seconds it took) (#484)
 _QUICK: dict[str, tuple] = bounded.BoundedDict(2000, name="threads.quick", max_age_s=120)       # fresh 10 s; room id -> (what it was made from, its quick channel, made at) (#484)
@@ -357,6 +360,15 @@ def _made_rec(v: dict) -> dict:
             # What the record held for the thread's id before (a name, a
             # read mark, …): Undo puts it back (review 1).
             "prior": {k: prior[k] for k in ("names", "seen", "archived", "deleted") if k in prior}}
+
+
+def _saved_elsewhere(room_id: str) -> None:
+    """Another copy of the hub saved this record (chat_store.elsewhere)."""
+    SAVES[room_id] = SAVES.get(room_id, 0) + 1
+    _SIDE.pop(room_id, None)
+
+
+chat_store.elsewhere("threads", _LOCK, _saved_elsewhere)
 
 
 def _save_side(room_id: str, side: dict) -> None:

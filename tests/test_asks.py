@@ -658,6 +658,22 @@ class TheEndpoint(_World):
         self.assertFalse(points.unclose_ask(rid, "sid-1:1", 0, now=111))
         self.assertTrue(points.load(rid)["asks"]["sid-1:1"]["0"]["closed"])
 
+    def test_the_record_says_who_closed_the_card(self):
+        rid = self._room()
+        with mock.patch.object(dashboard, "_pty_alive", return_value=False):
+            self.assertEqual(http("/api/room/ask/close", {"roomId": rid, "mid": "sid-1:1", "n": 0})[0], 200)
+        points.close_ask(rid, "sid-1:1", 1, "Question?", hub_why="over")
+        points.close_asks(rid, [("sid-1:1", 2, "Question?")], "close-many:t")
+        got = points.view(rid)["asks"]["sid-1:1"]
+        self.assertEqual([(got[n]["closedBy"], got[n].get("closedWhy")) for n in ("0", "1", "2")],
+                         [("person", None), ("hub", "over"), ("person", None)])
+
+    def test_undo_never_reopens_a_card_the_hub_closed(self):
+        rid = self._room()
+        points.close_ask(rid, "sid-1:1", 0, "Question?", hub_why="over")
+        self.assertEqual(http("/api/room/ask/reopen", {"roomId": rid, "mid": "sid-1:1", "n": 0})[0], 409)
+        self.assertTrue(points.load(rid)["asks"]["sid-1:1"]["0"]["closed"])
+
     def test_close_undo_starts_after_notification_finishes(self):
         rid = self._room()
         points.close_ask(rid, "sid-1:1", 0, "Question?", now=100)

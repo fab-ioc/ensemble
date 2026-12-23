@@ -69,6 +69,7 @@ import time.
 """
 from __future__ import annotations
 
+import copies
 import copy
 import json
 import os
@@ -110,7 +111,7 @@ SENDER = "ensemble"
 PREFIX = "[slack] "
 NOTICE = "slack"
 
-_LOCK = threading.Lock()        # one change of a state file at a time
+_LOCK = copies.Lock("slack channel")        # one change of a state file at a time
 _LAST = 0.0
 
 
@@ -697,7 +698,7 @@ def _prune_left(st: dict, now: float) -> None:
     st["leftAt"] = {k: v for k, v in st["leftAt"].items() if now - float(v) <= KEEP_SEEN_S}
 
 
-_ROUTE_LOCK = threading.Lock()      # one taker of a channel's queue at a time
+_ROUTE_LOCK = copies.Lock("slack channel routes")      # one taker of a channel's queue at a time
 
 
 def take(project: dict, hs: list[dict], now: float | None = None) -> int:

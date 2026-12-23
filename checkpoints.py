@@ -27,6 +27,7 @@ room id, and imports nothing of the hub.
 """
 from __future__ import annotations
 
+import copies
 import json
 import os
 import re
@@ -56,7 +57,8 @@ class CheckpointError(Exception):
 
 def _lock(root: str) -> threading.RLock:
     with _LOCKS_GUARD:
-        return _LOCKS.setdefault(os.path.normcase(os.path.normpath(root)), threading.RLock())
+        key = os.path.normcase(os.path.normpath(root))
+        return _LOCKS.get(key) or _LOCKS.setdefault(key, copies.RLock(f"checkpoints:{key}"))
 
 
 def _env(index: str = "") -> dict:
