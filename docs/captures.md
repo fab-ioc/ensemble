@@ -185,5 +185,6 @@ All of it is for the dashboard page only, never for a task's agent. Finding out
 which program sent a request can take a second, too long for a piece each second
 or a seek in a video. So a browser found to be no agent's gets a cookie,
 `ensemble_captures_<port>`, sent to these addresses only and good until the hub
-stops (with several copies of the hub, until the last one does). With it, pieces and everything that is only read skip that look; the page
+stops (with several copies of the hub, until the last one does; they keep it
+in `copies/shared.sqlite3`, which only the hub's own user can read). With it, pieces and everything that is only read skip that look; the page
 key is always checked, and the other writes always look.
