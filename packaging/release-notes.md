@@ -1,7 +1,11 @@
 ## In this release
 
-- **Ensemble for Linux:** a build for x86_64 Linux and a one-line install (below) that runs it as a systemd user service; **Update now** updates it like the Mac and Windows apps.
-- Notifications work on every install: the Mac and Windows apps now include the part they need, and a hub run from a clone adds it by itself. If it is still missing, Settings › Notifications says in one sentence what to do.
+- **Your own Claude and Codex conversations stay in the list:** a task or a PO in the same folder no longer hides them, a Codex conversation is no longer replaced by its sub-agents, and a draft task can no longer take one over.
+- **Faster and lighter:** the board and open chats listen for changes instead of asking every few seconds, busy chats no longer hold up the rest, and memory is kept in check on a hub that runs for days.
+- **See what a task is doing:** its chat and the lists say what it does now and what comes next.
+- Tables in a chat read well on a phone, and the PO's messages land in the right thread.
+- The hourly backup recovers by itself, and says so when it keeps failing. A message sent after a dropped connection is sent again at once.
+- **Linux:** Start at sign-in works on an install from the download.
 
 ## Install
 

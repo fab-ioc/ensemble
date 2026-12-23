@@ -1345,8 +1345,12 @@ def record_interrupt(room_id: str, identity: str, pty_id: str = "") -> dict | No
         return event
 
 
-def clear_exits(room_id: str) -> bool:
+def clear_exits(room_id: str, ended: list | tuple = ()) -> bool:
     """Forget every recorded exit on a room — the human has dealt with it.
+
+    ``ended``: the terminals a Stop just ended. Their seats keep when, under
+    the terminal's id (``ended``), so it says nothing of a later run: a Codex
+    seat's id is not looked for in what was started after it (ED-524).
 
     Same read-modify-write-under-the-lock as :func:`record_exit`, and for the
     same reason: the caller has been away killing processes (`taskkill /F /T`
@@ -1359,7 +1363,13 @@ def clear_exits(room_id: str) -> bool:
             return False
         cleared = False
         for p in room.get("participants", []):
-            if p.pop("lastExit", None) is not None:
+            ex = p.pop("lastExit", None)
+            if ex is not None:
+                cleared = True
+            pty = p.get("ptyId")
+            if pty and pty in ended and (p.get("ended") or {}).get("ptyId") != pty:
+                own = isinstance(ex, dict) and ex.get("ptyId") == pty and ex.get("endedAt")
+                p["ended"] = {"ptyId": pty, "endedAt": own or time.time()}
                 cleared = True
         if cleared:
             _write(room)

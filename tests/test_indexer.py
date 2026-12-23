@@ -459,7 +459,7 @@ class TheFile(Base):
     # The words and facts kept were read by this code. When this fails: if what
     # is kept changed, raise indexer.VERSION (every hub reads again, once);
     # then put the new number and digest here.
-    KEPT = (1, "43dc4dc8f317a4f4")
+    KEPT = (2, "3cf8d09ab57ea24e")
 
     def test_a_change_to_what_is_kept_raises_the_version(self):
         src = "".join(inspect.getsource(x) for x in (
