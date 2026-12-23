@@ -116,8 +116,8 @@ terminals: the terminals' host tells nobody.
 - Files in project folders, git's uncommitted files, caches and logs.
 - The ages in a text: a page that shows them counts on by itself, or reads
   again now and then.
-- Video captures, their transcripts and the speech tools: no page shows them yet; the task that makes
-  their page adds the kind.
+- Video captures, their transcripts and the speech tools: a recording changes every second, so their
+  panel asks by itself, and only while it is on screen ([captures.md](captures.md#the-panel)).
 - What the watcher above looks at, while no page listens. Its first look after
   a pause counts what changed in the pause.
 

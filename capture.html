@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="ensemble-pages" content="">
+<title>New Video Capture</title>
+<link rel="icon" href="/static/icons/favicon.svg" type="image/svg+xml">
+<script src="/static/noun.js"></script>
+<script>
+// Theme, accent and the hub's word for a board, before first paint: the choices
+// of index.html's head script, which this window only reads and never sets.
+(function () {
+  var SCHEME = { light: 'light', dark: 'dark', dim: 'dark', paper: 'light', contrast: 'light', fjord: 'dark', 'intellij-dark': 'dark' };
+  var mq = matchMedia('(prefers-color-scheme: dark)'), root = document.documentElement;
+  function get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+  // White or near-black text on the accent, whichever reads better; pure black where neither does.
+  function inkOn(color) {
+    var c = document.createElement('canvas').getContext('2d');
+    c.fillStyle = '#010203'; c.fillStyle = color;
+    var m = /^#(..)(..)(..)$/.exec(c.fillStyle);
+    if (!m || c.fillStyle === '#010203') return '';
+    var l = [1, 2, 3].map(function (i) {
+      var v = parseInt(m[i], 16) / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    var L = 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] + 0.05, white = 1.05 / L, ink = L / 0.056;
+    return Math.max(white, ink) < 4.5 ? '#000000' : white >= ink ? '#FFFFFF' : '#101214';
+  }
+  function paint() {
+    var p = get('cd-theme'), a = get('cd-accent'), fg = a && inkOn(a);
+    var name = p === 'system' ? (mq.matches ? 'dark' : 'light') : SCHEME[p] ? p : 'light';
+    root.dataset.theme = name;
+    root.dataset.scheme = SCHEME[name];
+    if (fg) { root.style.setProperty('--accent', a); root.style.setProperty('--accent-fg', fg); }
+    else { root.style.removeProperty('--accent'); root.style.removeProperty('--accent-fg'); }
+  }
+  paint();
+  mq.addEventListener('change', paint);
+  addEventListener('storage', function (e) { if (e.key === 'cd-theme' || e.key === 'cd-accent') paint(); });
+  fetch('/api/settings', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+    if (s.theme) set('cd-theme', s.theme);
+    if (s.accent) set('cd-accent', s.accent === 'default' ? '' : s.accent);
+    paint();
+    if (s.projectNoun && setNoun(s.projectNoun)) dispatchEvent(new CustomEvent('cd-noun'));
+  }).catch(function () {});
+})();
+</script>
+<style>
+  /* The same values as index.html's themes, only those used here
+     (tests/test_capture_recorder_cdp.py compares them). */
+  :root {
+    color-scheme: light;
+    --surface: #FFFFFF; --surface-sunken: #F1F2F4; --fg: #172B4D; --fg-subtle: #44546F; --fg-muted: #626F86;
+    --fg-disabled: #8590A2; --border: #DCDFE4; --border-strong: #B3B9C4; --hover: rgba(9, 30, 66, .06);
+    --pressed: rgba(9, 30, 66, .12); --accent: #0C66E4;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, black);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, black); --accent-fg: #FFFFFF;
+    --selected-bg: color-mix(in srgb, var(--accent) 10%, var(--surface)); --selected-fg: var(--accent);
+    --focus-ring: #2684FF; --c-progress-bg: #E9F2FF; --c-progress-fg: #0055CC; --c-success-bg: #DCFFF1;
+    --c-success-fg: #216E4E; --c-success-bold: #22A06B; --c-warning-bg: #FFF7D6; --c-warning-fg: #7F5F01;
+    --c-danger-bg: #FFECEB; --c-danger-fg: #AE2E24;
+    --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --fs-200: 12px; --lh-200: 16px; --fs-300: 14px; --lh-300: 20px; --fs-500: 20px; --lh-500: 24px;
+    --s-100: 4px; --s-200: 8px; --s-300: 12px; --s-400: 16px; --r-100: 3px; --r-200: 6px; --r-full: 999px;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface: #22272B; --surface-sunken: #1D2125; --fg: #C7D1DB; --fg-subtle: #9FADBC; --fg-muted: #94A2B2;
+    --fg-disabled: #738496; --border: #38414A; --border-strong: #596773; --hover: rgba(166, 197, 226, .10);
+    --pressed: rgba(166, 197, 226, .16); --accent: #579DFF;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, white);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, white); --accent-fg: #1D2125; --focus-ring: #579DFF;
+    --c-progress-bg: #092957; --c-progress-fg: #85B8FF; --c-success-bg: #164B35; --c-success-fg: #7EE2B8;
+    --c-success-bold: #4BCE97; --c-warning-bg: #533F04; --c-warning-fg: #F5CD47; --c-danger-bg: #5D1F1A;
+    --c-danger-fg: #FD9891;
+  }
+  :root[data-theme="dim"] {
+    color-scheme: dark;
+    --surface: #2B2A27; --surface-sunken: #201F1D; --fg: #D2CCC1; --fg-subtle: #B4AEA3; --fg-muted: #A8A297;
+    --fg-disabled: #7A756D; --border: #3D3B37; --border-strong: #5E5A53; --hover: rgba(236, 226, 206, .07);
+    --pressed: rgba(236, 226, 206, .13); --accent: #8DB0DC;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, white);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, white); --accent-fg: #1F1E1C; --focus-ring: #9CC0F0;
+    --c-progress-bg: #22324A; --c-progress-fg: #9DC0EC; --c-success-bg: #1F3B2F; --c-success-fg: #98D8B6;
+    --c-success-bold: #67BD93; --c-warning-bg: #41351A; --c-warning-fg: #E6C878; --c-danger-bg: #4B2724;
+    --c-danger-fg: #F3AAA2;
+  }
+  :root[data-theme="paper"] {
+    color-scheme: light;
+    --surface: #FFFDF8; --surface-sunken: #EFEADF; --fg: #2B2620; --fg-subtle: #534B41; --fg-muted: #696055;
+    --fg-disabled: #9A9082; --border: #E3DCCF; --border-strong: #C2B8A8; --hover: rgba(70, 50, 20, .06);
+    --pressed: rgba(70, 50, 20, .12); --accent: #2A5DA8;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, black);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, black); --accent-fg: #FFFFFF; --focus-ring: #2677F0;
+    --c-progress-bg: #E5EDF9; --c-progress-fg: #1D4F9E; --c-success-bg: #DDF2E4; --c-success-fg: #1E6443;
+    --c-success-bold: #2A8A5A; --c-warning-bg: #FAEDC6; --c-warning-fg: #6B4F00; --c-danger-bg: #FAE4DF;
+    --c-danger-fg: #A02C21;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: light;
+    --surface: #FFFFFF; --surface-sunken: #EDEDED; --fg: #000000; --fg-subtle: #1C1C1C; --fg-muted: #383838;
+    --fg-disabled: #6B6B6B; --border: #767676; --border-strong: #303030; --hover: rgba(0, 0, 0, .08);
+    --pressed: rgba(0, 0, 0, .16); --accent: #003DA8;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, black);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, black); --accent-fg: #FFFFFF; --focus-ring: #000000;
+    --c-progress-bg: #DCE7FF; --c-progress-fg: #002C85; --c-success-bg: #D2F4E1; --c-success-fg: #073F26;
+    --c-success-bold: #0B7141; --c-warning-bg: #FFEAA8; --c-warning-fg: #3F2D00; --c-danger-bg: #FFDCD8;
+    --c-danger-fg: #700F08;
+  }
+  :root[data-theme="fjord"] {
+    color-scheme: dark;
+    --surface: #3B4252; --surface-sunken: #2A2F3A; --fg: #ECEFF4; --fg-subtle: #D8DEE9; --fg-muted: #BCC4D0;
+    --fg-disabled: #7E889A; --border: #4C566A; --border-strong: #69758B; --hover: rgba(216, 222, 233, .08);
+    --pressed: rgba(216, 222, 233, .14); --accent: #93CBDB;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, white);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, white); --accent-fg: #2E3440; --focus-ring: #A8D8E6;
+    --c-progress-bg: #34445E; --c-progress-fg: #A9C7EC; --c-success-bg: #374838; --c-success-fg: #BFD9A8;
+    --c-success-bold: #A3BE8C; --c-warning-bg: #4D4531; --c-warning-fg: #EBCB8B; --c-danger-bg: #533A41;
+    --c-danger-fg: #F2AEB4;
+  }
+  :root[data-theme="intellij-dark"] {
+    color-scheme: dark;
+    --surface: #2B2D30; --surface-sunken: #2B2D30; --fg: #DFE1E5; --fg-subtle: #B4B8BF; --fg-muted: #A2A4AC;
+    --fg-disabled: #6F737A; --border: #393B40; --border-strong: #5A5D63; --hover: #393B40;
+    --pressed: rgba(255, 255, 255, .15); --accent: #78A4FA;
+    --accent-hover: color-mix(in srgb, var(--accent) 86%, white);
+    --accent-pressed: color-mix(in srgb, var(--accent) 72%, white); --accent-fg: #1E1F22; --focus-ring: #3574F0;
+    --c-progress-bg: #25324D; --c-progress-fg: #B5CEFF; --c-success-bg: #253627; --c-success-fg: #D4FAD7;
+    --c-success-bold: #6EB473; --c-warning-bg: #3D3223; --c-warning-fg: #F2C55C; --c-danger-bg: #402929;
+    --c-danger-fg: #F2B1AA;
+  }
+
+  * { box-sizing: border-box; }
+  html { background: var(--surface); }
+  body { margin: 0; background: var(--surface); color: var(--fg); font: var(--fs-300)/var(--lh-300) var(--font-sans); }
+  [hidden] { display: none !important; }
+  main { padding: var(--s-300) var(--s-400); display: flex; flex-direction: column; gap: var(--s-300); max-width: 480px; }
+  section { display: contents; }
+  b { font-weight: 600; }
+  .clock { display: flex; align-items: center; justify-content: space-between; gap: var(--s-200); }
+  #time { font-size: 32px; line-height: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  h1 { margin: 0; font-size: var(--fs-500); line-height: var(--lh-500); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .loz { flex: none; height: 16px; padding: 0 6px; border-radius: var(--r-100); font-size: 11px; line-height: 16px;
+         font-weight: 600; letter-spacing: .05em; text-transform: uppercase; white-space: nowrap;
+         background: var(--c-progress-bg); color: var(--c-progress-fg); }
+  .loz.ok { background: var(--c-success-bg); color: var(--c-success-fg); }
+  .small, .label { font-size: var(--fs-200); line-height: var(--lh-200); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+  .label { color: var(--fg-subtle); }
+  .meter { display: flex; align-items: center; gap: var(--s-300); font-size: var(--fs-200); line-height: var(--lh-200); }
+  .meter > span { flex: 0 0 96px; color: var(--fg-subtle); }
+  .meter.off > span { color: var(--c-warning-fg); font-weight: 600; }
+  .bar { flex: 1; height: 8px; border-radius: var(--r-full); background: var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 100%; border-radius: var(--r-full); background: var(--c-success-bold);
+           transform: translateX(-100%); }
+  .btns { display: flex; flex-wrap: wrap; gap: var(--s-200); }
+  .end { justify-content: flex-end; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-100); min-height: 32px; padding: 0 var(--s-200);
+         border: 1px solid var(--border-strong); border-radius: var(--r-200); background: var(--surface); color: var(--fg);
+         font: 500 var(--fs-300)/var(--lh-300) var(--font-sans); white-space: nowrap; text-decoration: none; cursor: pointer; }
+  .btn:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface); }
+  .btn:active { background: linear-gradient(var(--pressed), var(--pressed)), var(--surface); }
+  .btn svg { width: 16px; height: 16px; flex: none; }
+  .btn.on { background: var(--selected-bg); border-color: var(--accent); color: var(--selected-fg); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.primary:active { background: var(--accent-pressed); }
+  .btn:disabled { background: var(--surface-sunken); border-color: var(--border); color: var(--fg-disabled); cursor: default; }
+  .btn:focus-visible, select:focus-visible, .switch:focus-visible {
+    outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-300); }
+  .row b { font-weight: 500; }
+  .pick { position: relative; flex: 1; max-width: 190px; min-width: 0; }
+  .pick select { width: 100%; height: 32px; padding: 0 32px 0 var(--s-300); appearance: none; border: 1px solid var(--border-strong);
+                 border-radius: var(--r-200); background: var(--surface); color: var(--fg); font: inherit; text-overflow: ellipsis; }
+  .pick::after { content: ''; position: absolute; right: 14px; top: 13px; border: 5px solid transparent; border-top-color: currentColor;
+                 border-bottom: 0; pointer-events: none; }
+  .switch { width: 36px; height: 20px; flex: none; padding: 2px; border: 0; border-radius: var(--r-full); background: var(--fg-muted); cursor: pointer; }
+  .switch i { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); }
+  .switch[aria-checked="true"] { background: var(--accent); }
+  .switch[aria-checked="true"] i { margin-left: 16px; background: var(--accent-fg); }
+  .note { padding: var(--s-200) var(--s-300); border-radius: var(--r-200); font-size: var(--fs-200); line-height: var(--lh-200);
+          background: var(--surface-sunken); color: var(--fg-subtle); overflow-wrap: anywhere; }
+  .note.warn { background: var(--c-warning-bg); color: var(--c-warning-fg); }
+  .note.bad { background: var(--c-danger-bg); color: var(--c-danger-fg); }
+</style>
+</head>
+<body>
+<main>
+  <!-- Notices: static/capture.js fills them, most important first. -->
+  <div id="notes" role="status" style="display:contents"></div>
+
+  <section id="v-rec" hidden>
+    <div class="clock"><span id="time">00:00</span><span class="loz">Recording</span></div>
+    <div class="meter"><span>The tab</span><div class="bar" aria-hidden="true"><i id="lv-tab"></i></div></div>
+    <div class="meter" id="mic-row"><span id="mic-name">My microphone</span><div class="bar" aria-hidden="true"><i id="lv-mic"></i></div></div>
+    <div class="btns">
+      <button class="btn" id="mute" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/><path id="mute-bar" d="M4 3l16 18" visibility="hidden"/></svg><span id="mute-t">Mute</span></button>
+      <button class="btn" id="follow" type="button" hidden>Follow Meet</button>
+      <button class="btn" id="stop" type="button"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop</button>
+    </div>
+    <!-- Who decides about the microphone in a Meet call: static/capture.js. -->
+    <div id="meet-note" role="status" style="display:contents"></div>
+  </section>
+
+  <section id="v-saved" hidden>
+    <div class="clock"><h1 id="name"></h1><span class="loz" id="sent"></span></div>
+    <div class="small" id="size"></div>
+  </section>
+
+  <div class="row" id="project-row"><label class="label" for="project" data-noun="{Project}">Project</label>
+    <div class="pick"><select id="project"></select></div></div>
+
+  <section id="v-ready" hidden>
+    <div class="row"><div><b id="mic-l">Include my microphone</b><div class="small" id="mic-hint"></div></div>
+      <button class="switch" id="mic" type="button" role="switch" aria-labelledby="mic-l" aria-describedby="mic-hint"><i></i></button></div>
+    <div class="note warn"><b>Tell people first.</b> If others are heard or seen in the tab, they are not told that you record.</div>
+    <div class="btns end"><button class="btn primary" id="go" type="button">Choose the tab and record</button></div>
+  </section>
+
+  <div class="btns" id="no-btns" hidden></div>
+  <div class="btns end" id="close-row" hidden><button class="btn primary" id="close" type="button">Close</button></div>
+</main>
+<script src="/static/pagekey.js"></script>
+<script src="/static/capture-send.js"></script>
+<script src="/static/capture.js"></script>
+</body>
+</html>

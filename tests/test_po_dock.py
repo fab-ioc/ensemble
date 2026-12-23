@@ -79,7 +79,7 @@ const out = {};
 (async () => {
   const L = await import(%(layout)s);
   // #322: a computer's dock has no Inbox (the list dock has it), as pdEnsure.
-  const idsOf = phone => PD_IDS.filter(id => id !== 'inbox' || phone);
+  const idsOf = phone => PD_IDS.filter(id => id !== 'captures' && (id !== 'inbox' || phone));  // captures: only with Experimental on (#512)
   const lay = (w, phone) => {
     const cfg = L.makeConfig({ ids: idsOf(phone), fill: 'po-chat', defaultLayout: ctx => pdDefaultLayout(L, { ...ctx, phone }) });
     const l = L.normalizeLayout(null, { cfg, viewportPx: w });
