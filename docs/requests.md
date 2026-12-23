@@ -9,7 +9,12 @@ With [the front door](front-door.md) on, the kinds of the batches marked
 server. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
 every address that starts that way.
 
-- **read**: one answer; nothing the person or an agent did is changed.
+- **read**: one answer; nothing the person or an agent did is changed. Not
+  without any effect, though: on the way the hub may fill a cache or keep
+  something of its own. `/api/room/channel` and `/api/room/thread` can save the
+  chat's threads and with that type a notice to the PO, `/api/history/status`
+  can create the history repository, `/api/notify` and `/api/notify/status`
+  create the push key at first use.
 - **write**: changes something, or makes the hub do something.
 - **stream**: sent in pieces, as they come or as the client takes them.
 

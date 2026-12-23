@@ -54,8 +54,15 @@ servers have one set of rules and one answer.
   left work as on today's server.
 
 A few reads still pass through: one that comes with a body it should not have, a
-question (`POST`) without a length or longer than 1 MiB, and a target that is not
-a plain path (`http://host/…`, `//…`).
+question (`POST`) without a length or longer than 1 MiB, a target that is not
+a plain path (`http://host/…`, `//…`), and a request line today's server refuses
+(over 64 KiB, or not HTTP/1; for the second the client gets no answer, only the end).
+
+Three things differ from today's server, for reads and for what passes through:
+uvicorn refuses with a `400` what it cannot read (`HTTP/0.9`, a `Content-Length: +0`),
+sends no `100 Continue` before a request without a body, and gives no answer to a
+client that shuts down its sending side as soon as it has asked. No browser and no
+agent of the hub does any of them.
 
 ## How a request passes through
 

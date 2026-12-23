@@ -16,7 +16,8 @@ READ, WRITE, STREAM = "read", "write", "stream"
 DONE = ("B3", "B5")
 
 # (kind, batch, method, paths). READ: one answer, nothing the person or an
-# agent did is changed (a cache or "looked at" note may be). STREAM: sent in
+# agent did is changed. It is not pure: the hub may keep something of its own on
+# the way (document() names the ones known). STREAM: sent in
 # pieces, as they come or as the client takes them. Everything else is a WRITE.
 _LIST = (
     (READ, "B3", "GET", "/api/health /api/metrics /api/changes"),
@@ -128,7 +129,12 @@ With [the front door](front-door.md) on, the kinds of the batches marked
 server. A `HEAD` counts as the `GET` of its address. A path ending in `*` is
 every address that starts that way.
 
-- **read**: one answer; nothing the person or an agent did is changed.
+- **read**: one answer; nothing the person or an agent did is changed. Not
+  without any effect, though: on the way the hub may fill a cache or keep
+  something of its own. `/api/room/channel` and `/api/room/thread` can save the
+  chat's threads and with that type a notice to the PO, `/api/history/status`
+  can create the history repository, `/api/notify` and `/api/notify/status`
+  create the push key at first use.
 - **write**: changes something, or makes the hub do something.
 - **stream**: sent in pieces, as they come or as the client takes them.
 """]

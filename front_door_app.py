@@ -53,6 +53,7 @@ CHUNK = 1 << 16
 # as it can: each turn may wait for a busy thread to give up the interpreter.
 PIECE = 1 << 20
 STOP_S = 2.0                    # a stopping server waits this long for answers being sent
+LINE_MAX = 1 << 16              # http.server's own limit of a request line
 BODY_MAX = 1 << 20              # a question's body, held here; a longer one passes through
 # Answered on the event loop, only as a GET of exactly this path; anything else
 # about them (a HEAD, an escaped spelling) goes the way of every other request.
@@ -185,6 +186,13 @@ def _target(scope) -> str:
     if scope["query_string"]:
         raw += b"?" + scope["query_string"]
     return raw.decode("latin-1")
+
+
+def _refused(scope) -> bool:
+    """Whether today's server refuses the request line before its Handler has it
+    (a 414, a 505): it passes through, to be refused there."""
+    n = len(scope["method"]) + len(_target(scope)) + len("  HTTP/1.1\r\n")
+    return n > LINE_MAX or not scope["http_version"].startswith("1.")
 
 
 def _head_lines(scope, skip=()) -> bytes:
@@ -412,14 +420,15 @@ class Workers:
             job = None              # its answer may be megabytes
             with self._lock:
                 self._free += 1
-            try:
-                job = self._jobs.get(timeout=self.idle_s)
-            except queue.Empty:
-                with self._lock:
-                    if self._free:
-                        self._free -= 1
-                        return
-                job = self._jobs.get()      # put for this thread as it gave up
+            while job is None:
+                try:
+                    job = self._jobs.get(timeout=self.idle_s)
+                except queue.Empty:
+                    with self._lock:
+                        if self._free:
+                            self._free -= 1
+                            return
+                    # A job was put as this thread gave up: it, or another free one, takes it.
 
     async def run(self, what):
         """``what()`` on a thread; its result, or what it raised."""
@@ -463,7 +472,7 @@ class Reads:
 
     def takes(self, scope) -> bool:
         raw = scope["raw_path"]
-        if not raw.startswith(b"/") or raw.startswith(b"//"):
+        if not raw.startswith(b"/") or raw.startswith(b"//") or _refused(scope):
             return False            # today's server has its own reading of these
         if not request_kinds.moved(scope["method"], urlparse(_target(scope)).path):
             return False
@@ -484,8 +493,9 @@ class Reads:
             body, more = b"", True
             while more:
                 msg = await receive()
-                if msg["type"] != "http.request":
-                    return          # the client left before it had asked
+                if msg["type"] != "http.request":   # the client left before it had asked
+                    hub_metrics.record(hub_metrics.route_of("POST", asked.h.path), time.monotonic() - began, True)
+                    return
                 body += msg["body"]
                 more = msg["more_body"]
             asked.has_body(body)
@@ -508,7 +518,7 @@ class Native:
         self.front, self.path, self.answer, self.otherwise = front, path.encode(), answer, otherwise
 
     async def __call__(self, scope, receive, send) -> None:
-        if (scope["method"] != "GET" or scope["raw_path"] != self.path
+        if (scope["method"] != "GET" or scope["raw_path"] != self.path or _refused(scope)
                 or os.environ.get("ENSEMBLE_PTY_PREFLIGHT")):
             await self.otherwise(scope, receive, send)
             return

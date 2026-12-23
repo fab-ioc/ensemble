@@ -582,6 +582,27 @@ class FrontDoorTests(unittest.TestCase):
                     r[1].pop("connection", None)
                 self.assertEqual(a, b)
 
+    def test_a_request_line_today_refuses_is_refused(self):
+        end = b"\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        fits = 65536 - len(b"GET ?a= HTTP/1.1\r\n")
+        for path in (b"/api/version", b"/api/changes"):
+            for line, code in ((b"GET " + path + b"?a=" + b"x" * (fits - len(path)) + b" HTTP/1.1", b"200"),
+                               (b"GET " + path + b"?a=" + b"x" * (fits - len(path) + 1) + b" HTTP/1.1", b"414"),
+                               (b"GET " + path + b" HTTP/2.0", None), (b"GET " + path + b" HTTP/3.1", None)):
+                for cls in (PLAIN, self.door):
+                    with self.subTest(path=path, line=line[-12:], cls=cls.__name__), serving(cls) as s:
+                        got = self.raw(s, line + end)
+                        # Today's 505 is a page with no head; the door cannot pass that on, and closes.
+                        self.assertEqual(got.split(b" ", 2)[1] if got.startswith(b"HTTP/") else None, code)
+
+    def test_a_question_whose_client_leaves_is_counted_as_gone(self):
+        with mock.patch.object(dashboard.hub_metrics, "record") as record, serving(self.door) as s:
+            with socket.create_connection(s.server_address[:2]) as c:
+                c.sendall(b"POST /api/links/check HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\nabc")
+                time.sleep(0.2)
+            self.assertTrue(wait(lambda: record.called))
+        self.assertEqual([(c.args[0], c.args[2]) for c in record.call_args_list], [("POST /api/links/check", True)])
+
     def test_an_unchanged_page_is_a_304(self):
         with serving(self.door) as s:
             for path in ("/", "/static/hub-line.js"):
