@@ -110,7 +110,8 @@
   function schedule() {
     if (timer || probing) return;
     // A hidden tab looks once a minute; shown again, it looks at once (#485).
-    timer = setTimeout(probe, document.hidden ? Math.max(delay, 60000) : delay);
+    // Not while it holds a send: its caller gives up long before (ED-518).
+    timer = setTimeout(probe, document.hidden && !pending.length ? Math.max(delay, 60000) : delay);
     delay = Math.min(8000, delay * 2);
   }
   document.addEventListener('visibilitychange', () => {
@@ -141,6 +142,11 @@
         reject(signal.reason || new DOMException('Aborted', 'AbortError'));
       }, {once: true});
       pending.push(p);
+      if (timer && document.hidden && pending.length === 1) {   // set before there was a send to hold
+        clearTimeout(timer);
+        timer = 0;
+        schedule();
+      }
     });
   }
 
