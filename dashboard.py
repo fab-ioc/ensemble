@@ -619,6 +619,69 @@ _CODEX_SID_TRIED: dict[str, float] = {}
 _CODEX_SID_RETRY = 5.0
 
 
+# A rotation recorded without its launch time (an older record): it was noted
+# at most this long after the launch.
+ROTATION_LAUNCH_S = 600.0
+
+
+def _seat_ran(pp: dict) -> bool:
+    """Whether the seat ever had a run, by anything a run leaves on its record.
+    A draft's seat has none: it has no conversation, so none in its folder is
+    looked for. Taking one would record a person's own as the draft's, and
+    deleting the draft would then delete it (ED-524). Its ``cwd`` tells
+    nothing: a draft can have one."""
+    return any(pp.get(k) for k in ("ptyId", "pid", "lastExit", "ended", "rotations", "rotatedAt", "cleared",
+                                   "hubStarted", "specSeen", "resumedAt", "review"))
+
+
+def _seat_since(room: dict, pp: dict) -> float:
+    """When the run a Codex seat is on began, as the record tells: the earliest
+    its conversation can have started. Not the room's making once the seat was
+    rotated: a PO's room is months old, and a person starts conversations of
+    their own in the same folder meanwhile (ED-524)."""
+    at = [float(room.get("createdAt") or 0), float(pp.get("rotatedAt") or 0)]
+    rots = [r for r in pp.get("rotations") or [] if isinstance(r, dict)]
+    if rots:
+        at.append(float(rots[-1].get("startedAt") or 0)
+                  or float(rots[-1].get("at") or 0) - ROTATION_LAUNCH_S)
+    clr = [r for r in pp.get("cleared") or [] if isinstance(r, dict)]
+    if clr:
+        at.append(float(clr[-1].get("at") or 0))
+    return max(at)
+
+
+def _seat_ended(pp: dict) -> float:
+    """When the seat's terminal ended, 0.0 while it runs or when that is not
+    known (the hub went down with its terminals: nothing was written). A
+    conversation started after it is not the seat's. ``lastExit`` when it ended
+    by itself, ``ended`` once a Stop cleared that (chatroom.clear_exits); each
+    names its terminal, so one of an earlier run does not count."""
+    for ex in (pp.get("lastExit"), pp.get("ended")):
+        if isinstance(ex, dict) and ex.get("ptyId") and ex["ptyId"] == pp.get("ptyId"):
+            return float(ex.get("endedAt") or 0)
+    return 0.0
+
+
+def _codex_resume_guess(ag, room: dict, part: dict, cwd: str) -> str:
+    """The conversation a Codex seat with no id on record goes on with: the
+    newest in its folder that started during its last run, never another
+    seat's. "" for one that never had a run."""
+    if not _seat_ran(part) or not hasattr(ag, "latest_session_id_for_cwd"):
+        return ""
+    return ag.latest_session_id_for_cwd(
+        cwd, skip=_other_seats_session_ids(room, part),
+        started_since=max(0.0, _seat_since(room, part) - NEW_START_SLACK_S),
+        started_until=_seat_ended(part))
+
+
+def _terminal_since(terms: list[dict]) -> float:
+    """The earliest start among a seat's live terminals, 0.0 when one of them
+    resumed a conversation: that one is older than its terminal."""
+    if not terms or any((t.get("meta") or {}).get("resumeOf") for t in terms):
+        return 0.0
+    return min(float(t.get("created") or 0) for t in terms)
+
+
 def _backfill_codex_session_ids(room: dict) -> None:
     """Fill in a codex participant's missing ``sessionId``.
 
@@ -632,7 +695,7 @@ def _backfill_codex_session_ids(room: dict) -> None:
     """
     pending = [pp for pp in room.get("participants", [])
                if pp.get("kind") == "agent" and pp.get("agent") == "codex"
-               and (not (pp.get("sessionId") or "").strip() or _pending_new(pp))]
+               and ((not (pp.get("sessionId") or "").strip() and _seat_ran(pp)) or _pending_new(pp))]
     if not pending:
         return
     rid = room.get("id", "")
@@ -682,9 +745,17 @@ def _backfill_codex_session_ids(room: dict) -> None:
                 started = (float(new.get("sentAt") or new.get("at") or 0) - NEW_START_SLACK_S
                            if new.get("command") == "new" else 0.0)
                 sid = cx.latest_session_id_for_cwd(cwd, since=p_since, skip=avoid - {""},
-                                                   started_since=started)
+                                                   started_since=started,
+                                                   editors=new.get("command") != "new")
             else:
-                sid = cx.latest_session_id_for_cwd(cwd, since=p_since)
+                # Started while this run of the seat lasted: a conversation of
+                # the person's own in the same folder, from before it or from
+                # after its end, is not it.
+                started = max(_seat_since(room, pp), _terminal_since(
+                    [t for t in room_ptys(rid) if t.get("id") == pp.get("ptyId")]))
+                sid = cx.latest_session_id_for_cwd(
+                    cwd, since=p_since, started_until=_seat_ended(pp),
+                    started_since=started - NEW_START_SLACK_S if started else 0.0)
         except Exception:
             sid = ""
         if sid and sid not in avoid:
@@ -14737,6 +14808,10 @@ def _find_hub_own():
                 cs = agents.codex._parse_rollout(Path(path)) if path else None
             except Exception:       # noqa: BLE001
                 cs = None
+            if cs is not None and cs.subagent:      # its parent's work, no conversation of its own (ED-524)
+                return True
+            if cs is not None and cs.hub_brief:     # a one-agent task's, on no record
+                return True
             if cs is not None:
                 first, cwd = cs.first, cs.cwd or cwd
             one_shot = lambda: loose_sessions.codex_one_shot(path)     # noqa: E731
@@ -16444,7 +16519,7 @@ state_db.FACTS = inbox_facts.FACTS
 
 # Per room, by its revision (#256): what the task list works out of a room
 # that has not changed since the last list (every 2 s) is not worked out again.
-_HOLDS: dict[str, tuple[str, tuple[set, set, set]]] = {}
+_HOLDS: dict[str, tuple[str, tuple[set, set, set, set, list]]] = {}
 _FACTS: dict[str, tuple[str, dict]] = {}
 _COLD_ROWS: dict[str, tuple[tuple, dict]] = {}
 
@@ -16468,11 +16543,51 @@ def _register_cache_readings() -> None:
 _register_cache_readings()
 
 
-def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set, set, set]]:
-    """Each room's agent conversations and folders (which make no rows of
-    their own) and the conversations its seats left behind (rotations,
-    switches, handovers, reviews, an agent taken off it):
-    {room id: (session ids, normalized folders, past session ids)}."""
+def _codex_awaits(room: dict, pp: dict) -> tuple | None:
+    """A Codex seat whose conversation's id is not known yet (Codex prints it
+    nowhere, _backfill_codex_session_ids finds it): (normalized folder, started
+    since, until when it is waited for, identity, its recorded terminal, when
+    that ended). None for any other seat."""
+    new = _pending_new(pp)
+    if pp.get("agent") != "codex" or not pp.get("cwd") or ((pp.get("sessionId") or "").strip() and not new):
+        return None
+    since = float((new and (new.get("sentAt") or new.get("at"))) or _seat_since(room, pp))
+    until = float(new.get("at") or 0) + PENDING_NEW_MAX_S if new else float("inf")
+    return (_norm_folder(pp["cwd"]), since - NEW_START_SLACK_S, until,
+            pp.get("identity") or "", pp.get("ptyId") or "", _seat_ended(pp))
+
+
+# How long after its terminal ended a Codex seat's id is still waited for.
+CODEX_ID_GRACE_S = 60.0
+
+
+def _codex_awaited(rid: str, wait: tuple, terms: dict | None, now: float) -> float | None:
+    """Since when the conversations in a waiting seat's folder may be its own
+    (`wait`: _codex_awaits), or None when it waits no longer: only a seat that
+    runs, or ended just now, still gets an id. A stopped one never does, and
+    must not hide the person's own for good. ``terms``: the live terminals by
+    (room, identity); None when they could not be read, and then a seat not
+    known to have ended counts as running."""
+    _folder, since, until, ident, pty, ended = wait
+    if now >= until:
+        return None
+    mine = (terms or {}).get((rid, ident)) or []
+    if mine:
+        started = _terminal_since(mine)
+        return max(since, started - NEW_START_SLACK_S) if started else since
+    if (terms is None and pty and not ended) or (ended and now < ended + CODEX_ID_GRACE_S):
+        return since
+    return None
+
+
+def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set, set, set, set, list]]:
+    """Each room's agent conversations (which make no rows of their own), its
+    agents' folders, the conversations its seats left behind (rotations,
+    switches, handovers, reviews, an agent taken off it), those of the folders
+    the hub made for it (a worktree, a copy, a seat's own folder), and its
+    Codex seats without an id yet (_codex_awaits):
+    {room id: (session ids, normalized folders, past session ids, made folders,
+    awaits)}."""
     out = {}
     for rm in rooms:
         rid = rm["id"]
@@ -16482,16 +16597,24 @@ def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set,
             out[rid] = hit[1]
             continue
         note_session_owners(rm)
-        sids, cwds = set(), set()
+        sids, cwds, made, awaits = set(), set(), set(), []
+        own_copy = (rm.get("workspace") or {}).get("mode") in ("worktree", "copy")
         for pp in rm.get("participants") or []:
             if not isinstance(pp, dict) or pp.get("kind") != "agent":
                 continue
             if pp.get("sessionId"):
                 sids.add(pp["sessionId"])
             if pp.get("cwd"):
-                cwds.add(os.path.normcase(os.path.normpath(pp["cwd"])))
+                cwd = _norm_folder(pp["cwd"])
+                cwds.add(cwd)
+                if own_copy or (rm.get("cwd") and pp.get("identity")
+                                and cwd == _norm_folder(os.path.join(rm["cwd"], pp["identity"]))):
+                    made.add(cwd)
+            wait = _codex_awaits(rm, pp)
+            if wait:
+                awaits.append(wait)
         past = {x["sessionId"] for x in room_past_sessions(rm)}
-        out[rid] = (sids | past, cwds, past)
+        out[rid] = (sids | past, cwds, past, made, awaits)
         if rev:
             _HOLDS[rid] = (rev, out[rid])
     for gone in [r for r in _HOLDS if r not in out]:
@@ -16537,17 +16660,32 @@ def _cut_task_rows(room_rows: list[dict], n: int) -> list[dict]:
 _PAST_FOUND: dict[str, list[dict]] | None = None     # None: no load yet
 
 
-def _loose_filter(rooms: list[dict]):
-    """``hidden(first, cwd, one_shot)``: whether a conversation no room holds
-    is the hub's, a test's or a probe's rather than a person's
-    (loose_sessions.reason, #350). ``one_shot()`` may read the file; it is
-    asked only when nothing else told."""
+def _loose_folders(rooms: list[dict]) -> tuple[list[str], frozenset]:
+    """The projects' own folders, and the tasks' (loose_sessions.task_folders)."""
     try:
         projects = load_projects()
     except Exception:       # noqa: BLE001
         projects = []
     pdirs = [f for p in projects for f in (p.get("path") or "", p.get("home") or "") if f]
-    tdirs = loose_sessions.task_folders(rooms, pdirs, HOME, PROJECTS_ROOT)
+    return pdirs, loose_sessions.task_folders(rooms, pdirs, HOME, PROJECTS_ROOT)
+
+
+def _hub_only_folders(cwds: set[str], made: set[str], pdirs: list[str], tdirs: frozenset) -> set[str]:
+    """Of the agents' folders, those no person works in: what the hub made for
+    a task. A project's folder, or any other folder a task or PO was pointed
+    at, is a person's too: their own conversations there stay listed (ED-524)."""
+    theirs = {_norm_folder(p) for p in pdirs}
+    tops = tdirs | {_norm_folder(str(CS_ROOT)), _norm_folder(str(DASHBOARD_DIR))}
+    return {c for c in cwds if c not in theirs and (c in made or loose_sessions._within(c, tops))}
+
+
+def _loose_filter(rooms: list[dict], folders: tuple | None = None):
+    """``hidden(first, cwd, one_shot)``: whether a conversation no room holds
+    is the hub's, a test's or a probe's rather than a person's
+    (loose_sessions.reason, #350). ``one_shot()`` may read the file; it is
+    asked only when nothing else told. ``folders``: _loose_folders, when the
+    caller has them."""
+    pdirs, tdirs = folders or _loose_folders(rooms)
 
     def hidden(first: str, cwd: str, one_shot=None) -> bool:
         return bool(loose_sessions.reason(first, cwd, hub_words=_hub_words_kind, one_shot=one_shot,
@@ -16572,7 +16710,8 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     archived_set = load_archived()
     jira_links = load_jira_links()
     jira_unlinks = load_jira_unlinks()
-    # What the hub's tasks hold: each agent's conversation and folder. Those
+    # What the hub's tasks hold: each agent's conversations, and the folders
+    # the hub made for them (not one a person works in too, ED-524). Those
     # never make a row of their own (the task is the row), and owners, reviewers
     # and PO rotations write many transcripts a day, so they must not use up the
     # window either: it counts the rows kept, not the files looked at. Read
@@ -16591,10 +16730,31 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     collab_sids: set[str] = set()
     collab_cwds: set[str] = set()
     holds = _room_holds(rooms, revs)
+    made_cwds: set[str] = set()
+    # What this hub's terminals run: an agent just launched is on no record yet.
+    terms: dict[tuple[str, str], list[dict]] | None = {}
+    try:
+        running = ptyrun.list_sessions()
+    except Exception:       # noqa: BLE001 — the terminal host is away: the list still comes
+        running, terms = [], None
+    for info in running:
+        meta = info.get("meta") or {}
+        if info.get("alive") and meta.get("room"):
+            terms.setdefault((meta["room"], meta.get("identity") or ""), []).append(info)
+            collab_sids |= {meta.get("sessionId") or "", meta.get("resumeOf") or ""} - {""}
+    # Folder -> since when a Codex seat there runs without its id known.
+    codex_awaits: dict[str, float] = {}
     for rm in rooms:
-        sids, cwds, _past = holds[rm["id"]]
+        sids, cwds, _past, made, awaits = holds[rm["id"]]
         collab_sids |= sids
         collab_cwds |= cwds
+        made_cwds |= made
+        for wait in awaits:
+            since = _codex_awaited(rm["id"], wait, terms, time.time())
+            if since is not None:
+                codex_awaits[wait[0]] = min(since, codex_awaits.get(wait[0], since))
+    folders = _loose_folders(rooms)
+    collab_cwds = _hub_only_folders(collab_cwds, made_cwds, *folders)
     # A PO's conversations from before its room recorded them, by their
     # folder and first words (old_po_room): {roomId: [row]}, for its list of
     # past conversations, and off the board.
@@ -16609,7 +16769,7 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
         collab_sids |= chatroom.gone_sessions()
     except Exception:       # noqa: BLE001 — the words below still tell most
         pass
-    hidden = _loose_filter(rooms)
+    hidden = _loose_filter(rooms, folders)
 
     def _held(sid: str, cwd: str) -> bool:
         return sid in collab_sids or _norm_cwd(cwd or ".") in collab_cwds
@@ -16756,10 +16916,19 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
 
     # The same window as above: a task's rollouts and empty shells do not count.
     def _codex_hidden(cs) -> bool:
-        return hidden(cs.first, cs.cwd, lambda: loose_sessions.codex_one_shot(cs.transcript_path))
+        # A one-agent task's, also when no one opened its chat and its id is on
+        # no record: the hub's note ends its first message (ED-524).
+        return cs.hub_brief or hidden(cs.first, cs.cwd, lambda: loose_sessions.codex_one_shot(cs.transcript_path))
+
+    def _codex_unclaimed(cs) -> bool:
+        """It may be the conversation of a Codex seat just launched in a folder
+        a person works in too, whose id is not known yet: no row until it is.
+        One started before the seat, or in an editor, is the person's."""
+        since = codex_awaits.get(_norm_cwd(cs.cwd)) if codex_awaits else None
+        return since is not None and cs.started_at >= since and not agents.codex.from_editor(cs.transcript_path)
 
     def _codex_dropped(cs) -> bool:
-        return (_held(cs.session_id, cs.cwd)
+        return (_held(cs.session_id, cs.cwd) or _codex_unclaimed(cs)
                 or (cs.turns == 0 and not labels.get(cs.session_id)
                     and cs.session_id not in archived_set
                     and _norm_cwd(cs.cwd) not in codex_live)
@@ -16775,7 +16944,7 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     _claimed_cwds: set[str] = set()
     for cs in codex_sessions:
         sid = cs.session_id
-        if sid in seen or _held(sid, cs.cwd):
+        if sid in seen or _held(sid, cs.cwd) or _codex_unclaimed(cs):
             continue
         # A live launch record for this cwd (not yet claimed by a newer session
         # in the newest-first list) makes this the live session for that folder.
@@ -21145,7 +21314,7 @@ def _stop_task_locked(rid: str) -> bool:
     # and a later Start checks its folder again.
     chatroom.patch_room(rid, stoppedAt=time.time(), folderMissing=None)
     pacing.cancel_hold(room)            # a task waiting for the brake stays stopped
-    chatroom.clear_exits(rid)
+    chatroom.clear_exits(rid, ended=pids)
     running_rooms.note_stopped(rid)     # stopped on purpose: a cold start leaves it
     hub_typing.forget_room(rid)         # and no hub-typing alarm names it any more
     restore_problems.clear(rid)         # nor a restart that could not bring it back
@@ -24592,9 +24761,7 @@ class Handler(BaseHTTPRequestHandler):
         if agent_key == "codex":
             argv = (["codex", "-c", "check_for_update_on_startup=false"] + codex_mcp
                     + _codex_task_args(room_full) + _codex_model_args(model, effort))
-            codex_sid = part.get("sessionId") or (
-                ag.latest_session_id_for_cwd(cwd)
-                if hasattr(ag, "latest_session_id_for_cwd") else "")
+            codex_sid = part.get("sessionId") or _codex_resume_guess(ag, room_full, part, cwd)
             if codex_sid:
                 argv += ["resume", codex_sid]   # subcommand goes last
                 meta["resumeOf"] = codex_sid    # lost_sessions.on_death reads it
