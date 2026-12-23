@@ -97,9 +97,8 @@ def note(kind: str, id: str = "") -> int:
     return revision()
 
 
-def shared_from(floor: int) -> None:
-    """The copies share the counter from here on (dashboard.main, once
-    copies.start is through): numbers up to ``floor`` are too old."""
+def _shared_from(floor: int) -> None:
+    """The copies share the counter from here on: numbers up to ``floor`` are too old."""
     global _REV, _FLOOR
     with _COND:
         _RING.clear()
@@ -122,7 +121,7 @@ def _took(rows: list[tuple[int, str, str]]) -> None:
         _COND.notify_all()
 
 
-copies.CHANGES = (_news, _took)
+copies.CHANGES = (_news, _took, _shared_from)
 
 
 _LAST: dict[str, bytes | frozenset] = {}    # what each note_new key held: a digest, or the frozenset itself

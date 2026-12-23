@@ -28,6 +28,7 @@ import errno
 import json
 import mmap
 import os
+import secrets
 import sqlite3
 import struct
 import threading
@@ -146,13 +147,16 @@ class Lock:
     """``threading.Lock()`` (or ``RLock()``) that holds between copies too.
 
     ``forget``: called by whoever takes it after another copy held it, before
-    anything else is read: drop what this copy remembers of the files it guards."""
+    anything else is read: drop what this copy remembers of the files it guards.
+    ``long``: held for minutes, so a change noted under it is told at once."""
 
-    def __init__(self, name: str, reentrant: bool = False, forget=None):
+    def __init__(self, name: str, reentrant: bool = False, forget=None, long: bool = False):
         self.name = name
         self.inner = threading.RLock() if reentrant else threading.Lock()
         self.forget = forget
+        self.long = long
         self.tables: list = []
+        self.holder: _Thread | None = None      # who has it, when the changes noted meanwhile wait for it
         self.depth = 0              # changed by the holder only
         self.filed: _Shared | None = None
         self.seen = 0
@@ -186,9 +190,13 @@ class Lock:
         self.depth = 1
         if shared is not None:
             self.catch_up(shared)
+            if self.tables and not self.long:
+                self.holder = _me()
+                self.holder.locks += 1
         return True
 
     def release(self) -> None:
+        notes = ()
         if self.depth == 1 and self.filed is not None:
             shared = self.filed
             for t in self.tables:
@@ -197,12 +205,19 @@ class Lock:
                 self.seen = shared.bump(self.slot)
             self.filed = None
             shared.unlock(self.at)
+            holder, self.holder = self.holder, None
+            if holder is not None:
+                holder.locks -= 1
+                if not holder.locks and holder.notes:
+                    notes, holder.notes = holder.notes, []
         self.depth -= 1
         try:
             self.inner.release()
         except RuntimeError:        # not held, or not by this thread
             self.depth += 1
             raise
+        if notes:
+            _tell(notes)
 
     __enter__ = acquire
 
@@ -246,8 +261,26 @@ class Lock:
                 t.publish(shared, held=True)
 
 
-def RLock(name: str, forget=None) -> Lock:  # noqa: N802 — reads like threading.RLock
-    return Lock(name, reentrant=True, forget=forget)
+def RLock(name: str, forget=None, long: bool = False) -> Lock:  # noqa: N802 — reads like threading.RLock
+    return Lock(name, reentrant=True, forget=forget, long=long)
+
+
+class _Thread:
+    """What one thread holds: a change noted under a lock with tables is told
+    once the last of them is let go of, when the tables are handed on."""
+    __slots__ = ("locks", "notes")
+
+    def __init__(self):
+        self.locks, self.notes = 0, []
+
+
+_LOCAL = threading.local()
+
+
+def _me() -> _Thread:
+    if not hasattr(_LOCAL, "me"):
+        _LOCAL.me = _Thread()
+    return _LOCAL.me
 
 
 # ---------------------------------------------------------------------------
@@ -330,12 +363,14 @@ class Table:
             self.loaded(k)
 
 
-def share(name: str, lock: Lock, data, *, encode=None, decode=None, own: bool = False, loaded=None) -> Table:
+def share(name: str, lock: "Lock | None", data, *, encode=None, decode=None, own: bool = False, loaded=None) -> Table:
     """``data`` (a dict or set, changed under ``lock``) is the same in every
-    copy. Values are JSON, tuples and sets; for others ``encode(value)`` and
+    copy. ``lock`` None: it is changed without one, and the follower alone
+    hands it on. Values are JSON, tuples and sets; for others ``encode(value)`` and
     ``decode(plain, the value here or None)``. ``own``: a row speaks of work of
-    the copy that wrote it and goes when that copy dies. ``loaded(key)`` is
+    the copy that made it (whoever changed it since) and goes when that copy dies. ``loaded(key)`` is
     called after another copy's change is in, under the lock."""
+    lock = lock or Lock("table:" + name)
     t = Table(name, lock, data, encode, decode, own, loaded)
     lock.tables.append(t)
     if lock not in _LOCKS:
@@ -347,15 +382,16 @@ class Signal:
     """:meth:`touch`, called once a file is saved: ``changed(key)`` is called in
     every other copy, before it next holds ``lock`` and at the latest FOLLOW_S
     later, and before the page of that copy hears of a change noted after it.
-    ``changed`` may be called without ``lock``."""
+    ``changed`` may be called without ``lock``. Several locks: a tuple."""
     own = False
 
-    def __init__(self, name: str, lock: Lock, changed):
+    def __init__(self, name: str, lock: "Lock | tuple", changed):
         self.name, self.changed = name, changed
         self.rev = self.seen = 0
         self.slot = _slot("table:" + name)
         self.guard = threading.Lock()
-        lock.tables.append(self)
+        for one in lock if isinstance(lock, tuple) else (lock,):
+            one.tables.append(self)
         _SIGNALS.append(self)
 
     def touch(self, key: str) -> None:
@@ -396,11 +432,12 @@ def _slot(name: str) -> int:
 
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS shared(name TEXT, key TEXT, value TEXT, copy INTEGER, own INTEGER, rev INTEGER,
+CREATE TABLE IF NOT EXISTS shared(name TEXT, key TEXT, value TEXT, copy INTEGER, owner INTEGER, rev INTEGER,
                                   PRIMARY KEY(name, key)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS shared_rev ON shared(name, rev);
 CREATE TABLE IF NOT EXISTS seq(n INTEGER);
-CREATE TABLE IF NOT EXISTS copies(copy INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER, port INTEGER, started REAL);
+CREATE TABLE IF NOT EXISTS copies(copy INTEGER PRIMARY KEY AUTOINCREMENT, pid INTEGER, port INTEGER, started REAL, booted INTEGER);
+CREATE TABLE IF NOT EXISTS run(id TEXT, started REAL);
 CREATE TABLE IF NOT EXISTS changes(rev INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, id TEXT);
 """
 
@@ -450,13 +487,15 @@ class _Shared:
         c.execute("BEGIN IMMEDIATE")
         if first:
             last = c.execute("SELECT seq FROM sqlite_sequence WHERE name='changes'").fetchone()
-            for t in ("shared", "seq", "copies", "changes", "sqlite_sequence"):
+            for t in ("shared", "seq", "copies", "run", "changes", "sqlite_sequence"):
                 c.execute(f"DELETE FROM {t}")
             # From the clock: never a number of the copies before (marks, pages).
             c.execute("INSERT INTO seq VALUES(?)", (int(time.time() * 1000),))
             seed = max(int(time.time() * 1000), last[0] + 1 if last else 0)
             c.execute("INSERT INTO sqlite_sequence VALUES('changes', ?)", (seed,))
-        self.copy = c.execute("INSERT INTO copies(pid, port, started) VALUES(?,?,?)",
+            c.execute("INSERT INTO run VALUES(?,?)", (secrets.token_hex(8), time.time()))
+        self.run = c.execute("SELECT id, started FROM run").fetchone()
+        self.copy = c.execute("INSERT INTO copies(pid, port, started, booted) VALUES(?,?,?,0)",
                               (os.getpid(), port, time.time())).lastrowid
         self.lock(_COPY0 + self.copy, True, None)       # before the others can see it and take it for dead
         c.execute("COMMIT")
@@ -568,8 +607,10 @@ class _Shared:
         try:
             with self._change() as c:
                 rev = self._next()
-                c.executemany("INSERT OR REPLACE INTO shared VALUES(?,?,?,?,?,?)",
-                              [(table.name, k, v, self.copy, int(table.own), rev) for k, v in rows])
+                c.executemany("INSERT INTO shared VALUES(?,?,?,?,?,?) ON CONFLICT(name, key) DO UPDATE SET "
+                              "owner=CASE WHEN value IS NULL THEN excluded.owner ELSE owner END, "
+                              "value=excluded.value, copy=excluded.copy, rev=excluded.rev",
+                              [(table.name, k, v, self.copy, self.copy if table.own else 0, rev) for k, v in rows])
             self.mark(table.slot, rev)      # after the commit: who sees it finds the rows
             return True
         except sqlite3.Error:
@@ -627,9 +668,9 @@ class _Shared:
                 continue
             with self._change() as c:
                 rev = self._next()
-                names = [n for n, in c.execute("SELECT DISTINCT name FROM shared WHERE copy=? AND own=1 "
+                names = [n for n, in c.execute("SELECT DISTINCT name FROM shared WHERE owner=? "
                                                "AND value IS NOT NULL", (copy,))]
-                c.execute("UPDATE shared SET value=NULL, copy=0, rev=? WHERE copy=? AND own=1 AND value IS NOT NULL",
+                c.execute("UPDATE shared SET value=NULL, copy=0, rev=? WHERE owner=? AND value IS NOT NULL",
                           (rev, copy))
                 c.execute("DELETE FROM copies WHERE copy=?", (copy,))
             for n in names:
@@ -647,7 +688,7 @@ class _Shared:
         _give_back(self)
 
 
-CHANGES: tuple = ()                 # changes.py: (what is new, take it in)
+CHANGES: tuple = ()                 # changes.py: (what is new, take it in, from this number on)
 _FILES: dict[str, object] = {}      # path -> the open lock file: never closed, see _Shared
 
 
@@ -682,6 +723,8 @@ def start(state_dir: Path, port: int = 0) -> int:
                     t.base = {}
         for t in _SIGNALS:
             t.rev, t.seen = 0, shared.count(t.slot)     # nothing is remembered yet
+        if CHANGES:
+            CHANGES[2](shared.floor)
         _ON = shared
         shared.thread.start()
     return _ON.copy
@@ -718,9 +761,38 @@ def peers() -> list[dict]:
     if shared is None:
         return []
     with shared.db:
-        rows = shared.conn.execute("SELECT copy, pid, port, started FROM copies ORDER BY copy").fetchall()
-    return [{"copy": c, "pid": pid, "port": port, "startedAt": at, "me": c == shared.copy}
-            for c, pid, port, at in rows if shared.alive(c)]
+        rows = shared.conn.execute("SELECT copy, pid, port, started, booted FROM copies ORDER BY copy").fetchall()
+    return [{"copy": c, "pid": pid, "port": port, "startedAt": at, "booted": bool(up), "me": c == shared.copy}
+            for c, pid, port, at, up in rows if shared.alive(c)]
+
+
+def booted() -> None:
+    """This copy is through the steps that must run once before any request."""
+    shared = _ON
+    if shared is not None:
+        with shared._change() as c:
+            c.execute("UPDATE copies SET booted=1 WHERE copy=?", (shared.copy,))
+
+
+def lead_or_booted() -> bool:
+    """At the start: True for the copy that runs those steps. Any other waits
+    here until a copy is through them, and gets False."""
+    while not lead():
+        if any(p["booted"] for p in peers()):
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def run() -> tuple[str, float]:
+    """Of all the copies: a name for this run of the hub, and when its first
+    copy started. ("", 0.0) alone."""
+    return _ON.run if _ON is not None else ("", 0.0)
+
+
+def floor() -> int:
+    """The oldest revision "what changed since" can be answered from here."""
+    return _ON.floor if _ON is not None else 0
 
 
 def health() -> dict:
@@ -728,10 +800,25 @@ def health() -> dict:
 
 
 def add_change(kind: str, id: str) -> int:
-    """changes.note when shared: the revision every copy knows it by."""
-    shared = _ON
-    with shared.db:
-        rev = shared.conn.execute("INSERT INTO changes(kind, id) VALUES(?,?)", (kind, id)).lastrowid
+    """changes.note when shared. The revision every copy knows it by; 0 when it
+    is told later, once this thread lets go of the locks it holds."""
+    me = _me()
+    if me.locks:
+        me.notes.append((kind, id))
+        return 0
+    return _tell([(kind, id)])
+
+
+def _tell(notes: list[tuple[str, str]]) -> int:
+    shared, rev = _ON, 0
+    if shared is None:
+        return rev
+    try:
+        with shared._change() as c:
+            for row in dict.fromkeys(notes):
+                rev = c.execute("INSERT INTO changes(kind, id) VALUES(?,?)", row).lastrowid
+    except sqlite3.Error:
+        _failed("noting a change")
     shared.wake.set()
     return rev
 

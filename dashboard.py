@@ -125,6 +125,7 @@ import bringfiles
 import fslinks
 import chat_log
 import chatroom
+import copies
 # The PO's timed progress digest (only when something changed).
 import digest
 import board
@@ -2476,6 +2477,9 @@ _SETTINGS_DEFAULTS = {
     # The new front door (front_door.py, docs/front-door.md) on the hub's port.
     # Read when the hub starts; not in Settings, ENSEMBLE_FRONT_DOOR wins over it.
     "frontDoor": False,
+    # Several copies of the hub on one state (copies.py, docs/copies.md). Read
+    # when the hub starts; not in Settings, ENSEMBLE_SHARED_STATE wins over it.
+    "sharedState": False,
     "startAtSignIn": False,
     "notifyDeviceChoices": {},
 }
@@ -3430,7 +3434,7 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                 continue
             v = 0 if v <= 0 else max(5, min(1440, v))
         if k in ("backupEnabled", "rtkForTasks", "cheapReader", "planPicture", "paceWeek",
-                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "startAtSignIn",
+                 "setupWizardPending", "setupWizardDone", "remoteAccessEnabled", "frontDoor", "sharedState", "startAtSignIn",
                  "experimental", "database", "indexer", "scheduler"):
             v = bool(v)
         if k in READ_SETTINGS and v not in db_lists.MODES:
@@ -18154,6 +18158,9 @@ def _count_local_ptys() -> None:
     ptyrun.create, ptyrun.kill = create, kill
 
 
+_ATTACH_LOCK = copies.Lock("dashboard.attach", long=True)
+
+
 def attach_pty_host() -> None:
     """The web hub must serve even when the detached PTY owner fails."""
     global _PTY_HOST_MODE, _BOOT_HOST_UNKNOWN, _BOOT_HOST_EXISTED, _PTY_HOST_CLIENT
@@ -21060,7 +21067,8 @@ def health_payload() -> dict:
     return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
             "database": database_health(), "indexer": index_reader.health(),
-            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health()}
+            "scheduler": scheduler_hub.health(), "frontDoor": front_door.health(),
+            **({"copies": copies.health()} if copies.on() else {})}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28650,6 +28658,166 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
         raise PortTaken(errno.EADDRINUSE, msg) from e
 
 
+def share_state(port: int) -> None:
+    """Several copies of the hub on this state (copies.py): on when the
+    ``sharedState`` setting or ENSEMBLE_SHARED_STATE says so."""
+    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not copies.wanted(load_settings().get("sharedState")):
+        return
+    n = copies.start(DASHBOARD_DIR, port)
+    print(f"[copies] this is copy {n} of the hub on {DASHBOARD_DIR}", flush=True)
+
+
+def _once_before_requests() -> None:
+    """The steps of a start that change the state: by one copy of the hub,
+    before any copy answers a request."""
+    startup.step("Tidying renamed sessions")
+    cleaned = cleanup_rename_artifacts()
+    if cleaned:
+        print(f"cleaned up {cleaned} rename artifact session(s)", flush=True)
+    startup.step("Installing the agent skills")
+    # Refresh the agent skills (the 'ensemble' skill teaches agents the task
+    # tools) into each installed agent's user-level skills folder.
+    try:
+        for pth in install_agent_skills():
+            print(f"installed agent skill: {pth}", flush=True)
+    except Exception as e:
+        print(f"agent skill install skipped: {e}", flush=True)
+    startup.step("Numbering tasks")
+    # Tasks from before numbers existed get theirs, and every project a key.
+    try:
+        done = backfill_task_numbers()
+        if done["numbered"] or done["keys"]:
+            print(f"task numbers: {done['numbered']} task(s) numbered, {done['keys']} project key(s) set", flush=True)
+        for r in done["renumbered"]:
+            was = f"#{r['old']} -> " if r["old"] else ""
+            print(f"task numbers: {r['project']}: {r['id']} \u201c{r['title'][:60]}\u201d {was}#{r['no']} ({r['why']})",
+                  flush=True)
+    except Exception as e:
+        print(f"task numbers backfill skipped: {e}", flush=True)
+    startup.step("Moving finished tasks to In review")
+    # After the terminals are attached, so a running task reads as running.
+    try:
+        for name, n in sorted(settle_finished_at_start().items()):
+            print(f"finished tasks moved to In review: {name}: {n}", flush=True)
+    except Exception as e:
+        print(f"finished tasks not moved to In review: {e!r}", flush=True)
+    # Seats an older hub moved to its fallback folder (~/cs) when a worktree
+    # task's folder was missing go back to the task's folder (ED-344). Once
+    # per seat: a repaired seat is the task's folder. A running one is left.
+    try:
+        for r in seat_folders.repair_at_start():
+            what = f"left ({r['skipped']})" if r.get("skipped") else f"-> {r['now']}"
+            print(f"seat folders: {r['room']} #{r.get('no') or '?'} {r['identity']}: "
+                  f"{r['was']} {what}", flush=True)
+    except Exception as e:
+        print(f"seat folders not repaired: {e!r}", flush=True)
+
+    startup.step("Updating questions and points")
+    # Answers recorded before an ask of two questions became two asks (#195)
+    # move to the ask they answer, before any answer can come in.
+    asks.realign_all()
+    # Needs you (#209): answers older than three days, and than the person's
+    # latest message, close once (the backlog of ticks the old list held).
+    points.migrate_all()
+
+
+def _start_every_copy() -> None:
+    """What each copy of the hub needs running for its own requests."""
+
+
+def _start_once() -> None:
+    """The schedulers and all else that must run in one copy of the hub only."""
+    threading.Thread(target=_warm_saver, name="warm-saver", daemon=True).start()
+    threading.Thread(target=_launch_file_pruner, name="launch-file-pruner", daemon=True).start()
+    threading.Thread(target=_prune_auto_loop, name="prune-auto", daemon=True).start()
+
+    # Projects backup: the app owns the projects-root repo. Init it now
+    # (idempotent; remote only if configured) and start the scheduler, which
+    # re-reads settings every tick so changes apply without a restart.
+    try:
+        backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
+        _bs = load_settings()
+        _r = backup.ensure_repo(PROJECTS_ROOT, _bs.get("backupRemote", ""))
+        if _r.get("notes"):
+            print("projects backup: " + "; ".join(_r["notes"]), flush=True)
+    except Exception as e:
+        print(f"projects backup init skipped: {e}", flush=True)
+
+    def _backup_config():
+        s = load_settings()
+        return (PROJECTS_ROOT, s.get("backupRemote", ""), s.get("backupIntervalMin", 60),
+                bool(s.get("backupEnabled")))
+    backup.start_scheduler(_backup_config, _export_task_chats)
+
+    # Documents projects: every version of every file, snapshotted on its own
+    # thread (a task's turn or report, a scan every few minutes, Snapshot now).
+    file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
+    start_name_notes()
+    checkpoint_scheduler()
+
+    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
+
+    # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
+    usage.start_scheduler()
+
+    # The PO's progress digest: checks each project with a PO on its interval,
+    # wakes the PO only when something changed.
+    digest.start_scheduler()
+    # The database beside the files (#491), when its setting is on, and the
+    # indexer helper (#493).
+    index_reader.HUB = capture_jobs.HUB = True
+    switch_database()
+    # The scheduler helper (#499), when its setting is on: it asks for the
+    # jobs of the loops started here, which then leave them to it.
+    scheduler_hub.HUB = True
+    switch_scheduler()
+    # Services (#437, service_hub.py): each one that is on is checked on its
+    # schedule, only while Experimental is on.
+    service_hub.start_scheduler()
+
+    # The PO's rotation: a fresh session from its handover when it gets long.
+    rotation.start_scheduler()
+
+    # Notifications on the person's devices: new Inbox cards, PO replies (#359).
+    try:
+        notify.start()
+    except Exception as e:      # noqa: BLE001 — the hub runs without them
+        print(f"notify off: {e!r}", flush=True)
+
+    # Goals for the tasks that have none, written once from their specs (#316).
+    task_brief.start_backfill()
+
+    # A message typed into an agent that never took it in: typed again once
+    # it is idle, then shown as not delivered (sends.py).
+    sends.start_redeliverer()
+
+    # The restart monitor tells working agents, watches them and restarts
+    # when all are ready.
+    restart_drain.start_monitor(restart_drain.drain_tick)
+
+    # The move check (#331): code folders, task folders, worktrees and
+    # conversations the state copied from another machine still points at
+    # there. Repaired where safe before any room comes back below.
+    if not os.environ.get("ENSEMBLE_NO_MOVE_CHECK"):
+        try:
+            move_check.run_check(repair=True)
+        except Exception as e:      # noqa: BLE001 — never stops the hub
+            print(f"[move] check skipped: {e!r}", flush=True)
+
+    # A cold start (the machine booted, the PTY host died) brings back the
+    # rooms that were running, as a restart would (P190).
+    start_boot_restore()
+
+
+def _await_lead() -> None:
+    """In a copy that does not lead: takes the schedulers over when the lead ends."""
+    while not copies.lead():
+        time.sleep(1)
+    print("[copies] the copy that ran the schedulers ended: this one runs them now", flush=True)
+    chatroom.CARDS_WRITER = True
+    _start_once()
+
+
 def main():
     global _BIND_OVERRIDE
     global _LOG_FILE, ACCESS_TOKEN, HUB_PORT, HubServer
@@ -28733,6 +28901,7 @@ def main():
     # Before any state is written: a rebuild of the files asks this whether a
     # hub runs, whatever started it and on whatever port (ED-491).
     state_db.mark_running(DASHBOARD_DIR)
+    share_state(port)
     # Starting before the first socket is bound: a probe between the bind and
     # the steps must never see "ready" (ED-227).
     startup.begin(steps=7)
@@ -28834,6 +29003,7 @@ def main():
             return
 
     startup.step("Opening the saved state")
+    lead = copies.lead_or_booted()
     # Moving from claude-dashboard: copy its state in once, and say so in the
     # log, however this hub was started (see legacy_install).
     try:
@@ -28853,155 +29023,37 @@ def main():
     # This process is a hub: from here its launches start real agents. Never
     # earlier, and never in a test's in-process hub (agent_launch.py).
     agent_launch.allow()
-    chatroom.CARDS_WRITER = True    # and it keeps the finished tasks' cards file
-    attach_pty_host()
+    chatroom.CARDS_WRITER = lead    # and one keeps the finished tasks' cards file
+    with _ATTACH_LOCK:              # one copy starts the host, the others find it
+        attach_pty_host()
     # Cold or warm start, decided before startup.booted() lets a request launch.
     note_host_at_attach()
     running_rooms.activate()     # this process keeps the running-rooms record
 
-    startup.step("Tidying renamed sessions")
-    cleaned = cleanup_rename_artifacts()
-    if cleaned:
-        print(f"cleaned up {cleaned} rename artifact session(s)", flush=True)
-    startup.step("Installing the agent skills")
-    # Refresh the agent skills (the 'ensemble' skill teaches agents the task
-    # tools) into each installed agent's user-level skills folder.
-    try:
-        for pth in install_agent_skills():
-            print(f"installed agent skill: {pth}", flush=True)
-    except Exception as e:
-        print(f"agent skill install skipped: {e}", flush=True)
-    startup.step("Numbering tasks")
-    # Tasks from before numbers existed get theirs, and every project a key.
-    try:
-        done = backfill_task_numbers()
-        if done["numbered"] or done["keys"]:
-            print(f"task numbers: {done['numbered']} task(s) numbered, {done['keys']} project key(s) set", flush=True)
-        for r in done["renumbered"]:
-            was = f"#{r['old']} -> " if r["old"] else ""
-            print(f"task numbers: {r['project']}: {r['id']} \u201c{r['title'][:60]}\u201d {was}#{r['no']} ({r['why']})",
-                  flush=True)
-    except Exception as e:
-        print(f"task numbers backfill skipped: {e}", flush=True)
-    startup.step("Moving finished tasks to In review")
-    # After the terminals are attached, so a running task reads as running.
-    try:
-        for name, n in sorted(settle_finished_at_start().items()):
-            print(f"finished tasks moved to In review: {name}: {n}", flush=True)
-    except Exception as e:
-        print(f"finished tasks not moved to In review: {e!r}", flush=True)
-    # Seats an older hub moved to its fallback folder (~/cs) when a worktree
-    # task's folder was missing go back to the task's folder (ED-344). Once
-    # per seat: a repaired seat is the task's folder. A running one is left.
-    try:
-        for r in seat_folders.repair_at_start():
-            what = f"left ({r['skipped']})" if r.get("skipped") else f"-> {r['now']}"
-            print(f"seat folders: {r['room']} #{r.get('no') or '?'} {r['identity']}: "
-                  f"{r['was']} {what}", flush=True)
-    except Exception as e:
-        print(f"seat folders not repaired: {e!r}", flush=True)
-
-    startup.step("Updating questions and points")
-    # Answers recorded before an ask of two questions became two asks (#195)
-    # move to the ask they answer, before any answer can come in.
-    asks.realign_all()
-    # Needs you (#209): answers older than three days, and than the person's
-    # latest message, close once (the backlog of ticks the old list held).
-    points.migrate_all()
+    if lead:
+        _once_before_requests()
     startup.step("Loading the last task list")
     load_restart_caches()
-    # A restart at a safe point (restart_drain.py): a drain on file from the
-    # hub before this one is closed or waits for its restore, before any
-    # request may act on it.
-    restart_drain.on_startup()
-    # Lines the hub before this one held while a menu was open (#253).
-    try:
-        menu_restore_at_start()
-    except Exception as e:
-        print(f"held lines from before the restart skipped: {e}", flush=True)
+    if lead:
+        # A restart at a safe point (restart_drain.py): a drain on file from the
+        # hub before this one is closed or waits for its restore, before any
+        # request may act on it.
+        restart_drain.on_startup()
+        # Lines the hub before this one held while a menu was open (#253).
+        try:
+            menu_restore_at_start()
+        except Exception as e:
+            print(f"held lines from before the restart skipped: {e}", flush=True)
+    copies.booted()
     startup.booted()
     threading.Thread(target=_warm_first_lists, name="warm-first-lists", daemon=True).start()
-    threading.Thread(target=_warm_saver, name="warm-saver", daemon=True).start()
-    threading.Thread(target=_launch_file_pruner, name="launch-file-pruner", daemon=True).start()
-    threading.Thread(target=_prune_auto_loop, name="prune-auto", daemon=True).start()
     threading.Thread(target=_warm_rooms_at_start, name="warm-rooms", daemon=True).start()
 
-    # Projects backup: the app owns the projects-root repo. Init it now
-    # (idempotent; remote only if configured) and start the scheduler, which
-    # re-reads settings every tick so changes apply without a restart.
-    try:
-        backup.configure(DASHBOARD_DIR / "backup.json", tell_backup)
-        _bs = load_settings()
-        _r = backup.ensure_repo(PROJECTS_ROOT, _bs.get("backupRemote", ""))
-        if _r.get("notes"):
-            print("projects backup: " + "; ".join(_r["notes"]), flush=True)
-    except Exception as e:
-        print(f"projects backup init skipped: {e}", flush=True)
-
-    def _backup_config():
-        s = load_settings()
-        return (PROJECTS_ROOT, s.get("backupRemote", ""), s.get("backupIntervalMin", 60),
-                bool(s.get("backupEnabled")))
-    backup.start_scheduler(_backup_config, _export_task_chats)
-
-    # Documents projects: every version of every file, snapshotted on its own
-    # thread (a task's turn or report, a scan every few minutes, Snapshot now).
-    file_history.start_scheduler(_history_homes, _history_running, _history_turn_ends)
-    start_name_notes()
-    checkpoint_scheduler()
-
-    threading.Thread(target=_give_back_loop, daemon=True, name="give-back").start()
-
-    # Plan allowance: refreshed on its own thread so /api/usage is a cache read.
-    usage.start_scheduler()
-
-    # The PO's progress digest: checks each project with a PO on its interval,
-    # wakes the PO only when something changed.
-    digest.start_scheduler()
-    # The database beside the files (#491), when its setting is on, and the
-    # indexer helper (#493).
-    index_reader.HUB = capture_jobs.HUB = True
-    switch_database()
-    # The scheduler helper (#499), when its setting is on: it asks for the
-    # jobs of the loops started here, which then leave them to it.
-    scheduler_hub.HUB = True
-    switch_scheduler()
-    # Services (#437, service_hub.py): each one that is on is checked on its
-    # schedule, only while Experimental is on.
-    service_hub.start_scheduler()
-
-    # The PO's rotation: a fresh session from its handover when it gets long.
-    rotation.start_scheduler()
-
-    # Notifications on the person's devices: new Inbox cards, PO replies (#359).
-    try:
-        notify.start()
-    except Exception as e:      # noqa: BLE001 — the hub runs without them
-        print(f"notify off: {e!r}", flush=True)
-
-    # Goals for the tasks that have none, written once from their specs (#316).
-    task_brief.start_backfill()
-
-    # A message typed into an agent that never took it in: typed again once
-    # it is idle, then shown as not delivered (sends.py).
-    sends.start_redeliverer()
-
-    # The restart monitor tells working agents, watches them and restarts
-    # when all are ready.
-    restart_drain.start_monitor(restart_drain.drain_tick)
-
-    # The move check (#331): code folders, task folders, worktrees and
-    # conversations the state copied from another machine still points at
-    # there. Repaired where safe before any room comes back below.
-    if not os.environ.get("ENSEMBLE_NO_MOVE_CHECK"):
-        try:
-            move_check.run_check(repair=True)
-        except Exception as e:      # noqa: BLE001 — never stops the hub
-            print(f"[move] check skipped: {e!r}", flush=True)
-
-    # A cold start (the machine booted, the PTY host died) brings back the
-    # rooms that were running, as a restart would (P190).
-    start_boot_restore()
+    _start_every_copy()
+    if lead:
+        _start_once()
+    else:
+        threading.Thread(target=_await_lead, name="await-lead", daemon=True).start()
 
     # The listeners serve on their threads; this one waits for Ctrl+C.
     try:
