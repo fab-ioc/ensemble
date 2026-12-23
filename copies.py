@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import json
 import mmap
 import os
@@ -46,7 +47,8 @@ CHANGES_KEPT = 8192
 SLOTS = 4096                        # one counter of 8 bytes for each lock and table name
 
 _LEAD, _STARTING, _COPY0 = 1, 2, 1000   # bytes of the lock file; the locks' own are above _NAMES
-_NAMES = 1 << 24                        # and under 2 GB, the most msvcrt.locking takes
+_NAMES = 1 << 24
+_SPAN = ((1 << 31) if os.name == "nt" else (1 << 62)) - _NAMES - 1      # msvcrt.locking takes 2 GB at most
 
 _ON: "_Shared | None" = None
 _LOCKS: "list[Lock]" = []               # those with tables or a forget: what the follower looks at
@@ -160,7 +162,7 @@ class Lock:
         self.depth = 0              # changed by the holder only
         self.filed: _Shared | None = None
         self.seen = 0
-        self.at = _NAMES + zlib.crc32(name.encode()) % ((1 << 31) - _NAMES - 1)
+        self.at = _NAMES + int.from_bytes(hashlib.blake2b(name.encode(), digest_size=8).digest(), "big") % _SPAN
         self.slot = _slot("lock:" + name)
         if forget:
             _LOCKS.append(self)

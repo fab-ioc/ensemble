@@ -24,6 +24,7 @@ primitives live in ``dashboard.py``, which registers itself via :func:`bind`
 """
 from __future__ import annotations
 
+import copies
 import collections
 import json
 import re
@@ -1584,7 +1585,7 @@ def _ask(ctx, args, handler):
     except (TypeError, ValueError):
         key = None
     with _ASK_LOCKS_GUARD:
-        lock = _ASK_LOCKS.setdefault(rid, threading.Lock())
+        lock = _ASK_LOCKS.get(rid) or _ASK_LOCKS.setdefault(rid, copies.Lock(f"ask:{rid}"))
     with lock:
         now = time.time()
         for k in [k for k, (at, _r) in _ASK_RECENT.items() if now - at > ASK_RETRY_S]:

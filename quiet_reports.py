@@ -27,8 +27,8 @@ Bound to the dashboard module like ``po_messages``: nothing here reads
 """
 from __future__ import annotations
 
+import copies
 import json
-import threading
 import time
 from pathlib import Path
 
@@ -48,7 +48,7 @@ IDLE_S = 30 * 60                   # a quiet report waits this long for a wake
 TICK_S = 60
 _ITEM_MAX = 160                    # one report's gist
 _LINE_MAX = 900                    # the whole addition: a TUI takes one line
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("quiet reports", forget=lambda: _forget())
 _STATE: dict | None = None         # {poRoomId: [{id, at, line, taskId}]}
 _LAST = 0.0
 
@@ -82,6 +82,12 @@ def _save() -> None:
         changes.note("inbox")
     except OSError as e:
         _log(f"cannot save the queue: {e}")
+
+
+def _forget() -> None:
+    """Another copy of the hub wrote the file."""
+    global _STATE
+    _STATE = None
 
 
 def reset() -> None:

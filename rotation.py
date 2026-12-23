@@ -86,6 +86,7 @@ import time.
 """
 from __future__ import annotations
 
+import copies
 import changes
 import json
 import os
@@ -1118,7 +1119,7 @@ def launch_lock(room_id: str) -> threading.RLock:
     resume (the dashboard's ``_start_or_resume_room``) and a PO switch's
     commit. Taken before GATE, never while holding it."""
     with _LAUNCH_LOCKS_GUARD:
-        return _LAUNCH_LOCKS.setdefault(room_id, threading.RLock())
+        return _LAUNCH_LOCKS.get(room_id) or _LAUNCH_LOCKS.setdefault(room_id, copies.RLock(f"launch:{room_id}"))
 
 
 def _reserve(rid: str, info: dict) -> bool:

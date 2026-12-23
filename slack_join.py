@@ -42,6 +42,7 @@ Everything here is behind Experimental, like #434.
 """
 from __future__ import annotations
 
+import copies
 import base64
 import copy
 import json
@@ -71,8 +72,8 @@ DOC_EXTS = (".md", ".markdown")
 KEEP_DONE_S = 30 * 86400    # an answered or withdrawn request is kept this long
 JOIN_READ_S = 5 * 60        # a waiting request's thread is read this often (#439: was the channels' interval)
 
-_JLOCK = threading.Lock()   # joins.json
-_RJ = threading.Lock()      # one read of the requests' threads at a time (a Let in sets up once)
+_JLOCK = copies.Lock("slack joins")   # joins.json
+_RJ = copies.Lock("slack join requests")      # one read of the requests' threads at a time (a Let in sets up once)
 _SENDING: set[str] = set()  # answers being sent: (project id, req)
 
 

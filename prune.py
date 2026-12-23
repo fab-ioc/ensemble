@@ -43,6 +43,7 @@ Decoupled from dashboard.py like checkpoints.py: the hub hands it a
 """
 from __future__ import annotations
 
+import copies
 import dataclasses
 import json
 import os
@@ -390,7 +391,7 @@ def unlisted_checkout(r: dict, folder: str) -> str:
 # The log
 # ---------------------------------------------------------------------------
 
-_LOG_LOCK = threading.Lock()
+_LOG_LOCK = copies.Lock("prune log")
 
 
 def log(hub: Hub, what: str, path: str, size: int, note: str = "", how: str = "manual") -> None:

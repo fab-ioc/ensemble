@@ -12,12 +12,12 @@ does.  It stores the fields needed to prove who supplied it and to render it.
 """
 from __future__ import annotations
 
+import copies
 import changes
 import bounded
 import hashlib
 import json
 import re
-import threading
 import time
 import uuid
 from collections import defaultdict
@@ -33,7 +33,7 @@ MATCH_SLACK_S = 10 * 60
 EDIT_MATCH_SLACK_S = 30
 MAX_RECORDS = 2_000
 
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("input provenance", forget=lambda: (_CACHE.clear(), _ORDERED.clear()))
 # #485: up to MAX_RECORDS rows per journal (and _ORDERED a second copy): the
 # journals of the chats being read, not of every chat ever read.
 _CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = bounded.BoundedDict(300, name="provenance.journals")

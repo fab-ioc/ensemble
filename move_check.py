@@ -37,6 +37,7 @@ touched (it is listed until it stops). Every repair is logged to
 """
 from __future__ import annotations
 
+import copies
 import filecmp
 import json
 import os
@@ -45,14 +46,13 @@ import shutil
 import subprocess
 import tempfile
 import changes
-import threading
 import time
 from pathlib import Path
 
 import seat_folders
 
 _d = None  # the dashboard module, set by bind()
-_LOCK = threading.Lock()
+_LOCK = copies.Lock("move check")
 KINDS = ("code", "taskFolder", "worktree", "transcript")
 NOTICE_KIND = "move-check"
 # Commits looked at for a tree equal to a worktree's files.

@@ -28,6 +28,7 @@ projects and the running tasks, so this module imports nothing of the hub.
 """
 from __future__ import annotations
 
+import copies
 import difflib
 import fnmatch
 import os
@@ -82,7 +83,8 @@ def _key(home: str) -> str:
 
 def _lock(home: str) -> threading.RLock:
     with _LOCKS_GUARD:
-        return _LOCKS.setdefault(_key(home), threading.RLock())
+        key = _key(home)
+        return _LOCKS.get(key) or _LOCKS.setdefault(key, copies.RLock(f"history:{key}"))
 
 
 def lock(home: str) -> threading.RLock:

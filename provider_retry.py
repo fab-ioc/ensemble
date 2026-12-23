@@ -1,6 +1,7 @@
 """Retry an idle agent whose last turn was refused by the model provider."""
 from __future__ import annotations
 
+import copies
 import json
 import hashlib
 import re
@@ -11,7 +12,7 @@ import changes
 import durable
 
 _d = None
-_LOCK = threading.RLock()
+_LOCK = copies.RLock("provider retry")
 _PATH_LOCK = threading.Lock()
 _SEEN = {}
 _PATHS = {}

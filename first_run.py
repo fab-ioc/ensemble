@@ -20,6 +20,7 @@ Matching therefore drops every space and ignores case.
 
 from __future__ import annotations
 
+import copies
 import os
 import re
 import threading
@@ -293,7 +294,7 @@ def answer(sess, cwd: str, log=print) -> bool:
             if len(_LOCKS) > 500:
                 for k in [k for k, v in _LOCKS.items() if not v.locked()]:
                     del _LOCKS[k]
-            lock = _LOCKS[key] = threading.Lock()
+            lock = _LOCKS[key] = copies.Lock(f"first run:{key}")
     if not lock.acquire(blocking=False):
         return False
     try:
