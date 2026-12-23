@@ -540,9 +540,11 @@ def _put_status(folder: Path, key: str = "lists", **fields) -> None:
                            lambda d: {k: v for k, v in {**d, **fields}.items() if v is not None})
 
 
-def switched(folder: Path, key: str = "lists") -> bool:
-    """Whether the checks before the switch were passed on this hub."""
-    return bool(_lists_status(folder, key).get("switched"))
+def switched(folder: Path, key: str = "lists", status: dict | None = None) -> bool:
+    """Whether the checks before the switch were passed on this hub.
+    ``status``: the database's status, as the caller has just read it."""
+    of = _lists_status(folder, key) if status is None else status.get(key) or {}
+    return bool(of.get("switched"))
 
 
 def refusal(folder: Path) -> str:

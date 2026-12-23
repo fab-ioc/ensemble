@@ -83,6 +83,8 @@ WAKES_PER_HOUR = 6                  # typed lines per pair of projects, per hour
 WINDOW_S = 3600
 QUIET_WAIT_S = 30 * 60              # a quiet message waits this long for company
 TICK_S = 60
+UNREAD_LOOKS = 10                   # looks in a row (one per TICK_S) that could not read the PO's chat
+UNREADABLE = "the PO's chat cannot be read"
 _FIRST_MAX = 200                    # a message's first line in the typed line
 _WAKE_MAX = 900                     # the whole line: a TUI takes one line
 _WHO_MAX = 60                       # a project's name in a message's name and line
@@ -555,10 +557,11 @@ def _cannot_resume(room: dict) -> str:
 
 
 def _flag(items: list[dict], room_id: str, why: str, now: float) -> None:
-    """The PO could not be started for these: they stay queued, the CEO's
+    """The PO could not be told these (not started, or its chat not read):
+    they stay queued, the CEO's
     bell shows it, and the log says so once per reason."""
     if any((p.get("undelivered") or {}).get("why") != why for p in items):
-        _log(f"not delivered to the stopped PO of {room_id} "
+        _log(f"not delivered to the {'' if why == UNREADABLE else 'stopped '}PO of {room_id} "
              f"({', '.join(p['id'] for p in items)}): {why}")
     for p in items:
         was = p.get("undelivered") or {}
@@ -711,6 +714,35 @@ def _unsettled(sess) -> str:
     return "prompt" if _d.attention.looks_like_prompt(tail) else ""
 
 
+def _readable(room_id: str) -> bool:
+    try:
+        return _d.chatroom.get_room(room_id) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def _note_read(state: dict, room_id: str, now: float) -> None:
+    """Count the looks in a row that could not read the PO's chat, and flag
+    its messages at the ``UNREAD_LOOKS``-th (#520). Looks and not time: a
+    computer that slept between two failed ones has not tried for long. They
+    stay queued; a chat that is read again takes the count and the flag away."""
+    mine = [p for p in state["pending"] if p.get("toRoomId") == room_id]
+    if not _readable(room_id):
+        for p in mine:
+            p["unread"] = p.get("unread", 0) + 1
+        late = [p for p in mine if p["unread"] >= UNREAD_LOOKS]
+        if late:
+            _flag(late, room_id, UNREADABLE, now)
+    elif any("unread" in p for p in mine):
+        for p in mine:
+            p.pop("unread", None)
+            if (p.get("undelivered") or {}).get("why") == UNREADABLE:
+                p.pop("undelivered")
+    else:
+        return
+    _save(state)
+
+
 def tick(now: float | None = None) -> list[str]:
     """Look at every PO with messages waiting once. Returns the rooms typed to,
     or whose stopped PO was started for them."""
@@ -735,6 +767,7 @@ def tick(now: float | None = None) -> list[str]:
         out = []
         for rid in sorted({p["toRoomId"] for p in state["pending"]}):
             try:
+                _note_read(state, rid, now)
                 if _deliver(state, rid, now, require_idle=True):
                     out.append(rid)
             except Exception as e:          # one PO must not stop the others
@@ -762,8 +795,8 @@ _HELD_CACHE: tuple = (0.0, 0.0, {})     # (file mtime, read at, result)
 
 
 def held_by_room() -> dict[str, dict]:
-    """PO rooms with messages held by the hourly limit, or that their
-    stopped PO could not be started for: ``{roomId: {count, since,
+    """PO rooms with messages held by the hourly limit, that their stopped PO
+    could not be started for, or whose chat cannot be read: ``{roomId: {count, since,
     reason}}``. Read from the queue file only when it changed."""
     global _HELD_CACHE
     try:
@@ -794,6 +827,8 @@ def held_by_room() -> dict[str, dict]:
             o["reason"] = (f"{n} message{'s' if n > 1 else ''} from the {names} PO held: "
                            f"more than {WAKES_PER_HOUR} PO-to-PO wakes between the two "
                            f"projects in an hour")
+        elif why == UNREADABLE:
+            o["reason"] = f"{n} message{'s' if n > 1 else ''} from the {names} PO not received: {why}"
         else:
             o["reason"] = (f"{n} message{'s' if n > 1 else ''} from the {names} PO not "
                            f"received: this PO is stopped and could not be started for "
