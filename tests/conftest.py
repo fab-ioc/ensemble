@@ -21,6 +21,11 @@ calls, strips the GIT_DIR and other GIT_* a `git bisect run`, `git rebase -x` or
 gives git a global config of its own; the guard below fails a test that still
 changed the repo's shared .git/config (core.bare, [user], ...) and puts it back
 (or says it could not, and fails every test after it until it can).
+
+And the answers the hub keeps for a second or two ("what needs me?", the open
+questions, the Inbox, the task list) go when a test class is over (ED-518): the
+next class has other folders, but within that time the hub would answer it with
+the rooms of the class before.
 """
 import hashlib
 import json
@@ -135,6 +140,28 @@ def _never_writes_the_repos_git_config(request):
         pytest.fail(f"{request.node.nodeid} wrote the project repo's git config: "
                     + "; ".join(wrong) + " - run git in a temp repo with git -C <tmp>, "
                     "git config --local", pytrace=False)
+
+
+def _forget_kept_answers() -> None:
+    """Only of the hub modules the run has loaded: this imports none."""
+    hub = sys.modules
+    if "attention" in hub:
+        with hub["attention"]._RESULT_LOCK:
+            hub["attention"]._result = (0.0, {})
+    for name in ("asks", "inbox"):
+        if name in hub:
+            hub[name].forget()
+    if "dashboard" in hub:
+        hub["dashboard"].invalidate_session_listing()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    try:
+        return (yield)      # the class's own teardown and cleanups run in here
+    finally:
+        if nextitem is None or nextitem.parent is not item.parent:
+            _forget_kept_answers()
 
 
 def pytest_sessionfinish(session, exitstatus):

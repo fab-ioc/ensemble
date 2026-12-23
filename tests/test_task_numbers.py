@@ -793,6 +793,13 @@ class WhatTheHubWrites(Addresses):
         typed = []
         h = dashboard.Handler.__new__(dashboard.Handler)
         h._ring = lambda room, idents, wake: typed.append(wake) or idents
+        # The chat's index is read in the background, begun by the first wake: whether the next one
+        # already names the task's place (#482) was a matter of who came first. Each case by itself.
+        index = dashboard.threads.wake_index(self.po, read_now=True)
+        self.assertTrue(index)
+        unread = mock.patch.object(dashboard.threads, "wake_index", lambda rid, **kw: None)
+        unread.start()
+        self.addCleanup(unread.stop)
         h._ring_report(self.po, {"recipients": ["claude"]}, self.b, "Beta", "codex", "completed", "done")
         self.assertEqual(typed, ["[report] completed from task 'Beta' (#2, codex): done — read it in full with "
                                  "ensemble_get_task taskId=#2 messages=0."])
@@ -801,6 +808,10 @@ class WhatTheHubWrites(Addresses):
         loose = self.room("No project")
         h._ring_report(self.po, {"recipients": ["claude"]}, loose, "No project", "codex", "completed", "done")
         self.assertIn(f"({loose}, codex)", typed[0], "a task without a number keeps its id")
+        typed.clear()
+        with mock.patch.object(dashboard.threads, "wake_index", lambda rid, **kw: index):
+            h._ring_report(self.po, {"recipients": ["claude"]}, loose, "No project", "codex", "completed", "done")
+        self.assertIn(f"({loose}, codex, main chat)", typed[0], "the index read: its place too")
 
     def test_the_review_brief_and_the_digest(self):
         room = chatroom.get_room(self.b, public=False)

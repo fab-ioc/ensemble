@@ -131,7 +131,7 @@ CDP_JS = PANEL_JS[:PANEL_JS.index('  const PO = ')] + r"""
     c.close(); ch.kill();
   }
 }
-main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });
+main().then(() => process.stdout.write('', () => process.exit(0)), e => { console.error(e); process.exit(1); });
 """
 
 

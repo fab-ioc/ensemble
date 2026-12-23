@@ -164,6 +164,13 @@ def _live(rid, pty, screen="● ok\n❯ \n"):
         meta={"room": rid, "identity": "claude"})
 
 
+def _clock_day(ts):
+    """As the page's clockDay: the day too when it is not today's (an hour ago, just after midnight)."""
+    at, now = time.localtime(ts), time.localtime()
+    day = "" if at[:3] == now[:3] else f"{time.strftime('%b', at)} {at.tm_mday}, "
+    return day + time.strftime("%H:%M", at)
+
+
 @unittest.skipUnless(NODE and CHROME, "needs Node and Chrome")
 class TheBoardSaysWhatRuns(unittest.TestCase):
     UNTIL = time.time() + 3600
@@ -280,7 +287,7 @@ class TheBoardSaysWhatRuns(unittest.TestCase):
     WANT = {"busy": ("Working", "working"), "idle": ("Idle", "idle"), "asks": ("Waiting on you", "warning"),
             "po": ("Waiting on the PO", "neutral"), "off": ("Stopped", "off"),
             "marked": ("Waiting until " + time.strftime("%H:%M", time.localtime(UNTIL)), "neutral"),
-            "idler": ("Idle since " + time.strftime("%H:%M", time.localtime(SINCE)), "idle")}
+            "idler": ("Idle since " + _clock_day(SINCE), "idle")}
 
     def check_cards(self, view):
         got = self.got[view]

@@ -21973,6 +21973,7 @@ function ibxSideHide() {
   IBX_SIDE.watch = 0;
   ibxSideUnaim();
   cancelAnimationFrame(IBX_SIDE.raf);
+  IBX_SIDE.raf = 0;   // else the next panel takes it for a sync still to come, and never follows its card
   ibxSideUnmark();
   if (IBX_SIDE.obs) IBX_SIDE.obs.disconnect();
   if (IBX_SIDE.doc) {

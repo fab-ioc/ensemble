@@ -539,7 +539,13 @@ class ThreadNames(unittest.TestCase):
     def test_no_message_is_rewritten(self):
         on_disk = self.transcript.read_text(encoding='utf-8')
         self.assertEqual(on_disk, ''.join(self.written))
-        for name in (NAME_NEW, NAME_HEAD, NAME_LIST, NAME_BLUR, NAME_OWN) + TYPED_NOT_KEPT:
+        # A message sent into a thread says which one (points.tag_point_lines, #482):
+        # the one sent when the thread got its name has that name, as it was sent.
+        # No later name reaches a message, and no name but in that line.
+        said = [json.loads(ln)['message']['content'] for ln in on_disk.splitlines() if NAME_NEW in ln]
+        self.assertEqual(len(said), 1, said)
+        self.assertRegex(said[0], r'\ATOKN .*\n\n\[point P\d+ \u00b7 thread "%s"\]\Z' % NAME_NEW)
+        for name in (NAME_HEAD, NAME_LIST, NAME_BLUR, NAME_OWN) + TYPED_NOT_KEPT:
             self.assertNotIn(name, on_disk, name)
         # The names are only in the thread record.
         self.assertEqual(set(self.side.get('names') or {}), {self.got['tidT'], self.got['tidU'], self.got['tidN']}, self.side.get('names'))

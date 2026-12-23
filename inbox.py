@@ -324,6 +324,8 @@ def _read_threads(th_mod, rid: str) -> None:
                 _COLD_THREADS[rid] = (time.time(), cold[1])
             return
         idx = th_mod.build(rid, show_progress=False, keep=False)
+        if idx:     # what the rows and the next look need, not the chat's balloons (#497)
+            idx = {k: idx[k] for k in ("sig", "threads") if k in idx}
         with _LOCK:
             _COLD_THREADS[rid] = (time.time(), idx or {})
         changes.note_new("inbox", f"cold-threads#{rid}", (idx or {}).get("sig"), rid)   # it lands after the answer

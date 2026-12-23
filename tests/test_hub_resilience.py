@@ -166,7 +166,7 @@ class SendJsonTest(unittest.TestCase):
         # The real setTimeout keeps the probe loop alive, so exit explicitly;
         # node also exits by itself on an awaited promise nothing will settle,
         # so the body's end is checked for.
-        result = _node(PAGE + "(async () => {\n" + body + "\n})().then(() => { console.log('#done'); process.exit(0); },"
+        result = _node(PAGE + "(async () => {\n" + body + "\n})().then(() => { console.log('#done'); process.stdout.write('', () => process.exit(0)); },"
                        " e => { console.error(e); process.exit(1); });")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("#done", result.stdout, "an awaited promise was never settled")

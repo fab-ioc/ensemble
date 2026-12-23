@@ -369,6 +369,7 @@ class UpdateCard(unittest.TestCase):
             mock.patch.object(dashboard.Handler, "do_GET", do_get),
             mock.patch.object(dashboard.Handler, "do_POST", do_post),
             mock.patch.object(dashboard.Handler, "_send_json", send_json),
+            mock.patch.object(dashboard, "_UPDATE_CHECK_CACHE", None),   # an earlier page's check
             mock.patch.object(dashboard, "check_for_update", lambda *a, **k: app_info if hub.packaged() else info),
             mock.patch.object(dashboard.app_version, "packaged", hub.packaged),
             mock.patch.object(dashboard, "start_app_update", hub.start_app_update),

@@ -2,7 +2,7 @@
 
 Headless Chrome over CDP (tests/chrome_profile.py) at 1728 and 390 wide,
 against a hub in a thread whose /api/room/resume is told, per room, to
-answer, never answer, answer after 40 s, drop the connection once, or refuse
+answer, never answer, answer after 40 s, drop the connection for a moment, or refuse
 (403, 500); its /api/health can be held too, and /api/feedback/preview held
 or dropped. Every press must end in a button that is not busy, with the text
 kept and a hint that says what happened; a Retry after the hub took the
@@ -33,6 +33,7 @@ LANES: dict = {}        # roomId -> how its sends are answered
 MODE = {"health": "ok", "feedback": "ok"}
 DELIVERED: list = []    # (roomId, text) of every send the hub took
 TRIES: dict = {}        # roomId -> how many times its sends reached the hub
+DROPPED = {}                    # room: when its connection went (_down)
 RELEASE = threading.Event()     # lets every held request go on
 
 
@@ -46,11 +47,21 @@ def _drop(h):
     h._responded = True
 
 
+def _down(h):
+    """Everything a dropped room's own page asks, for 0.3 s: Chrome itself may
+    send one dropped request again at once, and then the page never sees the
+    drop. The page's first look for the hub is 0.5 s after it."""
+    page = h.headers.get("Referer") or ""
+    return any(rid in page and time.monotonic() - at < 0.3 for rid, at in list(DROPPED.items()))
+
+
 _POST, _GET = dashboard.Handler.do_POST, dashboard.Handler.do_GET
 
 
 def do_POST(self):
     p = urlparse(self.path).path
+    if _down(self):
+        return _drop(self)
     if p == "/api/room/resume":
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
@@ -65,6 +76,7 @@ def do_POST(self):
             RELEASE.wait(40)
         elif lane == "drop1":
             LANES[rid] = "ok"
+            DROPPED[rid] = time.monotonic()
             return _drop(self)
         elif lane == "drop":
             return _drop(self)
@@ -80,6 +92,8 @@ def do_POST(self):
 
 def do_GET(self):
     u = urlparse(self.path)
+    if _down(self):
+        return _drop(self)
     if u.path == "/__ctl":
         for k, v in parse_qs(u.query).items():
             if k.startswith("room-"):
@@ -100,7 +114,7 @@ def _resume_room(self, room_full, text="", to="", key="", **kw):
 
 
 JS = phone.HEAD + r"""
-const STATE = `({busy: SEND_IN_FLIGHT, label: document.getElementById('send').textContent,
+const STATE = `({hidden: document.hidden, busy: SEND_IN_FLIGHT, label: document.getElementById('send').textContent,
   disabled: document.getElementById('send').disabled, readOnly: document.getElementById('input').readOnly,
   inert: document.getElementById('compose').inert, hint: document.getElementById('hint').textContent,
   box: document.getElementById('input').value})`;
@@ -326,6 +340,7 @@ class SendNeverSticks(unittest.TestCase):
             with self.subTest(w=w):
                 r = g["drop"]
                 self.free(r["after"], "drop")
+                self.assertTrue(r["during"]["hidden"], "sent from a tab behind another (it once waited a minute, ED-518)")
                 self.assertEqual(r["after"]["box"], "", "sent once the hub answered")
                 self.assertLess(r["took"], 10000)
                 self.assertEqual(sum(d.startswith(f"Message drop at {w}\n") for d in g["delivered"]), 1)

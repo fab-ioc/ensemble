@@ -140,7 +140,7 @@ async function main() {
     console.log('OUT ' + JSON.stringify(out));
     ch.kill();
   }
-  process.exit(0);
+  process.stdout.write('', () => process.exit(0));
 }
 main().catch(e => { console.error(e && e.stack || e); console.log('OUT ' + JSON.stringify(global.OUT || {})); process.exit(1); });
 """
