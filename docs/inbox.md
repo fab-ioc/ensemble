@@ -14,4 +14,6 @@ In a chat, a card arrives in one balloon with its explanation: what the agent wr
 2. In the chat, pick an option or **Yes**/**No**. Add a comment if the choice needs context, then send the answer.
 3. If the question is no longer relevant, choose **Close**. **Close this and earlier** clears that card and older cards in the same group. **Done with this** marks an answer-to-check item handled. The conversation remains available.
 
+The hub posts some cards itself, such as when a Service is down, and closes them itself. Such a card says **Closed by itself** and why: the problem is over, or a newer card says the latest. It has no **Undo**.
+
 ![Inbox controls on a phone](images/inbox-phone.png)

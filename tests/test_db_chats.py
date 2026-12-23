@@ -678,6 +678,15 @@ class OnThePage(tm.MadeThreads):
         self.make([self.m("Make the chart"), self.m("Re P1")])
         self.assertEqual(dashboard.chat_records(self.rid), (points.load(self.rid), threads.load_side(self.rid)))
 
+    def test_who_closed_a_card_is_in_both(self):
+        """#517: the hub's close and its reason come from the database as from the file."""
+        points.close_ask(self.rid, "c0ffee01", 0, "Sample is down.", 100.0, hub_why="over")
+        points.close_ask(self.rid, "c0ffee01", 1, "Which one?", 101.0)
+        held = db_chats.thread_records(self.rid)[0]
+        self.assertEqual(held, points.load(self.rid))
+        got = held["asks"]["c0ffee01"]
+        self.assertEqual([(got[n]["closedBy"], got[n].get("closedWhy")) for n in "01"], [("hub", "over"), ("person", None)])
+
     def test_a_thread_renamed_while_its_records_are_read(self):
         """The name is applied to the index that build made (review 1)."""
         self.make([self.m("Make the chart"), self.m("Re P1")])
