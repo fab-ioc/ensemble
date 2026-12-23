@@ -245,6 +245,157 @@ class WhileItChanges(_Lean, with_lists._Rooms):
         self.assertTrue(chatroom.withdraw_message(rid, gone["id"]))
         self.assertEqual(self.log_lines(rid), lines[:-1])
 
+    def test_a_log_put_back_while_who_reads_it_cannot(self):
+        """A rewrite whose room file is not saved, a reader in between, and a
+        log that cannot be read when it is put back (#519)."""
+        for first in (True, False):         # the reader's chat is the one the hub holds, or not
+            rid, _msgs, _plain = self.chat(3)
+            mids = [chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, f"m{i}")["message"]["id"] for i in range(6)]
+            plain = [json.loads(x) for x in self.log_lines(rid)]
+            write, got, no = chatroom.durable.write_tmp, [], contextlib.ExitStack()
+
+            def full(path, *a, **k):
+                if not str(path).endswith(".json.tmp"):
+                    return write(path, *a, **k)
+                if first:
+                    chatroom._INDEX.pop(rid)
+                    got.append(chatroom.get_room(rid, public=False)["messages"])
+                else:
+                    got.append(chat_log.load(chatroom._log_path(rid))[0])
+                no.enter_context(self.unreadable(rid))
+                raise OSError(28, "No space left on device")
+            with no, mock.patch.object(chatroom.durable, "write_tmp", full):
+                self.assertRaises(OSError, chatroom.withdraw_message, rid, mids[2])
+            self.assertEqual([json.loads(x) for x in self.log_lines(rid)], plain)
+            self.assertEqual(len(got[0]), len(plain) - 1)
+            for ask in (list, lambda m: m[-1], lambda m: m.since(0.0), lambda m: m.such("x", bool)):
+                self.assertRaises(OSError, ask, got[0])         # never other messages in their place
+            self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), plain)
+            self.assertTrue(chatroom.withdraw_message(rid, mids[4]))
+            chatroom.post_message(rid, "claude", "after")
+            self.assertEqual([json.loads(x)["id"] for x in self.log_lines(rid)][:-1],
+                             [m["id"] for m in plain if m["id"] != mids[4]])
+
+    def test_a_log_that_cannot_be_put_back_either(self):
+        """The same, and the put back or the cut fails too: once all can be
+        read and written again, the chat works again (#519)."""
+        for how in ("put back", "cut back"):
+            with self.subTest(how):
+                rid, _msgs, _plain = self.chat(3)
+                mid = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]["id"]
+                chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "last")
+                write, move, no, failed = (chatroom.durable.write_tmp, chatroom._replace,
+                                           contextlib.ExitStack(), [])
+
+                def denied(*a, **k):
+                    failed.append(how)
+                    raise PermissionError(13, "Permission denied")
+
+                def full(path, *a, **k):
+                    if not str(path).endswith(".json.tmp"):
+                        return write(path, *a, **k)
+                    chatroom._INDEX.pop(rid)
+                    chatroom.get_room(rid, public=False)            # a reader in between
+                    no.enter_context(self.unreadable(rid))
+                    if how == "put back":
+                        no.enter_context(mock.patch.object(chatroom, "_replace", denied))
+                    else:
+                        no.enter_context(mock.patch.object(chatroom, "open", denied, create=True))
+                    raise OSError(28, "No space left on device")
+                with no, mock.patch.object(chatroom.durable, "write_tmp", full):
+                    if how == "put back":
+                        self.assertRaises(OSError, chatroom.withdraw_message, rid, mid)
+                    else:
+                        self.assertRaises(OSError, chatroom.post_message, rid, "claude", "not saved")
+                self.assertTrue(failed)
+                self.assertIs(chatroom._replace, move)
+                disk = [json.loads(x) for x in self.log_lines(rid)]
+                self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), disk)
+                chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "after")
+                self.assertEqual(chatroom.read_new_for(rid, "claude")[-1]["text"], "after")
+                self.assertEqual([json.loads(x) for x in self.log_lines(rid)][:-1], disk)
+
+    def test_a_log_cut_back_keeps_who_holds_what_stays(self):
+        rid, msgs, plain = self.chat(5)
+        path = chatroom._log_path(rid)
+        size = path.stat().st_size
+        chatroom._append_lines(path, [{"id": "extra", "ts": 1}])
+        more = chat_log.load(path)[0]
+        with self.unreadable(rid):
+            self.assertTrue(chatroom._truncate(path, size))
+        self.assertEqual(list(msgs), plain)
+        self.assertRaises(OSError, list, more)
+
+    def parsed_under_the_lock(self, do):
+        """What ``do`` gives, and how many messages are parsed meanwhile with the chats' lock held."""
+        held, loads = [], json.loads
+
+        def count(x, *a, **k):
+            if chatroom._LOCK._is_owned():
+                held.append(x)
+            return loads(x, *a, **k)
+        with mock.patch.object(chat_log.json, "loads", count):
+            out = do()
+        return out, len(held)
+
+    def test_a_chat_is_not_read_whole_under_the_lock(self):
+        for restarted in (False, True):
+            rid, msgs, plain = self.chat(200)
+            del msgs                    # who holds an older reading of the chat has it read for them
+            if restarted:
+                self.restart()
+            got = chatroom.read_new_for(rid, "codex")
+            self.assertEqual(got, [m for m in plain if chatroom._visible_to(m, "codex")])
+            chatroom.post_message(rid, "claude", "new one")
+            if restarted:
+                self.restart()
+            got, n = self.parsed_under_the_lock(lambda: chatroom.read_new_for(rid, "codex"))
+            self.assertEqual([m["text"] for m in got], ["new one"])
+            self.assertLess(n, 10)
+            oops = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]["id"]
+            chatroom.post_message(rid, "claude", "later")
+            lines = self.log_lines(rid)
+            done, n = self.parsed_under_the_lock(lambda: chatroom.withdraw_message(rid, oops))
+            self.assertTrue(done)
+            self.assertLess(n, 10)
+            self.assertEqual(self.log_lines(rid), [x for x in lines if json.loads(x)["id"] != oops])
+            self.assertEqual([m["text"] for m in chatroom.read_new_for(rid, "codex")], ["later"])
+            now = [json.loads(x) for x in self.log_lines(rid)]
+            self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), now)
+            self.restart()
+            self.assertEqual(list(chatroom.get_room(rid, public=False)["messages"]), now)
+
+    def test_a_message_posted_while_one_is_taken_back(self):
+        rid, msgs, _plain = self.chat(6)
+        oops = chatroom.post_message(rid, chatroom.HUMAN_IDENTITY, "oops")["message"]["id"]
+        old = chatroom.get_room(rid, public=False)["messages"]
+        whole, real = list(old), chatroom._load
+        posted = []
+
+        def load(room_id):
+            if not posted:
+                posted.append(1)
+                chatroom.post_message(rid, "claude", "meanwhile")
+            return real(room_id)
+        with mock.patch.object(chatroom, "_load", load):
+            self.assertTrue(chatroom.withdraw_message(rid, oops))
+        self.assertEqual(list(old), whole)
+        self.assertEqual([m["text"] for m in chatroom.get_room(rid)["messages"]],
+                         [m["text"] for m in whole if m["id"] != oops] + ["meanwhile"])
+        self.assertFalse(chatroom.withdraw_message(rid, oops))
+
+    def test_since_is_by_the_time_of_each(self):
+        rid, _msgs, _plain = self.chat(3)
+        path = chatroom._log_path(rid)
+        chatroom._append_lines(path, [{"id": f"t{t}", "ts": t} for t in (50, 70, 40, 60, 1e12, 65)])   # a clock set back
+        msgs = chat_log.load(path)[0]
+        msgs.append({"id": "tail", "ts": 1e12})
+        plain = list(msgs)
+        for ts in (0.0, 40, 50, 65, 1e11, 1e13):
+            self.assertEqual(msgs.since(ts), [m for m in plain if m["ts"] > ts])
+        msgs._lines.freeze()
+        self.assertEqual(msgs.since(50), [m for m in plain if m["ts"] > 50])
+
     def test_a_task_is_deleted_though_its_log_cannot_be_read(self):
         rid, _msgs, _plain = self.chat(3)
         with self.unreadable(rid):
@@ -594,8 +745,15 @@ class OnlyWhatIsNew(_Lean, test_points._World):
         led = points.load(rid)
         led.pop("derived")
         points._save(rid, led)
-        with mock.patch.object(points, "derive_follow_ups", side_effect=OSError("busy")):
+        def half(led, *_a):             # some of it done, then it cannot go on
+            led["points"][0]["replyTo"] = "P9"
+            raise OSError("busy")
+        with mock.patch.object(points, "derive_follow_ups", side_effect=half) as derive:
             points.sync(rid, force=True)
+            saves = points.SAVES.get(rid, 0)
+            for _ in range(3):
+                self.assertNotIn("replyTo", points.sync(rid, force=True)["points"][0])
+        self.assertEqual((derive.call_count, points.SAVES.get(rid, 0)), (4, saves))     # tried again, not saved again
         with mock.patch.object(points, "derive_follow_ups", return_value=False) as derive:
             points.sync(rid, force=True)
             points.sync(rid, force=True)
@@ -626,11 +784,80 @@ class OnlyWhatIsNew(_Lean, test_points._World):
 
 
 class TheSetting(with_lists._Rooms):
+    READS = ("readListsFrom", "readInboxFrom", "readChatsFrom")
+
+    def setUp(self):
+        super().setUp()
+        home = self.path / "hub"
+        home.mkdir()
+        for where, name, value in ((dashboard, "DASHBOARD_DIR", home), (dashboard, "SETTINGS_FILE", home / "settings.json"),
+                                   (dashboard, "_READ_FROM_WAS", {}), (dashboard.experimental, "allowed", lambda: True)):
+            p = mock.patch.object(where, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.status = home / dashboard.state_db.STATUS_NAME
+        self.status.write_text(json.dumps({k: {"switched": True} for _s, k in dashboard._LEAVE_MEMORY}), encoding="utf-8")
+
+    def settings(self, **fields):
+        dashboard.SETTINGS_FILE.write_text(json.dumps(
+            {"database": True, "experimental": True, **dict.fromkeys(self.READS, "database"), **fields}), encoding="utf-8")
+
+    def failing(self, *paths, error=OSError(24, "Too many open files")):
+        real = dashboard.durable.read_kept
+
+        def read(path):
+            if path in paths:
+                raise error
+            return real(path)
+        return mock.patch.object(dashboard.durable, "read_kept", read)
+
     def test_only_with_all_three_reads_on_the_database(self):
-        for off in ("lists_from", "inbox_from", "chats_from", None):
-            with mock.patch.multiple(dashboard, **{f: (lambda v=("both" if f == off else "database"): v)
-                                                  for f in ("lists_from", "inbox_from", "chats_from")}):
+        for off in (*self.READS, None):
+            for other in ("side", "files"):
+                self.settings(**({off: other} if off else {}))
                 self.assertEqual(dashboard.chats_leave_memory(), off is None)
+        self.settings(experimental=False)
+        self.assertFalse(dashboard.chats_leave_memory())
+
+    def test_the_settings_are_read_once_for_it(self):
+        self.settings()
+        with mock.patch.object(dashboard, "load_settings", wraps=dashboard.load_settings) as load:
+            self.assertTrue(dashboard.chats_leave_memory())
+        self.assertEqual(load.call_count, 1)
+
+    def test_settings_that_cannot_be_read_change_nothing(self):
+        for error in (OSError(24, "Too many open files"), PermissionError(32, "in use"),
+                      UnicodeDecodeError("utf-8", b"x", 0, 1, "cut")):
+            for on in (False, True):
+                self.settings(**({} if on else dict.fromkeys(self.READS, "files")))
+                self.assertEqual(dashboard.chats_leave_memory(), on)
+                with mock.patch.object(chatroom, "LEAN", dashboard.chats_leave_memory), \
+                        mock.patch.object(chatroom, "_LEAN_WAS", {"on": on}):
+                    rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]
+                    chatroom.room_index()
+                    held = chatroom._INDEX[rid]
+                    with self.failing(dashboard.SETTINGS_FILE, error=error):
+                        self.assertEqual(dashboard.chats_leave_memory(), on)
+                        self.assertEqual(dashboard.chats_from(), "database" if on else "files")
+                        chatroom.room_index()
+                        self.assertIs(chatroom._INDEX[rid], held)       # nothing was read again
+                        chatroom.post_message(rid, "claude", "saved all the same")
+                        chatroom._INDEX.clear()
+                        self.assertEqual(chatroom.get_room(rid)["messages"][-1]["text"], "saved all the same")
+
+    def test_settings_never_read_yet_are_the_default(self):
+        self.settings()
+        with self.failing(dashboard.SETTINGS_FILE):
+            self.assertFalse(dashboard.chats_leave_memory())
+        self.assertTrue(dashboard.chats_leave_memory())
+
+    def test_a_status_that_cannot_be_read_changes_nothing(self):
+        self.settings()
+        self.assertTrue(dashboard.chats_leave_memory())
+        with self.failing(self.status), mock.patch.object(dashboard.durable, "read_json", return_value=None):
+            self.assertTrue(dashboard.chats_leave_memory())
+        self.status.write_text(json.dumps({"lists": {}}), encoding="utf-8")     # one that says no is believed
+        self.assertFalse(dashboard.chats_leave_memory())
 
     def test_switched_while_the_hub_runs(self):
         rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]

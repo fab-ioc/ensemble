@@ -1414,15 +1414,18 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
         if led.get("derived") != DERIVED and led["points"]:
             # A ledger from before follow-ups: the links it holds the words
             # for, once (the backlog the CEO cleared by hand until now).
+            before = _copy(led)
             try:
                 derive_follow_ups(led, room_id, warm)
                 led["derived"] = DERIVED
+                changed = True
             except OSError as e:    # its chat could not be read now (#497): the next read derives them
                 _log(f"{room_id}: follow-ups not derived yet: {e!r}")
+                led = before        # all of them or none; nothing new is not saved again (#519)
             except Exception as e:  # noqa: BLE001 — the ledger stands as it is
                 _log(f"{room_id}: follow-ups not derived: {e!r}")
                 led["derived"] = DERIVED
-            changed = True
+                changed = True
         if changed:
             # A point planned on a task supersedes the older answers about it (#209).
             try:

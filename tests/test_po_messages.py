@@ -620,6 +620,17 @@ class StoppedPo(_World):
         self.assertTrue(res["held"])
         self.assertEqual(len(self.typed("pty-dock")), n)
 
+    def test_a_po_room_that_cannot_be_read_keeps_its_messages(self):
+        self.ptys.pop("pty-dock")
+        self.ok(self.opten, "ensemble_message_po", projectId="Dock", kind="bug", text="Crash.")
+        waiting = [p["id"] for p in self.queue()]
+        self.assertEqual(len(waiting), 1)
+        real = chatroom.get_room
+        with mock.patch.object(chatroom, "get_room",
+                               lambda rid, *a, **k: None if rid == self.dock else real(rid, *a, **k)):
+            self.assertEqual(po_messages.tick(), [])
+        self.assertEqual([p["id"] for p in self.queue()], waiting)
+
     def test_a_po_room_that_is_gone_leaves_the_queue(self):
         self.ptys.pop("pty-dock")
         self.ok(self.opten, "ensemble_message_po", projectId="Dock", kind="bug", text="Crash.")

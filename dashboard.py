@@ -7883,15 +7883,39 @@ def _project_files() -> list[Path]:
 state_db.PROJECT_FILES = _project_files
 
 
-def _read_from(setting: str, key: str) -> str:
+_READ_FROM_WAS: dict[str, str] = {}     # setting -> what it said when it was last read
+
+
+def _settings_now() -> dict | None:
+    """The settings, or None when they cannot be read just now (out of file
+    handles, a Windows sharing error, #519)."""
+    try:
+        return load_settings()
+    except (OSError, ValueError):
+        return None
+
+
+def _read_from(setting: str, key: str, st: dict | None = None) -> str:
     """Where a part of the hub is read from now: files, side or database. A
     "database" that was only written into settings.json, with no full copy
-    made and nothing checked, counts as side by side."""
-    st = load_settings()
+    made and nothing checked, counts as side by side. ``st``: the settings, as
+    the caller has just read them.
+
+    Settings or a database status that cannot be read answer what they said
+    last (#519): a request goes on, and nothing is read the other way for a
+    moment, which has the hub read every open chat again. Never read yet:
+    files, the default."""
+    st = _settings_now() if st is None else st
+    if st is None:
+        return _READ_FROM_WAS.get(setting, "files")
     mode = st.get(setting)
-    if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled():
-        return "files"
-    return "side" if mode == "database" and not db_lists.switched(DASHBOARD_DIR, key) else mode
+    if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled(st):
+        mode = "files"
+    elif mode == "database" and not db_lists.switched(DASHBOARD_DIR, key):
+        # A status that cannot be read is empty; one that says no is not.
+        mode = "side" if state_db.read_status(DASHBOARD_DIR) else _READ_FROM_WAS.get(setting, "side")
+    _READ_FROM_WAS[setting] = mode
+    return mode
 
 
 def lists_from() -> str:
@@ -7912,11 +7936,19 @@ def chats_from() -> str:
     return _read_from("readChatsFrom", db_chats.KEY)
 
 
+_LEAVE_MEMORY = (("readListsFrom", "lists"), ("readInboxFrom", db_inbox.KEY), ("readChatsFrom", db_chats.KEY))
+
+
 def chats_leave_memory() -> bool:
     """Whether the hub keeps no whole chat in memory (#497): while its lists,
     its Inbox and its chats are all read from the database. With any of them
-    on the files or side by side, every open chat is held as ever."""
-    return lists_from() == inbox_from() == chats_from() == "database"
+    on the files or side by side, every open chat is held as ever. Asked on
+    every read and write of a room: the settings are read once for it, and
+    when they cannot be read it is what it was (:func:`_read_from`)."""
+    st = _settings_now()
+    if st is None:
+        return all(_READ_FROM_WAS.get(s) == "database" for s, _key in _LEAVE_MEMORY)
+    return all([_read_from(s, key, st) == "database" for s, key in _LEAVE_MEMORY])    # each one is noted
 
 
 chatroom.LEAN = chats_leave_memory
