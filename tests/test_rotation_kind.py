@@ -475,6 +475,30 @@ class RotateOwnerTests(_Base):
             "claude was handed to a fresh Codex session (Claude 5-hour window at 86%) "
             "at 212k tokens"), line)
 
+    def test_the_posted_notices_stay_as_their_log_has_them(self):
+        # P547: poTold is set on the record after its notice was posted.
+        for name, snap, dead in (("direct", _snap(40, 10), set()),
+                                 ("watched switch", _snap(86, 20), set()),
+                                 ("switch that fell back", _snap(86, 20), {"pty-1"})):
+            with self.subTest(name):
+                self.launcher, self.dead, self.spawned = _FakeLauncher(), dead, []
+                po_created = chatroom.create_room(
+                    "PO", [{"identity": "claude", "agent": "claude", "role": "ProductOwner"}])
+                room = self.room()
+                room["projectId"] = "p1"
+                chatroom.update_room(room)
+                with mock.patch.object(dashboard, "find_project",
+                                       return_value={"id": "p1", "poRoomId": po_created["id"]}), \
+                        mock.patch.object(rotation, "_report_to_po", return_value=True) as told:
+                    out = self.rotate(self.saved(room), snap)
+                told.assert_called_once()
+                self.assertEqual(len(self.spawned), 0 if name == "direct" else 1)
+                if not dead:            # a fallback reports a record of its own
+                    self.assertIs(out["rotation"]["poTold"], True)
+                held = self.saved(room)["messages"]
+                self.assertTrue(any(m.get("noticeKind") == "rotation" for m in held))
+                self.assertEqual(list(held), list(chatroom._read(room["id"])["messages"]))
+
 
 class PoRotationUnchangedTests(_Base):
     def test_po_rotation_reads_context_without_changing_kind(self):
