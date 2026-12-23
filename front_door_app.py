@@ -621,7 +621,10 @@ class Answers:
     async def _write(self, asked, scope, receive, send, conn, cycle, began) -> None:
         length = _body_length(scope)
         if cycle.more_body and not self._let_in(scope):
-            pass                    # refused, by the same check, without waiting for its body
+            # Refused, by the same check, without waiting for its body. The
+            # answer says that the connection ends when today's would: its body
+            # is too long to be read and dropped.
+            asked.h.close_connection = length > self.front.hub.BODY_DRAIN_MAX
         elif cycle.more_body:
             asked.has_body(_Arriving(receive, cycle, asked.h.connection), length)
         else:

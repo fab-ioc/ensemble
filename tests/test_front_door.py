@@ -1077,6 +1077,21 @@ class FrontDoorTests(unittest.TestCase):
                     c.sendall(self.question(path, 1 << 20))
                     self.assertEqual(c.recv(65536).split(b" ")[1], code)
 
+    def test_a_long_write_without_access_is_told_that_the_connection_ends(self):
+        for size, ends in ((dashboard.BODY_DRAIN_MAX + 1, True), (2, False)):
+            for cls in (PLAIN, self.door):
+                with self.subTest(size=size, door=cls is self.door), serving(cls) as s, \
+                        socket.create_connection(s.server_address[:2], timeout=5) as c:
+                    c.sendall(self.question("/api/agent/hook", size, "Origin: http://elsewhere.example")
+                              + (b"" if ends else b"{}"))
+                    got = b""
+                    while not got.endswith(b"}"):
+                        got += c.recv(65536) or self.fail(f"ended early: {got!r}")
+                    self.assertEqual(got.split(b" ")[1], b"403")
+                    self.assertEqual(b"\r\nconnection: close\r\n" in got.lower(), ends, got)
+                    if ends:
+                        self.assertLess(self.ended_after(c), 3)
+
     def test_a_write_that_stalls_ends_and_does_nothing(self):
         done = []
         with mock.patch.object(front_door_app, "STALL_S", 0.4), serving(self.door) as s, \
