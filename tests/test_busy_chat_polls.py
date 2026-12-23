@@ -473,6 +473,29 @@ class OneBuildAtATime(tp._World):
             ts[0].join(20)
         self.assertLess(took[0], 0.4 + 0.3, "its work, nothing on top")
 
+    def test_a_chat_opened_with_nothing_to_show_stands_aside_for_its_budget_alone(self):
+        # The whole suite's find: with no standing aside a task chat opened
+        # beside it, the moment the hub listens, took 0.9 s, not 0.3 s.
+        self.go.set()
+        dashboard._ANSWERING[-523] = time.monotonic() + 3600      # always one being answered
+        self.addCleanup(dashboard._ANSWERING.pop, -523, None)
+        real, aside = dashboard.yield_to_pages, [0.0]
+
+        def timed(**kw):
+            t = time.monotonic()
+            real(**kw)
+            aside[0] += time.monotonic() - t
+        me = threading.current_thread()
+        with self.slow_balloons(), mock.patch.object(threads, "YIELD_BUDGET_S", 0.2), \
+                mock.patch.object(dashboard, "yield_to_pages", timed), \
+                mock.patch.object(dashboard, "answering", lambda: threading.current_thread() is me):
+            self.assertIsNone(threads.ready(self.rid, dashboard.chatroom.get_room(self.rid)))
+            end = time.monotonic() + 20
+            while self.rid in threads._BUILDING and time.monotonic() < end:
+                time.sleep(0.01)
+        self.assertGreater(aside[0], 0.15, "it stands aside")
+        self.assertLess(aside[0], 0.4, "for its budget, not for as long as it works too")
+
     def test_a_build_ends_under_a_steady_stream_of_requests(self):
         # #266: one that always stood aside left the chat minutes old.
         self.go.set()

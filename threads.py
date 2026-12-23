@@ -2091,26 +2091,28 @@ class BuildFailed(OSError):
 
 class _Run:
     """One build going on, for those who wait for it."""
-    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error", "wanted", "asked", "came", "queued")
+    __slots__ = ("sig", "keep", "show", "rows", "thread", "began", "done", "idx", "error", "wanted", "opening", "asked", "came", "queued")
 
     def __init__(self, sig: tuple, keep: bool, show: bool, rows: int):
         self.sig, self.keep, self.show, self.rows = sig, keep, show, rows
         self.thread, self.began = threading.get_ident(), time.monotonic()
         self.done, self.idx, self.error = threading.Event(), None, None
         self.wanted = _d.answering()        # a page's request waits for it: it takes no turn
+        self.opening = False                # a page has nothing of the chat to show till it is done: it takes no turn either
         self.asked = 0.0                    # when a page first read the chat meanwhile, an older index shown: it goes first
         self.came = 0.0                     # when it began to wait for its turn
         self.queued = 0.0                   # seconds it waited for its turn
 
 
 def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
-          keep: bool = True, wanted: bool = False) -> dict | None:
+          keep: bool = True, opening: bool = False) -> dict | None:
     """The chat's threads, worked out again only when one of its transcripts,
     its ledger or its record changed. None for a chat that is not threaded.
     ``keep=False`` (the inbox, #302): a look only — the record is not written
     (no ``since``, no replies paired for good) and the index is not kept for
-    the chat's own view, whose first build still does both. ``wanted``:
-    somebody waits for it though this thread answers no request.
+    the chat's own view, whose first build still does both. ``opening``:
+    a page shows the chat's newest messages alone until it is done: it takes
+    no turn, but stands aside for the pages' requests for YIELD_BUDGET_S.
 
     A chat is built once at a time (ED-522: after a start the page, the inbox
     and a file's owner each built the largest one side by side, 40 to 80 s).
@@ -2138,12 +2140,13 @@ def build(room_id: str, room: dict | None = None, *, show_progress: bool = True,
             run = _RUNS.get(room_id)
             if run is None:
                 mine = _RUNS[room_id] = _Run(sig, keep, show_progress, rows)
-                mine.wanted, mine.asked = mine.wanted or wanted, _ASKED.get(room_id, 0.0)
+                mine.opening, mine.asked = opening, _ASKED.get(room_id, 0.0)
                 break
             run.show = run.show or show_progress
+            run.opening = run.opening or opening
             # One with a turn, or with a lock a page may wait on, waits for one
             # that may still queue: it goes at once.
-            run.wanted = run.wanted or wanted or _d.answering() or getattr(_TURN, "mine", False) or _d.holds_a_lock()
+            run.wanted = run.wanted or _d.answering() or getattr(_TURN, "mine", False) or _d.holds_a_lock()
         if run.thread == threading.get_ident():     # a build that asks for its own chat: never wait on oneself
             return _build(room_id, room, sig, keep, _Run(sig, keep, False, rows))
         if not run.done.wait(RUN_WAIT_S):
@@ -2196,7 +2199,7 @@ def _turn_to_build(last: dict | None, run: _Run):
     first of those goes after GATE_MOST_S, one each GATE_WAIT_S. Just after a
     start they all wait for the first task list (startup.lists_first).
     Gives whether it had to wait."""
-    if (run.wanted or getattr(_TURN, "mine", False) or _d.holds_a_lock()
+    if (run.wanted or run.opening or getattr(_TURN, "mine", False) or _d.holds_a_lock()
             or (last is not None and _num(last.get("took")) < GATE_FROM_S)):
         yield False
         return
@@ -2205,7 +2208,7 @@ def _turn_to_build(last: dict | None, run: _Run):
         run.came = time.monotonic()
         _QUEUE.append(run)
         try:
-            while not run.wanted:
+            while not (run.wanted or run.opening):
                 now = time.monotonic()
                 if not run.asked and _d.startup.lists_first():
                     waited = True       # no page shows it: after the first task list of a start
@@ -2256,9 +2259,11 @@ def _build(room_id: str, room: dict, sig: tuple, keep: bool, run: _Run) -> dict:
         # index ~5.5 min old, its sends and replies not shown (#266). So for
         # YIELD_BUDGET_S, then as long as it has worked, YIELD_MAX_S in all:
         # under a steady stream of requests it takes about twice its work.
+        # One a page opens the chat by: for YIELD_BUDGET_S, no longer (without
+        # it a task chat opened beside it took 0.9 s, not 0.3 s).
         w0 = time.monotonic()
         worked = w0 - began - waited[0]
-        left = min(YIELD_MAX_S, YIELD_BUDGET_S + YIELD_SHARE * worked) - waited[0]
+        left = (YIELD_BUDGET_S if run.opening else min(YIELD_MAX_S, YIELD_BUDGET_S + YIELD_SHARE * worked)) - waited[0]
         if left >= YIELD_STEP_S and not run.wanted:      # never for the one that waits for it,
             _d.yield_to_pages(most_s=min(1.0, left), answer_s=YIELD_ANSWER_S,       # … nor on, once it does
                               until=lambda: run.wanted)
@@ -2864,7 +2869,7 @@ def ready(room_id: str, room: dict, hold: bool = True, shown: bool = False) -> d
             if shown:       # kept for the chat's own build too, which may wait for a look going on (review 3)
                 _ASKED.setdefault(room_id, time.monotonic())
             if going is not None:
-                going.wanted = going.wanted or opening
+                going.opening = going.opening or opening
                 going.asked = going.asked or _ASKED.get(room_id, 0.0)
             return _names_now(room_id, hit[1]) if hit is not None else None
         last = _BUILT.get(room_id)
@@ -2887,7 +2892,7 @@ def ready(room_id: str, room: dict, hold: bool = True, shown: bool = False) -> d
         t0, made = time.time(), None
         try:
             made = build(room_id, _d.chatroom.read_once(room), show_progress=hit is None,
-                         **({"wanted": True} if opening else {}))
+                         **({"opening": True} if opening else {}))
             with _LOCK:
                 _KEPT_FROM[room_id] = max(t0, _KEPT_FROM.get(room_id, 0.0))     # later when it waited for a turn
         except Exception as e:      # noqa: BLE001 — the next poll tries again
