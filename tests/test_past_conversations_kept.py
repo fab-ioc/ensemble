@@ -7,6 +7,7 @@ import json
 import ntpath
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -212,20 +213,120 @@ class SharedFolder(Case):
         mine = {**self.WANT, uid(8): "in the editor"}
         # A draft has launched nothing: every row is the person's.
         self.assertEqual(self.load(), {**mine, uid(7): "do the thing"})
-        dashboard._HOLDS.clear()
-        self.b.rooms[0]["participants"][0]["ptyId"] = "pty-1"
-        self.assertEqual(self.load(), mine)
-        # Not on the room's record yet, but its terminal runs.
-        dashboard._HOLDS.clear()
-        del self.b.rooms[0]["participants"][0]["ptyId"]
-        with mock.patch.object(dashboard.ptyrun, "list_sessions",
-                               return_value=[{"alive": True, "meta": {"room": "room-po", "agent": "codex"}}]):
-            self.assertEqual(self.load(), mine)
+        # Its terminal runs, on the room's record or not yet.
+        for pty in ("pty-1", ""):
+            dashboard._HOLDS.clear()
+            self.b.rooms[0]["participants"][0]["ptyId"] = pty
+            with self.terminals(self.term(start + 3600)):
+                self.assertEqual(self.load(), mine)
         # Its id is known: hidden by it, whatever else starts there.
         dashboard._HOLDS.clear()
         self.b.rooms[0]["participants"][0]["sessionId"] = uid(7)
         self.main(9, "a later one", age=0.01, source="cli", timestamp="2026-09-03T00:00:00Z")
         self.assertEqual(self.load(), {**mine, uid(9): "a later one"})
+
+    def term(self, created, **meta):
+        return {"id": "pty-1", "alive": True, "created": created,
+                "meta": {"room": "room-po", "identity": "codex", "agent": "codex", **meta}}
+
+    def terminals(self, *infos, **more):
+        return mock.patch.object(dashboard.ptyrun, "list_sessions", return_value=list(infos), **more)
+
+    def seat(self, **fields):
+        return {"kind": "agent", "agent": "codex", "identity": "codex", "cwd": self.proj, "sessionId": "", **fields}
+
+    def later(self, n, text, day, **more):
+        return self.main(n, text, age=0, timestamp=f"2026-09-{day:02}T00:00:00Z", **{"source": "cli", **more})
+
+    def backfill(self, room, *infos):
+        dashboard._CODEX_SID_TRIED.clear()
+        with self.terminals(*infos), mock.patch.object(dashboard.chatroom, "change_room"), \
+                mock.patch.object(dashboard.chatroom, "list_rooms", return_value=[]):
+            dashboard._backfill_codex_session_ids(room)
+        return room["participants"][0]["sessionId"]
+
+    def test_a_stopped_codex_seat_without_an_id_hides_nothing(self):
+        start = codex._iso_to_epoch(STAMP)
+        self.later(7, "mine, after the stop", 5)
+        self.room("codex", "", createdAt=start, stoppedAt=start + 60)
+        part = self.b.rooms[0]["participants"][0]
+        mine = {uid(7): "mine, after the stop"}
+        for exit_rec in ({"ptyId": "pty-1", "endedAt": start + 60}, None):
+            with self.subTest(exit_rec=exit_rec):
+                dashboard._HOLDS.clear()
+                part.update(ptyId="pty-1", lastExit=exit_rec)
+                self.assertEqual(self.load(), mine)
+        # Ended this minute: its id may still be found.
+        dashboard._HOLDS.clear()
+        part["lastExit"] = {"ptyId": "pty-1", "endedAt": time.time()}
+        self.assertEqual(self.load(), {})
+
+    def test_the_backfill_takes_none_started_after_the_seats_end(self):
+        start = codex._iso_to_epoch(STAMP)
+        self.later(7, "mine, after the stop", 5)
+        room = {"id": "room-po", "createdAt": start, "participants": [
+            self.seat(ptyId="pty-1", lastExit={"ptyId": "pty-1", "endedAt": start + 2 * DAY})]}
+        self.assertEqual(self.backfill(room), "")
+        self.later(8, "the seat's", 2)
+        self.assertEqual(self.backfill(room), uid(8))
+
+    def test_a_rotated_codex_seat_counts_from_its_launch(self):
+        start = codex._iso_to_epoch(STAMP)
+        for n, day in ((1, 3), (2, 4), (3, 5)):
+            self.later(n, f"mine {n}", day)
+        launched = start + 10 * DAY
+        mine = {uid(n): f"mine {n}" for n in (1, 2, 3)}
+        for name, fields in {
+                "started": {"rotations": [{"n": 1, "at": launched + 30, "startedAt": launched}]},
+                "older record": {"rotations": [{"n": 1, "at": launched + 30}]},
+                "rotatedAt": {"rotatedAt": launched},
+                "cleared": {"cleared": [{"at": launched}]},
+                "terminal only": {}}.items():
+            with self.subTest(name):
+                self.b.rooms.clear()
+                dashboard._HOLDS.clear()
+                self.room("codex", "", createdAt=start)
+                part = self.b.rooms[0]["participants"][0]
+                part.update(ptyId="pty-1", **fields)
+                running = self.term(launched)
+                with self.terminals(running):
+                    self.assertEqual(self.load(), mine)
+                # The person goes on with one of theirs after the rotation.
+                room = {"id": "room-po", "createdAt": start, "participants": [self.seat(ptyId="pty-1", **fields)]}
+                self.assertEqual(self.backfill(room, running), "")
+                own = self.later(9, "the seat's", 12)
+                with self.terminals(running):
+                    self.assertEqual(self.load(), mine)
+                self.assertEqual(self.backfill(room, running), uid(9))
+                own.unlink()
+
+    def test_a_resumed_conversation_is_older_than_its_terminal(self):
+        start = codex._iso_to_epoch(STAMP)
+        self.later(9, "the seat's", 2)
+        room = {"id": "room-po", "createdAt": start, "participants": [self.seat(ptyId="pty-1")]}
+        self.assertEqual(self.backfill(room, self.term(start + 9 * DAY, resumeOf=uid(9))), uid(9))
+
+    def test_a_resume_is_followed_to_an_editors_conversation(self):
+        for command, source, want in (("resume", "vscode", 2), ("resume", "cli", 2), ("new", "vscode", 1),
+                                      ("resume", {"subagent": {"other": "guardian"}}, 1)):
+            with self.subTest(command=command, source=source):
+                self.main(2, "the one picked", age=0, source=source)
+                room = {"id": "room-po", "createdAt": 1, "participants": [self.seat(
+                    sessionId=uid(1), pendingNew={"command": command, "at": NOW - 60, "sentAt": NOW - 60})]}
+                self.assertEqual(self.backfill(room), uid(want))
+
+    def test_the_list_comes_without_the_terminal_host(self):
+        self.six()
+        start = codex._iso_to_epoch(STAMP)
+        self.later(7, "perhaps the seat's", 2)
+        self.room("codex", "", createdAt=start + 3600)
+        part = self.b.rooms[0]["participants"][0]
+        part["ptyId"] = "pty-1"
+        with self.terminals(side_effect=ConnectionError("gone")):
+            self.assertEqual(self.load(), self.WANT)
+            dashboard._HOLDS.clear()
+            part["lastExit"] = {"ptyId": "pty-1", "endedAt": start + 3700}
+            self.assertEqual(self.load(), {**self.WANT, uid(7): "perhaps the seat's"})
 
     def test_a_claude_seat_not_on_its_record_yet(self):
         self.six()

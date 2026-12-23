@@ -1262,7 +1262,7 @@ def _switch_po(project: dict, room: dict, part: dict, other: str, model: str,
             if stray:
                 raise RuntimeError(_stray_reason(stray))
             rec = {"n": len(latest.get("rotations") or []) + 1,
-                   "at": time.time(), "cause": cause,
+                   "at": time.time(), "startedAt": started, "cause": cause,
                    "fromAgent": part["agent"], "fromModel": part.get("model", ""),
                    "agent": other, "model": model, "fromSessionId": sid,
                    "toSessionId": info["sessionId"], "handover": str(hp),
@@ -1697,7 +1697,7 @@ def _fall_back_locked(key, flags, w, rec, old, old_kind, new_kind, failed):
             _d.ptyrun.kill(pid)
         raise
     rec = {**rec, "toSessionId": info["sessionId"], "agent": old_kind,
-           "model": old.get("model", ""),
+           "model": old.get("model", ""), "startedAt": started,
            "allocation": _allocation_rec(w["choice"], failed)}
     fields = {"sessionId": info["sessionId"], "ptyId": info["ptyId"],
               "cwd": info["cwd"], "pid": None, "agent": old_kind,
@@ -2579,7 +2579,8 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
         rec = {"n": n, "at": now, "fromSessionId": old_sid, "toSessionId": info["sessionId"],
                "tokens": tokens, "threshold": limit, "handover": str(hp),
                "handoverUpdated": updated, "asked": asked, "answered": answered,
-               "tokensAtEnd": tr["tokens"] or tokens, "forced": forced}
+               "tokensAtEnd": tr["tokens"] or tokens, "forced": forced,
+               "startedAt": started}
         if gone:
             rec["lost"] = True
         fields = {"sessionId": info["sessionId"], "ptyId": info["ptyId"],
@@ -2588,7 +2589,7 @@ def _rotate_marked(s: dict, tr: dict, done, answered: bool, asked: bool,
         if owner:
             rec.update(agent=used.get("agent", ""), model=used.get("model", ""),
                        fromAgent=old_kind, fromModel=fpart.get("model", ""),
-                       allocation=allocation, startedAt=started)
+                       allocation=allocation)
             # The fresh session's ask dates from its launch: anything it says
             # after that is an answer to it.
             fields["rotatedAt"] = started

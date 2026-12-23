@@ -619,6 +619,44 @@ _CODEX_SID_TRIED: dict[str, float] = {}
 _CODEX_SID_RETRY = 5.0
 
 
+# A rotation recorded without its launch time (an older record): it was noted
+# at most this long after the launch.
+ROTATION_LAUNCH_S = 600.0
+
+
+def _seat_since(room: dict, pp: dict) -> float:
+    """When the run a Codex seat is on began, as the record tells: the earliest
+    its conversation can have started. Not the room's making once the seat was
+    rotated: a PO's room is months old, and a person starts conversations of
+    their own in the same folder meanwhile (ED-524)."""
+    at = [float(room.get("createdAt") or 0), float(pp.get("rotatedAt") or 0)]
+    rots = [r for r in pp.get("rotations") or [] if isinstance(r, dict)]
+    if rots:
+        at.append(float(rots[-1].get("startedAt") or 0)
+                  or float(rots[-1].get("at") or 0) - ROTATION_LAUNCH_S)
+    clr = [r for r in pp.get("cleared") or [] if isinstance(r, dict)]
+    if clr:
+        at.append(float(clr[-1].get("at") or 0))
+    return max(at)
+
+
+def _seat_ended(pp: dict) -> float:
+    """When the seat's terminal ended, 0.0 while it runs or when that is not
+    known. A conversation started after it is not the seat's."""
+    ex = pp.get("lastExit")
+    if not isinstance(ex, dict) or ex.get("ptyId") != pp.get("ptyId"):
+        return 0.0
+    return float(ex.get("endedAt") or 0)
+
+
+def _terminal_since(terms: list[dict]) -> float:
+    """The earliest start among a seat's live terminals, 0.0 when one of them
+    resumed a conversation: that one is older than its terminal."""
+    if not terms or any((t.get("meta") or {}).get("resumeOf") for t in terms):
+        return 0.0
+    return min(float(t.get("created") or 0) for t in terms)
+
+
 def _backfill_codex_session_ids(room: dict) -> None:
     """Fill in a codex participant's missing ``sessionId``.
 
@@ -682,12 +720,17 @@ def _backfill_codex_session_ids(room: dict) -> None:
                 started = (float(new.get("sentAt") or new.get("at") or 0) - NEW_START_SLACK_S
                            if new.get("command") == "new" else 0.0)
                 sid = cx.latest_session_id_for_cwd(cwd, since=p_since, skip=avoid - {""},
-                                                   started_since=started)
+                                                   started_since=started,
+                                                   editors=new.get("command") != "new")
             else:
-                # Started after the task was made: the person's own older
-                # conversation, gone on with in the same folder, is not it.
-                sid = cx.latest_session_id_for_cwd(cwd, since=p_since,
-                                                   started_since=since - NEW_START_SLACK_S if since else 0.0)
+                # Started while this run of the seat lasted: a conversation of
+                # the person's own in the same folder, from before it or from
+                # after its end, is not it.
+                started = max(_seat_since(room, pp), _terminal_since(
+                    [t for t in room_ptys(rid) if t.get("id") == pp.get("ptyId")]))
+                sid = cx.latest_session_id_for_cwd(
+                    cwd, since=p_since, started_until=_seat_ended(pp),
+                    started_since=started - NEW_START_SLACK_S if started else 0.0)
         except Exception:
             sid = ""
         if sid and sid not in avoid:
@@ -16476,13 +16519,38 @@ _register_cache_readings()
 def _codex_awaits(room: dict, pp: dict) -> tuple | None:
     """A Codex seat whose conversation's id is not known yet (Codex prints it
     nowhere, _backfill_codex_session_ids finds it): (normalized folder, started
-    since, it has had a terminal, until). None for any other seat."""
+    since, until when it is waited for, identity, its recorded terminal, when
+    that ended). None for any other seat."""
     new = _pending_new(pp)
     if pp.get("agent") != "codex" or not pp.get("cwd") or ((pp.get("sessionId") or "").strip() and not new):
         return None
-    since = float((new and (new.get("sentAt") or new.get("at"))) or room.get("createdAt") or 0)
+    since = float((new and (new.get("sentAt") or new.get("at"))) or _seat_since(room, pp))
     until = float(new.get("at") or 0) + PENDING_NEW_MAX_S if new else float("inf")
-    return (_norm_folder(pp["cwd"]), since - NEW_START_SLACK_S, bool(pp.get("ptyId")), until)
+    return (_norm_folder(pp["cwd"]), since - NEW_START_SLACK_S, until,
+            pp.get("identity") or "", pp.get("ptyId") or "", _seat_ended(pp))
+
+
+# How long after its terminal ended a Codex seat's id is still waited for.
+CODEX_ID_GRACE_S = 60.0
+
+
+def _codex_awaited(rid: str, wait: tuple, terms: dict | None, now: float) -> float | None:
+    """Since when the conversations in a waiting seat's folder may be its own
+    (`wait`: _codex_awaits), or None when it waits no longer: only a seat that
+    runs, or ended just now, still gets an id. A stopped one never does, and
+    must not hide the person's own for good. ``terms``: the live terminals by
+    (room, identity); None when they could not be read, and then a seat not
+    known to have ended counts as running."""
+    _folder, since, until, ident, pty, ended = wait
+    if now >= until:
+        return None
+    mine = (terms or {}).get((rid, ident)) or []
+    if mine:
+        started = _terminal_since(mine)
+        return max(since, started - NEW_START_SLACK_S) if started else since
+    if (terms is None and pty and not ended) or (ended and now < ended + CODEX_ID_GRACE_S):
+        return since
+    return None
 
 
 def _room_holds(rooms: list[dict], revs: dict[str, str]) -> dict[str, tuple[set, set, set, set, list]]:
@@ -16637,11 +16705,15 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
     holds = _room_holds(rooms, revs)
     made_cwds: set[str] = set()
     # What this hub's terminals run: an agent just launched is on no record yet.
-    pty_rooms: set[str] = set()
-    for info in ptyrun.list_sessions():
+    terms: dict[tuple[str, str], list[dict]] | None = {}
+    try:
+        running = ptyrun.list_sessions()
+    except Exception:       # noqa: BLE001 — the terminal host is away: the list still comes
+        running, terms = [], None
+    for info in running:
         meta = info.get("meta") or {}
         if info.get("alive") and meta.get("room"):
-            pty_rooms.add(meta["room"])
+            terms.setdefault((meta["room"], meta.get("identity") or ""), []).append(info)
             collab_sids |= {meta.get("sessionId") or "", meta.get("resumeOf") or ""} - {""}
     # Folder -> since when a Codex seat there runs without its id known.
     codex_awaits: dict[str, float] = {}
@@ -16650,9 +16722,10 @@ def _load_sessions_uncached(n: int = 200, progress_key: str = "") -> list[dict]:
         collab_sids |= sids
         collab_cwds |= cwds
         made_cwds |= made
-        for folder, since, ran, until in awaits:
-            if (ran or rm["id"] in pty_rooms) and time.time() < until:
-                codex_awaits[folder] = min(since, codex_awaits.get(folder, since))
+        for wait in awaits:
+            since = _codex_awaited(rm["id"], wait, terms, time.time())
+            if since is not None:
+                codex_awaits[wait[0]] = min(since, codex_awaits.get(wait[0], since))
     folders = _loose_folders(rooms)
     collab_cwds = _hub_only_folders(collab_cwds, made_cwds, *folders)
     # A PO's conversations from before its room recorded them, by their
@@ -24637,7 +24710,8 @@ class Handler(BaseHTTPRequestHandler):
             codex_sid = part.get("sessionId") or (
                 ag.latest_session_id_for_cwd(
                     cwd, skip=_other_seats_session_ids(room_full, part),
-                    started_since=float(room_full.get("createdAt") or 0))
+                    started_since=max(0.0, _seat_since(room_full, part) - NEW_START_SLACK_S),
+                    started_until=_seat_ended(part))
                 if hasattr(ag, "latest_session_id_for_cwd") else "")
             if codex_sid:
                 argv += ["resume", codex_sid]   # subcommand goes last

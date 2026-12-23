@@ -629,7 +629,8 @@ class CodexAgent(AgentType):
 
     def latest_session_id_for_cwd(self, cwd: str, since: float = 0.0, *,
                                   skip: set | frozenset = frozenset(),
-                                  started_since: float = 0.0) -> str:
+                                  started_since: float = 0.0, started_until: float = 0.0,
+                                  editors: bool = False) -> str:
         """The most recent codex session id whose rollout ran in `cwd` — used to
         `codex resume <id>` a headless session after a dashboard restart, and to
         learn the id of a session the dashboard just launched (codex, unlike
@@ -637,8 +638,10 @@ class CodexAgent(AgentType):
         than that epoch, which keeps a "which session did I just start?" lookup
         to the handful of files written after the launch. Ids in `skip` (another
         agent's) are passed over for the next one; `started_since` takes only a
-        conversation that started at or after that epoch (a /new, #253). Never
-        a sub-agent's, nor one started in an editor (a person's), ED-524."""
+        conversation that started at or after that epoch (a /new, #253),
+        `started_until` one that started by then (the seat's end). Never a
+        sub-agent's, nor one started in an editor (a person's), ED-524, unless
+        ``editors``: a /resume may pick one of those."""
         if not cwd:
             return ""
         target = os.path.normcase(os.path.normpath(cwd))
@@ -652,12 +655,14 @@ class CodexAgent(AgentType):
                     break
                 f = filetable.as_path(p)
                 meta = _known_meta(f, tuple(sig))
-                if not meta or meta["folder"] != target or meta["subagent"] or meta["editor"]:
+                if not meta or meta["folder"] != target or meta["subagent"] or (meta["editor"] and not editors):
                     continue
                 sid = meta["id"]
                 if not sid or sid in skip:
                     continue
                 if started_since and _started(meta, f) < started_since:
+                    continue
+                if started_until and _started(meta, f) > started_until:
                     continue
                 return sid
         except OSError:
