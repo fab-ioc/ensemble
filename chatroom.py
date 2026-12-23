@@ -1449,6 +1449,13 @@ def get_room(room_id: str, public: bool = True, *, copy_room: bool = True,
     return _public(r) if public else r
 
 
+def in_memory(room_id: str) -> dict | None:
+    """The room as the hub holds it now, without looking at its file; None when
+    it has not read or written it yet. Read only."""
+    hit = _INDEX.get(room_id)
+    return hit["room"] if hit else None
+
+
 def _public(room: dict) -> dict:
     """Room view without the secret tokens."""
     r = dict(room)

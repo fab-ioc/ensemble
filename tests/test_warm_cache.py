@@ -64,10 +64,10 @@ class WarmCacheTest(unittest.TestCase):
 
     def test_save_from_memory_reads_nothing_again(self):
         gen = dashboard._SESS_GEN
-        old = {300: (0, gen, [{"id": "held"}]), 500: (0, gen, [{"id": "boot"}])}
+        old = {300: (0, gen, [{"id": "held"}])}
         thread = {"room-one": ((1,), {"items": ["held"]})}
         with mock.patch.object(dashboard, "_SESS_CACHE", old), \
-             mock.patch.object(dashboard, "_SESS_BOOT", {500}), \
+             mock.patch.object(dashboard, "_SESS_SAVED", {300: [{"id": "old"}], 500: [{"id": "last hub"}]}), \
              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None), \
              mock.patch.object(dashboard, "_load_sessions_uncached") as sessions, \
              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {"s": Path("s.jsonl")})), \
@@ -82,8 +82,8 @@ class WarmCacheTest(unittest.TestCase):
             self.assertTrue(dashboard.save_restart_caches())
         sessions.assert_not_called()
         build.assert_not_called()
-        # The start-up snapshot's own rows (_SESS_BOOT) are not saved again.
-        self.assertEqual(save.call_args.args[2], {"300": [{"id": "held"}]})
+        # A list this hub has not read yet is kept on as the last hub saved it.
+        self.assertEqual(save.call_args.args[2], {"300": [{"id": "held"}], "500": [{"id": "last hub"}]})
         self.assertEqual(save.call_args.args[3], {"s": Path("s.jsonl")})
         self.assertEqual(save.call_args.args[4]["index"]["room-one"][1]["items"], ["held"])
 
@@ -98,18 +98,18 @@ class WarmCacheTest(unittest.TestCase):
                              warm_cache.FORMAT)
 
     def parts_saved(self, cache, **extra):
-        with mock.patch.object(dashboard, "_SESS_CACHE", cache),              mock.patch.object(dashboard, "_SESS_BOOT", set()),              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None),              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {})),              mock.patch.object(dashboard.threads, "_INDEX", {}),              mock.patch.object(dashboard, "_restart_log") as log,              mock.patch.object(dashboard.warm_cache, "save", **extra) as save:
+        with mock.patch.object(dashboard, "_SESS_CACHE", cache),              mock.patch.object(dashboard, "_SESS_SAVED", {}),              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None),              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {})),              mock.patch.object(dashboard.threads, "_INDEX", {}),              mock.patch.object(dashboard, "_restart_log") as log,              mock.patch.object(dashboard.warm_cache, "save", **extra) as save:
             ok = dashboard.save_restart_caches()
         return ok, save, log
 
-    def test_a_list_a_change_made_stale_is_not_saved(self):
-        # PO check of cc820db: a stale list would come back as valid and the
-        # board would open on it at once.
+    def test_a_list_is_saved_although_something_changed_since(self):
+        # ED-523: every request that is not a read bumps the count, so hardly a
+        # save held a list. It is only ever shown (tests/test_saved_list.py).
         gen = dashboard._SESS_GEN
         ok, save, _ = self.parts_saved({300: (0, gen, [{"id": "now"}]),
                                         500: (0, gen - 1, [{"id": "before an archive"}])})
         self.assertTrue(ok)
-        self.assertEqual(save.call_args.args[2], {"300": [{"id": "now"}]})
+        self.assertEqual(save.call_args.args[2], {"300": [{"id": "now"}], "500": [{"id": "before an archive"}]})
 
     def test_any_error_in_a_save_is_logged_not_raised(self):
         ok, _, log = self.parts_saved({300: (0, dashboard._SESS_GEN, [{"id": "a"}])},
@@ -139,9 +139,8 @@ class WarmCacheTest(unittest.TestCase):
         build["items"].append("b")
         self.assertEqual(cache["index"]["room-one"][1]["items"], ["a"])
 
-    def test_no_current_list_overwrites_the_saved_one(self):
-        # PO item 2: older rows left on disk would load as current next start
-        # (an archived task comes back), from the file or from its .prev.
+    def test_a_save_with_no_list_overwrites_the_saved_one(self):
+        # PO item 2: no older rows left on disk, in the file or its .prev.
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
             home = Path(td)
             state = home / ".ensemble"
@@ -149,11 +148,9 @@ class WarmCacheTest(unittest.TestCase):
                 warm_cache.save(home, state, {"300": [{"id": "archived"}]}, {}, {})
                 warm_cache.save(home, state, {"300": [{"id": "archived"}]}, {}, {})
                 self.assertTrue(durable.prev_of(warm_cache.path(state)).exists())
-                gen = dashboard._SESS_GEN
                 with mock.patch.object(dashboard, "HOME", home), \
                      mock.patch.object(dashboard, "DASHBOARD_DIR", state):
-                    ok, _, _ = self.parts_saved({300: (0, gen - 1, [{"id": "archived"}])},
-                                                wraps=warm_cache.save)
+                    ok, _, _ = self.parts_saved({}, wraps=warm_cache.save)
                 self.assertTrue(ok)
                 self.assertEqual(warm_cache.load(home, state)["sessions"], {})
                 self.assertFalse(durable.prev_of(warm_cache.path(state)).exists())
@@ -162,7 +159,7 @@ class WarmCacheTest(unittest.TestCase):
         # PO item 4: the 20 MB deep copy only for a save that is written.
         gen = dashboard._SESS_GEN
         with mock.patch.object(dashboard, "_SESS_CACHE", {300: (0, gen, [{"id": "a"}])}), \
-             mock.patch.object(dashboard, "_SESS_BOOT", set()), \
+             mock.patch.object(dashboard, "_SESS_SAVED", {}), \
              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None), \
              mock.patch.object(dashboard.threads, "_INDEX", {"room-one": ((1,), {"items": []})}), \
              mock.patch.object(dashboard, "_restart_log"), \
@@ -198,7 +195,7 @@ class WarmCacheTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td, \
              mock.patch.object(dashboard, "HOME", Path(td)), \
              mock.patch.object(dashboard, "DASHBOARD_DIR", Path(td) / ".ensemble"), \
-             mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_BOOT", set()), \
+             mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_SAVED", {}), \
              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", ("", 0.0, {})), \
              mock.patch.object(threads, "_INDEX", {}), mock.patch.object(threads, "SAVES", {}), \
              mock.patch.object(points, "SAVES", {}), mock.patch.object(dashboard, "_restart_log") as log:
@@ -207,12 +204,12 @@ class WarmCacheTest(unittest.TestCase):
                                 {"index": {"room-one": ((1,), idx)}, "threadSaves": {}, "pointSaves": {}})
             with mock.patch.object(warm_cache, "_code_version", return_value=code_after):
                 dashboard.load_restart_caches()
-            return dict(threads._INDEX), dict(dashboard._SESS_CACHE), log.call_args.args[0]
+            return dict(threads._INDEX), dict(dashboard._SESS_SAVED), log.call_args.args[0]
 
     def test_a_start_with_new_code_shows_the_saved_threads_and_builds_them_again(self):
         # ED-523: 25 starts in a row, each with a merge, read everything anew.
         index, lists, said = self.start_from("after")
-        self.assertEqual(lists[300][2], [{"id": "one"}])
+        self.assertEqual(lists[300], [{"id": "one"}])
         sig, idx = index["room-one"]
         self.assertNotEqual(sig, (1,), "never taken for current")
         self.assertEqual(idx["sig"], sig, "a page asks again once the new build is there")

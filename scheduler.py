@@ -229,6 +229,7 @@ class Scheduler:
         self.digest_sent: dict[str, tuple] = {}     # project -> (when, the hub's answer to come)
         self.sig = None
         self.changed_at = self.notified_at = 0.0
+        self.notify_sent: dict | None = None    # the hub's answer to come
         self.late_look = False
         self.said: dict[str, tuple] = {}        # what -> (the line, when)
         self.named_at: dict[tuple, float] = {}  # (job, what) -> when it was last named
@@ -521,9 +522,11 @@ class Scheduler:
         late = self.late_look and since > notify.GONE_S + 10
         if late:
             self.late_look = False
-        if since <= notify.PO_REREAD_S + 15 or late or now - self.notified_at >= 300:
+        # Held: the hub was still at the first task list of its start (ED-523).
+        held = ((self.notify_sent or {}).get("answer") or {}).get("held")
+        if held or since <= notify.PO_REREAD_S + 15 or late or now - self.notified_at >= 300:
             self.notified_at = now
-            self.line.send("notify")
+            self.notify_sent = self.line.send("notify")
 
     # -- the clock
 

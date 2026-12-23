@@ -565,8 +565,11 @@ class TheJobs(unittest.TestCase):
             self.assertEqual(times(0, 700), [0, 10, 20, 30, 40, 320, 620])
             rows.append({"n": 2})
             self.assertEqual(times(700, 800), [700, 710, 720, 730, 740])
+            # The hub held it (the first task list of its start): asked again.
+            self.sched.notify_sent["answer"] = {"ok": False, "held": True}
+            self.assertEqual(times(800, 830), [800])
             devices.clear()
-            self.assertEqual(times(800, 830), [800, 810, 820])      # it only notes there is none
+            self.assertEqual(times(830, 860), [830, 840, 850])      # it only notes there is none
 
 
 class Rotations(unittest.TestCase):

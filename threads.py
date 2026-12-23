@@ -2193,7 +2193,8 @@ def _turn_to_build(last: dict | None, run: _Run):
     chat a page shows (``run.asked``) goes before those, and GATE_WAIT_S after
     the page's first read at the latest: its new messages wait for it (#266).
     Three busy ones could keep all the others waiting for good (review 3): the
-    first of those goes after GATE_MOST_S, one each GATE_WAIT_S.
+    first of those goes after GATE_MOST_S, one each GATE_WAIT_S. Just after a
+    start they all wait for the first task list (startup.lists_first).
     Gives whether it had to wait."""
     if (run.wanted or getattr(_TURN, "mine", False) or _d.holds_a_lock()
             or (last is not None and _num(last.get("took")) < GATE_FROM_S)):
@@ -2206,6 +2207,10 @@ def _turn_to_build(last: dict | None, run: _Run):
         try:
             while not run.wanted:
                 now = time.monotonic()
+                if not run.asked and _d.startup.lists_first():
+                    waited = True       # no page shows it: after the first task list of a start
+                    _TURNS.wait(0.1)
+                    continue
                 first = min((r for r in _QUEUE if r.asked), key=lambda r: r.asked, default=_QUEUE[0])
                 if (run.asked and now - run.asked >= GATE_WAIT_S
                         or first is run and (not _GOING[0] or now - _GOING[1] >= GATE_WAIT_S)

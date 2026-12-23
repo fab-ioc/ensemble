@@ -30,6 +30,7 @@ class StartupHubTest(unittest.TestCase):
 
     def tearDown(self):
         startup.ready()
+        startup.lists_over()
         progress.clear("sessions:300")
 
     def req(self, method, path, headers=None, body=None, timeout=10):
@@ -247,25 +248,10 @@ class SessionsAnswerWhileReadTest(unittest.TestCase):
             dashboard._SESS_CACHE.pop(n, None)
             dashboard._SESS_LOCKS.pop(n, None)
 
-    def test_boot_rows_are_read_again_on_first_use(self):
-        n = 9302
-        dashboard._SESS_CACHE[n] = (time.time(), dashboard._SESS_GEN, [{"sessionId": "saved"}])
-        dashboard._SESS_BOOT.add(n)
-        try:
-            with mock.patch.object(dashboard, "_load_sessions_uncached",
-                                   return_value=[{"sessionId": "fresh"}]):
-                self.assertEqual(dashboard.load_sessions(n), [{"sessionId": "fresh"}])
-            self.assertNotIn(n, dashboard._SESS_BOOT)
-        finally:
-            dashboard._SESS_BOOT.discard(n)
-            dashboard._SESS_CACHE.pop(n, None)
-            dashboard._SESS_LOCKS.pop(n, None)
-
     def test_a_changed_list_waits_for_the_fresh_one(self):
         n = 9303
         lock = dashboard._SESS_LOCKS.setdefault(n, threading.Lock())
         dashboard._SESS_CACHE[n] = (0.0, dashboard._SESS_GEN - 1, [{"sessionId": "before archive"}])
-        dashboard._SESS_BOOT.add(n)     # saved rows too: not past a change
         lock.acquire()
         got = {}
         t = threading.Thread(target=lambda: got.setdefault("rows", dashboard.load_sessions(n)))
@@ -281,7 +267,6 @@ class SessionsAnswerWhileReadTest(unittest.TestCase):
         finally:
             if lock.locked():
                 lock.release()
-            dashboard._SESS_BOOT.discard(n)
             dashboard._SESS_CACHE.pop(n, None)
             dashboard._SESS_LOCKS.pop(n, None)
 
