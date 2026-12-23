@@ -5,6 +5,7 @@ The real-hub test sends 40 MB; ``ENSEMBLE_CAPTURE_TEST_MB=500`` sends a whole ho
 """
 import own_home  # noqa: F401  (first: a throwaway home)
 
+import base64
 import contextlib
 import errno
 import hashlib
@@ -22,6 +23,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import captures  # noqa: E402
+import chatroom  # noqa: E402
 import dashboard  # noqa: E402
 import experimental  # noqa: E402
 import prune  # noqa: E402
@@ -350,6 +353,13 @@ LINES = [{"start": 0, "end": 2, "who": "others", "text": "Good morning & welcome
 PAGE = ("<!doctype html><html><head><title>Demo</title></head><body><h1>Summary</h1>"
         "<img alt='A slide' src='{{picture:0001-00-01-23.jpg}}'>{{transcript}}</body></html>")
 JPEG = b"\xff\xd8\xff\xe0 not much of a picture"
+# A picture that shows: 64 x 40, a red block on white.
+REAL_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8"
+    "ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAAR"
+    "CAAoAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFwEBAQEBAAAAAAAAAAAAAAAA"
+    "AAMCBP/EAB0RAQABAwUAAAAAAAAAAAAAAAADAhETBBQhQWH/2gAMAwEAAhEDEQA/AKYEWzVVZaKLJflaCLGci219WgiwyG19Wgi1o1TVdGWL"
+    "HbkRa0RbMi2l7AE3YAALRFrRSNx6roAUcYAAAAAD/9k=")
 
 
 def transcribed(state_dir, cid, lines=LINES):
@@ -850,6 +860,114 @@ class RealHub(unittest.TestCase):
             Path(os.environ["ENSEMBLE_CAPTURE_TEST_LOG"]).write_text(json.dumps(said, indent=1), encoding="utf-8")
         # A hub warming up grows by itself; the recording must not be in it.
         self.assertLess(max(grew), 60 if self.MB < 200 else self.MB / 4, said)
+
+    def po(self, pid):
+        """A PO of the project, in the hub's own files before it starts: its key."""
+        state = self.home / ".ensemble"
+        with mock.patch.object(chatroom, "ROOMS_DIR", state / "rooms"), \
+             mock.patch.object(dashboard, "SESSION_PROJECTS_FILE", state / "session_projects.json"), \
+             mock.patch.object(dashboard, "PROJECTS_FILE", state / "projects.json"):
+            room = chatroom.create_room("PO talk", [{"identity": "claude", "agent": "claude", "cwd": str(self.home)}])["id"]
+            dashboard.assign_session_project(room, pid)
+            keys = chatroom.get_room(room, public=False)["tokens"]
+        known = json.loads((state / "projects.json").read_text(encoding="utf-8"))
+        for p in known:
+            if p["id"] == pid:
+                p["poRoomId"] = room
+        (state / "projects.json").write_text(json.dumps(known), encoding="utf-8")
+        return next(k for k, who in keys.items() if who == "claude")
+
+    def mcp(self, key, method, **params):
+        """As an agent's own client asks: its key, and none of the page's cookies."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            c.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+                      {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                       "Accept": "application/json, text/event-stream"})
+            r = c.getresponse()
+            text = r.read().decode("utf-8")
+            self.assertEqual(r.status, 200, text)
+        finally:
+            c.close()
+        if text.lstrip().startswith(("event:", "data:")):
+            text = next(x[5:] for x in text.splitlines() if x.startswith("data:"))
+        return json.loads(text)["result"]
+
+    def tool(self, key, name, **args):
+        r = self.mcp(key, "tools/call", name=name, arguments=args)
+        text = r["content"][0]["text"]
+        return (text if r.get("isError") else json.loads(text)), bool(r.get("isError"))
+
+    def test_from_a_recording_to_its_page_and_the_video_is_gone(self):
+        """#513, all of it over the hub's own addresses: recorded, read by the PO, a page refused, one accepted, the video off the disk."""
+        key, other = self.po("proj-1"), self.po("proj-2")
+        self.begin()
+        self.assertLessEqual({"ensemble_list_captures", "ensemble_read_capture", "ensemble_capture_page"},
+                             {t["name"] for t in self.mcp(key, "tools/list")["tools"]})
+        st, r = self.ask("POST", "/api/captures/start", {"name": "Kite workshop"})
+        self.assertEqual(st, 200, r)
+        cid = r["capture"]["id"]
+        for n in range(3):
+            self.assertEqual(self.ask("POST", f"/api/captures/piece?id={cid}&n={n}", raw=random.Random(n).randbytes(500_000))[0], 200)
+        self.assertEqual(self.ask("POST", "/api/captures/finish", {"id": cid, "pieces": 3, "length": 3727})[0], 200)
+        state = self.home / ".ensemble"
+        transcribed(state, cid)
+        (state / captures.FOLDER / cid / "pictures" / "0001-00-01-23.jpg").write_bytes(REAL_JPEG)
+
+        def videos():
+            return [p.stat().st_size for p in (state / captures.FOLDER).rglob("video*") if p.is_file()]
+        self.assertEqual(videos(), [1_500_000])
+        # In no project: no agent sees it. Then only its own project's.
+        self.assertEqual(self.tool(key, "ensemble_list_captures")[0]["captures"], [])
+        self.assertEqual(self.ask("POST", "/api/captures/change", {"id": cid, "project": "proj-1"})[0], 200)
+        self.assertEqual([c["id"] for c in self.tool(key, "ensemble_list_captures")[0]["captures"]], [cid])
+        self.assertEqual(self.tool(other, "ensemble_list_captures")[0]["captures"], [])
+        self.assertTrue(self.tool(other, "ensemble_read_capture", captureId=cid)[1])
+        got, err = self.tool(key, "ensemble_read_capture", captureId=cid)
+        self.assertFalse(err, got)
+        self.assertEqual(len(got["recordedSpeech"]), len(LINES))
+        self.assertEqual(Path(got["pictures"][0]["path"]).read_bytes(), REAL_JPEG)
+
+        room = next(p["poRoomId"] for p in json.loads((state / "projects.json").read_text(encoding="utf-8")) if p["id"] == "proj-1")
+        docs = Path(self.tool(key, "ensemble_get_task", taskId=room)[0]["project"]["documentsDir"])
+        self.assertTrue(docs.is_relative_to(self.home), docs)
+        docs.mkdir(parents=True, exist_ok=True)
+        page = docs / "kite-workshop.html"
+        page.write_text(PAGE.replace("{{transcript}}", "<p>They talked about kites.</p>"), encoding="utf-8")
+        text, err = self.tool(key, "ensemble_capture_page", captureId=cid, path=str(page))
+        self.assertTrue(err, text)
+        self.assertIn("The video is kept.", text)
+        self.assertEqual(videos(), [1_500_000])
+        page.write_text(PAGE, encoding="utf-8")
+        got, err = self.tool(key, "ensemble_capture_page", captureId=cid, path=str(page))
+        self.assertFalse(err, got)
+        self.assertEqual((got["videoDeleted"], got["picturesInPage"], videos()), (True, 1, []))
+        row = self.ask("GET", "/api/captures?project=proj-1")[1]["captures"][0]
+        self.assertEqual((row["page"]["state"], row["hasVideo"]), ("made", False))
+        text = page.read_text(encoding="utf-8")
+        for part in ("Good morning &amp; welcome.", "1:23", "1:02:05", "data:image/jpeg;base64," + base64.b64encode(REAL_JPEG).decode()):
+            self.assertIn(part, text)
+        self.seen(page)
+
+    def seen(self, page):
+        """The page in the file view, in a real Chrome: its picture is drawn."""
+        from tests import live_browser
+        from tests.test_middle import CHROME, NODE
+        if not (NODE and CHROME):
+            return
+        prof = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(prof.cleanup)
+        b = live_browser.Browser(prof.name)
+        self.addCleanup(b.quit)
+        t = b.tab(f"http://127.0.0.1:{self.port}/fileview?path={urllib.parse.quote(str(page))}", size=(900, 700))
+        frame = "document.querySelector('iframe')"
+        b.until(t, f"!!{frame} && {frame}.srcdoc.includes('1:02:05')")
+        b.ev(t, f"window.pic = new Image(); pic.src = new DOMParser().parseFromString({frame}.srcdoc, 'text/html').querySelector('img').src; 1")
+        b.until(t, "pic.complete")
+        self.assertEqual(b.ev(t, "[pic.naturalWidth, pic.naturalHeight]"), [64, 40])
+        if os.environ.get("ENSEMBLE_CAPTURE_SHOTS"):
+            time.sleep(.5)
+            b.shot(t, Path(os.environ["ENSEMBLE_CAPTURE_SHOTS"]) / "real-hub-page.png")
 
 
 class Copies(unittest.TestCase):
