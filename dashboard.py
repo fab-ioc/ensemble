@@ -21109,6 +21109,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _waiting = False            # between requests: the idle timeout applies
     _rsp = None                 # the answer being written: what its headers said
+    _use = None                 # what its thread had used when the request came (the [slow] line)
     close_connection = False    # set per request by handle(); tests drive handlers without it
     command = ""                # likewise set by parse_request
     server = None               # likewise set by the server that made the handler
@@ -21169,7 +21170,8 @@ class Handler(BaseHTTPRequestHandler):
                 took = _ANSWERED[0] - began
                 path = str(getattr(self, "path", "")).split("?", 1)[0]
                 if took >= SLOW_REQUEST_S and path not in ("/api/pty/stream", "/mcp"):
-                    print(f"[slow] {getattr(self, 'command', '')} {path} took {took:.1f}s", flush=True)
+                    print(f"[slow] {getattr(self, 'command', '')} {path} took {took:.1f}s"
+                          f"{hub_metrics.use_words(self._use, took)}", flush=True)
                     _SLOW.append((_ANSWERED[0], f"{getattr(self, 'command', '')} {path}", took))
             body = self.rfile
             if isinstance(body, _RequestBody):
@@ -21186,6 +21188,7 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self):
         self._waiting = False
         _ANSWERING[threading.get_ident()] = time.monotonic()
+        self._use = hub_metrics.thread_use()
         try:
             self.connection.settimeout(None)
         except OSError:
