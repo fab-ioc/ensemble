@@ -492,6 +492,7 @@ RESTART_REFUSED = (
     "restart the hub, or the CEO with the Update now button in the dashboard. "
     "If you think the hub needs a restart, tell your PO why.")
 _UI_KEY = secrets.token_urlsafe(32)
+_CAPTURE_PASS = secrets.token_urlsafe(32)     # see Handler._capture_pass_ok
 _UI_PORT = 0            # several copies of the hub: the port their cookie is named by
 _PAGE_KEYS: dict = {}   # what several copies must answer the same page with (share_state)
 _PAGE_KEYS_LOCK = copies.Lock("dashboard.page_keys")
@@ -1065,7 +1066,8 @@ STATIC_DIR = Path(__file__).parent
 # every page and script response carries in X-Ensemble-Stamp, and that a served
 # page gets written into its <meta name="ensemble-pages"> at serve time, so an
 # open tab can tell when the page it runs is no longer the one on disk.
-PAGE_FILES = ("index.html", "session.html", "fileview.html", "static/hub-resilience.js", "static/hub-line.js",
+PAGE_FILES = ("index.html", "session.html", "fileview.html", "capture.html", "static/capture-send.js",
+              "static/capture-meet.js", "static/capture-watch.js", "static/capture.js", "static/captures.js", "static/captures.css", "static/hub-resilience.js", "static/hub-line.js",
               "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
               "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
@@ -9851,7 +9853,7 @@ _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
 # Video captures (#510, captures.py; docs/captures.md).
 CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video",
-                          "/api/captures/tools"})
+                          "/api/captures/tools", "/api/captures/transcript", "/api/captures/room"})
 CAPTURE_POSTS = frozenset("/api/captures/" + op for op in ("start", "piece", "finish", "change", "delete",
                                                              "read", "tools"))
 _CAPTURE_BODY_MAX = 64 * 1024
@@ -21310,6 +21312,7 @@ class Handler(BaseHTTPRequestHandler):
     _waiting = False            # between requests: the idle timeout applies
     _rsp = None                 # the answer being written: what its headers said
     _use = None                 # what its thread had used when the request came (the [slow] line)
+    _late_headers = ()          # headers the next answer takes along, whoever writes it
     close_connection = False    # set per request by handle(); tests drive handlers without it
     command = ""                # likewise set by parse_request
     server = None               # likewise set by the server that made the handler
@@ -21468,6 +21471,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
             if self.close_connection and not r["conn"]:
                 super().send_header("Connection", "close")
+            late, self._late_headers = self._late_headers, ()   # once: a kept connection serves more
+            for name, value in late:
+                super().send_header(name, value)
         super().end_headers()
         if r is not None and self.command == "HEAD":
             self.wfile = _HeadSink(self.wfile)
@@ -22142,6 +22148,11 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/pty-test":
             self._send_file(STATIC_DIR / "pty-test.html",
                             "text/html; charset=utf-8")
+            return
+        if p == "/recorder" and experimental.enabled():
+            # The window that records a browser tab (docs/captures.md): one of
+            # its own, so a reload of the dashboard never ends a recording.
+            self._send_file(STATIC_DIR / "capture.html", "text/html; charset=utf-8", self._ui_key_headers())
             return
         if p == "/ui-key":
             # A page opened before the hub last restarted holds the old key:
@@ -25995,7 +26006,7 @@ class Handler(BaseHTTPRequestHandler):
         name}, /delete {id, what: "video" | "all"}, /read {id} (its transcript
         again after a failure), /tools {do: "setup" | "cancel"}."""
         raw = self.headers.get("Content-Length")
-        ln = int(raw) if raw is not None and str(raw).strip().isdigit() else -1
+        ln = int(raw) if re.fullmatch(r"[0-9]{1,18}", str(raw or "").strip()) else -1
         got = [0]
 
         def read(n: int) -> bytes:
@@ -26004,14 +26015,16 @@ class Handler(BaseHTTPRequestHandler):
             return chunk
         try:
             op = p.rsplit("/", 1)[1]
-            # A piece comes every few seconds for hours, and looking up the
-            # process that sent it costs most of a second: for a piece the
-            # page's key and origin do, with an id only the page was told.
-            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if op == "piece" \
+            # Looking up the process that sent a request costs up to a second,
+            # and a piece comes every second for hours: one lookup, then the pass.
+            passed = op == "piece" and self._capture_pass_ok()
+            why = ("" if self._page_key_ok() else "Reload the dashboard page and try again.") if passed \
                 else self._page_refusal()
             if why:
                 raise captures.Refused(403, "page_only", why)
             if op == "piece":
+                if not passed:
+                    self._capture_pass_give()
                 q = parse_qs(u.query, keep_blank_values=True)
                 res = captures.piece(DASHBOARD_DIR, (q.get("id") or [""])[0], (q.get("n") or [""])[0], ln, read)
             else:
@@ -26019,7 +26032,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise captures.Refused(413, "too_large", "The request is too large.")
                 try:
                     data = json.loads(read(ln)) if ln > 0 else {}
-                except ValueError:
+                except (ValueError, RecursionError):
                     data = None
                 if not isinstance(data, dict):
                     raise captures.Refused(400, "bad_json", "The request was not understood.")
@@ -26039,6 +26052,19 @@ class Handler(BaseHTTPRequestHandler):
         """The cheap part of _page_refusal: the page's key, from its own origin."""
         key = self._cookie(self._ui_cookie())
         return bool(key) and not self._bearer_token() and self._same_origin_request() and _same_secret(key, _UI_KEY)
+
+    # A browser that was found to be no agent's keeps that finding for
+    # /api/captures in a cookie (docs/captures.md): the hub hands it only to a
+    # sender it looked up, and it is good until the hub stops.
+    def _capture_pass_name(self) -> str:
+        return f"ensemble_captures_{_UI_PORT or self.server.server_address[1]}"
+
+    def _capture_pass_ok(self) -> bool:
+        return _same_secret(self._cookie(self._capture_pass_name()), _CAPTURE_PASS)
+
+    def _capture_pass_give(self) -> None:
+        self._late_headers = [("Set-Cookie", f"{self._capture_pass_name()}={_CAPTURE_PASS}; HttpOnly; "
+                                             "SameSite=Strict; Path=/api/captures")]
 
     def _captures_do(self, op: str, data: dict) -> dict:
         projects = {x["id"] for x in load_projects()}
@@ -26072,17 +26098,27 @@ class Handler(BaseHTTPRequestHandler):
     def _captures_get(self, p: str, u) -> None:
         """GET /api/captures[?project=<id> | ?unassigned=1] (neither: all),
         /api/captures/status?id=[&pieces=], /api/captures/video?id=,
-        /api/captures/tools: what reads them, there or not. For the
+        /api/captures/transcript?id=, /api/captures/room: the disk, and the
+        address where a browser records, /api/captures/tools: what reads them, there or not. For the
         page only, as the writes."""
         q = parse_qs(u.query, keep_blank_values=True)
 
         def arg(k: str) -> str:
             return (q.get(k) or [""])[0]
         try:
-            if not self._page_read_ok() or self._agent_peer():
+            passed = self._capture_pass_ok()
+            if not self._page_read_ok() or (not passed and self._agent_peer()):
                 raise captures.Refused(403, "page_only", "Only the dashboard page can show this.")
+            if not passed:
+                self._capture_pass_give()
+            if p.endswith("/transcript"):
+                self._send_json(200, captures.transcript(DASHBOARD_DIR, arg("id")))
+                return
             if p.endswith("/video"):
                 self._captures_video(*captures.video(DASHBOARD_DIR, arg("id")))
+                return
+            if p.endswith("/room"):
+                self._send_json(200, {"ok": True, **captures.room(DASHBOARD_DIR), "https": hub_links.https_address()})
                 return
             if p.endswith("/tools"):
                 self._send_json(200, {"ok": True, "tools": capture_tools.state(DASHBOARD_DIR)})
@@ -26133,6 +26169,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
+            if self.command == "HEAD":
+                return
             fh.seek(a)
             left = b - a + 1
             while left > 0:
@@ -28908,14 +28946,15 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
 def share_state(port: int) -> None:
     """Several copies of the hub on this state (copies.py): on when the
     ``sharedState`` setting or ENSEMBLE_SHARED_STATE says so."""
-    global _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN
+    global _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN, _CAPTURE_PASS
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not copies.wanted(load_settings().get("sharedState")):
         return
     n = copies.start(DASHBOARD_DIR, port)
     with _PAGE_KEYS_LOCK:       # a page one copy served writes through any of them
-        for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN)):
+        for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN),
+                           ("captures", _CAPTURE_PASS)):
             _PAGE_KEYS.setdefault(name, mine)
-        _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN = (_PAGE_KEYS[k] for k in ("ui", "port", "drag"))
+        _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN, _CAPTURE_PASS = (_PAGE_KEYS[k] for k in ("ui", "port", "drag", "captures"))
     print(f"[copies] this is copy {n} of the hub on {DASHBOARD_DIR}", flush=True)
 
 

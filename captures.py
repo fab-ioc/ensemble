@@ -41,8 +41,9 @@ routes, the access checks and the Experimental switch are dashboard.py's.
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import json
-import math
 import os
 import re
 import secrets
@@ -134,7 +135,25 @@ def _text(v, limit: int) -> str:
 def _seconds(v) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    return round(float(v), 1) if math.isfinite(v) and 0 <= v <= LENGTH_MAX_S else None
+    # Compared before anything else: NaN is in no range, and a huge whole number fits no float.
+    return round(float(v), 1) if 0 <= v <= LENGTH_MAX_S else None
+
+
+def _told(what: str):
+    """An OSError while saving is an answer the page can show, never a dropped
+    connection. ``what`` ends the sentence "The recording could not be ..."."""
+    def wrap(f):
+        @functools.wraps(f)
+        def told(*a, **k):
+            try:
+                return f(*a, **k)
+            except OSError as e:
+                if e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
+                    raise Refused(507, "disk_full", f"The disk is full, so the recording could not be {what}. Free "
+                                                    "some space (Settings › Disk space), then try again.")
+                raise Refused(507, "not_saved", f"The recording could not be {what} ({e.strerror or e}). Try again.")
+        return told
+    return wrap
 
 
 def _count(v, what: str) -> int:
@@ -147,6 +166,12 @@ def _count(v, what: str) -> int:
 
 def _free(state_dir) -> int:
     return shutil.disk_usage(state_dir).free
+
+
+def room(state_dir) -> dict:
+    """What a start would find on the disk, for the recorder to say before anything is recorded."""
+    free = _free(state_dir)
+    return {"free": free, "need": START_FREE, "enough": free >= START_FREE}
 
 
 def _full(state_dir, need: int, doing: str) -> Refused:
@@ -339,6 +364,21 @@ def note_reading(state_dir, cid, **what) -> None:
                 os.unlink(d / READING)
 
 
+def transcript(state_dir, cid) -> dict:
+    """What is said in it, for a person to read: ``lines`` of ``start``, ``who``, ``text``."""
+    d = _folder(state_dir, cid)
+    f = d / "transcript.json"
+    if fslinks.is_link(f) or not f.is_file():
+        raise Refused(404, "no_transcript", "This recording has no transcript yet.")
+    t = durable.read_json(f)
+    if not isinstance(t, dict) or not isinstance(t.get("lines"), list):
+        raise Refused(503, "not_read", "The transcript could not be read just now. Try again.")
+    lines = [{"start": _seconds(x.get("start")) or 0, "who": "me" if x.get("who") == "me" else "others",
+              "text": x["text"]} for x in t["lines"] if isinstance(x, dict) and isinstance(x.get("text"), str)]
+    return {"ok": True, "id": cid, "name": _text(_meta(d).get("name"), NAME_MAX) or DEFAULT_NAME,
+            "language": _text(t.get("language"), 20), "lines": lines}
+
+
 def reading_starts(state_dir, cid) -> int:
     n = _reading_file(_folder(state_dir, cid)).get("starts")
     return n if isinstance(n, int) else 0
@@ -446,6 +486,7 @@ def _project(v, projects: Collection[str]) -> str:
     return v
 
 
+@_told("started")
 def start(state_dir, projects: Collection[str], name="", project="", kind="") -> dict:
     """A new capture, with a project or without; its row."""
     base = (kind if isinstance(kind, str) else "").split(";")[0].strip().lower() or "video/webm"
@@ -550,6 +591,7 @@ def _join_list(meta: dict) -> list[tuple[int, int]]:
     return [(int(n), int(s)) for n, s in meta.get("join") or []]
 
 
+@_told("finished")
 def finish(state_dir, cid, projects: Collection[str], pieces=None, length=None, partial: bool = False) -> dict:
     """Join the pieces into the video; the capture's row. ``pieces``: how many
     the browser made. With some missing it is refused with their numbers, unless
@@ -636,6 +678,7 @@ def _join(d: Path, meta: dict) -> None:
 # Changing and deleting
 # ---------------------------------------------------------------------------
 
+@_told("changed")
 def change(state_dir, cid, projects: Collection[str], **to) -> dict:
     """Set the ``project`` ("" clears it) and/or the ``name``, in any state."""
     with _locked(state_dir, cid) as d:
@@ -651,6 +694,7 @@ def change(state_dir, cid, projects: Collection[str], **to) -> dict:
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
 
 
+@_told("deleted")
 def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
     """Remove the video alone; what was made from it stays, but for the work of
     an unfinished transcript, which holds the recording's whole sound."""
@@ -666,6 +710,7 @@ def delete_video(state_dir, cid, projects: Collection[str]) -> dict:
     return _row(state_dir, _folder(state_dir, cid), projects, meta=meta)
 
 
+@_told("deleted")
 def delete(state_dir, cid) -> dict:
     """Remove a capture whole, in any state. Its folder is renamed first, so
     it is gone at once and as one; what a stop leaves of it goes at the next
