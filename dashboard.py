@@ -11140,7 +11140,8 @@ def _point_index_hit(pid: str, point_ids: list[str]) -> tuple[float, dict] | Non
     saved = (points.SAVED, _stat_sig(SESSION_PROJECTS_FILE))
     with _POINT_INDEX_LOCK:
         hit = _POINT_INDEX.get(pid)
-    if hit is not None and hit[1] == saved and now - hit[0] < _POINT_INDEX_TTL_S \
+        looked = (_POINT_ROOMS.get(pid) or (now,))[0]
+    if hit is not None and hit[1] == saved and now - looked < _POINT_INDEX_TTL_S \
             and (now - hit[0] < _POINT_INDEX_MISS_S or all(i in hit[2] for i in point_ids)):
         return hit[0], hit[2]
     return None
@@ -11178,8 +11179,8 @@ def _point_index_build(project: dict, projects: list[dict]) -> tuple[float, dict
         seen[rid] = ids
         for i in ids[1]:
             idx.setdefault(i, []).append(room)      # twice in one room is ambiguous as well
-    _POINT_ROOMS[pid] = looked, ledgers, seen
     with _POINT_INDEX_LOCK:
+        _POINT_ROOMS[pid] = looked, ledgers, seen
         _POINT_INDEX[pid] = (now, saved, idx)
         for key in [k for k in _POINT_ANSWERS if k[0] == pid]:
             del _POINT_ANSWERS[key]

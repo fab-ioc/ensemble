@@ -253,8 +253,13 @@ class Lookup(Hub):
             self.assertEqual(dashboard.point_ref('P600', self.ed)['text'], 'P600')
         write('P601', 2 * 10**9)
         self.seed(self.b, 'P700', 'Saved elsewhere', 'open')
-        with mock.patch.object(dashboard.time, 'monotonic', side_effect=lambda: now + 12):
-            self.assertEqual(dashboard.point_ref('P601', self.ed)['text'], 'P601')
+
+        def index(at):
+            projects = dashboard.load_projects()
+            with mock.patch.object(dashboard.time, 'monotonic', side_effect=lambda: now + at):
+                return dashboard._point_index(next(p for p in projects if p['id'] == self.ed), projects, [])[1]
+        self.assertNotIn('P601', index(11), 'only the saved ledger is read')
+        self.assertIn('P601', index(11.6), 'ten seconds after the last look at all, not after the last save')
 
 
 if __name__ == '__main__':
