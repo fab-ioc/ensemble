@@ -24,6 +24,8 @@ import time
 import uuid
 from pathlib import Path
 
+import hub_copies
+
 from .base import Backend, DASHBOARD_DIR
 
 

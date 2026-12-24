@@ -33,6 +33,7 @@ runs it, so the proxy was always found; macOS keeps asking lsof only.
 """
 from __future__ import annotations
 
+import hub_copies
 import ipaddress
 import os
 import socket

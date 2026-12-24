@@ -940,7 +940,12 @@ def floor() -> int:
 
 
 def health() -> dict:
-    return {"on": on(), **({"copy": _ON.copy, "lead": _ON.is_lead, "copies": len(peers())} if _ON else {})}
+    """``pids``: of the copies that are up, whichever answers."""
+    if _ON is None:
+        return {"on": False}
+    there = peers()
+    return {"on": True, "copy": _ON.copy, "lead": _ON.is_lead, "copies": len(there),
+            "pids": sorted(p["pid"] for p in there if p["booted"])}
 
 
 def add_change(kind: str, id: str) -> int:
