@@ -519,7 +519,8 @@ def _session_balloons(sid: str, on_turn=None, ended: bool = False) -> list[dict]
 def _sessions(room: dict, led: dict) -> list[str]:
     """The chat's sessions (points._session_ids: its agent's, those it was
     rotated from, those its points were made in)."""
-    return [s for s in points._session_ids(room, led) if _d._solo_owner(room, s) is not None]
+    ours = _d.solo_sessions(room)
+    return [s for s in points._session_ids(room, led) if s in ours]
 
 
 def current_session(room: dict) -> str:
@@ -556,14 +557,20 @@ def balloons(room: dict, led: dict, on_session=None, on_turn=None) -> list[dict]
 # ---------------------------------------------------------------------------
 
 def _words(text: str, n: int = TITLE_WORDS) -> str:
-    t = points.strip_point_lines(text or "")
+    words = _words_of(text or "")
+    out = " ".join(words[:n])
+    return out + ("…" if len(words) > n else "")
+
+
+@bounded.text_memo(16384, "threads.words")
+def _words_of(text: str) -> tuple[str, ...]:
+    # ED-529: a build names every thread of the chat, each time.
+    t = points.strip_point_lines(text)
     t = re.sub(r"^## (?:Review comments|Points) \(\d+\)\s*", "", t)
     t = re.sub(r"^\s*\*\*\d+\.\*\*[ \t]*", "", t)      # a review comment's number
     said = re.sub(r"(?m)^[ \t]*>[^\n]*(?:\n|$)", "", t)  # its comment, not the passage it quotes
     t = said if said.strip() else t.replace(">", " ")
-    words = " ".join(t.split()).split(" ")
-    out = " ".join(words[:n])
-    return out + ("…" if len(words) > n else "")
+    return tuple(" ".join(t.split()).split(" "))
 
 
 _POINT_MENTION = re.compile(r"(?<![\w])P(\d{1,5})([a-z]?)(?![\w])", re.I)
@@ -571,6 +578,13 @@ _POINT_RANGE = re.compile(r"(?<![\w])P(\d{1,5})\s*[-–—]\s*P(\d{1,5})(?![\w])
 
 
 _POINT_MENTION_ANY = re.compile(r"(?<![\w])(P\d{1,5})(?![\w])")
+
+
+@bounded.text_memo(16384, "threads.pointsNamed")
+def _points_named(text: str) -> tuple[str, ...]:
+    return tuple(_POINT_MENTION_ANY.findall(text))
+
+
 # The hub lines about tasks whose task names place them (#411); a session's
 # own lines (handover, rotation, restart …) and the person's points are not.
 TASK_LINE_KINDS = frozenset({"quiet", "idle", "stalled", "reviewlimit", "digest", "due", "board",
@@ -611,15 +625,27 @@ def _hub_task_refs(kind: str, text: str) -> list[str]:
     no task, or not listed: such a line is no one task thread's. A line of
     another kind carrying quiet reports (review 3) is about no task itself
     (""), and about its riders' tasks."""
-    own, _, rider = text.partition(_QUIET_RIDER)
-    if kind not in TASK_LINE_KINDS:
-        return list(dict.fromkeys([""] + rider_refs(text))) if rider else []
-    if kind == "quiet":
-        refs = _quiet_items(own.split(":", 1)[1] if ":" in own else own)
-    else:
-        # A thread's name in the line (#482: `(thread "Fix #21")`) names no task.
-        refs = points.task_refs(_THREAD_WORDS.sub("", own))
-    return list(dict.fromkeys(refs + rider_refs(text)))
+    return list((_quiet_refs if kind == "quiet" else _line_refs if kind in TASK_LINE_KINDS else _other_refs)(text))
+
+
+# ED-529: a build asks them of every hub line of the chat, each time.
+@bounded.text_memo(16384, "threads.otherRefs")
+def _other_refs(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys([""] + rider_refs(text))) if text.partition(_QUIET_RIDER)[2] else ()
+
+
+@bounded.text_memo(16384, "threads.quietRefs")
+def _quiet_refs(text: str) -> tuple[str, ...]:
+    own = text.partition(_QUIET_RIDER)[0]
+    refs = _quiet_items(own.split(":", 1)[1] if ":" in own else own)
+    return tuple(dict.fromkeys(refs + rider_refs(text)))
+
+
+@bounded.text_memo(16384, "threads.lineRefs")
+def _line_refs(text: str) -> tuple[str, ...]:
+    # A thread's name in the line (#482: `(thread "Fix #21")`) names no task.
+    refs = points.task_refs(_THREAD_WORDS.sub("", text.partition(_QUIET_RIDER)[0]))
+    return tuple(dict.fromkeys(refs + rider_refs(text)))
 
 
 def rider_refs(text: str) -> list[str]:
@@ -644,6 +670,19 @@ def _point_mentions_of(text: str) -> tuple[str, ...]:
         if 0 < hi - lo <= 20:
             found.extend(f"P{n}" for n in range(lo + 1, hi))
     return tuple(dict.fromkeys(found))
+
+
+_FOR_YOU = re.compile(r"(?im)^\s*(?:>\s*)?for you\s*:")
+_CARD_LINK = re.compile(r"[?&]msg=([0-9a-f]{8,40})\b")
+
+
+@bounded.text_memo(32768, "threads.lineFacts")
+def _line_facts(text: str) -> tuple[bool, bool, bool, tuple[str, ...]]:
+    """What a PO balloon's text alone says (ED-529: a build asks it of every
+    one of the chat, each time): it is to the person by its own words, it is
+    a handover line, a ``Re Pn`` opens a line of it, the messages it links."""
+    return (bool(_INLINE_RE.search(text) or _CEO_REQUEST.search(text) or _FOR_YOU.search(text)),
+            bool(_HOUSEKEEPING.search(text)), bool(_RE_POINT.search(text)), tuple(_CARD_LINK.findall(text)))
 
 
 def _re_sections(text: str) -> list[tuple[str, list[str]]]:
@@ -671,8 +710,13 @@ def _card_question(text: str) -> str:
     """The question a hub "closed … without an answer" or "reopened …" line
     names, as the hub cut it (dashboard: its first 200 characters, spaces
     collapsed)."""
+    return _card_question_of(text or "")
+
+
+@bounded.text_memo(16384, "threads.cardQuestion")
+def _card_question_of(text: str) -> str:
     m = re.search(r'\[asks\] The CEO (?:closed your question "(.+)" without an answer'
-                  r'|reopened your question "(.+)")\.', text or "", re.S)
+                  r'|reopened your question "(.+)")\.', text, re.S)
     return " ".join((m.group(1) or m.group(2)).split()) if m else ""
 
 
@@ -920,6 +964,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             if a.get("mid"):
                 answers.setdefault(a["mid"], []).append(p["id"])
     threads: dict[str, dict] = {}
+    within: dict[str, set[str]] = {}        # a thread's members again, to look one up (ED-529)
     of: dict[str, list[str]] = {}
     parent: dict[str, list[str]] = {}
     also: dict[str, str] = {}
@@ -963,6 +1008,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
     seen_refs: set[str] = set()             # #482: the tasks this chat's traffic names
     card_named: set[str] = set()            # a card placed by its points: a balloon linking it does not move it
     next_card = [0]
+    asking: dict[str, list[str]] = {}       # a question → the cards asking it so far (ED-529)
     fresh_cards: list[dict] = []            # the cards placed just before this balloon: its words may join them (#430)
     prev_po: list[dict | None] = [None]     # the PO balloon just before, alone in the main chat: a card's pre-call words (#430)
 
@@ -970,6 +1016,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         th = {"id": tid, "root": root["mid"], "title": title, "points": list(pids), "task": task,
               "members": [root["mid"]], "rootTs": root["ts"]}
         threads[tid] = th
+        within[tid] = {root["mid"]}
         order.append(tid)
         of.setdefault(root["mid"], []).append(tid)
         parent.setdefault(root["mid"], []).append(tid)
@@ -986,9 +1033,10 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
 
     def join(tid: str, r: dict) -> None:
         th = threads.get(tid)
-        if th is None or r["mid"] in th["members"]:
+        if th is None or r["mid"] in within[tid]:
             return
         th["members"].append(r["mid"])
+        within[tid].add(r["mid"])
         of.setdefault(r["mid"], []).append(tid)
 
     def point_thread(pid: str) -> str | None:
@@ -1053,7 +1101,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         """The thread of the points a task's title or spec names (#411): the
         first of them in a person's thread, "" when they are all in the main
         chat, None when it names none."""
-        ids = [i for i in _POINT_MENTION_ANY.findall(text or "") if i in pts]
+        ids = [i for i in _points_named(text or "") if i in pts]
         if not ids:
             return None
         for i in dict.fromkeys(ids):
@@ -1161,6 +1209,8 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 return
             next_card[0] += 1
             fresh_cards.append(c)
+            for q in dict.fromkeys(c.get("questions") or []):
+                asking.setdefault(q, []).append(c["id"])
             cid, text = c["id"], c.get("text") or ""
             pinned = moved.get(cid, c.get("thread"))
             if isinstance(pinned, str) and (pinned == "" or pinned in chosen) and cid not in made_card \
@@ -1273,8 +1323,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         else:
             # A notice whose key is gone: by its question, when the cards
             # asking it so far are in one place only.
-            homes = {(card_home.get(c["id"]) or [""])[-1] for c in card_list[:next_card[0]]
-                     if q in (c.get("questions") or [])}
+            homes = {(card_home.get(x) or [""])[-1] for x in asking.get(q) or ()}
         t = homes.pop() if len(homes) == 1 else ""
         t = t if t in chosen else ""
         if close:
@@ -1535,6 +1584,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 # take a main-chat answer to P1 (#367).
                 answered.setdefault(i, []).append(mid)
         line = r["turn"].get("text") or ""
+        to_person, housekeeping, _, links = _line_facts(line)
         if len(set(places)) > 1:
             # #379: answers to points in different places (threads, the main
             # chat) are cut at their ``Re Pn:`` paragraphs, each part where
@@ -1568,7 +1618,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                          else [])
         task_at = {x: t for x in about if (t := task_home(x)) in chosen and t != activity}
         card_at = {h: ([t for t in card_home.get(h) or [] if t in chosen][-1:] or [""])[0]
-                   for h in dict.fromkeys(re.findall(r"[?&]msg=([0-9a-f]{8,40})\b", line)) if h in card_named}
+                   for h in dict.fromkeys(links) if h in card_named}
         evid = set(task_at.values()) | set(card_at.values())
         ev_at = None
         asked_here = False      # the person asked where it is: it stays, logged "kept"
@@ -1592,8 +1642,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             if ev_at is not None:
                 tids = [ev_at] if ev_at else []
         lead = line.split("\n\n", 1)[0]
-        explicit = bool(r.get("re") or _INLINE_RE.search(line) or _CEO_REQUEST.search(line)
-                        or re.search(r"(?im)^\s*(?:>\s*)?for you\s*:", line)
+        explicit = bool(r.get("re") or to_person
                         or any(re.search(rf"\b{re.escape(pid)}\b", lead, re.I) for pid in last_human_points))
         named = bool(places)
         would = last if last and not (last == activity and (r.get("ask") or r.get("live") or explicit)) else ""
@@ -1603,7 +1652,6 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
             # line "for you" woken by a digest/report is to the person:
             # the main chat.
             tids = [last]
-        housekeeping = bool(_HOUSEKEEPING.search(line))
         # A note on a task's report (or a handover line) answers nothing: in
         # a thread its Work log, never a reply nor "the answer" (#367); a
         # handover line outside one is the hub's traffic (Team activity).
@@ -1660,7 +1708,7 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
         for c in joined:
             if c["id"] not in card_named:
                 card_home[c["id"]] = [t for t in tids if t in chosen][-1:]
-        for h in re.findall(r"[?&]msg=([0-9a-f]{8,40})\b", line):
+        for h in links:
             # The card this balloon links is in its thread (#379: a link
             # never takes a card out of the thread it was asked in).
             mine = [t for t in tids if t in chosen][-1:]
@@ -1703,8 +1751,9 @@ def assign(recs: list[dict], led: dict, side: dict, task_title=None, on_message=
                 order.remove(h)
         parent.pop(mid, None)
         for h in of.pop(mid, None) or []:
-            if h in threads and mid in threads[h]["members"]:
+            if h in threads and mid in within[h]:
                 threads[h]["members"].remove(mid)
+                within[h].discard(mid)
         for k in (also, split, checks):
             k.pop(mid, None)
         work.discard(mid)
@@ -1747,7 +1796,7 @@ def _joins_card(r: dict, split_or_answer: bool) -> bool:
     nor a question of its own, nor a line the hub cut in parts."""
     text = (r.get("turn") or {}).get("text") or ""
     return bool(text.strip()) and not split_or_answer and not r.get("re") and not r.get("ask") \
-        and not _RE_POINT.search(text)
+        and not _line_facts(text)[2]
 
 
 PAIR_SLACK_S = 120              # a transcript's clock behind the hub's, at most (sends.SLACK_S)
