@@ -21,6 +21,7 @@ from unittest import mock
 import dashboard
 
 ROOT = Path(__file__).resolve().parent.parent
+FRONT_DOOR = os.environ.get("ENSEMBLE_FRONT_DOOR") == "1"
 
 
 class Counting(dashboard.HubServer):
@@ -136,7 +137,8 @@ class KeepAlive(Base):
         r, body = self.ask(c, "GET", "/api/projects?fields=po")
         self.assertEqual(json.loads(body), {"projects": [{"id": "proj-1", "poRoomId": ""}]})
         self.assertIs(c.sock, sock, "the connection was closed on the way")
-        self.assertEqual(self.server.accepted, 1)
+        # The front door takes the connection itself: today's server gets none.
+        self.assertEqual(self.server.accepted, 0 if FRONT_DOOR else 1)
 
     def test_a_page_and_a_script_revalidate_on_the_same_connection(self):
         c = self.conn()
@@ -215,8 +217,6 @@ class KeepAlive(Base):
 
 class IdleAndShutdown(Base):
     def idle_conns(self, n):
-        # An address the hub does not have: the front door answers the reads
-        # itself, and then no thread is held for the connection.
         socks = []
         for _ in range(n):
             s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
@@ -241,9 +241,13 @@ class IdleAndShutdown(Base):
         before = threading.active_count()
         with mock.patch.object(dashboard, "KEEPALIVE_IDLE_S", 0.5):
             socks = self.idle_conns(40)
-            self.assertGreaterEqual(threading.active_count(), before + 40)
+            if FRONT_DOOR:              # an idle connection holds no thread there
+                self.assertLess(threading.active_count(), before + 40)
+            else:
+                self.assertGreaterEqual(threading.active_count(), before + 40)
             self.assertTrue(until(lambda: all(self.closed(s) for s in socks), 10))
-            self.assertTrue(until(lambda: threading.active_count() <= before + 1, 10),
+            # The front door's free threads end 15 s after their last answer.
+            self.assertTrue(until(lambda: threading.active_count() <= before + 1, 25),
                             threading.active_count() - before)
             # One thread may still be ending, and with it its handler.
             self.assertTrue(until(lambda: not self.server.open_handlers, 10), self.server.open_handlers)

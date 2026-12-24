@@ -235,6 +235,8 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
         "/api/history/file": [f"?project={documents}&rev={rev}&path={urllib.parse.quote(changed)}"],
         "/api/slack/join-card": [f"?projectId={project}&req=none"], "/api/theme-colors": ["", f"?cwd={d}"],
         "/api/po/switch": [f"?projectId={project}"], "/api/database/differences": ["?of=inbox", "?of=chats"],
+        "/api/file/download": ["", f"?path={f}", f"?path={f}&meta=1", "?path=/nope"],
+        "/api/pty/stream": ["", "?id=none"], "/api/captures/video": ["", "?id=none"],
         "/api/captures/status": ["?id=none"], "/api/captures/transcript": ["?id=none"],
     }
     bodies = {
@@ -244,7 +246,8 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
     }
     out = []
     for method, path, kind, _ in request_kinds.KINDS:
-        if kind == request_kinds.WRITE or not request_kinds.moved(method, path):    # front_door_writes.py sends the writes
+        # front_door_writes.py sends the writes; a live line has no end to wait for.
+        if kind == request_kinds.WRITE or path == "/api/events":
             continue
         if method == "POST":
             out += [(method, path, None, json.dumps(bodies[path]).encode()), (method, path, None, b"not json")]
@@ -255,12 +258,12 @@ def every_kind(port: int, home: Path, rooms: list) -> list:
 
 
 def recorded(path: Path) -> list:
-    """(at, target) of each read in a recorded session that the front door answers."""
+    """(at, target) of each read in a recorded session."""
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         # perf_hub.py cuts a query at 300 characters: such a one cannot be asked again.
-        if r["m"] == "GET" and request_kinds.moved("GET", r["p"]) and len(r["q"]) < 300:
+        if r["m"] == "GET" and request_kinds.find("GET", r["p"]) == request_kinds.READ and len(r["q"]) < 300:
             out.append((r["at"], r["p"] + ("?" + r["q"] if r["q"] else "")))
     return sorted(out)
 
@@ -399,7 +402,7 @@ def main() -> int:
     ok |= {(m, p) for m, p, _, _ in request_kinds.KINDS if p.endswith("*") and any(x[1].startswith(p[:-1]) for x in ok)}
     if same:
         print("answered only with an error: " + (", ".join(
-            f"{m} {p}" for m, p, _, _ in request_kinds.KINDS if request_kinds.moved(m, p) and (m, p) not in ok) or "none"))
+            f"{m} {p}" for m, p, k, _ in request_kinds.KINDS if k != request_kinds.WRITE and p != "/api/events" and (m, p) not in ok) or "none"))
     return 1 if bad else 0
 
 

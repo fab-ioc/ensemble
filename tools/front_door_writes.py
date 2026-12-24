@@ -6,7 +6,7 @@ PYTHON has the front door's packages (requirements-front-door.txt). Two hubs
 (tools/perf_hub.py) run on two copies of one state: a small made-up one, or
 with --snapshot a copy of the live state. One is today's server
 (ENSEMBLE_FRONT_DOOR=0), the other the front door (=1). WRITES, a recording of
-requests with their bodies, holds every kind of write that has moved
+requests with their bodies, holds every kind of write
 (request_kinds.py); each is sent to both hubs before the next one, --rounds
 times over. A round makes a project and tasks of its own. Compared: status,
 headers and body of each answer, and afterwards every saved file. The ids and
@@ -243,6 +243,19 @@ WRITES = [
     *[W("/api/restart/" + x, {"lease": "none"}) for x in (
         "snapshot", "restore", "prepare", "host-stop", "external-drain", "external-cancel", "typing-check")],
     W("/api/restart/drain", {"action": "cancel"}),
+    # an agent without the right to: refused before anything is started
+    W("/api/restart", {"reason": "replay"}, who="agent"),
+    W("/api/restart", {"when": "now"}, who="agent"),
+    W("/api/update", {"reason": "replay"}, who="agent"),
+    W("/api/update-skip", {"skip": True}, who="agent"),
+    W("/api/app/autostart", {"enabled": True}, who="agent"),
+    W("/api/pty/create", {"cwd": "/none/such", "agent": "none"}),
+    W("/api/pty/input", {"id": "none", "data": "x"}),
+    W("/api/pty/resize", {"id": "none", "cols": 100, "rows": 30}),
+    W("/api/pty/kill", {"id": "none"}),
+    W("/api/feedback/preview", {"title": "", "description": "x"}),
+    W("/api/feedback/preview", raw=b"not json"),
+    W("/api/feedback/send", {"id": "none"}),
     # bodies and callers that are refused
     W("/api/room/say", raw=b"not json"),
     W("/api/room/say", {"roomId": "none", "text": "x"}),
@@ -274,9 +287,9 @@ def kind_of(w: dict) -> str:
 
 
 def not_replayed() -> set:
-    """The moved kinds of write WRITES has none of."""
+    """The kinds of write WRITES has none of."""
     return {f"{m} {p}" for m, p, kind, _ in request_kinds.KINDS
-            if kind == request_kinds.WRITE and request_kinds.moved(m, p)} - {kind_of(w) for w in WRITES}
+            if kind == request_kinds.WRITE} - {kind_of(w) for w in WRITES}
 
 
 # --- the two states ----------------------------------------------------------

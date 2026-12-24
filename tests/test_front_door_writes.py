@@ -23,7 +23,7 @@ except ImportError:
 
 
 class Recording(unittest.TestCase):
-    def test_every_moved_write_is_in_it(self):
+    def test_every_kind_of_write_is_in_it(self):
         self.assertEqual(fw.not_replayed(), set())
 
     def test_a_write_refused_while_the_hub_types_is_sent_again(self):

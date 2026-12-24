@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,7 +28,7 @@ from release_update_e2e import Hub, spare_port, step, stop_own_hub, wait  # noqa
 
 import app_version  # noqa: E402
 
-# (path, status). What the front door answers itself, then what it passes on.
+# (path, status). The last two are sent as they come, the rest as one answer.
 GETS = [
     ("/api/health", 200), ("/api/metrics", 200), ("/api/changes", 200),
     ("/", 200), ("/session", 200), ("/fileview", 200),
@@ -67,6 +68,18 @@ def live_line(hub: Hub) -> None:
         r.close()
     finally:
         c.close()
+
+
+def download(hub: Hub) -> tuple:
+    """A project's file, whole: more than the front door holds at once."""
+    data = os.urandom(1 << 20) * 3
+    made = hub.post("/api/projects/new", {"name": f"Download {time.time_ns()}"})["project"]
+    file = Path(made["path"]) / "big.bin"
+    file.write_bytes(data)
+    got = ask(hub.port, "GET", "/api/file/download?" + urllib.parse.urlencode({"path": str(file)}))
+    if got[0] != 200 or got[2] != data:
+        raise RuntimeError(f"the download: {got[0]}, {len(got[2])} bytes of {len(data)}")
+    return got[:2]
 
 
 def endpoints(port: int) -> dict:
@@ -112,6 +125,7 @@ def run(exe: Path, home: Path, on: bool) -> dict:
         if door["on"] is not on or door["error"] or door["missing"]:
             raise RuntimeError(f"{name}, but the hub says {door}")
         got = step(f"{name}: pages and endpoints", lambda: endpoints(port))
+        got["download"] = step(f"{name}: a download", lambda: download(hub))
         step(f"{name}: the live line", lambda: live_line(hub))
         # Still the front door after all that: it did not fall back.
         if hub.get("/api/health")["frontDoor"] != door:

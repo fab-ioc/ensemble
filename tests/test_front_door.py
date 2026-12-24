@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import queue
 import signal
 import socket
 import subprocess
@@ -16,6 +17,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -300,10 +302,10 @@ class FrontDoorTests(unittest.TestCase):
             with self.subTest(ask_):
                 self.assertEqual((a[0], b[0]), (401, 401))
 
-    def test_todays_server_sees_the_clients_own_connection(self):
+    def test_the_handler_sees_the_clients_own_connection(self):
         with serving(self.door) as s:
             c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=10)
-            for n in range(2):      # the second one over the kept link
+            for n in range(2):      # the second one over the kept connection
                 _, _, body = ask(s, "GET", "/t/seen?q=a%20b&token=", {"X-Two": "1", "Cookie": "a=b"}, conn=c)
                 seen = json.loads(body)
                 self.assertEqual(seen["client"], list(c.sock.getsockname()))
@@ -312,9 +314,7 @@ class FrontDoorTests(unittest.TestCase):
                 self.assertTrue(seen["local"])
                 self.assertEqual(seen["path"], "/t/seen?q=a%20b&token=")
                 self.assertIn(["x-two", "1"], seen["headers"])
-            self.assertEqual(len(s.open_handlers), 1)
             c.close()
-            self.assertTrue(wait(lambda: not s.open_handlers), "the link outlived its client")
 
     def test_a_body_arrives_whole(self):
         with serving(self.door) as s:
@@ -376,10 +376,11 @@ class FrontDoorTests(unittest.TestCase):
             self.assertIn(b" 200 ", c.recv(4096).split(b"\r\n")[0])
             c.close()
             self.assertTrue(wait(lambda: s.streams_ended, 3), "the stream went on without its reader")
-            self.assertTrue(wait(lambda: not s.open_handlers), "the link outlived its client")
 
     def test_the_live_line(self):
-        with serving(self.door) as s:
+        left = AssertionError("today's server was asked")
+        with serving(self.door) as s, mock.patch.object(s, "process_request", side_effect=left), \
+                mock.patch.object(s, "finish_request", side_effect=left):
             before = threading.active_count()
             conns = []
             for _ in range(5):
@@ -390,7 +391,6 @@ class FrontDoorTests(unittest.TestCase):
                                  (200, "text/event-stream", "no-store"))
                 self.assertIn(b"data: ", r.read1(4000))
                 conns.append((c, r))
-            self.assertEqual(len(s.open_handlers), 0)
             self.assertLessEqual(threading.active_count(), before + 3)
             changes.note("chat", "room-0a0a0a0a")
             for _, r in conns:
@@ -419,7 +419,7 @@ class FrontDoorTests(unittest.TestCase):
                 self.assertTrue(wait(lambda: s.posted == [b"hello"]), (wait_s, s.posted))
 
     def test_a_long_body_of_a_client_that_leaves_is_whole(self):
-        """The last pieces come, and the client leaves, while the link is full."""
+        """The last pieces come, and the client leaves, while its Handler is not reading yet."""
         sizes = [n * 1000 + 7 for n in range(200, 520, 8)]
         piece = bytes(range(251)) * 32
 
@@ -440,44 +440,33 @@ class FrontDoorTests(unittest.TestCase):
             self.assertEqual(sorted(map(len, s.posted)), sizes)
             for b in s.posted:
                 self.assertEqual(b, (piece * (len(b) // len(piece) + 1))[:len(b)])
-            self.assertTrue(wait(lambda: not s.open_handlers), "links outlived their clients")
 
     def raw(self, server, sent):
         with socket.create_connection(server.server_address[:2], timeout=5) as c:
             c.sendall(sent)
             return c.recv(65536)
 
-    def test_a_target_that_is_not_a_path_goes_to_todays_server(self):
+    def test_a_target_that_is_not_a_path_is_read_as_today(self):
         host = b" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        for sent in (b"GET http://127.0.0.1/api/version", b"OPTIONS *", b"GET /api/health/", b"GET /api/version/"):
+        for sent in (b"GET http://127.0.0.1/api/version", b"OPTIONS *", b"GET //api/version", b"GET /api/health/", b"GET /api/version/"):
             said = []
             for cls in (PLAIN, self.door):
                 with serving(cls) as s:
                     said.append(self.raw(s, sent + host).split(b"\r\n")[0].split(b" ")[1])
             self.assertEqual(said[0], said[1], sent)
-        with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
-            c.sendall(b"GET http://127.0.0.1/api/events" + host)    # today's own live line, over a link
-            got = b""
-            while b"data: " not in got:
-                got += c.recv(4000)
-            changes.note("chat", "room-0d0d0d0d")
-            while b"room-0d0d0d0d" not in got:
-                more = c.recv(4000)
-                self.assertTrue(more, got)
-                got += more
-        changes.note("chat", "room-0e0e0e0e")
-        self.assertTrue(wait(lambda: changes.stream_count() == 0))
-
-    def test_a_links_copy_keeps_the_clients_address(self):
-        a, b = socket.socketpair()
-        end = front_door_app.LinkEnd(a, ("127.0.0.1", 8765), TAILNET)
-        copy = end.dup()
-        self.assertEqual((copy.getsockname(), copy.getpeername()), (("127.0.0.1", 8765), TAILNET))
-        end.close()
-        copy.sendall(b"x")
-        self.assertEqual(b.recv(1), b"x")
-        copy.close()
-        b.close()
+        for target in (b"http://127.0.0.1/api/events", b"//api/events"):
+            with serving(self.door) as s, socket.create_connection(s.server_address[:2], timeout=5) as c:
+                c.sendall(b"GET " + target + host)
+                got = b""
+                while b"data: " not in got:
+                    got += c.recv(4000)
+                changes.note("chat", "room-0d0d0d0d")
+                while b"room-0d0d0d0d" not in got:
+                    more = c.recv(4000)
+                    self.assertTrue(more, got)
+                    got += more
+            changes.note("chat", "room-0e0e0e0e")
+            self.assertTrue(wait(lambda: changes.stream_count() == 0))
 
     def test_too_many_or_too_long_headers_are_a_431(self):
         for more in (b"".join(b"X-%d: 1\r\n" % i for i in range(150)), b"X: " + b"a" * 70000 + b"\r\n"):
@@ -548,26 +537,161 @@ class FrontDoorTests(unittest.TestCase):
             silent.close()
             c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
             ask(s, "GET", "/t/seen", conn=c)
-            time.sleep(0.3)         # the link is too old to use; the connection is not
+            time.sleep(0.3)         # its time runs from its last answer
             self.assertEqual(ask(s, "GET", "/t/seen", conn=c)[0], 200)
             self.assertEqual(c.sock.recv(1), b"")
             c.close()
 
-    def test_a_read_makes_no_link(self):
+    def test_every_kind_of_request_is_answered_here(self):
+        """None reaches today's server: not one of the list (request_kinds), nor an
+        address or a method it does not have, nor one that is not plain."""
+        asks = [(m, p.replace("*", "nobody")) for m, p, _, _ in request_kinds.KINDS if p != "/api/events"]
+        asks += [("HEAD", p.replace("*", "nobody")) for m, p, _, _ in request_kinds.KINDS if m == "GET"]
+        asks += [("GET", "/api/nothing"), ("POST", "/api/nothing"), ("PUT", "/x"), ("DELETE", "/x"),
+                 ("OPTIONS", "/"), ("PATCH", "/api/room"), ("GET", "//api/version")]
+        left = AssertionError("today's server was asked")
+        # From elsewhere, without the token: every rule is asked, and nothing is done.
+        with serving(self.door, TAILNET) as s, mock.patch.object(s, "process_request", side_effect=left) as old, \
+                mock.patch.object(s, "finish_request", side_effect=left) as old2:
+            for method, path in asks:
+                with self.subTest((method, path)):
+                    code, _, body = ask(s, method, path, body=b"{}" if method in ("POST", "PUT") else None)
+                    self.assertIn(code, (200, 400, 401, 403, 404, 405, 501, 503))
+            for sent in (b"GET /api/version HTTP/1.1\r\n" + b"X-A: 1\r\n" * 150, b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n",
+                         b"POST /api/room/say HTTP/1.1\r\nTransfer-Encoding: chunked\r\n"):
+                self.assertTrue(self.raw(s, sent + b"Host: 127.0.0.1\r\n\r\n0\r\n\r\n").startswith(b"HTTP/1.1 4"), sent[:40])
+            self.assertFalse(old.called or old2.called)
+
+    def test_reads_over_one_connection(self):
         paths = ["/", "/static/hub-line.js", "/api/health", "/api/metrics", "/api/version", "/api/sessions",
-                 "/api/projects", "/api/rooms", "/api/settings", "/api/room?id=room-0", "/api/file?path=/nope"]
-        with serving(self.door) as s, mock.patch.object(
-                s, "open_link", side_effect=AssertionError("passed through")):
+                 "/api/projects", "/api/rooms", "/api/settings", "/api/room?id=room-0", "/api/file?path=/nope",
+                 "/api/nothing", "/api/pty/stream?id=none", "/api/file/download?path=/nope"]
+        with serving(self.door) as s:
             c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=20)
             for method in ("GET", "HEAD"):
                 for path in paths:
                     with self.subTest((method, path)):
                         code, _, body = ask(s, method, path, conn=c)
-                        self.assertIn(code, (200, 400, 403, 404))
+                        self.assertIn(code, (200, 400, 403, 404, 405))
                         self.assertEqual(bool(body), method == "GET")
             code, _, body = ask(s, "POST", "/api/links/check", body=b'{"text": "hello"}', conn=c)
             self.assertEqual(code, 200, body)
             c.close()
+
+    # --- what is sent as it comes (#504) ----------------------------------------
+    @contextlib.contextmanager
+    def terminal(self):
+        """A terminal that says what the test puts in its queue; who reads it."""
+        q, sess = queue.Queue(), mock.Mock()
+        q._start_offset = 7
+        sess.subscribe.side_effect = lambda from_offset=None: (b"screen" if from_offset is None else b"", q)
+        with mock.patch.object(dashboard.ptyrun, "get", lambda i: sess if i == "p1" else None):
+            yield q, sess
+
+    def test_a_terminal_streams_and_ends_as_today(self):
+        said = []
+        for cls in (PLAIN, self.door):
+            with self.terminal() as (q, sess), serving(cls) as s:
+                c = http.client.HTTPConnection("127.0.0.1", s.server_address[1], timeout=5)
+                c.request("GET", "/api/pty/stream?id=p1")
+                r = c.getresponse()
+                got = [(r.status, r.getheader("Content-Type"), r.getheader("Cache-Control")), r.read1(4000)]
+                for chunk in (b"\x1b[31mred", bytes(range(256)) * 300):
+                    began = time.monotonic()
+                    q.put(chunk)
+                    data = b""
+                    while not data.endswith(b"\n\n"):
+                        data += r.read1(1 << 20)
+                    self.assertLess(time.monotonic() - began, 1)
+                    got.append(data)
+                q.put(None)
+                got.append(r.read())
+                self.assertTrue(wait(lambda: sess.unsubscribe.called))
+                c.close()
+                said.append(got)
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(said[1][1], b"id: 7\ndata: c2NyZWVu\n\n")
+        self.assertEqual(said[1][-1], b"event: end\ndata: end\n\n")
+
+    def test_a_terminal_goes_on_where_its_reader_was(self):
+        with self.terminal() as (q, sess), serving(self.door) as s:
+            q.put(None)
+            ask(s, "GET", "/api/pty/stream?id=p1", {"Last-Event-ID": "42"})
+            sess.subscribe.assert_called_once_with(from_offset=42)
+
+    def test_a_terminal_whose_reader_left_is_let_go(self):
+        with self.terminal() as (q, sess), serving(self.door) as s:
+            with socket.create_connection(s.server_address[:2], timeout=5) as c:
+                c.sendall(b"GET /api/pty/stream?id=p1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertIn(b" 200 ", c.recv(4000))
+            time.sleep(0.1)
+            q.put(b"x")             # noticed at its next word, as today
+            self.assertTrue(wait(lambda: sess.unsubscribe.called), "the terminal is still read for nobody")
+
+    def test_a_stop_ends_a_terminals_reader(self):
+        with self.terminal() as (q, sess):
+            with serving(self.door) as s:
+                c = socket.create_connection(s.server_address[:2], timeout=5)
+                c.sendall(b"GET /api/pty/stream?id=p1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertIn(b" 200 ", c.recv(4000))
+            c.close()
+            q.put(b"x")
+            self.assertTrue(wait(lambda: sess.unsubscribe.called))
+
+    def test_a_download_is_todays(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(dashboard, "workspace_access_ok", return_value=True):
+            for name, data in (("a b.pdf", b"%PDF-1.4 x"), ("page.html", b"<p>hi</p>"), ("empty.txt", b""),
+                               ("large.bin", os.urandom(1 << 20) * 5 + b"end")):
+                f = Path(d) / name
+                f.write_bytes(data)
+                url = "/api/file/download?path=" + quote(str(f))
+                asks = [("GET", url), ("HEAD", url), ("GET", url + "&meta=1"), ("GET", "/api/file?path=" + quote(str(f)))]
+                for ask_, a, b in self.both(*asks):
+                    with self.subTest(name, asked=ask_):
+                        self.assertEqual(a, b)
+                        if ask_ == asks[0]:
+                            self.assertEqual((b[0], b[2]), (200, data))
+
+    def test_a_download_is_not_held_whole_and_ends_with_its_client(self):
+        most, ended, n = [0], [], 200 << 20
+
+        def slow(h):
+            h.send_response(200)
+            h.send_header("Content-Length", str(n))
+            h.end_headers()
+            try:
+                for _ in range(200):
+                    h.wfile.write(bytes(1 << 20))
+                    most[0] += 1
+            finally:
+                ended.append(most[0])
+        with self.reading(slow) as s:
+            with socket.create_connection(s.server_address[:2], timeout=5) as c:
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
+                c.sendall(b"GET /api/version/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertIn(b" 200 ", c.recv(4000))
+                time.sleep(0.5)
+                self.assertLess(most[0], 20, "read far ahead of its client")
+                self.assertFalse(ended)
+            self.assertTrue(wait(lambda: ended), "a download went on without its client")
+            self.assertLess(ended[0], 30)
+
+    def test_a_videos_ranges_are_todays(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "v.webm"
+            f.write_bytes(bytes(range(256)) * 9000)
+            size = f.stat().st_size
+            asks = [(m, "/api/version", h) for m in ("GET", "HEAD") for h in (
+                {}, {"Range": "bytes=0-"}, {"Range": "bytes=10-19"}, {"Range": "bytes=-5"},
+                {"Range": f"bytes={size}-"}, {"Range": "bytes=5-2"}, {"Range": "bytes=-"}, {"Range": "lines=1-2"})]
+            with mock.patch.object(Echo, "do_GET", lambda h: h._captures_video(f, "video/webm")), \
+                    mock.patch.object(request_kinds, "find", lambda m, p: request_kinds.STREAM):
+                got = {(a[0], a[2].get("Range")): (x, y) for a, x, y in self.both(*asks)}
+            for asked, (a, b) in got.items():
+                with self.subTest(asked):
+                    self.assertEqual(a, b)
+            self.assertEqual([got["GET", r][1][0] for r in (None, "bytes=10-19", f"bytes={size}-")], [200, 206, 416])
+            self.assertEqual(got["GET", "bytes=10-19"][1][2], bytes(range(10, 20)))
 
     def test_reads_answer_as_todays_server_does(self):
         gz = {"Accept-Encoding": "gzip"}
@@ -684,27 +808,24 @@ class FrontDoorTests(unittest.TestCase):
                 code, _, body = ask(s, "GET", path, {"If-None-Match": h["etag"]})
                 self.assertEqual((code, body), (304, b""), path)
 
-    def test_a_question_with_a_body_that_is_not_plain_passes_through(self):
+    def test_a_question_with_a_body_that_is_not_plain_is_answered_as_today(self):
         host = b" HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
         long = b"x" * (front_door_app.BODY_MAX + 1)
         for sent in (b"GET /api/version" + host + b"Content-Length: 2\r\n\r\nhi",
                      b"POST /api/links/check" + host + b"\r\n",
                      b"POST /api/links/check" + host + b"Content-Length: %d\r\n\r\n" % len(long) + long):
-            with serving(self.door) as s:
-                links, real = [], s.open_link
-
-                async def open_link(*a):
-                    links.append(a)
-                    return await real(*a)
-                with mock.patch.object(s, "open_link", open_link):
-                    self.assertTrue(self.raw(s, sent).startswith(b"HTTP/1.1 "))
-                self.assertEqual(len(links), 1, sent[:60])
+            said = []
+            for cls in (PLAIN, self.door):
+                with serving(cls) as s:
+                    said.append(self.raw(s, sent).split(b"\r\n")[0])
+            self.assertTrue(said[0].startswith(b"HTTP/1.1 "), said)
+            self.assertEqual(said[0], said[1], sent[:60])
 
     def reading(self, answer):
         """The door, with /api/version answered by ``answer(handler)``."""
         class Reading(Echo):
             def do_GET(self):
-                return answer(self) if self.path == "/api/version" else super().do_GET()
+                return answer(self) if self.path.startswith("/api/version") else super().do_GET()
         return serving(self.door, handler=Reading)
 
     def test_a_read_that_fails_ends_the_connection_and_is_told(self):
@@ -803,8 +924,8 @@ class FrontDoorTests(unittest.TestCase):
         self.assertTrue(wait(lambda: w._free == 0))
 
     # --- the writes (#503) ------------------------------------------------------
-    WRITES = [(m, p.replace("*", "nobody")) for m, p, kind, batch in request_kinds.KINDS
-              if kind == request_kinds.WRITE and batch == "B6"]
+    WRITES = [(m, p.replace("*", "nobody")) for m, p, kind, _ in request_kinds.KINDS
+              if kind == request_kinds.WRITE]
 
     def page(self, server, **more) -> dict:
         """The headers of the dashboard page's own request."""
@@ -812,14 +933,12 @@ class FrontDoorTests(unittest.TestCase):
         return {"Cookie": f"ensemble_ui_{port}={dashboard._UI_KEY}", "Origin": f"http://127.0.0.1:{port}", **more}
 
     def codes(self, method, path, body, headers=None, peer=None, page=False):
-        """[(status, body)] of a write at today's server and at the door, where it makes no link."""
+        """[(status, body)] of a write at today's server and at the door."""
         got = []
         for cls in (PLAIN, self.door):
             with serving(cls, peer) as s, mock.patch.object(dashboard, "_UI_PORT", None):
                 sent = {**(self.page(s) if page else {}), **(headers or {})}
-                with mock.patch.object(s, "open_link", side_effect=AssertionError("passed through"),
-                                       create=cls is PLAIN):
-                    code, _, answer = ask(s, method, path, sent, body)
+                code, _, answer = ask(s, method, path, sent, body)
                 got.append((code, answer))
         return got
 
@@ -832,11 +951,10 @@ class FrontDoorTests(unittest.TestCase):
         self.assertGreater(len(self.WRITES), 120)
         wrong = {"X-Ensemble-Token": TOKEN + "x"}
         asks = [(m, p, h, b"{}") for m, p in self.WRITES for h in ({}, wrong)]
-        with mock.patch.object(self.door, "open_link", side_effect=AssertionError("passed through")):
-            for ask_, a, b in self.both(*asks, peer=TAILNET):
-                with self.subTest(ask_[:3]):
-                    self.assertEqual(a, b)
-                    self.assertEqual(a[0], 403 if ask_[1] == "/api/agent/hook" else 401)
+        for ask_, a, b in self.both(*asks, peer=TAILNET):
+            with self.subTest(ask_[:3]):
+                self.assertEqual(a, b)
+                self.assertEqual(a[0], 403 if ask_[1] == "/api/agent/hook" else 401)
 
     def test_rule_a_proxy_or_another_host_name_is_not_this_machine(self):
         asks = [(m, p, h, b"{}") for m, p in self.WRITES
@@ -902,6 +1020,19 @@ class FrontDoorTests(unittest.TestCase):
             a, b = self.codes("POST", "/mcp", call, {"Authorization": "Bearer a-room"})
         self.assertEqual((a, a[0]), (b, 200))
         self.assertIn(b"ensemble_whoami", a[1])
+
+    def test_no_build_stands_aside_for_an_agents_call(self):
+        # #523: a chat's build waits for the pages' requests, never for these: long by nature.
+        long = []
+
+        def answer(h, data):
+            long.append(threading.get_ident() in dashboard._LONG)
+            h._send_json(200, {})
+
+        with mock.patch.object(dashboard.Handler, "_handle_mcp", answer):
+            a, b = self.codes("POST", "/mcp", b"{}")
+        self.assertEqual((a, a[0], long), (b, 200, [True, True]))
+        self.assertTrue(wait(lambda: not dashboard._LONG))
 
     def test_rule_who_may_restart(self):
         a, b = self.codes("POST", "/api/restart/drain", b"{}")

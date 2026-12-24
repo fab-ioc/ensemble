@@ -84,8 +84,8 @@ def _answer_note(method: str, target: str, seconds: float) -> None:
 
 
 def handle_one_request(self):
-    if type(self.connection).__name__ == "LinkEnd":
-        return _one(self)       # behind the front door, which times it (ED-500)
+    if type(self.connection).__name__ == "_Address":
+        return _one(self)       # at the front door, which times it (ED-500)
     _tl.t = None
     try:
         _one(self)

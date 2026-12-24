@@ -21813,6 +21813,8 @@ class Handler(BaseHTTPRequestHandler):
         gone = True
         _ANSWERING[threading.get_ident()] = time.monotonic()
         self._use = hub_metrics.thread_use()
+        if self.path.split("?", 1)[0] in LONG_PATHS:
+            _LONG.add(threading.get_ident())
         try:
             hub_metrics.begin(self.command, self.path, self.connection)
             getattr(self, "do_" + self.command)()

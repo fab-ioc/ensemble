@@ -319,10 +319,10 @@ class FrameGuard(unittest.TestCase):
             mock.patch.object(dashboard.Handler, 'log_message', lambda *a, **k: None),
             mock.patch.object(dashboard.Handler, 'do_GET', do_get),
             # _SlowWriter pauses in the middle of the hub's own write. The front
-            # door sends a read when it is whole, so there that one page is asked
-            # through it of today's server, whose writes reach the browser as made.
-            mock.patch.object(request_kinds, 'moved', lambda method, path, real=request_kinds.moved:
-                              not (path == '/session' and rules.waiting('slow')) and real(method, path)),
+            # door sends a read when it is whole, so there that one page is sent
+            # as it comes, and each write reaches the browser as made.
+            mock.patch.object(request_kinds, 'find', lambda method, path, real=request_kinds.find:
+                              None if path == '/session' and rules.waiting('slow') else real(method, path)),
             mock.patch.dict(os.environ, {'CODEX_HOME': str(base / 'codex')}),
         ]
         for p in cls.patches:
