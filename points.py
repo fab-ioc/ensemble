@@ -1447,7 +1447,10 @@ def sync(room_id: str, force: bool = False, room: dict | None = None, *, shared:
                 _supersede_by_plans(led, room_id, now, room)
             except Exception as e:  # noqa: BLE001 — they stay until the next change
                 _log(f"{room_id}: superseded points not read: {e!r}")
-            _save(room_id, led)
+            # Read again after a start, a chat gives what the ledger holds: not saved.
+            # Each save has every page wait for a new task list, in every copy (#505).
+            if not _path(room_id).exists() or led != load(room_id, shared=True):
+                _save(room_id, led)
         if upto:                        # once it is saved: what a failed save lost is looked for again
             _SCANNED[(room_id, "~upto")] = upto
         return led
