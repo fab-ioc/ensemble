@@ -147,6 +147,9 @@ the front door. One run of each, in ms; an earlier run gave the same order for t
   out of a table, are removed 10 to 15 minutes later.
 - **Windows and macOS** run one copy, whatever the setting says; `hubCopies` in
   `/api/health` says so.
+- **A copy that starts beside another** answers nothing until it is up. If the only copy
+  that ran ends meanwhile, pages wait for it and see no start-up page.
+- **A copy that hangs before it is up** is not replaced. After 90 seconds the next one starts.
 - **The window that picks a folder**: one at a time for each copy, so two copies can
   each have one open on the hub's screen.
 - **A start that cannot share** the state runs as one hub, and prints why.

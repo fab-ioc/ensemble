@@ -6,6 +6,7 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -181,18 +182,44 @@ class TheParent(unittest.TestCase):
             self.assertEqual(self.asked(late.getsockname()[1])[2], "later")
 
     def test_connections_are_shared_out(self):
-        counts = [hub_copies.Counts(p, i) for i, p in enumerate(self._fds(2))]
-        a, b = counts
+        a, b = (hub_copies.Counts(p, i) for i, p in enumerate(self._fds(2)))
         a.set(0, 0), a.set(1, 0), a.set(2, -1), a.set(3, -1)
-        self.assertTrue(a.mine() and b.mine())
+        mine, other = hub_copies.Turn(a), hub_copies.Turn(b)
+        self.assertTrue(mine.mine() and other.mine())
         a.add(1)
         self.assertEqual(b.get(0), 1)
-        self.assertFalse(a.mine(), "the other has fewer")
-        self.assertTrue(b.mine())
+        self.assertFalse(mine.mine(), "the other has fewer")
+        self.assertTrue(other.mine())
         time.sleep(hub_copies.SHED_S * 1.5)
-        self.assertTrue(a.mine(), "the other did not take it")
+        self.assertTrue(mine.mine(), "the other did not take it")
         b.set(1, -1)
-        self.assertTrue(a.mine(), "nobody else serves")
+        self.assertTrue(mine.mine(), "nobody else serves")
+
+    def test_each_connection_has_its_own_wait(self):
+        a, b = (hub_copies.Counts(p, i) for i, p in enumerate(self._fds(2)))
+        a.set(0, 5), a.set(1, 0), a.set(2, -1), a.set(3, -1)
+        turn = hub_copies.Turn(a)
+        self.assertFalse(turn.mine())
+        b.took()                                # the other takes it
+        time.sleep(hub_copies.SHED_S * 1.5)
+        self.assertFalse(turn.mine(), "another connection: left to the other again")
+        time.sleep(hub_copies.SHED_S * 1.5)
+        self.assertTrue(turn.mine(), "nobody took this one")
+
+    def test_two_loops_count(self):
+        """The loops of two addresses count at once: nothing is lost."""
+        a = hub_copies.Counts(self._fds(1)[0], 0)
+
+        def one():
+            for _ in range(100_000):
+                a.add(1)
+                a.add(-1)
+        ts = [threading.Thread(target=one) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(a.get(0), 0)
 
     def _fds(self, n: int) -> list[int]:
         fd = os.memfd_create("test")
@@ -269,10 +296,21 @@ class TheHub(alone.Main):
         h = self.several(2)
         first = h.ready()
         self.assertEqual(first["pid"], h.proc.pid, "the hub's pid is the parent's")
+        for path in ("/api/version", "/api/config"):
+            got = h.ask(path)
+            self.assertEqual(got.get("pid", got.get("hubPid")), h.proc.pid, path)
         self.assertEqual(first["hubCopies"], {"wanted": 2, "on": True, "error": None})
         soon(lambda: len(h.copies()), 2, 40)
         one, two = h.copies()
         self.assertNotIn(h.proc.pid, (one, two))
+
+        # The script finds the hub on the port, not one of its copies.
+        script = (ROOT / "ensemble").read_text(encoding="utf-8")
+        find = script[script.index("port_pid() {"):script.index("is_ensemble() {")]
+        if shutil.which("lsof"):
+            said = subprocess.run(["bash", "-euo", "pipefail", "-c", find + "port_pid"], text=True,
+                                  env={**os.environ, "PORT": str(h.port)}, capture_output=True).stdout
+            self.assertEqual(said.split(), [str(h.proc.pid)])
 
         # A change made through one reaches the live line of the other.
         a, b = h.through(one), h.through(two)

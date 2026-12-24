@@ -168,7 +168,7 @@ class LinuxBackend(Backend):
                                  close_fds=True, env=env)
         except (subprocess.SubprocessError, OSError) as e:
             return {"started": False, "error": f"{e.__class__.__name__}: {e}"}
-        return {"started": True, "pid": os.getpid(), "log": str(log)}
+        return {"started": True, "pid": hub_copies.hub_pid(), "log": str(log)}
 
     # ---------- process ----------
 

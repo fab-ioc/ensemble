@@ -95,8 +95,15 @@ log_note() {
 url() { echo "http://127.0.0.1:$PORT"; }
 
 port_pid() {
-  # Whoever listens on the port (empty if nobody).
-  lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true
+  # Whoever listens on the port (empty if nobody). The copies of a hub hold it
+  # with their parent (hub_copies.py): the one whose parent does not is the hub.
+  local pids p parent
+  pids="$(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+  for p in $pids; do
+    parent="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ' || true)"
+    if ! grep -qx -- "${parent:-none}" <<<"$pids"; then echo "$p"; return 0; fi
+  done
+  head -1 <<<"$pids"
 }
 
 is_ensemble() {

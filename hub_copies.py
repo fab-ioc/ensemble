@@ -93,12 +93,13 @@ def health() -> dict:
 # ---------------------------------------------------------------------------
 
 class Counts:
-    """One number for each place, -1 where no copy serves. A copy writes its own only."""
-    SIZE = MOST * 8
+    """Two numbers for each place: the connections open there (-1 where no copy
+    serves) and how many it ever took. A copy writes its own only."""
+    SIZE = MOST * 16
 
     def __init__(self, fd: int, place: int = -1):
         self.map, self.place = mmap.mmap(fd, self.SIZE), place
-        self.since = 0.0                    # the connection left to others: since when
+        self.lock = threading.Lock()        # each address has a loop, in a thread of its own
 
     def get(self, place: int) -> int:
         return struct.unpack_from("<q", self.map, place * 8)[0]
@@ -107,18 +108,40 @@ class Counts:
         struct.pack_into("<q", self.map, place * 8, n)
 
     def add(self, n: int) -> None:
-        self.set(self.place, max(0, self.get(self.place)) + n)
+        with self.lock:
+            self.set(self.place, max(0, max(0, self.get(self.place)) + n))
+
+    def took(self) -> None:
+        with self.lock:
+            self.set(MOST + self.place, self.get(MOST + self.place) + 1)
+
+    def taken(self) -> int:
+        """How many connections all copies took so far."""
+        return sum(self.get(MOST + p) for p in range(MOST))
+
+    def least(self) -> bool:
+        """Whether no other copy has fewer connections open."""
+        others = [n for p in range(MOST) if p != self.place and (n := self.get(p)) >= 0]
+        return not others or self.get(self.place) <= min(others)
+
+
+class Turn:
+    """Of one listening socket: who takes the connection that waits."""
+
+    def __init__(self, counts: Counts):
+        self.counts = counts
+        self.since, self.taken = 0.0, 0     # left to the others: since when, and what was taken by then
 
     def mine(self) -> bool:
-        """Whether this copy takes the connection that waits: it has no more
-        than any other, or the others left it for SHED_S. All copies wake for
-        a connection, and without this the same idle one took nearly all."""
-        now = time.monotonic()
-        others = [n for p in range(MOST) if p != self.place and (n := self.get(p)) >= 0]
-        if not others or self.get(self.place) <= min(others) or self.since and now - self.since >= SHED_S:
+        """This copy, when it has no more than any other, or when nobody took
+        one for SHED_S since it was left. All copies wake for a connection,
+        and without this the same idle one took nearly all."""
+        now, taken = time.monotonic(), self.counts.taken()
+        if self.counts.least() or self.since and taken == self.taken and now - self.since >= SHED_S:
             self.since = 0.0
             return True
-        self.since = self.since or now
+        if not self.since or taken != self.taken:       # another one waits now
+            self.since, self.taken = now, taken
         return False
 
 
@@ -127,16 +150,21 @@ class Shared(socket.socket):
     nobody waits any more: here one connection at a time, so that eight that
     come at once are not all this copy's."""
     _took = False
+    _turn: Turn | None = None
 
     def accept(self):
         if self._took:
             self._took = False
             raise BlockingIOError
-        if _COUNTS is not None and not _COUNTS.mine():
-            time.sleep(0.0005)              # it still waits: asked again at once
-            raise BlockingIOError
+        if _COUNTS is not None:
+            self._turn = self._turn or Turn(_COUNTS)
+            if not self._turn.mine():
+                time.sleep(0.0005)          # it still waits: asked again at once
+                raise BlockingIOError
         got = super().accept()
         self._took = True
+        if _COUNTS is not None:
+            _COUNTS.took()
         return got
 
 
@@ -301,10 +329,14 @@ class Parent:
         if self.relay:
             threading.Thread(target=self._relay, args=(proc.stdout,), name=f"copy-log-{place}", daemon=True).start()
         with self.lock:
+            word = "wait" if self._up() else "go"
+            self.copies[place] = c = _Copy(place, proc, ours)
             for host, sock in self.sockets:
                 self._hand(ours, host, sock)
-            ours.send(json.dumps({"go": "wait" if self._up() else "go"}).encode())
-            self.copies[place] = c = _Copy(place, proc, ours)
+            try:
+                ours.send(json.dumps({"go": word}).encode())
+            except OSError:
+                pass                                    # it ended: seen in run()
         self.sel.register(ours, selectors.EVENT_READ, c)
 
     @staticmethod
