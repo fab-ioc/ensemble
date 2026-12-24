@@ -131,6 +131,9 @@ runs (the download: two); the computer was doing other work (load 4 to 5), which
 | `/` | 8.9 -> 9.4 | 34 -> 40 | 44 -> 55 | 73 -> 92 |
 | `/api/file/download` (2 MB) | 8.4 -> 8.9 | 39 -> 41 | 98 -> 100 | 139 -> 137 |
 
+With several copies the session list with 8 clients is faster than on today's server:
+[what several copies bring](copies.md#what-several-copies-bring).
+
 A recorded session of the pages (2860 reads per server), replayed at three times
 its pace on 2026-12-23, before #504: median 36 -> 68, p95 632 -> 539.
 

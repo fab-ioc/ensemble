@@ -94,6 +94,38 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
 | `state.sqlite3` | 0.042 ms | 0.1 ms | 1330 ms |
 | a file of its own | 0.052 ms | 0.1 ms | 0.3 ms |
 
+## What several copies bring
+
+Measured on a copy of a real hub, 2026-12-24, `tools/copies_load.py --secs 30`, on a
+machine with 64 cores that did other work too (load 4 to 6). "Today" is the hub without
+the front door. One run of each, in ms; an earlier run gave the same order for the session list.
+
+| Asked at once | Today | Front door, 1 copy | 2 copies | 4 copies |
+|---|---|---|---|---|
+| `/api/sessions`, 1 client, median | 9.1 | 9.7 | 11 | 9.5 |
+| `/api/sessions`, 8 clients, median | 169 | 215 | 120 | 63 |
+| `/api/sessions`, 8 clients, p95 | 318 | 360 | 245 | 113 |
+| `/api/changes`, 8 clients, median | 4.5 | 12 | 14 | 1.6 |
+| `/api/changes`, 8 clients, p95 | 10 | 27 | 132 (48 in the earlier run) | 17 |
+
+20 open tabs with their live lines away, one of them searching every transcript without a pause:
+
+| | Today | Front door, 1 copy | 2 copies | 4 copies |
+|---|---|---|---|---|
+| All answers but the search, median | 17 | 17 | 10 | 21 |
+| The same, p95 | 193 | 182 | 161 | 162 |
+| Processor, 100 is one core | 119 | 120 | 149 | 345 |
+| Memory (MB) | 608 | 614 | 1323 | 2179 |
+
+- **Many requests at once** gain: two copies answer the session list faster than today's
+  server, four in about a third of its time.
+- **Ordinary use by 20 tabs** gains little: one process keeps up with it.
+- **The change counter with 2 copies** is not fixed: its slowest answers are slower than
+  with one process. With 4 they are near today's.
+- **One copy killed under this load**: the requests it was answering are cut (18 to 30
+  here), its live lines are back within 0.25 s and miss nothing, the others go on
+  answering, and the new copy is up after about a second.
+
 ## Limits
 
 - **macOS**: a file lock there belongs to the whole process and is lost when any
@@ -117,7 +149,6 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
   `/api/health` says so.
 - **The window that picks a folder**: one at a time for each copy, so two copies can
   each have one open on the hub's screen.
-- **The speed with the sharing on** was not measured on the whole hub, only off.
 - **A start that cannot share** the state runs as one hub, and prints why.
 - **An error of the sharing** later never stops the hub's own work. It is printed once
   for each place, as `[copies] ...`.
