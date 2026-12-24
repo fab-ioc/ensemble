@@ -7,8 +7,12 @@ shown at once while the hub reads the list again, a transcript found through
 the index is checked to exist, and each thread build carries the signature
 of what it was built from, which threads.build compares before using it. So
 a hub that crashed, or a machine that lost power, starts from the last save
-instead of from nothing. Rows made by different Python code are refused: they
-may lack fields the new code expects.
+instead of from nothing.
+
+Most restarts bring new code (ED-523: every one of 25 in a row, each of which
+threw the whole file away), so what other Python code made is still a first
+answer: ``sameCode`` is then False and the hub makes each part again behind
+it. A part whose *shape* changed is refused by its own number below.
 """
 from __future__ import annotations
 
@@ -20,6 +24,13 @@ from pathlib import Path
 import durable
 
 FORMAT = 4
+# Raise one when what the code before saved of that part must not be shown, not
+# even until it is made again: this code cannot read it (its shape), or the
+# rules it was made by put things where they must no longer be seen. A thread
+# build's fields are pinned by tests/test_file_threads.py; a task list row
+# is pinned by none: raise ROWS_FORMAT when a reader needs a field it had not.
+ROWS_FORMAT = 2         # 2: each list with when it was read (ED-523)
+THREADS_FORMAT = 1
 _CODE_VERSION = ""
 
 
@@ -84,6 +95,7 @@ def save(home: Path, state: Path, sessions: dict, transcript_index: dict,
     holds rows this save says are stale, so it goes."""
     body = {"format": FORMAT, "codexHome": str(_codex_home(home)),
             "codeVersion": _code_version(),
+            "rowsFormat": ROWS_FORMAT, "threadsFormat": THREADS_FORMAT,
             "sessions": _encode(sessions),
             "transcripts": _encode(transcript_index),
             "threads": _encode(thread_indexes)}
@@ -93,12 +105,20 @@ def save(home: Path, state: Path, sessions: dict, transcript_index: dict,
 
 
 def load(home: Path, state: Path) -> dict | None:
+    """The saved parts, or None. ``sameCode``: whether this very code made them.
+    A part of another shape comes back empty; the save counters of ``threads``
+    always hold, for the signatures count on from them."""
     data = durable.read_json(path(state))
     try:
         if (not isinstance(data, dict) or data.get("format") != FORMAT or
-                data.get("codexHome") != str(_codex_home(home)) or
-                data.get("codeVersion") != _code_version()):
+                data.get("codexHome") != str(_codex_home(home))):
             return None
-        return {k: _decode(data[k]) for k in ("sessions", "transcripts", "threads")}
+        # A file from before the numbers (ED-523) has the first shape.
+        if data.get("rowsFormat", 1) != ROWS_FORMAT:
+            data["sessions"] = {}
+        if data.get("threadsFormat", 1) != THREADS_FORMAT:
+            data["threads"] = {**data["threads"], "index": {}}
+        return {**{k: _decode(data[k]) for k in ("sessions", "transcripts", "threads")},
+                "sameCode": data.get("codeVersion") == _code_version()}
     except (KeyError, TypeError, ValueError, OSError):   # OSError: a .py locked while hashed
         return None

@@ -7,6 +7,7 @@ reply, as one typed in the thread's own box."""
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import threading
 import time
 from urllib.parse import quote
 from unittest import mock
@@ -15,8 +16,19 @@ import chatroom
 import dashboard
 import points
 import threads
+import warm_cache
 from tests import test_points as tp
 from tests.test_threads import http_get
+
+# What a chat's build holds, as kept over a restart (warm_cache.THREADS_FORMAT).
+IDX_FIELDS = sorted("""also answered builtAt by_mid cards channel checks hidden namesSig notices of openMid order
+    outside paired parent placed pointHomes recs sendMids sig slackRows split stepOf taskHomes threads took via
+    work""".split())
+THREAD_FIELDS = sorted("""autoTitle chosen id lastAt lastMid lastPoAt lastPoMid lastWho members named openPoints
+    openQuestions poUnread points replies root rootTs rootWho state task title unread updatedAt who whoLabels
+    workCount workLastMid""".split())
+REC_FIELDS = {"user": sorted("kind mid pts re role sid ts turn words".split()),
+              "agent": sorted("ask live mid re role sid ts turn".split())}
 
 
 class FileThreads(tp._World):
@@ -111,6 +123,109 @@ class FileThreads(tp._World):
             j = self.owner(room=self.rid, thread="P2")
         self.assertEqual(self.places(j), [("po", "", "opener")])
         self.assertEqual((j["thread"], j["threadRoom"]), ("", ""))
+
+    # ---- while the chat's threads are being built (ED-523) ---------------
+
+    def building(self):
+        """No build ends until the test does."""
+        go, real = threading.Event(), threads._build
+
+        def held(*a, **kw):
+            go.wait(20)
+            return real(*a, **kw)
+
+        def end():
+            go.set()
+            for _ in range(200):
+                if not threads._RUNS and not threads._BUILDING:
+                    return
+                time.sleep(0.05)
+        for p in (mock.patch.object(threads, "_build", held), mock.patch.object(dashboard, "OWNER_WAIT_S", 0.3)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(end)
+
+    def went_on(self):
+        self.add("sid-1", tp.turn("user", "And the colours?", self.t0 + 900))
+
+    def test_a_live_thread_is_answered_from_the_last_index(self):
+        self.building()
+        self.went_on()
+        t = time.monotonic()
+        j = self.owner(room=self.rid, thread="P2")
+        self.assertLess(time.monotonic() - t, 0.3, "nothing is waited for")
+        self.assertEqual(self.places(j)[0], ("thread", "P2", "opener"))
+
+    def test_a_thread_the_last_index_cannot_speak_for_is_not_guessed(self):
+        self.building()
+        self.went_on()
+        threads.archive(self.rid, ["P1"], now=time.time())
+        for q in ({"thread": "P9"}, {"pick": "m:new"}):
+            status, j = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}"
+                                 + "".join(f"&{k}={v}" for k, v in q.items()))
+            self.assertEqual((status, j), (409, {"error": "threads_not_read"}), q)
+        j = self.owner(room=self.rid)
+        self.assertNotIn("P1", [c.get("thread") for c in j["choices"]], "put away since: not offered")
+
+    def test_a_thread_put_away_or_deleted_is_said_while_the_chat_stays_busy(self):
+        # Review 1: each ask failed for as long as the chat went on.
+        threads.archive(self.rid, ["P1"], now=time.time())
+        threads.delete(self.rid, chatroom.get_room(self.rid, public=False), ["P2"], now=time.time())
+        self.building()
+        self.went_on()
+        j = self.owner(room=self.rid, thread="P1", pick="P2")
+        self.assertEqual({g["id"]: g["why"] for g in j["gone"]}, {"P1": "closed", "P2": "gone"})
+        self.assertEqual((j["room"], j["thread"]), (self.rid, ""), "its main chat stands in")
+
+    def test_a_deleted_thread_a_later_message_started_again_is_offered(self):
+        threads.delete(self.rid, chatroom.get_room(self.rid, public=False), ["P2"], now=self.t0 + 600)
+        self.add("sid-1", tp.turn("assistant", "Re P2: one more thing.", self.t0 + 700))
+        idx = self.rebuild() or threads.build(self.rid)
+        self.assertIn("P2", idx["threads"])
+        j = self.owner(room=self.rid, thread="P2")
+        self.assertEqual(self.places(j)[0], ("thread", "P2", "opener"))
+        self.assertIn("P2", [m["id"] for m in threads.file_places(self.rid, None)["listed"]])
+
+    def test_a_message_never_threaded_and_put_away_is_closed(self):
+        idx = {"threads": {}, "by_mid": {"s:1": {"ts": 5.0}}, "hidden": set()}
+        side = {"deleted": {}, "archived": {}}
+        self.assertEqual(threads._place_now(idx, side, "m:s:1"), "live")
+        self.assertEqual(threads._place_now(idx, {**side, "archived": {"m:s:1": 9.0}}, "m:s:1"), "closed")
+
+    def test_a_chat_never_read_offers_its_main_chat_and_no_thread(self):
+        self.building()
+        threads.forget()
+        j = self.owner(room=self.rid)
+        self.assertEqual(self.places(j), [("po", "", "opener")])
+        self.assertEqual(j["threadRoom"], "")
+        status, _ = http_get(f"/api/file/owner?path={quote(str(self.doc))}&room={self.rid}&thread=P2")
+        self.assertEqual(status, 409)
+
+    def test_a_kept_build_has_the_shape_the_next_code_reads(self):
+        """Another set of fields: raise warm_cache.THREADS_FORMAT, and change it here."""
+        idx = threads.build(self.rid)
+        self.assertEqual(warm_cache.THREADS_FORMAT, 1)
+        self.assertEqual(sorted(idx), IDX_FIELDS)
+        self.assertEqual(sorted(idx["threads"]["P2"]), THREAD_FIELDS)
+        for r in idx["recs"]:
+            self.assertEqual(sorted(r), REC_FIELDS[r["role"]])
+        self.assertTrue(all(isinstance(m, str) for m in idx["channel"]))
+
+    def test_a_chat_that_cannot_be_read_is_said_at_once(self):
+        # Review 2: 26,000 passes and as many log lines in a second.
+        room, asked = dashboard.chatroom.get_room(self.rid), []
+        def unread(*_a):
+            asked.append(1)
+            raise OSError("gone")
+        with mock.patch.object(threads, "_signature", unread), self.assertRaises(threads.NotRead):
+            threads.file_places(self.rid, room, ["P1"], wait_s=2.0)
+        self.assertLessEqual(len(asked), 3)
+        self.building()
+        self.went_on()
+        t = time.monotonic()
+        with mock.patch.object(dashboard.chatroom, "get_room", lambda *_a, **_k: None), self.assertRaises(threads.NotRead):
+            threads.file_places(self.rid, room, ["P9"], wait_s=2.0)
+        self.assertLess(time.monotonic() - t, 1.0, "deleted meanwhile")
 
     # ---- a thread gone since ---------------------------------------------
 

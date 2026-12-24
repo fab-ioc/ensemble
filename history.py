@@ -33,6 +33,7 @@ import difflib
 import fnmatch
 import os
 import re
+import startup
 import subprocess
 import threading
 import time
@@ -689,6 +690,7 @@ def start_scheduler(get_homes, who_now, turn_ends=None, first_delay_s: int = 20)
     starts its history without a restart."""
     def loop():
         time.sleep(first_delay_s)
+        startup.wait_lists()
         last_scan: dict = {}
         while True:
             try:

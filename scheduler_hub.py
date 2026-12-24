@@ -18,6 +18,7 @@ from pathlib import Path
 
 import app_version
 import scheduler
+import startup
 
 RETRY_S = (2, 5, 15, 60, 300)       # after a death, then after each one that follows
 STEADY_S = 600                      # alive this long: the next death is a first one
@@ -93,6 +94,9 @@ JOBS = {
     "sends": ("sends", _sends, True),
     "checkpoints": ("checkpoints", lambda ids, data: _d.checkpoint_tick(), False),
 }
+# Lanes that read every chat and wait for the first task list of a start
+# (startup.lists_first, a minute at most). Never "sends": messages go at once.
+AFTER_LISTS = frozenset({"main", "notify"})
 _LANES: dict[str, queue.Queue] = {}
 _TURNS = {lane: threading.Lock() for lane, _fn, _held in JOBS.values()}
 _LANES_LOCK = threading.Lock()
@@ -107,7 +111,7 @@ def begin(*lanes: str) -> bool:
     """Whether one of the hub's own loops may run its jobs now: not while the
     helper asks for them, nor beside one it asked for that is not over yet.
     True: ``done`` must follow."""
-    if takes():
+    if takes() or (AFTER_LISTS.intersection(lanes) and startup.lists_first()):
         return False
     got = [n for n in lanes if _TURNS[n].acquire(blocking=False)]
     if len(got) == len(lanes):
@@ -146,11 +150,11 @@ def _run(helper: "_Helper", proc, msg: dict) -> None:
     if helper.failing and job != "live":        # the hub's own loops have the jobs
         helper.answer(proc, {"id": msg.get("id"), "ok": False, "held": True})
         return
-    _, fn, held = JOBS[job]
+    lane, fn, held = JOBS[job]
     out = {"id": msg.get("id"), "ok": True}
     began = time.monotonic()
     try:
-        if held and _d.restart_drain.holding():
+        if held and _d.restart_drain.holding() or lane in AFTER_LISTS and startup.lists_first():
             out.update(ok=False, held=True)
         else:
             got = fn(msg.get("ids") or [], msg.get("data") or {})

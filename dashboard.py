@@ -9823,6 +9823,7 @@ def start_name_notes() -> None:
 
 def _name_notes_worker() -> None:
     """The name notes' own thread: waits to be asked, then looks."""
+    startup.wait_lists()
     while True:
         _name_notes_worker_once()
 
@@ -10713,9 +10714,35 @@ def _spec_points(spec) -> list[str]:
 
 
 TASK_INDEX_FRESH_S = 1.0     # #484: how old a look at the room files _task_index takes
+_TASK_INDEX_FIRST = threading.Lock()    # held by the one who reads the first index of a start
+# How long another waits for that one, then it reads for itself: its caller may
+# hold a lock the reader needs, so this wait must end.
+TASK_INDEX_FIRST_WAIT_S = 20.0
 
 
 def _task_index() -> list[dict]:
+    """:func:`_read_task_index`; the first one of a start is read once, and
+    whoever asks meanwhile waits for it (ED-523: a dozen requests just after a
+    start each read every room for itself)."""
+    if _TASK_INDEX_LIST[0]:
+        return _read_task_index()
+    end = time.monotonic() + TASK_INDEX_FIRST_WAIT_S
+    while not _TASK_INDEX_FIRST.acquire(timeout=0.25):
+        hub_metrics.checkpoint()        # a page that left stops waiting
+        if _TASK_INDEX_LIST[0] or time.monotonic() >= end:
+            return _read_task_index()
+    try:
+        with hub_metrics.shared():      # kept for every reader: never cut short
+            first, t0 = not _TASK_INDEX_LIST[0], time.monotonic()
+            got = _read_task_index()
+            if first and got:       # near TASK_INDEX_FIRST_WAIT_S those who wait would each read too
+                _restart_log(f"first task index: {len(got)} tasks in {time.monotonic() - t0:.1f}s")
+            return got
+    finally:
+        _TASK_INDEX_FIRST.release()
+
+
+def _read_task_index() -> list[dict]:
     """Every room's numbering and the little a reference shows of it, reading
     again only the room files that changed since the last call. The same list
     while no room changed, so a caller may keep what it worked out of it
@@ -10725,7 +10752,7 @@ def _task_index() -> list[dict]:
     # The first look reads every room, and from the files that is every chat's
     # whole history; the database has them without it. Later only a room that
     # changed is read, which the hub has in memory.
-    held = db_inbox.heads() if not _TASK_INDEX else {}
+    held = db_inbox.heads() if not (_TASK_INDEX and _TASK_INDEX_LIST[0]) else {}
     # #484: looked at most once a second (a write by this hub at once): each
     # poll of an open chat asks two or three times, and each look stats the
     # rooms under the table's lock, so the polls of a busy hub queued on it.
@@ -11739,6 +11766,9 @@ def _thread_gone(room_id: str, room: dict | None, tid: str) -> str:
     return str(((places or {}).get("asked") or {}).get(tid, {}).get("gone") or "")
 
 
+OWNER_WAIT_S = 2.0          # a file's owner waits this long for a chat's threads, at most (ED-523)
+
+
 def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = "", pick: str = "") -> dict:
     """GET /api/file/owner (#297): where a comment made on this file in the
     file view goes. The path is the one the viewer shows (resolved as
@@ -11759,7 +11789,13 @@ def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = ""
     (FILE_THREADS at most; why "thread"), then a new thread named after the
     file (kind "new"). ``pick`` is the thread the tray last sent to: listed
     too while live. Each of the two that is gone is in ``gone``
-    ({id, title, why: closed | gone}); the main chat then stands in for it."""
+    ({id, title, why: closed | gone}); the main chat then stands in for it.
+
+    It never waits for a whole build of the chat (ED-523): the threads are
+    those of its last index. When that cannot say whether ``thread`` or
+    ``pick`` is live and a newer one does not come within OWNER_WAIT_S,
+    :class:`threads.NotRead` is raised, for the main chat would be a guess;
+    with neither asked for, the chats are offered without the threads."""
     fp, _ = resolve_file_ref_how(raw, room_id=room_id, cwd=cwd, dirs=True) if raw else (None, "")
     path = str(fp) if fp is not None else ""
     projects = load_projects()
@@ -11813,7 +11849,10 @@ def file_owner_info(raw: str, room_id: str = "", cwd: str = "", thread: str = ""
     if thr_room:
         try:
             places = threads.file_places(thr_room, chatroom.get_room(thr_room, public=False),
-                                         [t for t in (thread, pick) if t])
+                                         [t for t in (thread, pick) if t], wait_s=OWNER_WAIT_S)
+        except threads.NotRead:
+            if thread or pick:
+                raise
         except Exception as e:      # noqa: BLE001 — no thread offered; the rooms still are
             print(f"[file-owner] {thr_room}: threads not read: {e!r}", flush=True)
     asked = (places or {}).get("asked") or {}
@@ -12394,7 +12433,11 @@ def file_owner_answer(raw: str, room_id: str = "", cwd: str = "", thread: str = 
         return 404, {"error": "not_found"}
     if not workspace_access_ok(str(fp)):
         return 403, {"error": "path_not_allowed"}
-    out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    try:
+        out = file_owner_info(str(fp), room_id=at or room_id, cwd=cwd, thread=thread, pick=pick)
+    except threads.NotRead:     # ED-523: the tray asks again, then says it could not find where they go; it sends nothing
+        # Not 503: the pages take that for a hub that is away.
+        return 409, {"error": "threads_not_read"}
     # #434 (P511): "Share with <collaborator>…", or comments that go back to
     # the hub that shared this copy.
     try:
@@ -12669,7 +12712,7 @@ def build_projects() -> dict:
     'Unassigned' bucket so nothing disappears (those get ported later)."""
     projects_reg = listed_projects()
     links = load_session_projects()
-    rows = load_sessions(500)
+    rows = shown_sessions(500)      # for the page alone: it shows them
     # taskDir is the task's own folder; cwd is where its agents run, which for a
     # `copy`/`worktree` task is <taskDir>/repo and for `inplace` is the project
     # itself. The workspace tree needs the folder, not the cwd, so carry both.
@@ -14701,7 +14744,7 @@ def _find_session_rows() -> list[dict]:
     for at, _gen, rows in list(_SESS_CACHE.values()):
         if best is None or at > best[0]:
             best = (at, rows)
-    return best[1] if best else []
+    return best[1] if best else next((rows for _, rows in list(_SESS_SAVED.values())), [])     # a search shows them only
 
 
 def _find_files() -> list[list[str]]:
@@ -15029,6 +15072,8 @@ def delete_session(sid: str) -> dict:
     """Remove a session's JSONL transcript and all sidecar entries
     (labels, parents, geometries, archive). Does not touch the cwd."""
     deleted: dict = {"sessionId": sid, "files": []}
+    for n, (at, rows) in list(_SESS_SAVED.items()):     # nor in the list the last hub saved
+        _SESS_SAVED[n] = (at, [r for r in rows if r.get("sessionId") != sid])
     for jsonl in PROJ_DIR.glob(f"*/{sid}.jsonl"):
         try:
             jsonl.unlink()
@@ -15736,7 +15781,14 @@ def sessions_n(raw) -> int:
 
 bounded.register("dashboard.sessionLists", lambda: {"entries": len(_SESS_CACHE), "limit": len(SESSIONS_NS)})
 _SESS_FIRST_SAVED = False
-_SESS_BOOT: set[int] = set()
+# The lists the hub before this one saved (ED-523), kept apart from
+# _SESS_CACHE: load_sessions, which all that acts reads, never gives one. Only
+# shown_sessions does, to a page, until this hub has read its own.
+_SESS_SAVED: dict[int, tuple[float, list]] = {}     # n -> (when that hub read it, its rows)
+SAVED_NS = (300, 500)           # the lists read at each start (_warm_first_lists): no other is saved
+SAVED_LIST_OLDEST_S = 3600.0    # one read longer ago says too little of now
+_SESS_SAVED_AT = [0.0]          # when they were loaded (monotonic)
+SAVED_LIST_MOST_S = 180.0       # shown no longer than this: a list that cannot be read must say so
 
 
 def invalidate_session_listing() -> None:
@@ -15940,9 +15992,11 @@ _SLIM_LOCK = threading.Lock()
 def sessions_feed_answer(n: int, since: str) -> dict:
     """/api/sessions?since=: the list's slim rows as a delta. The slim copy is
     made once per cached load, so polls inside the cache's life hash nothing."""
-    load_sessions(n)
-    hit = _SESS_CACHE.get(n)
-    src = hit[2] if hit else []
+    src = saved_sessions(n)
+    if src is None:
+        load_sessions(n)
+        hit = _SESS_CACHE.get(n)
+        src = hit[2] if hit else []
     with _SLIM_LOCK:
         memo = _SLIM_MEMO.get(n)
         if memo and memo[0] is src:
@@ -16339,9 +16393,7 @@ def load_sessions(n: int = 200) -> list[dict]:
     lock = _SESS_LOCKS.setdefault(n, threading.Lock())
     # Someone is reading the list already: the rows from before answer at
     # once (ED-227), unless something changed them since (an archive, a
-    # label), which waits for the fresh list as before. The rows of the
-    # start-up snapshot (_SESS_BOOT) are such rows until the first read,
-    # and until the first change.
+    # label), which waits for the fresh list as before.
     if not lock.acquire(blocking=False):
         rev, hit = _SESS_REV.get(n, 0), _SESS_CACHE.get(n)
         if hit and hit[1] == _SESS_GEN and changes.fresh(rev):
@@ -16350,7 +16402,7 @@ def load_sessions(n: int = 200) -> list[dict]:
     handed = False
     try:
         hit = _SESS_CACHE.get(n)
-        if hit and hit[1] == _SESS_GEN and n not in _SESS_BOOT and changes.fresh(_SESS_REV.get(n, 0)):
+        if hit and hit[1] == _SESS_GEN and changes.fresh(_SESS_REV.get(n, 0)):
             rows = hit[2]
             if time.time() - hit[0] >= _SESS_TTL:
                 # Only time has passed, nothing changed by a request: these
@@ -16366,6 +16418,111 @@ def load_sessions(n: int = 200) -> list[dict]:
         if not handed:
             lock.release()
     return [dict(r) for r in rows]      # callers may annotate rows; never the cached ones
+
+
+def _loose_running(rows: list) -> dict[str, int | None] | None:
+    """Which conversations no task holds run now, of ``rows``: {session: its
+    process}. Claude's by its session files, Codex's by its launch record: the
+    newest conversation of that folder, as the list itself tells it. None: not
+    to be told."""
+    try:
+        out = {d.get("sessionId", ""): d.get("pid") for d in _read_session_files()}
+        folder = lambda cwd: os.path.normcase(os.path.normpath(cwd)) if cwd else ""     # noqa: E731
+        codex = {folder(d.get("cwd", "")): d.get("pid") for d in sorted(
+            (d for d in _read_agent_session_files() if d.get("agent") == "codex"),
+            key=lambda d: d.get("startedAt") or 0)}
+        codex.pop("", None)
+        for r in sorted((r for r in rows if r.get("agent") == "codex" and not r.get("roomId")),
+                        key=lambda r: -(r.get("updatedAt") or 0)):
+            at = folder(r.get("cwd") or "")
+            if at in codex:
+                out[r.get("sessionId", "")] = codex.pop(at)
+        return out
+    except Exception as e:      # noqa: BLE001 — not known is not "not running"
+        print(f"[sessions] what runs was not read: {e!r}", flush=True)
+        return None
+
+
+def _task_made_since(at: float, listed: set, files: dict) -> bool:
+    """Whether a task not ``listed`` was made since ``at`` (less the time a
+    list takes to be read)."""
+    since = at - 120
+    for name, sig in files.items():
+        rid = filetable.as_path(name).stem
+        if rid not in listed and sig[2] / 1e9 >= since:
+            room = chatroom.get_room(rid, copy_room=False, messages=False)
+            if room and (room.get("createdAt") or 0) >= since:
+                return True
+    return False
+
+
+# What a row says of this moment, as it is for a task nothing runs in.
+_SAVED_ROW_NOW = {"isLive": False, "pid": None, "idleSeconds": None, "currentTheme": "",
+                  "runSince": None, "doing": None, "idleSince": None, "resuming": False}
+
+
+def saved_sessions(n: int) -> list[dict] | None:
+    """The task list the last hub saved, to show on a page while this hub reads
+    its own; None once that is there (or none was saved). Never for anything
+    that acts: it asks load_sessions, which waits.
+
+    Whether a task's agents or a person's own conversation run is read now
+    (not to be told: it counts as running, so the page offers neither Open nor
+    Delete), and none is shown as working. What was deleted since is left out,
+    archived is as of now, and a task the hub has in memory shows its column,
+    priority, title and whether it started as of now: a card a person just
+    moved does not jump back. A task made since is not in it: None then."""
+    at, rows = _SESS_SAVED.get(n) or (0.0, None)
+    if rows is None or n in _SESS_CACHE:
+        return None
+    if time.monotonic() - _SESS_SAVED_AT[0] >= SAVED_LIST_MOST_S or time.time() - at >= SAVED_LIST_OLDEST_S:
+        _SESS_SAVED.pop(n, None)
+        return None
+    if startup.lists_tried():
+        # Not made with the first ones (it failed): made now, behind this answer.
+        lock = _SESS_LOCKS.setdefault(n, threading.Lock())
+        if lock.acquire(blocking=False):
+            threading.Thread(target=_refresh_sessions, args=(n, lock), name=f"sessions-{n}", daemon=True).start()
+    files = chatroom.ROOM_FILES.files(fresh_s=TASK_INDEX_FRESH_S)
+    there = {filetable.as_path(name).stem for name in files}
+    if _task_made_since(at, {r.get("roomId") for r in rows}, files):
+        return None
+    try:
+        running = {(i.get("meta") or {}).get("room") for i in ptyrun.list_sessions() if i.get("alive")}
+    except Exception:       # noqa: BLE001 — the terminal host is away: the list still comes
+        running = set()
+    labels, archived, loose = load_labels(), load_archived(), _loose_running(rows)
+    out = []
+    for r in rows:
+        rid = r.get("roomId") or ""
+        if rid and rid not in there:
+            continue
+        r = {**r, **{k: v for k, v in _SAVED_ROW_NOW.items() if k in r}}
+        r.pop("runState", None)
+        if r.get("status") == "busy":
+            r["status"] = "idle" if rid else ""
+        if any(m.get("reviewing") for m in r.get("members") or []):
+            r["members"] = [{**m, "reviewing": False} if m.get("reviewing") else m for m in r["members"]]
+        if rid:
+            r["isLive"] = rid in running
+            room = chatroom.in_memory(rid)
+            if room is not None:
+                r.update(label=labels.get(rid) or room.get("title", ""), workflow=workflow_of(room),
+                         workflowName=WORKFLOW_LABELS[workflow_of(room)], priority=priority_of(room),
+                         priorityName=PRIORITY_NAMES[priority_of(room)],
+                         draft=not room.get("launched", True), roomStatus=room.get("status", ""),
+                         stoppedAt=None if r["isLive"] else (room.get("stoppedAt") or None))
+        else:
+            sid = r.get("sessionId")
+            r.update(archived=sid in archived, isLive=loose is None or sid in loose, pid=(loose or {}).get(sid))
+        out.append(r)
+    return _without_closed(out)
+
+
+def shown_sessions(n: int) -> list[dict]:
+    """The task list for a page to show: saved_sessions, else load_sessions."""
+    rows = saved_sessions(n)
+    return load_sessions(n) if rows is None else rows
 
 
 def _refresh_sessions(n: int, lock: threading.Lock) -> None:
@@ -16407,7 +16564,8 @@ def _refresh_sessions_locked(n: int, hit) -> list:
     rows = _without_closed(rows)
     _SESS_CACHE[n] = (time.time(), gen, rows)       # before its mark: read the other way round
     _SESS_REV[n] = rev
-    _SESS_BOOT.discard(n)
+    if _SESS_SAVED.pop(n, None) is not None:
+        changes.note("tasks")       # pages show the saved list: they ask again now
     if not _SESS_FIRST_SAVED:
         # The first list of a start read everything that changed:
         # kept now, not half a minute on (a preflight hub is stopped
@@ -17865,10 +18023,14 @@ _WARM_SAVED_SIG = None
 def _warm_lists() -> tuple[dict, dict]:
     """The task lists and the transcript index the next hub starts from:
     copies of what this one holds now, nothing read again (ED-227)."""
-    # Only lists still current: one a change made stale (an archive, a label)
-    # would come back as valid and the board would open on it.
-    sessions = {str(n): [dict(r) for r in rows] for n, (_, gen, rows) in list(_SESS_CACHE.items())
-                if n not in _SESS_BOOT and gen == _SESS_GEN}
+    # Also a list something changed since (ED-523: any request that is not a
+    # read does, so hardly a save had a current one): it is only ever shown,
+    # and saved_sessions takes out of it what must not be. One this hub has not
+    # read yet is the last hub's, kept on. Each with when it was read: too old,
+    # it is not shown.
+    held = {**_SESS_SAVED, **{n: (hit[0], hit[2]) for n, hit in list(_SESS_CACHE.items())}}
+    sessions = {str(n): {"at": held[n][0], "rows": [dict(r) for r in held[n][1]]}
+                for n in SAVED_NS if n in held and time.time() - held[n][0] < SAVED_LIST_OLDEST_S}
     # Copies under their owners' locks: the save walks them unlocked while
     # the hub keeps changing the originals.
     with _TRANSCRIPT_INDEX_LOCK:
@@ -17894,7 +18056,8 @@ def _warm_parts() -> tuple[dict, dict, dict]:
 
 # Row fields that change on their own (time, live state): not a reason to
 # write the 20 MB file again; the next start reads them fresh anyway.
-_WARM_SIG_SKIP = frozenset({"idleSeconds", "isLive", "status", "pid", "attention", "resuming"})
+_WARM_SIG_SKIP = frozenset({"idleSeconds", "isLive", "status", "pid", "attention", "resuming",
+                             "runSince", "runState", "doing", "idleSince"})
 
 
 def _builds_sig(index: dict) -> int:
@@ -17908,8 +18071,10 @@ def _warm_sig(sessions: dict, transcript: dict, thread_cache: dict, builds: int 
     again: the rows (a label or an archive too), the index's size, and the
     signature each thread build was made from (``builds`` when already
     taken from the live index)."""
-    rows = tuple(sorted((n, hash(repr([{k: v for k, v in x.items() if k not in _WARM_SIG_SKIP}
-                                       for x in r])))
+    # A list read again counts each half hour, so its time on the disk is never
+    # SAVED_LIST_OLDEST_S behind while it stays the same.
+    rows = tuple(sorted((n, int(r["at"] // 1800), hash(repr([{k: v for k, v in x.items() if k not in _WARM_SIG_SKIP}
+                                                             for x in r["rows"]])))
                         for n, r in sessions.items()))
     if builds is None:
         builds = _builds_sig(thread_cache["index"])
@@ -17938,9 +18103,8 @@ def _save_restart_caches(why: str) -> bool:
             return False
         thread_cache = _warm_threads()
         t0 = time.time()
-        # No list current now: the file is still written, with no lists, so
-        # the older rows on disk (an archived task among them) never come
-        # back as current; the transcripts and thread builds still help.
+        # No list read yet: the file is still written, for the transcripts
+        # and thread builds.
         warm_cache.save(HOME, DASHBOARD_DIR, sessions, transcript, thread_cache,
                         drop_prev=not sessions)
         _WARM_SAVED_SIG = sig
@@ -17959,14 +18123,15 @@ def _warm_first_lists() -> None:
     with its count of files on /api/health."""
     try:
         for n, what in ((300, "Reading the task list"), (500, "Reading the boards")):
-            if n not in _SESS_CACHE:
+            if n not in _SESS_CACHE and n not in _SESS_SAVED:
                 startup.warming(what, f"sessions:{n}")
-            elif all(k in _SESS_CACHE for k in (300, 500)):
+            elif all(k in _SESS_CACHE or k in _SESS_SAVED for k in (300, 500)):
                 startup.ready()
             load_sessions(n)
     except Exception as e:      # noqa: BLE001 — the page reads it again itself
         print(f"[startup] first task list failed: {e!r}", flush=True)
     finally:
+        startup.lists_over()
         startup.ready()
 
 
@@ -17994,6 +18159,9 @@ def warm_room(rid: str) -> None:
             finally:
                 with threads._LOCK:
                     threads._BUILDING.discard(rid)
+    # The cards may be read already, from the database: the chat's poll reads
+    # its log, and looked at every message of it in the page's first second (ED-523).
+    asks._card_messages(room)
     _annotate_room_liveness(room, with_points=True)
 
 
@@ -18015,8 +18183,7 @@ def warm_rooms(limit: int = WARM_ROOMS) -> list[str]:
 
 def _warm_rooms_at_start() -> None:
     """Once the first task list is in: the chats, read ahead."""
-    while not startup.is_ready():
-        time.sleep(0.5)
+    startup.wait_lists()        # not is_ready: the saved list makes the hub ready at once
     t0 = time.time()
     done = warm_rooms()
     _restart_log(f"chats read ahead: {len(done)} in {time.time() - t0:.1f}s")
@@ -18353,23 +18520,29 @@ def _load_restart_caches() -> None:
     if cached is None:
         _restart_log("warm caches invalid or absent; reading current files")
         return
-    for key, rows in cached["sessions"].items():
+    for key, saved in cached["sessions"].items():
         n = int(key)
-        if n not in SESSIONS_NS:
-            continue        # an earlier hub's list for an n no longer kept (#485)
-        _SESS_CACHE[n] = (time.time(), _SESS_GEN, _without_closed(rows))
-        _SESS_BOOT.add(n)
+        if n in SAVED_NS and time.time() - saved["at"] < SAVED_LIST_OLDEST_S:
+            _SESS_SAVED[n] = (saved["at"], saved["rows"])
+    _SESS_SAVED_AT[0] = time.monotonic()
     with _TRANSCRIPT_INDEX_LOCK:
         # Listed again on its first miss: it may predate files made since.
         _TRANSCRIPT_INDEX = (str(PROJ_DIR), 0.0, cached["transcripts"])
     thread_cache = cached["threads"]
+    index = thread_cache.get("index", {})
+    if not cached.get("sameCode"):
+        # Shown at once, but never taken for current: this code builds each again (ED-523).
+        index = {rid: (("earlier code", sig), {**idx, "sig": ("earlier code", sig)})
+                 for rid, (sig, idx) in index.items()}
     with threads._LOCK:
-        threads._INDEX.update(thread_cache.get("index", {}))
+        threads._INDEX.update(index)
+        threads._SAVED.update(dict.fromkeys(index, True))
         threads.SAVES.update(thread_cache.get("threadSaves", {}))
     points.SAVES.update(thread_cache.get("pointSaves", {}))
-    _restart_log(f"warm caches loaded: {len(_SESS_BOOT)} session lists, "
+    _restart_log(f"warm caches loaded: {len(_SESS_SAVED)} session lists, "
                  f"{len(cached['transcripts'])} transcripts, "
-                 f"{len(thread_cache.get('index', {}))} thread builds")
+                 f"{len(index)} thread builds"
+                 + ("" if cached.get("sameCode") else "; made by earlier code, each made again behind"))
 
 
 def _read_restart_snapshot() -> dict | None:
@@ -21434,6 +21607,8 @@ def install_agent_skills() -> list[str]:
 # when the last one was answered (#247).
 _ANSWERING: dict[int, float] = {}
 _ANSWERED = [0.0]
+LONG_PATHS = ("/api/pty/stream", "/api/events", "/mcp")
+_LONG: set[int] = set()     # the threads answering one of these, long by nature: nothing stands aside for them
 PAGE_ANSWER_S = 3.0         # a request answering longer is a stream: not waited for
 _HOLDING = threading.local()    # n: the locks a page may wait on this thread holds
 
@@ -21456,21 +21631,34 @@ def holding(lock):
         lock.release()
 
 
-def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0) -> None:
+def answering() -> bool:
+    """Whether this thread is answering a request: a page waits for what it does."""
+    return threading.get_ident() in _ANSWERING
+
+
+def holds_a_lock() -> bool:
+    """Whether this thread holds a lock a page may wait on (:func:`holding`)."""
+    return bool(getattr(_HOLDING, "n", 0))
+
+
+def yield_to_pages(most_s: float = 1.0, quiet_s: float = 0.0, answer_s: float | None = None, until=None) -> None:
     """A read the hub does behind the pages (a chat read ahead, a thread
     build) stands aside while a page's request is being answered: both need
     the one interpreter, and a one-agent chat opened while the hub just
     started read its chats ahead took ~2.6 s for ~0.17 s of work (#247).
     ``quiet_s``: and until no page asked for that long (a page opening asks
-    several things in a row). Never waits on a request thread, nor for more
-    than ``most_s``."""
+    several things in a row). ``answer_s``: for a request up to this old
+    (PAGE_ANSWER_S): one already slow needs it most (ED-523). ``until``: ends
+    as soon as it says so. Never waits on a request thread, nor for more than
+    ``most_s``."""
+    answer_s = PAGE_ANSWER_S if answer_s is None else answer_s
     me = threading.get_ident()
-    if me in _ANSWERING or getattr(_HOLDING, "n", 0):
+    if me in _ANSWERING or holds_a_lock():
         return
     end = time.monotonic() + most_s
     while True:
         now = time.monotonic()
-        if now >= end or (not any(now - t < PAGE_ANSWER_S for t in list(_ANSWERING.values()))
+        if now >= end or (until is not None and until()) or (not any(now - t < answer_s for i, t in list(_ANSWERING.items()) if i not in _LONG)
                           and now - _ANSWERED[0] >= quiet_s):
             return
         time.sleep(0.005)
@@ -21603,6 +21791,7 @@ class Handler(BaseHTTPRequestHandler):
     def count_answer(self, gone: bool = False) -> None:
         """The request on this thread is over: in the readings and, when it
         was slow, in the log. The front door calls it for its own answers."""
+        _LONG.discard(threading.get_ident())
         began = _ANSWERING.pop(threading.get_ident(), None)
         hub_metrics.end(time.monotonic() - began if began is not None else None, gone)
         if began is not None:
@@ -21647,6 +21836,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if not super().parse_request():
             return False
+        if self.path.split("?", 1)[0] in LONG_PATHS:
+            _LONG.add(threading.get_ident())
         hub_metrics.begin(self.command, self.path, self.connection)
         raw = self.headers.get("Content-Length")
         try:
@@ -22511,7 +22702,7 @@ class Handler(BaseHTTPRequestHandler):
             with self._heard_of(u):
                 # since=: the page's poll (#228): slim rows, and only what
                 # changed since the answer it holds (listdelta).
-                out = sessions_feed_answer(n, q["since"][0]) if "since" in q else load_sessions(n)
+                out = sessions_feed_answer(n, q["since"][0]) if "since" in q else shown_sessions(n)
             self._send_json(200, out)
             return
         if p == "/api/room/past":
@@ -29542,6 +29733,7 @@ def main():
         # Claude Code deletes conversations older than cleanupPeriodDays; the
         # hub resumes older ones (GitHub issue 33). Said once in the log;
         # Settings › Preferences › Conversations offers the fix.
+        startup.wait_lists()
         try:
             r = lost_sessions.retention()
             if r.get("warn"):
@@ -29555,6 +29747,7 @@ def main():
     threading.Thread(target=_learn_tailscale_origins, daemon=True, name="tailscale-origins").start()
     # P366: icons kept before their colour was worked out get it once, off the startup path.
     def _icon_colours():
+        startup.wait_lists()
         try:
             derive_icon_colours()
         except Exception as e:   # a project it cannot read keeps its palette pick

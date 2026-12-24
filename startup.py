@@ -25,6 +25,13 @@ import progress
 _LOCK = threading.Lock()
 _BOOTED = threading.Event()
 _BOOTED.set()
+# The first task list goes before the hub's other reads behind the pages
+# (ED-523), but never holds them for good: FIRST_LISTS_MOST_S after the boot
+# they go, whatever became of it.
+FIRST_LISTS_MOST_S = 60.0
+_LISTS = threading.Event()
+_LISTS.set()
+_LISTS_UNTIL = [0.0]        # monotonic
 _state = {"phase": "ready", "step": "", "stepNo": 0, "steps": 0,
           "startedAt": time.time(), "phaseAt": time.time(), "readyAt": 0.0,
           "progressKey": ""}
@@ -36,6 +43,8 @@ _TYPICAL_S = {"starting": 10.0, "warming": 30.0}
 def begin(steps: int) -> None:
     """The hub's main starts: nothing but the start-up page until booted()."""
     _BOOTED.clear()
+    _LISTS.clear()
+    _LISTS_UNTIL[0] = time.monotonic() + FIRST_LISTS_MOST_S
     now = time.time()
     with _LOCK:
         _state.update(phase="starting", step="Starting", stepNo=0, steps=steps,
@@ -54,6 +63,7 @@ def booted() -> None:
     with _LOCK:
         if _state["phase"] == "starting":
             _state.update(phase="warming", step="Reading the task list", phaseAt=time.time())
+            _LISTS_UNTIL[0] = time.monotonic() + FIRST_LISTS_MOST_S
     _BOOTED.set()
 
 
@@ -70,6 +80,27 @@ def ready() -> None:
             _state.update(phase="ready", step="", readyAt=now, progressKey="")
             print(f"[startup] ready after {now - _state['startedAt']:.1f}s", flush=True)
     _BOOTED.set()
+
+
+def lists_over() -> None:
+    """The first task lists are read, or could not be."""
+    _LISTS.set()
+
+
+def lists_tried() -> bool:
+    return _LISTS.is_set()
+
+
+def lists_first() -> bool:
+    """Whether what the hub reads behind the pages still leaves the machine to
+    the first task list: until it is there, FIRST_LISTS_MOST_S at the most."""
+    return not _LISTS.is_set() and time.monotonic() < _LISTS_UNTIL[0]
+
+
+def wait_lists() -> None:
+    """Returns once :func:`lists_first` is over. Never on a request's thread."""
+    while lists_first():
+        _LISTS.wait(min(1.0, max(0.01, _LISTS_UNTIL[0] - time.monotonic())))
 
 
 def is_booted() -> bool:

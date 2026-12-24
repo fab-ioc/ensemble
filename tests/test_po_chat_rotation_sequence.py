@@ -700,7 +700,7 @@ class HoldAndBudget(unittest.TestCase):
     def test_a_build_stands_aside_at_most_its_budget(self):
         waits = []
 
-        def yield_to_pages(most_s=1.0, quiet_s=0.0):
+        def yield_to_pages(most_s=1.0, quiet_s=0.0, answer_s=None, until=None):
             waits.append(most_s)
             time.sleep(min(most_s, 0.05))
         room = {"id": "room-266aaaa4", "participants": []}
