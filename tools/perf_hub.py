@@ -31,6 +31,8 @@ ap.add_argument("--home", required=True)
 ap.add_argument("--port", type=int, default=8798)
 ap.add_argument("--out", required=True)
 ap.add_argument("--live", default="")
+ap.add_argument("--from-boot", action="store_true",
+                help="the --live and --active chats go on from the hub's first answer, not from its first task list (#523)")
 ap.add_argument("--backup", action="store_true", help="the projects folder is a git repository, as on a hub: a backup can be asked")
 ap.add_argument("--active", type=float, default=0,
                 help="every N s each --live chat's PO writes (a turn in its session, a message in the chat), "
@@ -359,10 +361,12 @@ if os.environ.get("PERF_SAMPLE") == "1":
 
 def _after_boot() -> None:
     # Started (begin() ran), then ready: the first task list is read, as on
-    # a hub the CEO has had open a while.
-    while not D.startup._state["readyAt"] and D.startup.is_ready():
+    # a hub the CEO has had open a while. A saved list makes a hub ready
+    # before that (#523). --from-boot: as soon as it takes requests.
+    up = D.startup.is_booted if args.from_boot else getattr(D.startup, "lists_tried", D.startup.is_ready)
+    while not D.startup._state["readyAt"] and up():
         time.sleep(0.05)        # before begin(); a small state can be ready between two looks
-    while not D.startup.is_ready():
+    while not up():
         time.sleep(0.2)
     for rid in filter(None, args.live.split(",")):
         _stand_in(rid.strip())

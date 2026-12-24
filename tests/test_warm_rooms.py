@@ -84,6 +84,13 @@ class YieldToPages(unittest.TestCase):
         dashboard._ANSWERING[-1] = time.monotonic() - dashboard.PAGE_ANSWER_S - 1
         self.assertLess(self.waited(most_s=2.0), 0.05, "a stream is not waited for")
 
+    def test_a_build_waits_for_a_slow_request_too_but_not_for_a_stream(self):
+        dashboard._ANSWERING[-1] = time.monotonic() - dashboard.PAGE_ANSWER_S - 1
+        self.assertGreater(self.waited(most_s=0.2, answer_s=20.0), 0.15)
+        self.addCleanup(dashboard._LONG.clear)
+        dashboard._LONG.add(-1)
+        self.assertLess(self.waited(most_s=2.0, answer_s=20.0), 0.05)
+
     def test_a_request_never_waits_for_another(self):
         dashboard._ANSWERING[-1] = time.monotonic()
         dashboard._ANSWERING[threading.get_ident()] = time.monotonic()

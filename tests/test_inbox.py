@@ -334,8 +334,10 @@ class PoFixes(unittest.TestCase):
     def test_1_a_look_leaves_the_chats_progress_line(self):
         import threads as real_threads
         src = Path(real_threads.__file__).read_text(encoding="utf-8")
-        self.assertIn("    if keep:\n        with _LOCK:\n            _INDEX[room_id] = (sig, idx)\n"
-                      "        progress.clear(key)", src.replace("\r\n", "\n"))
+        # Further lines inside the lock block are fine (#523); nothing between it and the clear.
+        self.assertRegex(src.replace("\r\n", "\n"),
+                         r"\n    if keep:\n        with _LOCK:\n            _INDEX\[room_id\] = \(sig, idx\)\n"
+                         r"(?: {12}.*\n)*        progress\.clear\(key\)")
 
     def test_2_asked_again_is_two_rows_and_cleared_is_none(self):
         # P396: the old and the newer card are rows until each is closed; a

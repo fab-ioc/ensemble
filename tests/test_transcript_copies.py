@@ -146,7 +146,7 @@ class Copies(unittest.TestCase):
                   "threads": {"index": {}, "threadSaves": {}, "pointSaves": {}}}
         with mock.patch.object(dashboard.warm_cache, "load", return_value=cached), \
                 mock.patch.object(dashboard, "_restart_log"), \
-                mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_BOOT", set()):
+                mock.patch.object(dashboard, "_SESS_CACHE", {}), mock.patch.object(dashboard, "_SESS_SAVED", {}):
             dashboard._load_restart_caches()
         with mock.patch("builtins.print"):
             self.assertEqual(dashboard.find_transcript(SID), self.live)

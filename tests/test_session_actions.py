@@ -57,6 +57,7 @@ const states = {
   rawNoCwd: { kind: 'raw', sessionId: 's2', cwd: '', makePo: { ok: false, code: 'no_cwd', reason: 'No folder.' } },
   rawLive: { kind: 'raw', sessionId: 's3', cwd: 'C:\\w', pid: 42, live: true,
              makePo: { ok: false, code: 'live', reason: 'Open in a terminal.', fix: 'Close it there first.' } },
+  rawUntold: { kind: 'raw', sessionId: 's5', cwd: 'C:\\w', pid: null, live: true, makePo: ok },
   rawArchived: { kind: 'raw', sessionId: 's4', cwd: 'C:\\w', archived: true, makePo: ok },
   taskOne: { kind: 'room', sessionId: 'room-1', roomId: 'room-1', cwd: 'C:\\t', members: [{ agent: 'claude' }], makePo: ok },
   taskRunning: { kind: 'room', sessionId: 'room-2', roomId: 'room-2', cwd: 'C:\\t', live: true, status: 'active',
@@ -130,6 +131,13 @@ class TheMatrix(unittest.TestCase):
             self.assertTrue(last["danger"], k)
         self.assertIn('<div class="am-sep" role="separator"></div><button type="button" role="menuitem" class="am-item danger',
                       self.o["taskOne"]["html"])
+
+    def test_a_conversation_that_may_run_has_no_open_and_no_delete(self):
+        # ED-523: a row of the saved list, when what runs could not be told.
+        for where in ("hub", "away", "bare"):
+            got = self.o["rawUntold"][where]
+            self.assertIsNone(got["primary"], where)
+            self.assertFalse({"open", "terminal", "delete", "archive"} & set(sum(got["groups"], [])), where)
 
     def test_what_is_off_says_why(self):
         off = lambda k, e="hub": self.o[k][e]["off"]

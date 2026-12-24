@@ -759,6 +759,22 @@ class OnlyWhatIsNew(_Lean, test_points._World):
             points.sync(rid, force=True)
         self.assertEqual(derive.call_count, 1)
 
+    def test_the_read_ahead_leaves_the_chats_poll_no_message_to_look_at(self):
+        # ED-523: a chat whose cards were read from the database first had its
+        # whole log looked at in the page's first second, all else behind it.
+        rid = chatroom.create_room("t", [{"agent": "claude"}])["id"]
+        for i in range(30):
+            chatroom.post_message(rid, "claude", f"words {i}")
+        with mock.patch.object(asks, "cards_ready", return_value=True), \
+                mock.patch.object(dashboard, "_annotate_room_liveness"):
+            dashboard.warm_room(rid)
+        chatroom.post_message(rid, "claude", "one more")
+        room, seen = chatroom.get_room(rid, public=False), []
+        self.assertIsInstance(room["messages"], chat_log.LogMessages)
+        with mock.patch.object(asks, "_is_card", lambda m: bool(seen.append(m["text"]))):
+            asks._card_messages(room)
+        self.assertEqual(seen, ["one more"])
+
     def test_cards_are_those_of_the_whole_chat(self):
         rng, rid = random.Random(7), self.team_room()
         for k in range(40):
