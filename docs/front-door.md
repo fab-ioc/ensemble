@@ -8,6 +8,9 @@ The hub's port can be served in two ways (#500, P547 phase 3):
   every request itself. Today's server is only the fallback: it takes requests
   with the setting off, or when uvicorn stops.
 
+With the front door on, the hub can also run as 2 to 4 processes that share the port
+and the state: [several copies](copies.md#running-several-copies).
+
 ## Turn it on
 
 1. The downloaded app has its packages inside: go to step 2. For a hub run from

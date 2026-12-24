@@ -282,6 +282,10 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 - **Lock between copies:** `_REQS_LOCK`, `history: (one for each)`
 - Per copy, its own work: `_WAKE`, `_LOCKS`, `_LOCKS_GUARD`
 
+### hub_copies.py
+
+- Per copy, set at the start: `_PARENT`, `_CHANNEL`, `_COUNTS`, `_HEALTH`
+
 ### hub_links.py
 
 - **Shared:** `_SEEN`
