@@ -86,7 +86,7 @@ class LinuxBackend(Backend):
         except (OSError, subprocess.SubprocessError):
             return None
         props = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
-        if r.returncode != 0 or props.get("MainPID") != str(os.getpid()):
+        if r.returncode != 0 or props.get("MainPID") != str(hub_copies.hub_pid()):
             return None
         self._unit = {"unit": unit, "transient": props.get("Transient") == "yes"}
         return self._unit

@@ -127,6 +127,11 @@ def _out(cmd: list[str], timeout: float = 5) -> str:
         return ""
 
 
+def _parent_of(pid: int) -> int:
+    out = _out([_tool("ps", "/bin/ps"), "-o", "ppid=", "-p", str(pid)]).strip()
+    return int(out) if out.isdigit() else 0
+
+
 def _holder(port: int) -> dict | None:
     """The process listening on the port, from lsof (macOS, Linux):
     {"pid", "command", "cwd"}; None when it cannot be told (Windows, a
@@ -138,7 +143,8 @@ def _holder(port: int) -> dict | None:
             if l.startswith("p") and l[1:].isdigit()]
     if not pids:
         return None
-    pid = pids[0]
+    # The copies of a hub hold the port with their parent (hub_copies.py): it is the hub.
+    pid = next((p for p in pids if _parent_of(p) not in pids), pids[0]) if len(pids) > 1 else pids[0]
     command = _out([_tool("ps", "/bin/ps"), "-o", "args=", "-p", str(pid)]).strip()
     cwd = next((l[1:] for l in _out([lsof, "-a", "-p", str(pid), "-d", "cwd", "-Fn"]).splitlines()
                 if l.startswith("n")), "")

@@ -44,6 +44,7 @@ FOLLOW_S = 0.1                      # what another copy changed is here within t
 SWEEP_S = 0.3                       # a table changed without its lock is handed on within this
 PEERS_S = 1.0                       # how often a copy that died is looked for
 CHANGES_KEPT = 8192
+OLD_S = 600.0                       # a row that says "gone" is kept this long, for a copy that was held up
 SLOTS = 65536                       # one counter of 8 bytes for each lock and table name
 
 _LEAD, _STARTING, _COPY0 = 1, 2, 1000   # bytes of the lock file; the locks' own are above _NAMES
@@ -490,9 +491,20 @@ class _Shared:
         self.wake = threading.Event()
         self.closing = False
         self.is_lead = False
+        self.copy = 0
+        self.conn = None
+        self.old: list[tuple[float, int]] = []      # (when, the number then): see _forget_old
         self.lock(_STARTING, True, None)
         try:
             self._open(port)
+        except BaseException:
+            # This process runs on alone: no copy that starts later may take it for one.
+            with contextlib.suppress(sqlite3.Error):
+                if self.conn is not None:
+                    self.conn.close()       # what was not committed goes with it
+            if self.copy:
+                _give_back(self)
+            raise
         finally:
             self.unlock(_STARTING)
         self.thread = threading.Thread(target=self._follow, name="copies-follow", daemon=True)
@@ -745,6 +757,28 @@ class _Shared:
                 threading.Thread(target=_after_death, name="copies-gone", daemon=True).start()
         with self._change() as c:
             c.execute("DELETE FROM changes WHERE rev < (SELECT max(rev) FROM changes) - ?", (CHANGES_KEPT,))
+        self._forget_old()
+
+    def _forget_old(self) -> None:
+        """What was taken out of a table, and what a copy told of files before
+        it ended, once every copy has long read it (OLD_S): copies replaced one
+        after the other for weeks would let these rows grow. A copy that starts
+        later has nothing in memory that they speak of."""
+        now = time.monotonic()
+        if self.old and now - self.old[-1][0] < OLD_S / 2:
+            return
+        with self.db:
+            self.old.append((now, self.conn.execute("SELECT n FROM seq").fetchone()[0]))
+            live = [c for c, in self.conn.execute("SELECT copy FROM copies")]
+        read = [n for at, n in self.old if now - at >= OLD_S]
+        if not read:
+            return
+        self.old = [o for o in self.old if o[1] >= read[-1]]
+        with self._change() as c:
+            c.execute("DELETE FROM shared WHERE rev<=? AND value IS NULL", (read[-1],))
+            for signal in _SIGNALS:
+                c.execute(f"DELETE FROM shared WHERE name=? AND rev<=? AND copy NOT IN ({','.join('?' * len(live))})",
+                          (signal.name, read[-1], *live))
 
     def close(self) -> None:
         self.closing = True
@@ -870,6 +904,11 @@ def run() -> tuple[str, float]:
     return _ON.run if _ON is not None else ("", 0.0)
 
 
+def number() -> int:
+    """Which copy this is, from 1; 0 alone."""
+    return _ON.copy if _ON is not None else 0
+
+
 def me() -> str:
     """A name for this process as a copy, for a file that says who works on
     something ("" alone); :func:`lives` tells whether that one still runs."""
@@ -926,6 +965,19 @@ def _tell(notes: list[tuple[str, str]]) -> int:
         _failed("noting a change")
     shared.wake.set()
     return rev
+
+
+def has_change(rev: int) -> bool:
+    """Whether some copy has noted a change of this number."""
+    shared = _ON
+    if shared is None:
+        return False
+    try:
+        with shared.db:
+            return shared.conn.execute("SELECT 1 FROM changes WHERE rev=?", (rev,)).fetchone() is not None
+    except sqlite3.Error:
+        _failed("looking for a change")
+        return False
 
 
 def changes_after(rev: int, shared: "_Shared | None" = None) -> list[tuple[int, str, str]]:

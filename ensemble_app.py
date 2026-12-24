@@ -164,6 +164,13 @@ def main() -> None:
         if app_version.VERSION == fail_version:
             print("release test: candidate exits on the hub port", file=sys.stderr)
             sys.exit(77)
+    if os.environ.get("ENSEMBLE_HUB_COPY"):
+        # A copy its running hub started (hub_copies.py): the launcher's look
+        # at the port would find that hub and leave.
+        import dashboard
+        sys.argv = ["dashboard.py", *args]
+        dashboard.main()
+        return
     import app_launch
     sys.exit(app_launch.main(args))
 

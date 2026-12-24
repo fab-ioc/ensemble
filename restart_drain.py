@@ -32,6 +32,7 @@ import json
 import os
 import sys
 import copies
+import hub_copies
 import threading
 import time
 import uuid
@@ -414,7 +415,7 @@ def restart_now(room_id: str = "", stop_foreign: bool = False) -> dict:
             if st and st.get("state") == "restarting":
                 now = time.time()
                 st.update(lease=res["leaseId"], startedAt=now, restartAt=now, retryAt=0.0,
-                          error="", hubPid=os.getpid(), hubPort=_d.HUB_PORT)
+                          error="", hubPid=hub_copies.hub_pid(), hubPort=_d.HUB_PORT)
                 save(st)
         _log("a restart now took over the one under way")
     return res
@@ -818,7 +819,7 @@ def go(why: str) -> None:
                          "deadline": "the deadline came",
                          "forced": f"forced by {st.get('forcedBy')}"}.get(why, why)
         st["restartAt"] = now
-        st["hubPid"] = os.getpid()
+        st["hubPid"] = hub_copies.hub_pid()
         st["hubPort"] = _d.HUB_PORT
         save(st)
     _log(f"restarting: {st['outcome']}" + (f"; cut off: {', '.join(cut)}" if cut else ""))
@@ -832,7 +833,7 @@ def _requesters(st: dict) -> list[dict]:
 def _launch() -> None:
     """Start the restart (or the update) the drain was for."""
     st = current()
-    if not st or st.get("state") != "restarting" or os.getpid() != st.get("hubPid"):
+    if not st or st.get("state") != "restarting" or hub_copies.hub_pid() != st.get("hubPid"):
         return
     if st.get("external"):
         _log("external update helper continues after the drain")
@@ -901,7 +902,7 @@ def restart_cap_s(st: dict) -> float:
 
 def _tick_restarting() -> None:
     st = current()
-    if not st or os.getpid() != st.get("hubPid"):
+    if not st or hub_copies.hub_pid() != st.get("hubPid"):
         return
     now = time.time()
     cap = restart_cap_s(st)
@@ -1149,7 +1150,7 @@ def not_restarted(lease: str) -> None:
     off and let go of what it held instead of holding it for good."""
     end_drain("failed", "the hub could not be stopped, so it did not restart",
               only=lambda st: st["state"] == "restarting" and lease and st.get("lease") == lease
-              and st.get("hubPid") == os.getpid())
+              and st.get("hubPid") == hub_copies.hub_pid())
 
 
 def restore_notes(lease: str) -> tuple[dict | None, dict]:
@@ -1246,7 +1247,7 @@ def on_startup() -> None:
         # terminals and would read every agent as ready and restart again.
         end_drain("cancelled", "the hub stopped during the drain", after_s=CANCEL_RELEASE_S)
         return
-    if st.get("hubPid") == os.getpid():
+    if st.get("hubPid") == hub_copies.hub_pid():
         return
 
     def wait():

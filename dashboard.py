@@ -128,6 +128,7 @@ import fslinks
 import chat_log
 import chatroom
 import copies
+import hub_copies
 # The PO's timed progress digest (only when something changed).
 import digest
 import board
@@ -2565,6 +2566,10 @@ _SETTINGS_DEFAULTS = {
     # Several copies of the hub on one state (copies.py, docs/copies.md). Read
     # when the hub starts; not in Settings, ENSEMBLE_SHARED_STATE wins over it.
     "sharedState": False,
+    # How many copies of the front door serve the port, 1 to 4 (hub_copies.py,
+    # docs/copies.md). Needs frontDoor. Read when the hub starts; not in
+    # Settings, ENSEMBLE_COPIES wins over it.
+    "hubCopies": 1,
     "startAtSignIn": False,
     "notifyDeviceChoices": {},
 }
@@ -3527,6 +3532,11 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
             except (TypeError, ValueError):
                 continue
             v = 0 if v <= 0 else max(5, min(1440 if k == "pointsRemindMin" else 1440 * 7, v))
+        if k == "hubCopies":
+            try:
+                v = max(1, min(hub_copies.MOST, int(v)))
+            except (TypeError, ValueError):
+                continue
         if k == "idleAlertMin":
             try:
                 v = int(v)
@@ -17619,7 +17629,7 @@ def trigger_update() -> dict:
     running it: on a test hub the real one would reset that hub's checkout and
     bounce the machine's Ensemble scheduled task — the REAL hub."""
     if os.environ.get("ENSEMBLE_UPDATE_DRY_RUN"):
-        return {"started": True, "dryRun": True, "pid": os.getpid()}
+        return {"started": True, "dryRun": True, "pid": hub_copies.hub_pid()}
     if app_version.packaged():
         return start_app_update()
     result = BACKEND.self_update(STATIC_DIR, port=HUB_PORT,
@@ -17774,7 +17784,7 @@ def update_plan(rel: dict, new_app: Path, lease: str) -> dict:
         "fromVersion": app_version.VERSION, "toVersion": rel["version"],
         "app": str(app), "newApp": str(new_app),
         "previousDir": str(previous), "failedDir": str(failed),
-        "port": HUB_PORT, "hubPid": os.getpid(),
+        "port": HUB_PORT, "hubPid": hub_copies.hub_pid(),
         # The hub that comes back opens no browser: the page reloads itself.
         "args": [*args, "--background"],
         "launchd": _launchd_service(),
@@ -17881,7 +17891,7 @@ def start_app_update() -> dict:
     with _LEASE_PURPOSE_LOCK:
         _LEASE_PURPOSE[lease] = "update"
     threading.Thread(target=_run_app_update, args=(rel, lease), daemon=True).start()
-    return {"started": True, "leaseId": lease, "version": rel["version"], "pid": os.getpid(),
+    return {"started": True, "leaseId": lease, "version": rel["version"], "pid": hub_copies.hub_pid(),
             "log": str(DASHBOARD_DIR / "logs" / "update.log")}
 
 
@@ -18606,7 +18616,7 @@ def take_restart_snapshot(lease: str, wake_room: str | None = None,
     statuses = attention._claude_status_by_session()
     rooms = [e for e in (room_run_entry(rid, statuses) for rid in sorted(r for r in live if r))
              if e is not None]
-    snap = {"leaseId": lease, "at": time.time(), "hubPid": os.getpid(),
+    snap = {"leaseId": lease, "at": time.time(), "hubPid": hub_copies.hub_pid(),
             "wakeRoom": wake_room or "", "rooms": rooms, "keepAgents": bool(keep),
             "purpose": _lease_purpose(lease) or prior.get("purpose") or "restart"}
     path = _restart_snapshot_path()
@@ -19056,10 +19066,18 @@ _BOOT_HOST_ROOMS: set | None = None
 # has aged past RESTART_BUSY_S.
 _RESTART_RESTORING: set[str] = set()
 _RESTORE_LOCK = copies.Lock("restore of a snapshot")    # one restore of a snapshot: the hub's or the helper's
-_ROOMS_RESTORING: dict[str, int] = {}   # copy -> its _bring_back_rooms running now: idle.py calls no room stopped
+_ROOMS_RESTORING: dict[str, int] = {}   # copy -> its _bring_back_rooms running now: see rooms_restoring
 _RESTORE_COUNT_LOCK = copies.Lock("dashboard.restoring")
 copies.share("dashboard.restart_restoring", _RESTORE_COUNT_LOCK, _RESTART_RESTORING, own=True)
 copies.share("dashboard.rooms_restoring", _RESTORE_COUNT_LOCK, _ROOMS_RESTORING, own=True)
+
+
+def rooms_restoring() -> bool:
+    """Whether any copy brings rooms back now: idle.py calls no room stopped
+    meanwhile. Under the lock: a look at the dict alone is a moment behind
+    another copy."""
+    with _RESTORE_COUNT_LOCK:
+        return bool(_ROOMS_RESTORING)
 
 
 _BOOT_HOST_UNKNOWN = False      # that lookup failed: no boot restore this start
@@ -19121,10 +19139,12 @@ def restore_after_boot(handler=None, gap: float | None = None) -> dict:
     lease = _restart_lease_path()
     if lease.exists() and 0 <= _restart_lease_age(lease) < RESTART_BUSY_S:
         return done("a restart is under way: its snapshot brings the rooms back")
-    if _RESTART_RESTORING:
+    with _RESTORE_COUNT_LOCK:
+        restoring = bool(_RESTART_RESTORING)
+    if restoring:
         return done("the restart's restore is bringing the rooms back: left to it")
     snap = _read_restart_snapshot()
-    if (snap and snap.get("hubPid") != os.getpid()
+    if (snap and snap.get("hubPid") != hub_copies.hub_pid()
             and 0 <= time.time() - float(snap.get("at") or 0) <= RESTART_SNAPSHOT_MAX_AGE_S):
         return done("a restart's snapshot waits for its restore: left to it")
     # Started since the hub came up (a replayed action, a message): left as is.
@@ -19160,7 +19180,7 @@ def retire_own_snapshot(lease: str) -> None:
     describes no restart, so no hub that starts later restores from it."""
     _lease_ended(lease)     # the restart is over: nothing will ask again
     snap = _read_restart_snapshot()
-    if snap and snap.get("leaseId") == lease and snap.get("hubPid") == os.getpid():
+    if snap and snap.get("leaseId") == lease and snap.get("hubPid") == hub_copies.hub_pid():
         path = _restart_snapshot_path()
         with contextlib.suppress(OSError):
             os.replace(path, path.with_name("restart-snapshot.last.json"))
@@ -19180,7 +19200,7 @@ LEFT_SNAPSHOT_POLL_S = 5.0
 
 def _left_snapshot() -> dict | None:
     snap = _read_restart_snapshot()
-    if not snap or snap.get("hubPid") == os.getpid():
+    if not snap or snap.get("hubPid") == hub_copies.hub_pid():
         return None
     if not 0 <= time.time() - float(snap.get("at") or 0) <= LEFT_SNAPSHOT_MAX_AGE_S:
         return None
@@ -19351,7 +19371,7 @@ def restart_plan(room_id: str = "", drain: bool = False, grace: int | None = Non
         "args": ([a for a in sys.argv[1:] if a != "--background"] + ["--background"]
                  if app_version.packaged() else sys.argv[1:]),
         "port": HUB_PORT,
-        "hubPid": os.getpid(),
+        "hubPid": hub_copies.hub_pid(),
         "preflightPort": _spare_port(),
         "taskName": APP_NAME,
         # A test hub never touches the machine's scheduled task, whatever port.
@@ -19457,7 +19477,7 @@ def guard_foreign(what: str = "the restart", force: bool = False) -> dict | None
     unit = BACKEND.systemd_service()
     if not unit:
         return None
-    return restart_guard.protect(units=[unit["unit"]], hub_pids=[os.getpid()],
+    return restart_guard.protect(units=[unit["unit"]], hub_pids=[hub_copies.hub_pid()],
                                  state_dirs=[_restart_lease_path().parent], force=force,
                                  log_path=DASHBOARD_DIR / "logs" / "restart.log",
                                  room_name=_guard_room_name, what=what)
@@ -21710,11 +21730,12 @@ def health_payload() -> dict:
     with _CHAT_REPAIRS_LOCK:
         chat_repairs = _CHAT_REPAIRS[0]
         chat_catchups = dict(_CHAT_CATCHUPS)
-    return {**startup.health(), "version": app_version.VERSION, "pid": os.getpid(),
+    return {**startup.health(), "version": app_version.VERSION, "pid": hub_copies.hub_pid(),
             "slow": slow_requests(), "chatRepairs": chat_repairs, "chatCatchups": chat_catchups,
             "database": database_health(), "indexer": index_reader.health(),
             "scheduler": scheduler_hub.health(), "frontDoor": front_door.health(),
-            **({"copies": copies.health()} if copies.on() else {})}
+            **({"copies": copies.health()} if copies.on() else {}),
+            **({"hubCopies": hub_copies.health()} if hub_copies.health() else {})}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -23506,7 +23527,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/restart/drain":
             # A restart at a safe point (restart_drain.py): the page's banner.
             self._send_json(200, {**restart_drain.view(restart_drain.current(), time.time()),
-                                  "pid": os.getpid()})
+                                  "pid": hub_copies.hub_pid()})
             return
         if p == "/api/update-status":
             self._send_json(200, update_status())
@@ -23626,7 +23647,7 @@ class Handler(BaseHTTPRequestHandler):
                 "csRoot": str(CS_ROOT),
                 "presetsDir": str(PRESETS_DIR),
                 "logFile": str(_LOG_FILE if _LOG_FILE else DEFAULT_LOG_FILE),
-                "pid": os.getpid(),
+                "pid": hub_copies.hub_pid(),
                 "python": sys.executable,
                 "version": app_version.VERSION,
                 "packaged": app_version.packaged(),
@@ -25440,7 +25461,7 @@ class Handler(BaseHTTPRequestHandler):
                         else "the snapshot on disk is of another restart: ignored")
                 _restart_log(f"restore: {note}; nothing brought back")
                 return {"ok": True, "rooms": [], "note": note}
-            if snap.get("hubPid") == os.getpid():
+            if snap.get("hubPid") == hub_copies.hub_pid():
                 note = "this hub process took the snapshot: it did not restart"
                 _restart_log(f"restore: {note}; nothing done, the snapshot retired")
                 restart_drain.not_restarted(lease)
@@ -29200,7 +29221,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(pid, int):
                 self._send_json(400, {"error": "missing_pid"})
                 return
-            if pid in (os.getpid(), os.getppid()):
+            if pid in (os.getpid(), os.getppid(), *(c["pid"] for c in copies.peers())):
                 # Closing kills the pid's whole tree (taskkill /T on Windows),
                 # so the hub or its launcher here would stop the hub.
                 self._send_json(403, {"error": "not_allowed",
@@ -29434,12 +29455,25 @@ def _listen_or_exit(host: str, port: int) -> HubServer:
 
 
 def share_state(port: int) -> None:
-    """Several copies of the hub on this state (copies.py): on when the
-    ``sharedState`` setting or ENSEMBLE_SHARED_STATE says so."""
+    """Several copies of the hub on this state (copies.py): on in a copy
+    (hub_copies.py), and when the ``sharedState`` setting or
+    ENSEMBLE_SHARED_STATE says so."""
     global _UI_KEY, _UI_PORT, _FILE_DRAG_TOKEN, _CAPTURE_PASS
-    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not copies.wanted(load_settings().get("sharedState")):
+    if os.environ.get("ENSEMBLE_PTY_PREFLIGHT") or not (
+            hub_copies.member() or copies.wanted(load_settings().get("sharedState"))):
         return
-    n = copies.start(DASHBOARD_DIR, port)
+    try:
+        n = copies.start(DASHBOARD_DIR, port)
+    except Exception as e:      # noqa: BLE001 - a full disk, a file system without locks
+        why = f"the copies cannot share their state: {type(e).__name__}: {e}"
+        print(f"[copies] {why}", flush=True)
+        if hub_copies.member():
+            # Never a copy that shares nothing beside others: the parent
+            # goes on as the only hub, or tries again.
+            hub_copies.tell(failed=why)
+            sys.stdout.flush()
+            os._exit(4)
+        return                  # alone, as with the setting off
     with _PAGE_KEYS_LOCK:       # a page one copy served writes through any of them
         for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN),
                            ("captures", _CAPTURE_PASS)):
@@ -29599,6 +29633,61 @@ def _start_once() -> None:
     start_boot_restore()
 
 
+def _adopt(host: str, sock: socket.socket) -> HubServer:
+    """The server of a listening socket the parent of the copies made."""
+    s = HubServer((host, sock.getsockname()[1]), Handler, bind_and_activate=False)
+    s.socket.close()
+    s.socket, s.server_address = sock, sock.getsockname()
+    s.server_name, s.server_port = host, sock.getsockname()[1]
+    return s
+
+
+def _await_tailnet(port: int, ip: str | None, serve) -> None:
+    """The tailnet listener that could not be bound at the start: tried again
+    until its address is there, then ``serve(ip, server)``. Never blocks a start."""
+    for _ in range(300):  # ~10 min of 2s polls
+        time.sleep(2)
+        now = _detect_tailscale_ip() or ip
+        if not now:
+            continue
+        try:
+            s = HubServer((now, port), Handler)
+        except OSError:
+            continue   # IP not bindable yet — keep waiting, don't give up
+        serve(now, s)
+        return
+    print("gave up waiting for Tailscale; serving loopback only", flush=True)
+
+
+def _run_copies(n: int, port: int, remote_host: str | None, wildcard: bool, tailnet: bool) -> str:
+    """This process as the parent of ``n`` copies (hub_copies.py). Returns only
+    when they cannot run, with the port free again: why."""
+    parent = hub_copies.Parent(n, relay=_LOG_FILE is not None)
+    made = [_listen_or_exit(remote_host if wildcard else "127.0.0.1", port)]
+    parent.listen(made[0].server_address[0], made[0].socket)
+
+    def serve(ip: str, s: HubServer) -> None:
+        if parent.listen(ip, s.socket):
+            made.append(s)
+        else:
+            s.server_close()
+    if remote_host and not wildcard:
+        try:
+            serve(remote_host, HubServer((remote_host, port), Handler))
+        except OSError as e:
+            print(f"remote bind {remote_host}:{port} failed ({e}); "
+                  f"serving loopback, retrying in background", flush=True)
+    if tailnet and not wildcard and len(made) == 1:
+        threading.Thread(target=_await_tailnet, args=(port, remote_host, serve), daemon=True).start()
+    print(f"[copies] {n} copies of the hub serve port {port}; this process (pid {os.getpid()}) "
+          f"starts them and holds the port", flush=True)
+    try:
+        return parent.run()
+    finally:
+        for s in made:
+            s.server_close()
+
+
 def _await_lead() -> None:
     """In a copy that does not lead: takes the schedulers over when the lead ends."""
     while not copies.lead():
@@ -29618,6 +29707,7 @@ def main():
         # The project list calls git status. A probe must not refresh a real
         # repository's index or hold its index.lock beside the running hub.
         os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    given = hub_copies.join()       # None, or what this copy of the hub serves
     args = sys.argv[1:]
     if "--set-project-noun" in args:
         i = args.index("--set-project-noun")
@@ -29646,7 +29736,14 @@ def main():
     tailnet = host.lower() in ("tailscale", "ts")
     # --log <path>: redirect stdout/stderr to a file. Required under pythonw.exe
     # (Windows autostart), which has no console to write to.
-    if "--log" in args:
+    if given is not None:
+        # The parent writes what the copies say: one process turns the log over.
+        if "--log" in args:
+            _LOG_FILE = Path(args[args.index("--log") + 1])
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    elif "--log" in args:
         log_path = Path(args[args.index("--log") + 1])
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -29675,6 +29772,21 @@ def main():
         remote_host = host
     wildcard = remote_host in ("0.0.0.0", "::")
 
+    # Several copies (#505): this process starts them and stays their parent.
+    # Back here only when they cannot run: then it is the one hub.
+    many = hub_copies.wanted(load_settings().get("hubCopies"))
+    if given is not None:
+        hub_copies.note(many)
+    elif many > 1 and not os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
+        why = hub_copies.cannot(front_door.wanted(load_settings().get("frontDoor")), front_door.missing())
+        try:
+            why = why or _run_copies(many, port, remote_host, wildcard, tailnet)
+        except KeyboardInterrupt:
+            print()
+            return
+        hub_copies.note(many, why)
+        print(f"[copies] {many} copies are set, but this hub runs as one: {why}", flush=True)
+
     # Before any state is written: a rebuild of the files asks this whether a
     # hub runs, whatever started it and on whatever port (ED-491).
     state_db.mark_running(DASHBOARD_DIR)
@@ -29690,6 +29802,8 @@ def main():
 
     def _announce_remote(ip: str) -> None:
         hub_links.listens(f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}")
+        if given is not None and copies.number() != 1:
+            return      # the first copy has said it
         print(f"ensemble [{BACKEND.os_name}]: http://{ip}:{port} (remote)", flush=True)
         if ACCESS_TOKEN:
             print(f"remote access token: {ACCESS_TOKEN}", flush=True)
@@ -29711,7 +29825,13 @@ def main():
         print("[startup] restart: " + (f"through the systemd user unit {unit['unit']}" if unit
                                       else "not under a systemd unit; the helper starts the hub"),
               flush=True)
-    if wildcard:
+    if given is not None:
+        remote_bound = True         # the parent waits for the tailnet
+        for ip, sock in given:
+            servers.append(_adopt(ip, sock))
+            if not _addr_is_loopback(ip):
+                _announce_remote(ip)
+    elif wildcard:
         servers.append(_listen_or_exit(remote_host, port))
         _announce_remote(remote_host)
         remote_bound = True
@@ -29759,21 +29879,10 @@ def main():
     # Tailnet requested but its listener isn't up yet (never resolved, or bind
     # failed above): keep retrying in the background, without ever blocking startup.
     if tailnet and not remote_bound and not wildcard:
-        def _await_tailnet():
-            for _ in range(300):  # ~10 min of 2s polls
-                time.sleep(2)
-                ip = _detect_tailscale_ip() or remote_host
-                if not ip:
-                    continue
-                try:
-                    s = HubServer((ip, port), Handler)
-                except OSError:
-                    continue   # IP not bindable yet — keep waiting, don't give up
-                _announce_remote(ip)
-                s.serve_forever()
-                return
-            print("gave up waiting for Tailscale; serving loopback only", flush=True)
-        threading.Thread(target=_await_tailnet, daemon=True).start()
+        def _serve_remote(ip, s):
+            _announce_remote(ip)
+            s.serve_forever()
+        threading.Thread(target=_await_tailnet, args=(port, remote_host, _serve_remote), daemon=True).start()
 
     # Listen first (ED-227): a page opened while the hub starts gets the
     # start-up page and /api/health says how far it is, instead of a browser
@@ -29782,6 +29891,11 @@ def main():
     # startup.booted(); see Handler._startup_hold.
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
+    if given is not None:
+        def _serve_later(ip, sock):
+            _announce_remote(ip)
+            _adopt(ip, sock).serve_forever()
+        hub_copies.follow(_serve_later)
 
     # The spare-port hub probes real state while the old hub still owns it.
     # Only attach its isolated PTY host and serve read probes; all migrations,
@@ -29842,6 +29956,7 @@ def main():
             print(f"held lines from before the restart skipped: {e}", flush=True)
     copies.booted()
     startup.booted()
+    hub_copies.tell(booted=True)
     threading.Thread(target=_warm_first_lists, name="warm-first-lists", daemon=True).start()
     threading.Thread(target=_warm_rooms_at_start, name="warm-rooms", daemon=True).start()
 

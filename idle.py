@@ -388,7 +388,7 @@ def _look_stopped(room: dict, state: dict, now: float, live_ptys: set) -> str:
     relevant = (_d.workflow_of(room) == "inprogress" or room.get("waitMark")
                 or rid in state["tasks"] or rid in state["resolved"])
     if (not relevant or room.get("paceHold") or rid in live_ptys
-            or now - _STARTED < BOOT_GRACE_S or _d._ROOMS_RESTORING
+            or now - _STARTED < BOOT_GRACE_S or _d.rooms_restoring()
             or _d.restart_drain._resuming(rid)
             or _d._room_has_linked_agent(room)):
         state["stopped"].pop(rid, None)
