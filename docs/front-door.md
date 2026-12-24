@@ -113,42 +113,43 @@ No browser and no agent of the hub depends on any of these.
 
 ## What it costs
 
-Measured on a copy of a real hub, 2026-12-23, with the reads answered here
-(#502), today's server -> front door, in ms:
+Measured on a copy of a real hub, 2026-12-24, with everything answered here
+(#504), today's server -> front door, in ms. Each number is the median of five
+runs (the download: two); the computer was doing other work (load 4 to 5), which shows most in the p95:
 
 | Endpoint | 1 client, median | 1 client, p95 | 8 clients, median | 8 clients, p95 |
 |---|---|---|---|---|
-| `/api/health` | 0.8 -> 1.5 | 1.4 -> 2.1 | 9.9 -> 16.8 | 19 -> 29 |
-| `/api/changes` | 0.3 -> 0.4 | 0.4 -> 0.5 | 2.0 -> 8.0 | 3.3 -> 10 |
-| `/api/live` | 0.8 -> 1.3 | 0.8 -> 1.5 | 5.3 -> 9.2 | 11 -> 16 |
-| `/api/attention` | 0.8 -> 1.4 | 1.0 -> 1.6 | 6.5 -> 12 | 31 -> 35 |
-| `/api/projects` | 11 -> 16 | 28 -> 38 | 218 -> 229 | 270 -> 298 |
-| `/api/sessions` | 16 -> 22 | 34 -> 39 | 89 -> 246 | 213 -> 374 |
-| `/` | 3.4 -> 4.3 | 7.7 -> 8.3 | 41 -> 53 | 66 -> 80 |
+| `/api/health` | 1.5 -> 2.5 | 12 -> 11 | 11 -> 19 | 22 -> 35 |
+| `/api/changes` | 0.7 -> 1.1 | 1.5 -> 6.0 | 2.7 -> 14 | 14 -> 65 |
+| `/api/live` | 1.0 -> 1.5 | 2.4 -> 4.7 | 5.8 -> 12 | 20 -> 35 |
+| `/api/attention` | 1.4 -> 2.1 | 13 -> 15 | 6.4 -> 14 | 28 -> 46 |
+| `/api/projects` | 25 -> 27 | 60 -> 65 | 230 -> 250 | 393 -> 432 |
+| `/api/sessions` | 22 -> 23 | 49 -> 56 | 98 -> 262 | 226 -> 388 |
+| `/` | 8.9 -> 9.4 | 34 -> 40 | 44 -> 55 | 73 -> 92 |
+| `/api/file/download` (2 MB) | 8.4 -> 8.9 | 39 -> 41 | 98 -> 100 | 139 -> 137 |
 
 A recorded session of the pages (2860 reads per server), replayed at three times
-its pace: median 36 -> 68, p95 632 -> 539.
+its pace on 2026-12-23, before #504: median 36 -> 68, p95 632 -> 539.
 
-The writes (#503), one client, 2026-12-23, `tools/front_door_writes.py
---snapshot --rounds 30` on a copy of a real hub; 30 to 210 of each kind:
+The writes, one client, 2026-12-24, `tools/front_door_writes.py --snapshot
+--rounds 30` on a copy of a real hub; 30 to 210 of each kind:
 
 | Write | median | p95 |
 |---|---|---|
-| `PUT /api/settings` | 1.0 -> 1.5 | 1.3 -> 2.1 |
-| `POST /api/room/workflow` | 1.2 -> 1.8 | 1.9 -> 3.0 |
-| `POST /api/room/attachment` | 1.2 -> 2.6 | 2.0 -> 3.6 |
-| `POST /api/room/say` | 2.6 -> 3.6 | 13 -> 14 |
-| `POST /api/files/upload` | 4.9 -> 6.5 | 30 -> 32 |
-| `POST /api/room/ask` | 22 -> 23 | 35 -> 36 |
-| `POST /mcp` | 32 -> 43 | 85 -> 105 |
-| `POST /api/attention/done` | 84 -> 93 | 105 -> 120 |
-| `PUT /api/backup/now` | 1622 -> 1639 | 1745 -> 1742 |
+| `PUT /api/settings` | 0.9 -> 1.5 | 1.4 -> 2.8 |
+| `POST /api/room/workflow` | 1.1 -> 2.1 | 1.8 -> 3.1 |
+| `POST /api/room/attachment` | 1.4 -> 2.7 | 2.4 -> 4.8 |
+| `POST /api/room/say` | 4.5 -> 5.3 | 267 -> 268 |
+| `POST /api/files/upload` | 4.5 -> 6.0 | 29 -> 32 |
+| `POST /mcp` | 24 -> 34 | 63 -> 101 |
+| `POST /api/attention/done` | 70 -> 81 | 87 -> 114 |
+| `POST /api/room/ask` | 281 -> 287 | 302 -> 310 |
+| `PUT /api/backup/now` | 1586 -> 1597 | 1689 -> 1689 |
 
-Over all kinds the middle of the added medians is 0.6 ms (0.0 with today's
-server on both sides).
+Over all kinds the middle of the added medians is 0.7 ms.
 
-So one small answer costs about half a millisecond more, a board list about
-six. Many at once cost more: the front door is one thread in today's server's
+So one small answer costs about half a millisecond more, a board list
+about two to six. Many at once cost more: the front door is one thread in today's server's
 process, and each step of an answer waits while another thread holds the
 interpreter. The session list with eight clients shows it most, and did before
 the reads moved here (60 -> 260 in #500). A front door in a process of its own
