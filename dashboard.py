@@ -5909,15 +5909,15 @@ def _solo_owner(room: dict, sid: str) -> dict | None:
                 None)
 
 
-def solo_turns(room: dict, sid: str) -> dict[str, dict] | None:
+def solo_turns(room: dict, sid: str, immediate: bool = True) -> dict[str, dict] | None:
     """A solo chat's turns by the id their balloon has on the chat page
     (``<sid>:<n>``), for one of its own agent's sessions, or None. One read
     of the transcript serves every balloon of the session: a pass over many
     (the points ledger's follow-ups) keeps the map instead of resolving each
-    link on its own."""
+    link on its own. ``immediate`` as in :func:`read_session_turns`."""
     if _solo_owner(room, sid) is None:
         return None
-    raw = read_session_turns(sid)
+    raw = read_session_turns(sid, immediate=immediate)
     if not raw:
         return None
     return dict(page_turn_ids(sid, raw))

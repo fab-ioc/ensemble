@@ -76,7 +76,7 @@ class _World(unittest.TestCase):
             mock.patch.object(dashboard, "DASHBOARD_DIR", base),
             mock.patch.object(dashboard, "operator_name", return_value="sam"),
             mock.patch.object(dashboard, "read_session_turns",
-                              side_effect=lambda sid: dashboard.classify_turns(self.turns.get(sid, []))),
+                              side_effect=lambda sid, **k: dashboard.classify_turns(self.turns.get(sid, []))),
             mock.patch.object(points, "_session_stat",
                               side_effect=lambda sid, **_kw: [len(self.turns.get(sid, [])), self.mtime + self.gen]
                               if sid in self.turns else None),

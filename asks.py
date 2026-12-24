@@ -972,12 +972,14 @@ def _asks_by_point(text: str, qs: list) -> dict[str, list[int]]:
     return {pid: sorted(set(ns)) for pid, ns in out.items()}
 
 
-def _session_cards(room: dict, sid: str, who: str, current: bool = True) -> list[tuple]:
+def _session_cards(room: dict, sid: str, who: str, current: bool = True, has_po: bool | None = None) -> list[tuple]:
     """A solo chat session's cards, as :func:`_session_asks` finds them, with
     the points they say ``Re`` to; one read of the transcript, kept while it
     is unchanged (a rotated-out session never changes). A rotated-out
-    session with no transcript left (``current`` False) holds none."""
-    if _d.room_po_id(room):
+    session with no transcript left (``current`` False) holds none; no
+    folder is searched for a file written this second (#527: 224 folders for
+    each of 79 past sessions was three quarters of a chat's first read)."""
+    if (bool(_d.room_po_id(room)) if has_po is None else has_po):
         return []
     st = _d.points._session_stat(sid, ended=not current)
     hit = _SID_CARDS.get(sid)
@@ -990,7 +992,7 @@ def _session_cards(room: dict, sid: str, who: str, current: bool = True) -> list
     if st is None and not current:
         _SID_CARDS[sid] = (st, found)
         return found
-    for n, (mid, t) in enumerate((_d.solo_turns(room, sid) or {}).items()):
+    for n, (mid, t) in enumerate((_d.solo_turns(room, sid, immediate=current) or {}).items()):
         if n % 50 == 0:
             _d.yield_to_pages()
         if t.get("role") == "user":
@@ -1080,8 +1082,9 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
             if mid not in stored:
                 src[mid] = texts.get(mid) or ""
     now = set(_current)
+    has_po = bool(_d.room_po_id(room)) if sids else False
     for sid, who in sids:
-        for mid, ts, qs, by_point, text in _session_cards(room, sid, who, sid in now):
+        for mid, ts, qs, by_point, text in _session_cards(room, sid, who, sid in now, has_po):
             if mid not in cards:
                 cards[mid] = (ts, qs, by_point)
                 src[mid] = text
