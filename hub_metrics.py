@@ -362,7 +362,7 @@ def snapshot() -> dict:
     rss = rss_bytes()
     return {
         "schema": 1,
-        "pid": os.getpid(),
+        "pid": os.getpid(),         # of the copy that answers (hub_copies.py)
         "uptimeS": round(time.time() - STARTED, 1),
         "windowS": WINDOW_S,
         "rssBytes": rss,

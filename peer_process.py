@@ -33,6 +33,7 @@ runs it, so the proxy was always found; macOS keeps asking lsof only.
 """
 from __future__ import annotations
 
+import hub_copies
 import ipaddress
 import os
 import socket
@@ -302,7 +303,7 @@ def agent_sender(client: tuple[str, int], server: tuple[str, int],
         procs = _win_processes() if sys.platform == "win32" else _posix_processes()
     except Exception:                            # noqa: BLE001 - unknown is not an agent here
         return None
-    return agent_ancestor(pid, procs, set(agent_pids), os.getpid())
+    return agent_ancestor(pid, procs, set(agent_pids), hub_copies.hub_pid())
 
 
 def from_agent(client: tuple[str, int], server: tuple[str, int], agent_pids: set[int]) -> str:
@@ -326,5 +327,5 @@ def from_agent(client: tuple[str, int], server: tuple[str, int], agent_pids: set
         return f"cannot tell which program sent it ({e})"
     except Exception as e:                       # noqa: BLE001 - a refusal, never a crash
         return f"cannot tell which program sent it ({type(e).__name__})"
-    hit = agent_ancestor(pid, procs, set(agent_pids), os.getpid())
+    hit = agent_ancestor(pid, procs, set(agent_pids), hub_copies.hub_pid())
     return f"it came from an agent's process ({hit})" if hit else ""

@@ -42,9 +42,11 @@ ap.add_argument("--repo", default="",
 args = ap.parse_args()
 
 home = Path(args.home).resolve()
-if home == Path.home().resolve() or not (home / ".snapshot").exists():
+# A copy of a hub of several (#505) runs this file again with HOME set below.
+again = os.environ.get("PERF_HUB_HOME") == str(home)
+if (home == Path.home().resolve() and not again) or not (home / ".snapshot").exists():
     sys.exit(f"{home} is not a snapshot (tools/perf_snapshot.py makes one)")
-os.environ.update(USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / ".codex"))
+os.environ.update(PERF_HUB_HOME=str(home), USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / ".codex"))
 ROOT = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -57,7 +59,11 @@ OUT.mkdir(parents=True, exist_ok=True)
 _wlock = threading.Lock()
 _req = open(OUT / "requests.jsonl", "a", encoding="utf-8")
 _tl = threading.local()
-T0 = time.time()
+# A hub of several copies (ENSEMBLE_COPIES, #505): each copy runs this file again.
+_CP = getattr(D, "hub_copies", None)
+MANY = _CP.wanted(1) if _CP else 1
+PARENT = MANY > 1 and _CP.MEMBER not in os.environ
+T0 = float(os.environ.setdefault("PERF_T0", str(time.time())))      # one zero for all of them
 
 
 def _note(rec: dict) -> None:
@@ -151,6 +157,12 @@ _ROTATED: dict[str, str] = {}       # room id -> the session it was rotated to
 _WRITTEN: dict[str, float] = {}
 _TOKEN = __import__("re").compile(r"perf-\d+-\d+-[0-9a-z]+")
 _tlock = threading.Lock()
+if MANY > 1:                        # asked of one copy, answered by another
+    _RLOCK = D.copies.RLock("replay")
+    D.copies.share("replay.rotated", _RLOCK, _ROTATED)
+    D.copies.share("replay.written", _RLOCK, _WRITTEN)
+else:
+    _RLOCK = threading.RLock()
 
 
 def _transcript_line(sid: str, role: str, text: str) -> None:
@@ -178,7 +190,8 @@ def _rotate(rid: str) -> dict:
     D.chatroom.patch_participant(rid, part["identity"], {"sessionId": sid}, append={"rotations": rec})
     D.chatroom.post_notice(rid, D.rotation.SENDER, "**New PO session** (the replay's rotation).",
                            {"noticeKind": "rotation", "rotation": rec})
-    _ROTATED[rid] = sid
+    with _RLOCK:
+        _ROTATED[rid] = sid
     print(f"perf_hub: {rid} rotated to {sid}", flush=True)
     return {"ok": True, "sessionId": sid}
 
@@ -193,7 +206,8 @@ def _answer(sid: str, text: str) -> None:
         return
     _transcript_line(sid, "assistant", f"Replay answer {tok}: here it is.")
     if tok:
-        _WRITTEN[tok] = time.time()
+        with _RLOCK:
+            _WRITTEN[tok] = time.time()
 
 
 _typed = D._type_input_reserved
@@ -201,7 +215,8 @@ _typed = D._type_input_reserved
 
 def _type_input_reserved(sess, text, *a, **k):
     ok = _typed(sess, text, *a, **k)
-    sid = _ROTATED.get(str((getattr(sess, "meta", None) or {}).get("room") or ""))
+    with _RLOCK:
+        sid = _ROTATED.get(str((getattr(sess, "meta", None) or {}).get("room") or ""))
     if ok and sid and not str(text).startswith(("[", "/")):
         threading.Thread(target=_answer, args=(sid, str(text)), daemon=True).start()
     return ok
@@ -217,16 +232,20 @@ def do_POST(self):
         if self.client_address[0] != "127.0.0.1":
             return self._send_json(403, {"error": "loopback only"})
         if path == "/__replay/written":
-            return self._send_json(200, dict(_WRITTEN))
+            with _RLOCK:
+                got = dict(_WRITTEN)
+            return self._send_json(200, got)
         if path == "/__replay/report":
             rid = next(filter(None, args.live.split(",")), "").strip()
-            sid = _ROTATED.get(rid)
+            with _RLOCK:
+                sid = _ROTATED.get(rid)
+                n = sum(1 for x in _WRITTEN if x.startswith("overnight-")) + 1
             if not sid:
                 return self._send_json(409, {"error": "rotate_first"})
-            n = sum(1 for x in _WRITTEN if x.startswith("overnight-")) + 1
             _transcript_line(sid, "user", f"[report] Overnight report {n} from task #12.")
             _transcript_line(sid, "assistant", f"Overnight report {n} received.")
-            _WRITTEN[f"overnight-{n}"] = time.time()
+            with _RLOCK:
+                _WRITTEN[f"overnight-{n}"] = time.time()
             return self._send_json(200, {"ok": True, "n": n})
         return self._send_json(200, _rotate(next(filter(None, args.live.split(",")), "").strip()))
     return _post(self)
@@ -297,7 +316,8 @@ def _memory() -> dict:
             "cachesBytes": sum(c["bytes"] for c in caches), "caches": caches[:60]}
 
 # What main() starts that a replay must not.
-D.attach_pty_host = lambda: ptyrun.use_local()
+if MANY == 1:       # the copies share the terminals of a host of this home, as on a hub; ended below
+    D.attach_pty_host = lambda: ptyrun.use_local()
 D.agent_launch.allow = lambda: None
 D.install_agent_skills = lambda: []
 D.start_boot_restore = lambda: None
@@ -311,7 +331,8 @@ for mod, fn in ((D.backup, "start_scheduler"), (D.file_history, "start_scheduler
 if not args.backup:
     D.backup.ensure_repo = lambda *a, **k: {}
 
-threading.Thread(target=_lag, daemon=True).start()
+if not PARENT:      # it serves nothing: its own lateness is no answer's
+    threading.Thread(target=_lag, daemon=True).start()
 
 _WAITS = ("wait", "sleep", "select", "accept", "recv", "readinto", "read", "_wait_for_tstate_lock", "get", "poll")
 
@@ -345,7 +366,7 @@ def _sample() -> None:
             counts[(names.get(tid, str(tid)).split("-")[0], top)] += 1
         if time.time() - last > 30:
             last = time.time()
-            with open(OUT / "samples.txt", "w", encoding="utf-8") as f:
+            with open(OUT / (f"samples-{os.getpid()}.txt" if MANY > 1 else "samples.txt"), "w", encoding="utf-8") as f:
                 f.write(f"{n} samples of 10 ms\n")
                 f.write("on the stack (inclusive), the top 40:\n")
                 for key, c in incl.most_common(40):
@@ -368,6 +389,13 @@ def _after_boot() -> None:
         time.sleep(0.05)        # before begin(); a small state can be ready between two looks
     while not up():
         time.sleep(0.2)
+    if MANY > 1:                    # one copy plays the agents, once all are up
+        if D.copies.on() and not D.copies.lead():
+            return
+        end = time.time() + 180
+        while D.copies.on() and len(D.copies.health()["pids"]) < MANY and time.time() < end:
+            time.sleep(0.2)
+        print(f"perf_hub: copies {D.copies.health().get('pids')}", flush=True)
     for rid in filter(None, args.live.split(",")):
         _stand_in(rid.strip())
     if args.active > 0:
@@ -394,4 +422,18 @@ def _active(rid: str) -> None:
 
 threading.Thread(target=_after_boot, daemon=True).start()
 sys.argv = [sys.argv[0], "--port", str(args.port)]
-D.main()
+if not PARENT:
+    D.main()
+else:
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # its copies end with it, then the terminals' host
+    try:
+        D.main()
+    finally:
+        from backends.ptyhost import connect
+        try:
+            host = connect(home / ".ensemble", start=False)
+            if host:
+                host.call("shutdown")
+        except (OSError, ConnectionError, RuntimeError):
+            pass

@@ -56,7 +56,7 @@ def _live(ids, data) -> dict:
         resuming = [rid for rid, r in _d._RESUMES.items() if r.state == "resuming"]
     return {"holding": _d.restart_drain.holding(), "hooks": states, "poRotation": brief(rot._STATE),
             "rotation": brief(rot._TASK_STATE), "rotating": rotating,
-            "restoring": bool(_d._ROOMS_RESTORING), "resuming": resuming}
+            "restoring": _d.rooms_restoring(), "resuming": resuming}
 
 
 def _quick(ids, data) -> None:

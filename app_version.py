@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+import hub_copies
+
 # The release workflow refuses a tag that is not "v" + this.
 VERSION = "0.9.6"
 
@@ -87,4 +89,4 @@ def describe() -> dict:
     """What /api/version and Settings show."""
     return {"version": VERSION, "packaged": packaged(), "repo": REPO,
             "executable": str(app_executable()) if packaged() else sys.executable,
-            "pid": os.getpid()}
+            "pid": hub_copies.hub_pid()}

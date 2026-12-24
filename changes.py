@@ -152,6 +152,9 @@ def revision() -> int:
 
 def _since(rev: int) -> dict:
     """Under _COND."""
+    if rev > _REV and copies.has_change(rev):
+        # Heard of from another copy, a moment before this one: the page has it.
+        return {"rev": rev, "reset": False, "changes": []}
     if rev < _FLOOR or rev > _REV:
         return {"rev": _REV, "reset": True, "changes": []}
     seen: dict[tuple[str, str], None] = {}

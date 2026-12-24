@@ -304,6 +304,25 @@ class Ledger(_World):
         p = self.point(rid, "P1")
         self.assertEqual(([a["mid"] for a in p["answers"]], p["state"]), (["sid-1:1"], "delivered"))
 
+    def test_a_chat_read_again_that_gives_the_same_ledger_is_not_saved(self):
+        # After a start every chat is read again. A save has every page wait for
+        # a new task list, in every copy of the hub (#505).
+        rid = self.solo_room()
+        out, _ = self.send(rid, "Why red?", at=self.t0)
+        self.add("sid-1", turn("user", out, self.t0 + 1), turn("assistant", "I look.", self.t0 + 2),
+                 turn("assistant", "A flaky test.", self.t0 + 3))
+        self.assertEqual(self.state(rid), {"P1": "delivered"})
+        was, saves = points.load(rid), points.SAVES[rid]
+        points._SCANNED.clear()
+        points._CACHE.clear()
+        with mock.patch.object(dashboard, "invalidate_session_listing") as dropped:
+            self.assertEqual(points.sync(rid, force=True), was)
+        self.assertEqual((points.SAVES[rid], dropped.call_count), (saves, 0))
+        self.add("sid-1", turn("assistant", "It is fixed.", self.t0 + 4))
+        points.sync(rid, force=True)                # something new: saved
+        self.assertGreater(points.SAVES[rid], saves)
+        self.assertEqual(self.point(rid, "P1")["answers"][-1]["mid"], "sid-1:3")
+
     def test_a_follow_up_reopens_with_the_same_id_and_the_thread_keeps_both(self):
         rid = self.solo_room()
         out, _ = self.send(rid, "Why red?", at=self.t0)

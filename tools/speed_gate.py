@@ -263,8 +263,10 @@ def export(sha: str, dest: Path) -> Path:
     return dest
 
 
-def replay(code: Path, out: Path, a) -> dict:
-    """One replay on a fresh hub running ``code``; its summary."""
+def replay(code: Path, out: Path, a, copies: int = 0) -> dict:
+    """One replay on a fresh hub running ``code``; its summary. ``copies``: the
+    hub runs as so many, behind the front door."""
+    env = {**os.environ, **({"ENSEMBLE_FRONT_DOOR": "1", "ENSEMBLE_COPIES": str(copies)} if copies else {})}
     out.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(REPLAY), "--code", str(code),
            "--snapshot", a.snapshot, "--minutes", str(a.minutes), "--port", str(a.port),
@@ -274,7 +276,8 @@ def replay(code: Path, out: Path, a) -> dict:
     with open(out / "replay.log", "w", encoding="utf-8") as log:
         # perf_po_chat's own exit code is its budgets (today's slow answers):
         # not this check's business.
-        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
+        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), env=env,
+                             start_new_session=True)
         try:
             p.wait(timeout=a.minutes * 60 + 900)
         except BaseException as e:
@@ -627,7 +630,7 @@ def gate(a) -> int:
         sums = {}
         for side in order:
             try:
-                sums[side] = replay(trees[side], out / f"check{i + 1}-{side}", a)
+                sums[side] = replay(trees[side], out / f"check{i + 1}-{side}", a, a.copies if side == "branch" else 0)
                 if side == "main":
                     measured(sums[side], a)
             except CouldNotMeasure as e:
@@ -755,6 +758,8 @@ def main() -> int:
                     "makes a p95 over the limit count again")
     ap.add_argument("--max-ms", type=float, default=5000, help="answers over this ...")
     ap.add_argument("--max-count", type=int, default=2, help="... fail when this many on one endpoint, more than main")
+    ap.add_argument("--copies", type=int, default=0, choices=(1, 2, 3, 4),
+                    help="the branch's hub runs as so many copies behind the front door (#505); main's as it is")
     ap.add_argument("--no-rerun", action="store_true", help="block on the first failed check")
     a = ap.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

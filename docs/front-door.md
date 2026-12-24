@@ -8,6 +8,9 @@ The hub's port can be served in two ways (#500, P547 phase 3):
   every request itself. Today's server is only the fallback: it takes requests
   with the setting off, or when uvicorn stops.
 
+With the front door on, the hub can also run as 2 to 4 processes that share the port
+and the state: [several copies](copies.md#running-several-copies).
+
 ## Turn it on
 
 1. The downloaded app has its packages inside: go to step 2. For a hub run from
@@ -127,6 +130,9 @@ runs (the download: two); the computer was doing other work (load 4 to 5), which
 | `/api/sessions` | 22 -> 23 | 49 -> 56 | 98 -> 262 | 226 -> 388 |
 | `/` | 8.9 -> 9.4 | 34 -> 40 | 44 -> 55 | 73 -> 92 |
 | `/api/file/download` (2 MB) | 8.4 -> 8.9 | 39 -> 41 | 98 -> 100 | 139 -> 137 |
+
+With several copies the session list with 8 clients is faster than on today's server:
+[what several copies bring](copies.md#what-several-copies-bring).
 
 A recorded session of the pages (2860 reads per server), replayed at three times
 its pace on 2026-12-23, before #504: median 36 -> 68, p95 632 -> 539.

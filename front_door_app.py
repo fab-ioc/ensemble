@@ -48,6 +48,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 import change_watch
 import changes
 import front_door
+import hub_copies
 import hub_metrics
 import request_kinds
 
@@ -84,6 +85,7 @@ class Connection(H11Protocol):
 
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
+        hub_copies.connected(1)
         self.peer = transport.get_extra_info("peername")
         self.here = transport.get_extra_info("sockname")
         if not self.peer or not self.here:
@@ -116,6 +118,7 @@ class Connection(H11Protocol):
 
     def connection_lost(self, exc) -> None:
         self.lost = True
+        hub_copies.connected(-1)
         super().connection_lost(exc)
         self._unset_keepalive_if_required()
         self.end_line()             # changes.py sees it go
@@ -827,7 +830,7 @@ def over(base: type) -> type:
                     return
             # A copy of the listening socket: should this end, the port is
             # still this hub's.
-            await server.serve(sockets=[self.socket.dup()])
+            await server.serve(sockets=[hub_copies.serving(self.socket)])
 
         def serve_forever(self, poll_interval=0.5):
             self._served.clear()
@@ -837,6 +840,8 @@ def over(base: type) -> type:
                 if not self.stopping:
                     front_door.stopped(e)
                     traceback.print_exc()
+                    if hub_copies.member():     # never today's server beside the other copies
+                        hub_copies.give_up(f"the front door stopped: {type(e).__name__}: {e}")
                     print("[front door] stopped; today's server takes the port", flush=True)
                     self._plain = True
             finally:

@@ -145,10 +145,11 @@ class ConnectionsWhileBusy(unittest.TestCase):
 
     def test_main_serves_with_the_hub_server(self):
         src = Path(dashboard.__file__).read_text(encoding='utf-8')
-        main = src[src.index('\ndef main():'):]
+        # With the tailnet's late listener and the parent of several copies (#505).
+        main = src[src.index('\ndef _await_tailnet('):]
         self.assertNotIn('ThreadingHTTPServer(', main)
         # The loopback (or wildcard) listener through _listen_or_exit (ED-230).
-        self.assertEqual(main.count('HubServer((') + main.count('_listen_or_exit('), 4)
+        self.assertEqual(main.count('HubServer((') + main.count('_listen_or_exit('), 6)
 
 
 class FolderWithAHash(Hub):
