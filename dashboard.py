@@ -5909,6 +5909,17 @@ def _solo_owner(room: dict, sid: str) -> dict | None:
                 None)
 
 
+def solo_sessions(room: dict) -> set[str]:
+    """Every session :func:`_solo_owner` gives an owner for, read once: a chat
+    rotated hundreds of times asks it of each of its sessions (ED-529)."""
+    agents_in = chatroom.agent_participants(room)
+    if room.get("mode") != "solo" and len(agents_in) != 1:
+        return set()
+    sids = {p.get("sessionId") for p in agents_in}
+    sids |= {r.get(k) for p in agents_in for r in p.get("rotations") or [] for k in ("fromSessionId", "toSessionId")}
+    return {s for s in sids if s and "/" not in s and "\\" not in s}
+
+
 def solo_turns(room: dict, sid: str, immediate: bool = True) -> dict[str, dict] | None:
     """A solo chat's turns by the id their balloon has on the chat page
     (``<sid>:<n>``), for one of its own agent's sessions, or None. One read
