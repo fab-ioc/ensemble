@@ -8,7 +8,7 @@ hub without the front door) a fresh hub runs on a copy of the snapshot
 (tools/perf_hub.py), and in turn:
 
 - one and eight clients ask for the session list and for the change counter;
-- for --secs, --tabs open tabs (each a live line and the lists it reads again),
+- for --secs, --tabs open tabs (each a live line and what its page reads again; half boards, half chats),
   one of them searching every transcript without a pause: how long the answers
   take, how busy the processes and the machine's cores are;
 - memory: what the hub's processes use (Pss: a page two of them share counts once);
@@ -20,6 +20,7 @@ Prints a table, writes DIR/result.json. Never the live hub.
 from __future__ import annotations
 
 import argparse
+import gzip
 import http.client
 import json
 import os
@@ -36,8 +37,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 import perf_po_chat  # noqa: E402
 import perf_snapshot  # noqa: E402
 
-TAB = (("/api/changes", 2.0), ("/api/sessions", 5.0), ("/api/rooms", 5.0), ("/api/attention", 5.0),
-       ("/api/projects", 15.0), ("/api/room?id={room}&n=60", 2.0), ("/api/health", 10.0))
+# What an open page asks for while its live line is away (its busiest time): a
+# list is asked for with the number of the answer before ("since"), a chat with
+# the place it was read to. Half of the tabs are boards, half chats.
+BOARD = (("/api/sessions?n=300", 2.5), ("/api/projects", 5.0), ("/api/attention", 5.0), ("/api/inbox", 10.0),
+         ("/api/health", 5.0))
+CHAT = (("/api/room?id={room}&n=50", 2.0), ("/api/health", 5.0))
 SEARCH = ("/api/search?q=" + w for w in __import__("itertools").cycle(("database", "restart", "scheduler", "reviewer")))
 
 
@@ -61,16 +66,19 @@ class Client:
         if self.conn is None:
             self.conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
         try:
-            self.conn.request("GET", path, headers={"Accept-Encoding": "gzip"} if "room" in path else {})
+            self.conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
             r = self.conn.getresponse()
             body = r.read()
+            ms = (time.perf_counter() - t) * 1000
+            if r.getheader("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
         except (OSError, http.client.HTTPException):
             self.conn.close()
             self.conn = None
             raise
         if r.status != 200:
             raise ValueError(f"{path}: {r.status}")
-        return (time.perf_counter() - t) * 1000, body
+        return ms, body
 
 
 def together(port: int, path: str, clients: int, n: int) -> dict:
@@ -148,6 +156,7 @@ class Load:
 
     def __init__(self, port: int, tabs: int, rooms: list[str]):
         self.port, self.done, self.lock = port, threading.Event(), threading.Lock()
+        self.open: dict[int, tuple] = {}        # asked and not answered yet: thread -> (when, path)
         self.took: dict[str, list] = {}         # path -> (when it began, ms)
         self.cut: list = []                     # (when, path, error)
         self.lines: list = []                   # (when a live line ended, when it was back)
@@ -155,30 +164,45 @@ class Load:
         self.threads = [threading.Thread(target=self._search, daemon=True)]
         for i in range(tabs):
             self.threads.append(threading.Thread(target=self._line, daemon=True))
-            for path, every in TAB:
+            for path, every in CHAT if i % 2 else BOARD:
                 self.threads.append(threading.Thread(target=self._reads, daemon=True, args=(
                     path.format(room=rooms[i % len(rooms)]), every, rnd.random() * every)))
         for t in self.threads:
             t.start()
 
-    def _ask(self, c: Client, path: str) -> None:
-        at = time.monotonic()
+    def _ask(self, c: Client, path: str) -> bytes:
+        at, me = time.monotonic(), threading.get_ident()
+        with self.lock:
+            self.open[me] = (at, path.split("?")[0])
         try:
-            ms, _ = c.get(path)
+            ms, body = c.get(path)
         except Exception as e:      # noqa: BLE001 - counted
             with self.lock:
+                self.open.pop(me, None)
                 self.cut.append((at, path.split("?")[0], f"{type(e).__name__}: {e}"[:120]))
             self.done.wait(0.2)
-            return
+            return b""
         with self.lock:
+            self.open.pop(me, None)
             self.took.setdefault(path.split("?")[0], []).append((at, ms))
+        return body
 
     def _reads(self, path: str, every: float, first: float) -> None:
         c = Client(self.port)
         self.done.wait(first)
+        since = ("&" if "?" in path else "?") + "since=" if "/api/sessions" in path or "/api/projects" in path else ""
+        went = since or ("&lite=1" if "/api/room?" in path else "")
         while not self.done.is_set():
             t = time.monotonic()
-            self._ask(c, path)
+            body = self._ask(c, path + went)
+            if body and "/api/room?" in path:
+                got = json.loads(body)
+                if got.get("revision"):
+                    went = f"&cursor={got['revision']}&statusSig={got.get('statusSig') or ''}"
+                elif got.get("refetch"):
+                    went = ""
+            elif body and since:
+                went = since + str(json.loads(body)["rev"])
             self.done.wait(max(0.0, every - (time.monotonic() - t)))
 
     def _search(self) -> None:
@@ -214,8 +238,10 @@ class Load:
     def since(self, at: float) -> dict:
         with self.lock:
             got = {p: [ms for t, ms in v if t >= at] for p, v in self.took.items()}
+            late = [(time.monotonic() - t) * 1000 for t, p in self.open.values() if p != "/api/search"]
         everything = [ms for p, v in got.items() if p != "/api/search" for ms in v]
-        return {**{p: brief(v) for p, v in sorted(got.items()) if v}, "all but the search": brief(everything)}
+        return {**{p: brief(v) for p, v in sorted(got.items()) if v}, "all but the search": brief(everything),
+                "not answered yet, over 1 s": sum(1 for ms in late if ms > 1000)}
 
 
 def one(name: str, a, out: Path) -> dict:

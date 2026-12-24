@@ -27,6 +27,8 @@ copy after the other.
   15 and then 60 seconds. A connection it had not taken yet waits for another copy. One
   it had taken ends: a page's live line connects again and asks for what changed since
   the last number it read.
+- **A copy that starts beside another** takes connections once it is up. Until then the
+  others answer. Only the first one shows the start-up page.
 - **The parent ends**: its copies end at once, so the port is free.
 - **No copy can run** (the state cannot be shared, or three in a row end before one is
   up): the parent goes on as one hub.
