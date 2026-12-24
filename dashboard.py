@@ -11112,34 +11112,34 @@ _POINT_INDEX_TTL_S = 10.0       # a ledger another hub wrote, a card in a transc
 _POINT_INDEX_MISS_S = 1.0       # a point not in it: looked for again after this
 
 
-def _point_index(project: dict, projects: list[dict], point_id: str = "") -> tuple[float, dict[str, list[dict]]]:
+def _point_index(project: dict, projects: list[dict], point_ids: list[str]) -> tuple[float, dict[str, list[dict]]]:
     """Which rooms of ``project`` hold each point number (#265), and when
     that was worked out: from the ledgers, kept until one is saved, a room
     moves to another project (the links file changes), _POINT_INDEX_TTL_S
-    pass, or ``point_id`` is not in it a second later (a room new since). A
+    pass, or one of ``point_ids`` is not in it a second later (a room new since). A
     chat full of point chips asks for each; walking every room and ledger
     per chip held the hub for seconds."""
     pid = project["id"]
-    hit = _point_index_hit(pid, point_id)
+    hit = _point_index_hit(pid, point_ids)
     if hit is not None:
         return hit
     with _POINT_INDEX_LOCK:
         build = _POINT_INDEX_BUILDS.setdefault(pid, threading.Lock())
     with build:     # one build per project at a time (#305): the others wait for it
-        hit = _point_index_hit(pid, point_id)
+        hit = _point_index_hit(pid, point_ids)
         if hit is not None:
             return hit
         return _point_index_build(project, projects)
 
 
-def _point_index_hit(pid: str, point_id: str) -> tuple[float, dict] | None:
+def _point_index_hit(pid: str, point_ids: list[str]) -> tuple[float, dict] | None:
     """_point_index's cached answer while it still holds, else None."""
     now = time.monotonic()
     saved = (points.SAVED, _stat_sig(SESSION_PROJECTS_FILE))
     with _POINT_INDEX_LOCK:
         hit = _POINT_INDEX.get(pid)
     if hit is not None and hit[1] == saved and now - hit[0] < _POINT_INDEX_TTL_S \
-            and (not point_id or point_id in hit[2] or now - hit[0] < _POINT_INDEX_MISS_S):
+            and (now - hit[0] < _POINT_INDEX_MISS_S or all(i in hit[2] for i in point_ids)):
         return hit[0], hit[2]
     return None
 
@@ -11173,26 +11173,45 @@ def point_ref(point_id: str, project_id: str, projects: list[dict] | None = None
     Ledgers number per room. Never choose one of two same-numbered points.
     The room poll cannot look up an older closed point or disambiguate rooms.
     """
-    if not re.fullmatch(r"P[1-9][0-9]{0,5}[a-z]?", point_id):
-        return None
+    return point_refs([point_id], project_id, projects)[point_id]
+
+
+def point_refs(point_ids: list[str], project_id: str, projects: list[dict] | None = None) -> dict[str, dict | None]:
+    """:func:`point_ref` of each of a page's points. What they share (the
+    index, a room's ledger, its cards) is looked up once for all of them: each
+    look gives up the interpreter and waits for its turn again, and once per
+    point that was 18 s beside a hub's start."""
+    out: dict[str, dict | None] = dict.fromkeys(point_ids)
+    asked = [i for i in out if re.fullmatch(r"P[1-9][0-9]{0,5}[a-z]?", i)]
     projects = load_projects() if projects is None else projects
     project = next((p for p in projects if p["id"] == project_id), None)
-    if not project:
-        return None
-    built, idx = _point_index(project, projects, point_id)
+    if not project or not asked:
+        return out
+    built, idx = _point_index(project, projects, asked)
     with _POINT_INDEX_LOCK:
-        hit = _POINT_ANSWERS.get((project_id, point_id))
-    if hit is not None and hit[0] == built:
-        return copy.deepcopy(hit[1])        # the whole answer, card and all, until the index changes
-    out = _point_answer(point_id, project, idx.get(point_id) or [])
-    with _POINT_INDEX_LOCK:
-        if (_POINT_INDEX.get(project_id) or (0.0,))[0] == built:
-            _POINT_ANSWERS[(project_id, point_id)] = (built, copy.deepcopy(out))
+        kept = {i: _POINT_ANSWERS.get((project_id, i)) for i in asked}
+    ledgers: dict[str, dict] = {}
+    cards: dict[str, tuple] = {}
+    new = {}
+    for i in asked:
+        hit = kept[i]
+        if hit is not None and hit[0] == built:
+            out[i] = copy.deepcopy(hit[1])      # the whole answer, card and all, until the index changes
+        else:
+            out[i] = _point_answer(i, project, idx.get(i) or [], ledgers, cards)
+            new[(project_id, i)] = (built, copy.deepcopy(out[i]))
+    if new:
+        with _POINT_INDEX_LOCK:
+            if (_POINT_INDEX.get(project_id) or (0.0,))[0] == built:
+                _POINT_ANSWERS.update(new)
     return out
 
 
-def _point_answer(point_id: str, project: dict, rooms: list[dict]) -> dict | None:
-    """point_ref's answer for the rooms the index says hold ``point_id``."""
+def _point_answer(point_id: str, project: dict, rooms: list[dict], ledgers: dict[str, dict],
+                  cards: dict[str, tuple]) -> dict | None:
+    """point_ref's answer for the rooms the index says hold ``point_id``.
+    ``ledgers`` ({room id: {point id: point}}) and ``cards`` (point_card's
+    ``held``) keep what one request has read, for its next point."""
     if len(rooms) != 1:
         return None
     project_id = project["id"]
@@ -11200,7 +11219,9 @@ def _point_answer(point_id: str, project: dict, rooms: list[dict]) -> dict | Non
     rid = room["id"]
     # The ledger as the room's own sync left it (its chat's poll, a send):
     # a lookup reads no transcript (#265: 2 s each on a PO's ended sessions).
-    point = next((p for p in points.load(rid, shared=True)["points"] if p["id"] == point_id), None)
+    if rid not in ledgers:
+        ledgers[rid] = {p["id"]: p for p in points.load(rid, shared=True)["points"]}
+    point = ledgers[rid].get(point_id)
     if not point or not point.get("mid"):
         return None
     out = {"id": point_id, "roomId": rid, "mid": point["mid"],
@@ -11210,7 +11231,7 @@ def _point_answer(point_id: str, project: dict, rooms: list[dict]) -> dict | Non
     # The question card that follows it (#206): a chip lands there while it
     # waits, and "the Pn card" always does.
     try:
-        card = asks.point_card(room, point)
+        card = asks.point_card(room, point, cards)
     except Exception as e:      # noqa: BLE001 — the point is found without its card
         print(f"[points] {rid}: card of {point_id} not read: {e!r}", flush=True)
         card = None
@@ -23300,7 +23321,7 @@ class Handler(BaseHTTPRequestHandler):
             pid = q.get("project", [""])[0] or room_project(q.get("room", [""])[0])
             ids = [i for i in raw.split(",") if i][:200]
             projects = load_projects()
-            self._send_json(200, {"points": {i: point_ref(i, pid, projects) for i in ids}})
+            self._send_json(200, {"points": point_refs(ids, pid, projects)})
             return
         if p == "/api/task/projects":
             # What the pages need to read a text's bare numbers in the right

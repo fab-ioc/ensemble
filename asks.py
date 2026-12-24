@@ -1101,7 +1101,7 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
     return out
 
 
-def point_card(summary: dict, point: dict) -> dict | None:
+def point_card(summary: dict, point: dict, held: dict[str, tuple] | None = None) -> dict | None:
     """The question card of the room's agent that follows ``point``: a
     message with asks that answers it (one of its answers, as the points
     ledger keeps them) or that says ``Re Pn`` at the head of a paragraph,
@@ -1111,14 +1111,18 @@ def point_card(summary: dict, point: dict) -> dict | None:
     answered one, else None. A card that holds several points' questions
     under their ``Re`` heads waits on each for its own. Nothing is recorded:
     the tie is read from the ledger's answers and the card's own words, which
-    the hub already keeps. Workflow does not change its open state."""
+    the hub already keeps. Workflow does not change its open state.
+    ``held``: the caller's, for one request about several points: a room's
+    cards and ledger are looked up for the first and kept in it."""
     rid, pid = summary.get("id", ""), (point.get("id") or "").upper()
     if not pid:
         return None
-    cards, read = _room_cards(summary)
+    held = {} if held is None else held
+    if rid not in held:
+        held[rid] = *_room_cards(summary), db_inbox.ledger(rid)
+    cards, read, led = held[rid]
     answers = {a["mid"]: float(a.get("at") or 0) for a in point.get("answers") or [] if a.get("mid")}
     since = float(point.get("createdAt") or 0)
-    led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     best = None
     for mid in set(answers) | {m for m, c in cards.items() if pid in c[2]}:
