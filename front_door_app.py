@@ -840,6 +840,8 @@ def over(base: type) -> type:
                 if not self.stopping:
                     front_door.stopped(e)
                     traceback.print_exc()
+                    if hub_copies.member():     # never today's server beside the other copies
+                        hub_copies.give_up(f"the front door stopped: {type(e).__name__}: {e}")
                     print("[front door] stopped; today's server takes the port", flush=True)
                     self._plain = True
             finally:

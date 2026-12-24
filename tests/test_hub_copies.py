@@ -362,6 +362,59 @@ class TheHub(alone.Main):
         self.assertIn("cannot share", got["hubCopies"]["error"])
         self.assertNotIn("copies", got)
 
+    def test_shared_by_hand_and_it_cannot_be(self):
+        """Another hub may run on this state: none starts beside it unshared."""
+        (self.home / ".ensemble").mkdir()
+        (self.home / ".ensemble" / "copies").write_text("")
+        alone_, two = alone.Hub(self.home, "alone", True), self.several(2, "two", ENSEMBLE_SHARED_STATE="1")
+        self.addCleanup(alone_.end)
+        for h in (alone_, two):
+            with self.subTest(h.log.stem):
+                self.assertNotEqual(h.proc.wait(60), 0)
+                self.assertIn("cannot share", h.said())
+
+    def one_after(self, broken: str, why: str):
+        """Two copies are asked for in a Python where ``broken`` was run first:
+        one hub, the process that was started, says ``why`` and answers."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sitecustomize.py").write_text(broken)
+            h = self.several(2, PYTHONPATH=d)
+            got = h.ready()
+            self.assertEqual(got["pid"], h.proc.pid)
+            self.assertFalse(got["hubCopies"]["on"])
+            self.assertIn(why, got["hubCopies"]["error"])
+            self.assertNotIn("copies", got)
+            self.assertIn("[copies] 2 copies are set, but this hub runs as one: ", h.said())
+            self.assertIn(why, h.said())
+            h.ask("/api/projects")
+        return h
+
+    def test_no_memory_file(self):
+        self.one_after("import os\ndef no(*a): raise OSError(24, 'Too many open files')\nos.memfd_create = no\n",
+                       "the copies cannot be started: OSError")
+
+    def test_python_does_not_say_how_it_was_started(self):
+        self.one_after("import sys\ndel sys.orig_argv\n", "the copies cannot be started: AttributeError")
+
+    def test_the_front_door_refuses_its_packages(self):
+        h = self.one_after("import uvicorn.protocols.http.h11_impl as m\ndel m.H11Protocol\n",
+                           "the front door does not serve: ")
+        self.assertIn("H11Protocol", h.said())
+
+    def test_the_front_door_stops_at_once(self):
+        self.one_after("import uvicorn\ndef no(*a, **k): raise TypeError('another version')\n"
+                       "uvicorn.Config.__init__ = no\n", "the front door stopped: TypeError: another version")
+
+    def test_the_parent_fails(self):
+        self.one_after("import selectors\nreal = selectors.DefaultSelector\n"
+                       "class Broken(real):\n"
+                       "    def select(self, timeout=None):\n"
+                       "        import sys\n"
+                       "        if sys._getframe(1).f_globals.get('__name__') == 'hub_copies':\n"
+                       "            raise OSError(12, 'no memory')\n"
+                       "        return super().select(timeout)\n"
+                       "selectors.DefaultSelector = Broken\n", "the copies cannot go on: OSError")
+
 
 if __name__ == "__main__":
     unittest.main()

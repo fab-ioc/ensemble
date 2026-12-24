@@ -57,7 +57,8 @@ def wanted(setting) -> int:
 
 
 def cannot(front_door_on: bool, lacks: list[str]) -> str:
-    """Why this hub cannot run as several copies; "" when it can."""
+    """Why this hub cannot run as several copies; "" when nothing speaks
+    against it. Whether the front door serves, a copy finds out (give_up)."""
     if not sys.platform.startswith("linux"):
         return "several copies run on Linux only so far"
     if not front_door_on:
@@ -257,6 +258,14 @@ def tell(**what) -> None:
             _CHANNEL.send(json.dumps(what).encode())
         except OSError:
             pass                            # the parent is gone: follow() ends this process
+
+
+def give_up(why: str) -> None:
+    """In a copy that cannot be one of several: it ends, and the parent goes
+    on as the only hub, or tries again beside those that run."""
+    tell(failed=why)
+    sys.stdout.flush()
+    os._exit(4)
 
 
 # ---------------------------------------------------------------------------

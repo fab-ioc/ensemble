@@ -29468,12 +29468,8 @@ def share_state(port: int) -> None:
         why = f"the copies cannot share their state: {type(e).__name__}: {e}"
         print(f"[copies] {why}", flush=True)
         if hub_copies.member():
-            # Never a copy that shares nothing beside others: the parent
-            # goes on as the only hub, or tries again.
-            hub_copies.tell(failed=why)
-            sys.stdout.flush()
-            os._exit(4)
-        return                  # alone, as with the setting off
+            hub_copies.give_up(why)     # never one that shares nothing beside others
+        raise       # set by hand: another hub may run on this state, so never unshared beside it
     with _PAGE_KEYS_LOCK:       # a page one copy served writes through any of them
         for name, mine in (("ui", _UI_KEY), ("port", port), ("drag", _FILE_DRAG_TOKEN),
                            ("captures", _CAPTURE_PASS)):
@@ -29662,7 +29658,10 @@ def _await_tailnet(port: int, ip: str | None, serve) -> None:
 def _run_copies(n: int, port: int, remote_host: str | None, wildcard: bool, tailnet: bool) -> str:
     """This process as the parent of ``n`` copies (hub_copies.py). Returns only
     when they cannot run, with the port free again: why."""
-    parent = hub_copies.Parent(n, relay=_LOG_FILE is not None)
+    try:
+        parent = hub_copies.Parent(n, relay=_LOG_FILE is not None)
+    except Exception as e:      # noqa: BLE001 - no memory file, or a Python that does not say how it was started
+        return f"the copies cannot be started: {type(e).__name__}: {e}"
     made = [_listen_or_exit(remote_host if wildcard else "127.0.0.1", port)]
     parent.listen(made[0].server_address[0], made[0].socket)
 
@@ -29683,6 +29682,9 @@ def _run_copies(n: int, port: int, remote_host: str | None, wildcard: bool, tail
           f"starts them and holds the port", flush=True)
     try:
         return parent.run()
+    except Exception as e:      # noqa: BLE001 - the copies have ended (run): the hub goes on as one
+        print(f"[copies] {traceback.format_exc()}", flush=True)
+        return f"the copies cannot go on: {type(e).__name__}: {e}"
     finally:
         for s in made:
             s.server_close()
@@ -29817,6 +29819,9 @@ def main():
     # page's platform read are served from that look (#286).
     BACKEND.warm_editors()
     HubServer = front_door.choose(HubServer, load_settings().get("frontDoor"))
+    if hub_copies.member() and not front_door.health()["on"]:
+        # Several plain servers on one socket: nothing shares the connections out.
+        hub_copies.give_up(f"the front door does not serve: {front_door.health()['error'] or 'it is off'}")
     servers = []
     remote_bound = False
     if sys.platform.startswith("linux"):

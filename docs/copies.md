@@ -168,7 +168,12 @@ copies: one run.
 - **A copy that hangs before it is up** is not replaced. After 90 seconds the next one starts.
 - **The window that picks a folder**: one at a time for each copy, so two copies can
   each have one open on the hub's screen.
-- **A start that cannot share** the state runs as one hub, and prints why.
+- **Copies that cannot run** leave one hub, which prints why: the state cannot be shared,
+  the copies cannot be started, or the front door does not serve in them (its packages are
+  there, but it refuses them or stops). A copy whose front door stops later ends and is
+  replaced; when no other copy is up, the hub goes on as one.
+- **`sharedState` set by hand** and the state cannot be shared: the hub does not start,
+  because another one may run on the same state.
 - **An error of the sharing** later never stops the hub's own work. It is printed once
   for each place, as `[copies] ...`.
 - `/api/health` has `copies` while it is on: how many run, and whether the one that answered leads.
