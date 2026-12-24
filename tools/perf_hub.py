@@ -42,9 +42,11 @@ ap.add_argument("--repo", default="",
 args = ap.parse_args()
 
 home = Path(args.home).resolve()
-if home == Path.home().resolve() or not (home / ".snapshot").exists():
+# A copy of a hub of several (#505) runs this file again with HOME set below.
+again = os.environ.get("PERF_HUB_HOME") == str(home)
+if (home == Path.home().resolve() and not again) or not (home / ".snapshot").exists():
     sys.exit(f"{home} is not a snapshot (tools/perf_snapshot.py makes one)")
-os.environ.update(USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / ".codex"))
+os.environ.update(PERF_HUB_HOME=str(home), USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / ".codex"))
 ROOT = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 

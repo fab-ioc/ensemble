@@ -41,6 +41,7 @@ SHED_S = 0.01                       # a copy leaves a connection to a less busy 
 _PARENT = 0                         # in a copy: the parent's pid
 _CHANNEL: socket.socket | None = None
 _COUNTS: "Counts | None" = None
+_TURN = threading.Event()            # in a copy: it may take connections
 _HEALTH: dict = {}
 
 
@@ -177,10 +178,20 @@ def join() -> list[tuple[str, socket.socket]] | None:
     os.close(counts_fd)
     _CHANNEL, _PARENT = channel, parent
     first: list = []
-    while (got := _hear()) != "go":
+    while (got := _hear()) not in ("go", "wait"):
         if isinstance(got, tuple):
             first.append(got)
+    if got == "go":
+        _TURN.set()
     return first
+
+
+def my_turn() -> None:
+    """Before a copy takes connections. The first does at once: it shows the
+    start-up page. One that starts beside a copy that is up waits until it is
+    up itself: before, it could only answer 503 to what the other can answer."""
+    if member():
+        _TURN.wait()
 
 
 def _hear() -> "tuple[str, socket.socket] | str":
@@ -195,7 +206,7 @@ def _hear() -> "tuple[str, socket.socket] | str":
     if "listen" in msg and fds:
         os.set_inheritable(fds[0], False)
         return msg["listen"], socket.socket(fileno=fds[0])
-    return "go" if "go" in msg else ""
+    return msg.get("go", "")
 
 
 def follow(listen) -> None:
@@ -211,6 +222,8 @@ def follow(listen) -> None:
 
 def tell(**what) -> None:
     """``booted=True``: up. ``failed="why"``: it cannot share, and ends."""
+    if what.get("booted"):
+        _TURN.set()
     if _CHANNEL is not None:
         try:
             _CHANNEL.send(json.dumps(what).encode())
@@ -290,7 +303,7 @@ class Parent:
         with self.lock:
             for host, sock in self.sockets:
                 self._hand(ours, host, sock)
-            ours.send(b'{"go": 1}')
+            ours.send(json.dumps({"go": "wait" if self._up() else "go"}).encode())
             self.copies[place] = c = _Copy(place, proc, ours)
         self.sel.register(ours, selectors.EVENT_READ, c)
 

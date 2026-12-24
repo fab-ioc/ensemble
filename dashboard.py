@@ -29889,10 +29889,14 @@ def main():
     # error page while the steps below run (37 s on a cold disk, minutes
     # when the caches were lost). Requests that need the state wait for
     # startup.booted(); see Handler._startup_hold.
+    def _serve(s):
+        hub_copies.my_turn()
+        s.serve_forever()
     for s in servers:
-        threading.Thread(target=s.serve_forever, daemon=True).start()
+        threading.Thread(target=_serve, args=(s,), daemon=True).start()
     if given is not None:
         def _serve_later(ip, sock):
+            hub_copies.my_turn()
             _announce_remote(ip)
             _adopt(ip, sock).serve_forever()
         hub_copies.follow(_serve_later)

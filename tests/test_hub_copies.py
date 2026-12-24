@@ -42,6 +42,7 @@ if how == "cannot":
     hub_copies.tell(failed="no locks here")
     os._exit(4)
 def serve(host, sock):
+    hub_copies.my_turn()
     while True:
         s, _ = sock.accept()
         s.sendall(f"{os.getpid()} {hub_copies.hub_pid()} {host}".encode())
@@ -49,6 +50,8 @@ def serve(host, sock):
 for host, sock in given:
     threading.Thread(target=serve, args=(host, sock), daemon=True).start()
 hub_copies.follow(serve)
+if how == "slow" and hub_copies._TURN.is_set() is False:
+    threading.Event().wait()
 hub_copies.tell(booted=True)
 threading.Event().wait()
 """
@@ -57,6 +60,14 @@ threading.Event().wait()
 def alive(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def free(port: int) -> bool:
+    try:
+        socket.create_server(("127.0.0.1", port)).close()
+        return True
     except OSError:
         return False
 
@@ -151,6 +162,17 @@ class TheParent(unittest.TestCase):
                 self.assertNotEqual(int(pid), gone)
                 self.assertEqual((int(hub), host), (os.getpid(), "127.0.0.1"))
             soon(lambda: p._up() == 2 and gone not in {c.proc.pid for c in p.copies.values()}, True, 20)
+
+    def test_one_that_starts_beside_another_waits(self):
+        """The second never gets up: it takes no connection."""
+        p = self.parent(2, "slow")
+        threading.Thread(target=self._run, args=(p,), daemon=True).start()
+        self.addCleanup(lambda: [c.proc.kill() for c in list(p.copies.values())])
+        soon(lambda: len(p.copies), 2, 20)
+        first = next(c.proc.pid for c in p.copies.values() if c.up)
+        time.sleep(0.5)                         # the second has started, and waits
+        self.assertEqual({int(self.asked()[0]) for _ in range(40)}, {first})
+        self.assertEqual(p._up(), 1)
 
     def test_address_that_comes_later(self):
         p = self.running(1)
@@ -281,7 +303,7 @@ class TheHub(alone.Main):
         pids = h.copies()
         h.end()
         soon(lambda: [p for p in pids if alive(p)], [], 5)
-        socket.create_server(("127.0.0.1", h.port)).close()
+        soon(lambda: free(h.port), True, 5)     # the kernel closes its sockets a moment after
 
     def test_the_front_door_is_off(self):
         h = self.several(2, ENSEMBLE_FRONT_DOOR="0")
@@ -290,6 +312,7 @@ class TheHub(alone.Main):
         self.assertFalse(got["hubCopies"]["on"])
         self.assertIn("frontDoor", got["hubCopies"]["error"])
         self.assertNotIn("copies", got)
+        self.assertIn("[copies] 2 copies are set, but this hub runs as one: the front door is off", h.said())
 
     def test_the_state_cannot_be_shared(self):
         """A file where the copies' folder goes: one hub, that says why."""
