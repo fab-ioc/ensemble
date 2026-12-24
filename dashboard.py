@@ -29633,7 +29633,7 @@ def _start_once() -> None:
     start_boot_restore()
 
 
-def _adopt(host: str, sock: socket.socket) -> HubServer:
+def _server_on(host: str, sock: socket.socket) -> HubServer:
     """The server of a listening socket the parent of the copies made."""
     s = HubServer((host, sock.getsockname()[1]), Handler, bind_and_activate=False)
     s.socket.close()
@@ -29828,7 +29828,7 @@ def main():
     if given is not None:
         remote_bound = True         # the parent waits for the tailnet
         for ip, sock in given:
-            servers.append(_adopt(ip, sock))
+            servers.append(_server_on(ip, sock))
             if not _addr_is_loopback(ip):
                 _announce_remote(ip)
     elif wildcard:
@@ -29898,7 +29898,7 @@ def main():
         def _serve_later(ip, sock):
             hub_copies.my_turn()
             _announce_remote(ip)
-            _adopt(ip, sock).serve_forever()
+            _server_on(ip, sock).serve_forever()
         hub_copies.follow(_serve_later)
 
     # The spare-port hub probes real state while the old hub still owns it.
