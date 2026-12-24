@@ -123,9 +123,10 @@ copies: one run.
 - **Ordinary use by 20 tabs** gains little: one process keeps up with it. In this one run
   4 copies were slower than today.
 - **The change counter is slower with 2 copies in the first half minute or so after a
-  start**, and faster than today after it. The table above asks for it 10 to 20 seconds
-  after the start, while each copy still reads the chats ahead: that work holds up the
-  thread that answers. Asked by 8 clients every 4 ms, p95:
+  start**. Once the chats are read its p95 is 1.2 to 1.5 ms, about the same as with 1 copy;
+  today's server was not measured at that point. The table above asks for it 10 to 20
+  seconds after the start, while each copy still reads the chats ahead. That work probably
+  holds up the thread that answers: the two times fit, but no test isolated it. Asked by 8 clients every 4 ms, p95:
 
   | | While chats are read ahead | Once they are read |
   |---|---|---|

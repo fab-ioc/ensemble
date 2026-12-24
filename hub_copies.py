@@ -36,7 +36,7 @@ QUICK_S = 30.0
 TRIES = 3                           # copies that end before one is up: then no copies
 UP_S = 90.0                         # the next copy starts when the last is up, or after this
 END_S = 5.0                         # a copy told to end has this long
-SHED_S = 0.01                       # a copy leaves a connection to a less busy one for this long at most
+SHED_S = 0.01                       # a copy leaves the first in the queue to a less busy one for this long at most
 
 _PARENT = 0                         # in a copy: the parent's pid
 _CHANNEL: socket.socket | None = None
