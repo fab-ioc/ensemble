@@ -1021,6 +1021,19 @@ class FrontDoorTests(unittest.TestCase):
         self.assertEqual((a, a[0]), (b, 200))
         self.assertIn(b"ensemble_whoami", a[1])
 
+    def test_no_build_stands_aside_for_an_agents_call(self):
+        # #523: a chat's build waits for the pages' requests, never for these: long by nature.
+        long = []
+
+        def answer(h, data):
+            long.append(threading.get_ident() in dashboard._LONG)
+            h._send_json(200, {})
+
+        with mock.patch.object(dashboard.Handler, "_handle_mcp", answer):
+            a, b = self.codes("POST", "/mcp", b"{}")
+        self.assertEqual((a, a[0], long), (b, 200, [True, True]))
+        self.assertTrue(wait(lambda: not dashboard._LONG))
+
     def test_rule_who_may_restart(self):
         a, b = self.codes("POST", "/api/restart/drain", b"{}")
         self.assertEqual((a, a[0]), (b, 403))
