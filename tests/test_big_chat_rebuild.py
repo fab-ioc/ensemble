@@ -63,6 +63,16 @@ class KeptTextsTest(unittest.TestCase):
         self.assertEqual(threads._words(None), "")
 
 
+    def test_a_long_texts_kept_answer_is_short_and_its_title_the_same(self):
+        words = [f"w{i}" for i in range(5000)]
+        text, n = " ".join(words), threads.TITLE_WORDS
+        self.assertEqual(threads._words_of(text), tuple(words[:n + 1]))
+        self.assertEqual(threads._words(text), " ".join(words[:n]) + "…")
+        self.assertEqual(threads._words(" ".join(words[:n])), " ".join(words[:n]))
+        self.assertEqual(threads._words(text, 8), " ".join(words[:8]) + "…")
+        self.assertEqual(threads._words(text, n + 30), " ".join(words[:n + 30]) + "…", "more than is kept")
+
+
 class LookedUpTest(unittest.TestCase):
     def run_(self, recs, pts, sd, cards=()):
         return threads.assign(recs, {"points": pts, "asks": {}}, sd, None, claimed=None, cards=list(cards))

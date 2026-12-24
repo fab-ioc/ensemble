@@ -557,14 +557,19 @@ def balloons(room: dict, led: dict, on_session=None, on_turn=None) -> list[dict]
 # ---------------------------------------------------------------------------
 
 def _words(text: str, n: int = TITLE_WORDS) -> str:
-    words = _words_of(text or "")
+    words = (_words_of if n <= TITLE_WORDS else _every_word)(text or "")
     out = " ".join(words[:n])
     return out + ("…" if len(words) > n else "")
 
 
 @bounded.text_memo(16384, "threads.words")
 def _words_of(text: str) -> tuple[str, ...]:
-    # ED-529: a build names every thread of the chat, each time.
+    # ED-529: a build names every thread of the chat, each time. Only a title's
+    # words are kept, and one more to tell that there are others: never the text.
+    return _every_word(text)[:TITLE_WORDS + 1]
+
+
+def _every_word(text: str) -> tuple[str, ...]:
     t = points.strip_point_lines(text)
     t = re.sub(r"^## (?:Review comments|Points) \(\d+\)\s*", "", t)
     t = re.sub(r"^\s*\*\*\d+\.\*\*[ \t]*", "", t)      # a review comment's number
