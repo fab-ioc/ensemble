@@ -136,6 +136,44 @@ class GoneSessions(Hub):
         self.assertEqual(stat.call_args.kwargs.get("ended"), True)
         asks._SID_CARDS.pop("gone-sid", None)
 
+    def test_past_sessions_kept_as_text_are_read_without_a_search_of_every_folder(self):
+        """#527: a chat's first read searched 224 project folders for each of
+        79 past sessions whose transcript is gone and whose text the hub
+        keeps, and asked who its PO is for each."""
+        proj = Path(self.tmp.name) / "transcripts527"
+        folder = proj / "one"
+        folder.mkdir(parents=True)
+        gone = [f"0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f527{n}" for n in range(3)]
+        for n, sid in enumerate(gone):
+            t = folder / f"{sid}.jsonl"
+            t.write_text("".join(json.dumps(
+                {"type": role, "timestamp": f"2026-10-12T10:0{n}:0{i}Z", "message": {"role": role, "content": text}}) + "\n"
+                for i, (role, text) in enumerate([("user", "go on"), ("assistant", f"Re P{n + 1}: done.\n\nAsk: Ship part {n}?")])),
+                encoding="utf-8")
+            self.assertTrue(dashboard.keep_conversation_text("claude", sid, str(t)))
+            t.unlink()
+        now = "0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f5279"
+        rid = self.room("A long chat", self.ed)
+        room = chatroom.get_room(rid, public=False)
+        room["participants"] = [me] = room["participants"][:1]
+        room["mode"], me["sessionId"] = "solo", now
+        me["rotations"] = [{"fromSessionId": a, "toSessionId": b} for a, b in zip(gone, gone[1:] + [now])]
+        chatroom.update_room(room)
+        dashboard._KEPT[0] = 0.0
+        self.addCleanup(dashboard._KEPT.__setitem__, 0, 0.0)
+        searched, real = [], Path.glob
+
+        def glob(path, pattern, *a, **k):
+            searched.append(pattern)
+            return real(path, pattern, *a, **k)
+        with mock.patch.object(dashboard, "PROJ_DIR", proj), mock.patch.object(Path, "glob", glob), \
+                mock.patch.object(dashboard, "room_po_id", return_value="") as po:
+            cards, _read = asks._room_cards({"id": rid})
+        self.assertEqual({m: (qs[0], by) for m, (_ts, qs, by) in cards.items()},
+                         {f"{sid}:1": (f"Ship part {n}?", {f"P{n + 1}": [0]}) for n, sid in enumerate(gone)})
+        self.assertEqual([g for g in searched if any(s in g for s in gone)], [])
+        self.assertLessEqual(po.call_count, 2, "not once per session")
+
 
 class BigBoard(Hub):
     """300 rooms, 2,000 points, 500 documents, 200 file links."""

@@ -183,7 +183,7 @@ class ResolveTest(unittest.TestCase):
                  {"role": "assistant", "text": "on it", "timestamp": "2026-09-14T10:00:05Z"},
                  {"role": "user", "text": f"see {URL}\n\n[ref {URL}] from x in \"y\" at 2026-09-14 10:00:\n> q",
                   "timestamp": "2026-09-14T10:01:00Z", "kind": "human"}]
-        with mock.patch.object(dashboard, "read_session_turns", lambda sid: None if sid == "s-gone" else turns):
+        with mock.patch.object(dashboard, "read_session_turns", lambda sid, **k: None if sid == "s-gone" else turns):
             r = dashboard.resolve_message_ref("room-00000002", "s-old:1")
             self.assertEqual((r["who"], r["taskTitle"], r["text"], r["isPo"]), ("codex", "PO", "on it", True))
             self.assertAlmostEqual(r["ts"], datetime(2026, 9, 14, 10, 0, 5, tzinfo=timezone.utc).timestamp())
@@ -198,7 +198,7 @@ class ResolveTest(unittest.TestCase):
             {"identity": "claude", "kind": "agent", "sessionId": "s-team"},
             {"identity": "codex", "kind": "agent", "sessionId": "s-rev"}], "messages": []})
         turns = [{"role": "assistant", "text": "secret from another room", "timestamp": ""}]
-        with mock.patch.object(dashboard, "read_session_turns", lambda sid: turns):
+        with mock.patch.object(dashboard, "read_session_turns", lambda sid, **k: turns):
             # The transcript exists, but the room's agent never had that session.
             self.assertIsNone(dashboard.resolve_message_ref("room-00000002", "unrelated:0"))
             self.assertIsNone(dashboard.resolve_message_ref("room-00000001", "unrelated:0"))

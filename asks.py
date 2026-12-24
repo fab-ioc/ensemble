@@ -972,12 +972,14 @@ def _asks_by_point(text: str, qs: list) -> dict[str, list[int]]:
     return {pid: sorted(set(ns)) for pid, ns in out.items()}
 
 
-def _session_cards(room: dict, sid: str, who: str, current: bool = True) -> list[tuple]:
+def _session_cards(room: dict, sid: str, who: str, current: bool = True, has_po: bool | None = None) -> list[tuple]:
     """A solo chat session's cards, as :func:`_session_asks` finds them, with
     the points they say ``Re`` to; one read of the transcript, kept while it
     is unchanged (a rotated-out session never changes). A rotated-out
-    session with no transcript left (``current`` False) holds none."""
-    if _d.room_po_id(room):
+    session with no transcript left (``current`` False) holds none; no
+    folder is searched for a file written this second (#527: 224 folders for
+    each of 79 past sessions was three quarters of a chat's first read)."""
+    if (bool(_d.room_po_id(room)) if has_po is None else has_po):
         return []
     st = _d.points._session_stat(sid, ended=not current)
     hit = _SID_CARDS.get(sid)
@@ -990,7 +992,7 @@ def _session_cards(room: dict, sid: str, who: str, current: bool = True) -> list
     if st is None and not current:
         _SID_CARDS[sid] = (st, found)
         return found
-    for n, (mid, t) in enumerate((_d.solo_turns(room, sid) or {}).items()):
+    for n, (mid, t) in enumerate((_d.solo_turns(room, sid, immediate=current) or {}).items()):
         if n % 50 == 0:
             _d.yield_to_pages()
         if t.get("role") == "user":
@@ -1080,8 +1082,9 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
             if mid not in stored:
                 src[mid] = texts.get(mid) or ""
     now = set(_current)
+    has_po = bool(_d.room_po_id(room)) if sids else False
     for sid, who in sids:
-        for mid, ts, qs, by_point, text in _session_cards(room, sid, who, sid in now):
+        for mid, ts, qs, by_point, text in _session_cards(room, sid, who, sid in now, has_po):
             if mid not in cards:
                 cards[mid] = (ts, qs, by_point)
                 src[mid] = text
@@ -1101,7 +1104,7 @@ def _room_cards(summary: dict) -> tuple[dict, "_Read"]:
     return out
 
 
-def point_card(summary: dict, point: dict) -> dict | None:
+def point_card(summary: dict, point: dict, kept: dict[str, tuple] | None = None) -> dict | None:
     """The question card of the room's agent that follows ``point``: a
     message with asks that answers it (one of its answers, as the points
     ledger keeps them) or that says ``Re Pn`` at the head of a paragraph,
@@ -1111,14 +1114,18 @@ def point_card(summary: dict, point: dict) -> dict | None:
     answered one, else None. A card that holds several points' questions
     under their ``Re`` heads waits on each for its own. Nothing is recorded:
     the tie is read from the ledger's answers and the card's own words, which
-    the hub already keeps. Workflow does not change its open state."""
+    the hub already keeps. Workflow does not change its open state.
+    ``kept``: the caller's, for one request about several points: a room's
+    cards and ledger are looked up for the first and kept in it."""
     rid, pid = summary.get("id", ""), (point.get("id") or "").upper()
     if not pid:
         return None
-    cards, read = _room_cards(summary)
+    kept = {} if kept is None else kept
+    if rid not in kept:
+        kept[rid] = *_room_cards(summary), db_inbox.ledger(rid)
+    cards, read, led = kept[rid]
     answers = {a["mid"]: float(a.get("at") or 0) for a in point.get("answers") or [] if a.get("mid")}
     since = float(point.get("createdAt") or 0)
-    led = db_inbox.ledger(rid)
     done, approved = led.get("asks") or {}, led.get("approvals") or {}
     best = None
     for mid in set(answers) | {m for m, c in cards.items() if pid in c[2]}:
