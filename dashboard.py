@@ -11230,7 +11230,7 @@ def _point_answer(point_id: str, project: dict, rooms: list[dict], ledgers: dict
                   cards: dict[str, tuple]) -> dict | None:
     """point_ref's answer for the rooms the index says hold ``point_id``.
     ``ledgers`` ({room id: {point id: point}}) and ``cards`` (point_card's
-    ``held``) keep what one request has read, for its next point."""
+    ``kept``) keep what one request has read, for its next point."""
     if len(rooms) != 1:
         return None
     project_id = project["id"]
