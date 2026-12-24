@@ -97,33 +97,48 @@ writes while the writer filled 60 chats of 8,000 messages, one run each:
 ## What several copies bring
 
 Measured on a copy of a real hub, 2026-12-24, `tools/copies_load.py --secs 30`, on a
-machine with 64 cores that did other work too (load 4 to 6). "Today" is the hub without
-the front door. One run of each, in ms; an earlier run gave the same order for the session list.
+machine with 64 cores that did other work too (load 2 to 6). "Today" is the hub without
+the front door. In ms. Today and 2 copies: the lowest and highest of four runs; 1 and 4
+copies: one run.
 
 | Asked at once | Today | Front door, 1 copy | 2 copies | 4 copies |
 |---|---|---|---|---|
-| `/api/sessions`, 1 client, median | 9.1 | 9.7 | 11 | 9.5 |
-| `/api/sessions`, 8 clients, median | 169 | 215 | 120 | 63 |
-| `/api/sessions`, 8 clients, p95 | 318 | 360 | 245 | 113 |
-| `/api/changes`, 8 clients, median | 4.5 | 12 | 14 | 1.6 |
-| `/api/changes`, 8 clients, p95 | 10 | 27 | 132 (48 in the earlier run) | 17 |
+| `/api/sessions`, 1 client, median | 9.0 to 9.8 | 18 | 10 to 27 | 11 |
+| `/api/sessions`, 8 clients, median | 166 to 189 | 206 | 123 to 132 | 65 |
+| `/api/sessions`, 8 clients, p95 | 295 to 347 | 266 | 204 to 272 | 126 |
+| `/api/changes`, 8 clients, median | 4.1 to 6.9 | 13 | 4.9 to 26 | 1.7 |
+| `/api/changes`, 8 clients, p95 | 9 to 31 | 47 | 32 to 160 | 18 |
 
 20 open tabs with their live lines away, one of them searching every transcript without a pause:
 
 | | Today | Front door, 1 copy | 2 copies | 4 copies |
 |---|---|---|---|---|
-| All answers but the search, median | 17 | 17 | 10 | 21 |
-| The same, p95 | 193 | 182 | 161 | 162 |
-| Processor, 100 is one core | 119 | 120 | 149 | 345 |
-| Memory (MB) | 608 | 614 | 1323 | 2179 |
+| All answers but the search, median | 13 to 18 | 16 | 8.8 to 12 | 25 |
+| The same, p95 | 126 to 180 | 144 | 112 to 163 | 217 |
+| Processor, 100 is one core | 119 to 120 | 120 | 148 to 166 | 343 |
+| Memory (MB) | 596 to 604 | 603 | 1176 to 1308 | 2207 |
 
 - **Many requests at once** gain: two copies answer the session list faster than today's
-  server, four in about a third of its time.
-- **Ordinary use by 20 tabs** gains little: one process keeps up with it.
-- **The change counter with 2 copies** is not fixed: its slowest answers are slower than
-  with one process. With 4 they are near today's.
-- **One copy killed under this load**: the requests it was answering are cut (18 to 30
-  here), its live lines are back within 0.25 s and miss nothing, the others go on
+  server, four in about 40% of its time.
+- **Ordinary use by 20 tabs** gains little: one process keeps up with it. In this one run
+  4 copies were slower than today.
+- **The change counter is slower with 2 copies in the first half minute or so after a
+  start**, and faster than today after it. The table above asks for it 10 to 20 seconds
+  after the start, while each copy still reads the chats ahead: that work holds up the
+  thread that answers. Asked by 8 clients every 4 ms, p95:
+
+  | | While chats are read ahead | Once they are read |
+  |---|---|---|
+  | Today | 11 to 42 | not reached in the minute measured |
+  | Front door, 1 copy | 31 to 173 (30 s) | 0.8 to 1.8 |
+  | 2 copies | 34 to 54 (36 s) | 1.2 to 1.5 |
+  | 4 copies | 18 to 38 (61 s) | not reached in the minute measured |
+
+  Every copy reads all the chats for itself. What would shorten this: one copy that
+  reads them and shares the result. With 4 copies fewer clients wait for each copy, which
+  is probably why they do better than 2 here.
+- **One copy killed under this load**: the requests it was answering are cut (15 to 30
+  here), its live lines are back within 0.3 s and miss nothing, the others go on
   answering, and the new copy is up after about a second.
 
 ## Limits
