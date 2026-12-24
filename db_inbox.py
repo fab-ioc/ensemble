@@ -247,7 +247,7 @@ def _as_card(e: dict) -> dict:
 
 def room(room_id: str) -> dict | None:
     """One room, to read and never change."""
-    return _answer(lambda k: _one(k, room_id), lambda: chatroom.get_room_snapshot(room_id)[0])
+    return _answer(lambda k: _one(k, room_id), lambda: chatroom.get_room_snapshot(room_id, copy_room=False)[0])
 
 
 def ledger(room_id: str) -> dict:

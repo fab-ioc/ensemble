@@ -11106,6 +11106,8 @@ _REFS_QUERY_MAX = 20_000
 _POINT_INDEX: dict[str, tuple[float, tuple, dict]] = {}
 # {(project id, point id): (the index entry's built at, point_ref's answer)}
 _POINT_ANSWERS: dict[tuple[str, str], tuple[float, dict | None]] = {}
+# {project id: (when every ledger was last looked at, the rooms that had one, {room id: (its saves then, [point id])})}
+_POINT_ROOMS: dict[str, tuple[float, set[str], dict[str, tuple[int, list[str]]]]] = {}
 _POINT_INDEX_LOCK = threading.Lock()
 _POINT_INDEX_BUILDS: dict[str, threading.Lock] = {}     # {project id: the lock its build holds}
 _POINT_INDEX_TTL_S = 10.0       # a ledger another hub wrote, a card in a transcript
@@ -11145,11 +11147,23 @@ def _point_index_hit(pid: str, point_ids: list[str]) -> tuple[float, dict] | Non
 
 
 def _point_index_build(project: dict, projects: list[dict]) -> tuple[float, dict[str, list[dict]]]:
+    """Under the project's build lock. After a save only the ledgers saved
+    since are read: the folder's listing and a look at each of a project's 270
+    files wait for their turn at every step, 4 s beside a busy hub. All are
+    looked at every _POINT_INDEX_TTL_S, and when nothing was saved since (a
+    point is missing): for one another hub wrote."""
     pid = project["id"]
     now = time.monotonic()
     saved = (points.SAVED, _stat_sig(SESSION_PROJECTS_FILE))
     links = load_session_projects()
-    ledgers = points.with_ledgers()
+    with points._LOCK:      # taking it brings in what another copy of the hub saved
+        saves = dict(points.SAVES)
+    looked, ledgers, before = _POINT_ROOMS.get(pid) or (0.0, set(), {})
+    last = _POINT_INDEX.get(pid)
+    if last is None or last[1][0] == saved[0] or now - looked >= _POINT_INDEX_TTL_S:
+        looked, ledgers, before = now, points.with_ledgers(), {}
+    ledgers = ledgers | saves.keys()
+    seen: dict[str, tuple[int, list[str]]] = {}
     idx: dict[str, list[dict]] = {}
     for room in _task_index():
         rid = room["id"]
@@ -11157,9 +11171,14 @@ def _point_index_build(project: dict, projects: list[dict]) -> tuple[float, dict
             continue
         if rid != project.get("poRoomId") and _task_project(room, links, projects) != pid:
             continue
-        for p in points.load(rid, shared=True)["points"]:
-            rooms = idx.setdefault(p["id"], [])
-            rooms.append(room)      # twice in one room is ambiguous as well
+        n = saves.get(rid, 0)
+        ids = before.get(rid)
+        if ids is None or ids[0] != n:
+            ids = n, [p["id"] for p in points.load(rid, shared=True)["points"]]
+        seen[rid] = ids
+        for i in ids[1]:
+            idx.setdefault(i, []).append(room)      # twice in one room is ambiguous as well
+    _POINT_ROOMS[pid] = looked, ledgers, seen
     with _POINT_INDEX_LOCK:
         _POINT_INDEX[pid] = (now, saved, idx)
         for key in [k for k in _POINT_ANSWERS if k[0] == pid]:

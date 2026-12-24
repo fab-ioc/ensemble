@@ -1,6 +1,7 @@
 """Point matching, conservative project lookup and old closed points."""
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -193,6 +194,67 @@ class Lookup(Hub):
         self.assertTrue(dashboard.move_task(task, self.ot))
         self.assertIsNone(dashboard.point_ref('P400', self.ed))
         self.assertEqual(dashboard.point_ref('P400', self.ot)['projectId'], self.ot)
+
+    def test_a_page_of_points_looks_each_room_up_once(self):
+        """#527: each look waits for its turn on a busy hub; 60 points of one
+        chat made 60 copies of its room and 18 s of waiting."""
+        task = self.room('Task', self.ed)
+        for n in range(1, 31):
+            self.seed(self.a, f'P{n}', f'PO {n}', 'open')
+            self.seed(task, f'P{n + 100}', f'Task {n}', 'open')
+        ids = [f'P{n}' for n in range(1, 31)] + [f'P{n + 100}' for n in range(1, 31)] + ['P99', 'nonsense', 'P291']
+        dashboard.point_ref('P1', self.ed)      # the index is there
+        with mock.patch.object(points, 'load', wraps=points.load) as load, \
+                mock.patch.object(dashboard.asks, '_room_cards', wraps=dashboard.asks._room_cards) as cards, \
+                mock.patch.object(dashboard.db_inbox, 'room', wraps=dashboard.db_inbox.room) as room, \
+                mock.patch.object(dashboard, '_point_index_hit', wraps=dashboard._point_index_hit) as index:
+            got = dashboard.point_refs(ids, self.ed)
+        self.assertEqual((cards.call_count, room.call_count, index.call_count), (2, 2, 1))
+        self.assertLessEqual(load.call_count, 4)
+        self.assertEqual(list(got), ids)
+        self.assertEqual((got['P7']['text'], got['P107']['roomId'], got['P99'], got['nonsense']), ('PO 7', task, None, None))
+        self.assertEqual(got, {i: dashboard.point_ref(i, self.ed) for i in ids}, 'as each asked alone')
+
+    def test_a_save_reads_only_the_ledger_saved(self):
+        """#527: a save made the index list and look at every ledger again."""
+        task = self.room('Task', self.ed)
+        self.seed(task, 'P400', 'Task ask', 'open')
+        dashboard.point_refs(['P291', 'P400'], self.ed)
+        led = points.load(self.a)
+        led['points'][0]['state'] = 'open'
+        points._save(self.a, led)
+        new = self.room('Another task', self.ed)
+        self.seed(new, 'P500', 'New ask', 'open')
+        with mock.patch.object(points, 'load', wraps=points.load) as load, \
+                mock.patch.object(points, 'with_ledgers', wraps=points.with_ledgers) as listing:
+            idx = dashboard._point_index(next(p for p in dashboard.load_projects() if p['id'] == self.ed),
+                                         dashboard.load_projects(), [])[1]
+        self.assertEqual(({c.args[0] for c in load.call_args_list}, listing.call_count), ({self.a, new}, 0))
+        self.assertEqual({k: [r['id'] for r in v] for k, v in idx.items()}, {'P291': [self.a], 'P400': [task], 'P500': [new]})
+        got = dashboard.point_refs(['P291', 'P400', 'P500'], self.ed)
+        self.assertEqual((got['P291']['stage'], got['P400']['text'], got['P500']['text']), ('open', 'Task ask', 'New ask'))
+        self.seed(new, 'P400', 'The same number', 'open')
+        self.assertIsNone(dashboard.point_ref('P400', self.ed), 'in two rooms by now')
+
+    def test_a_ledger_another_program_wrote_is_found(self):
+        """A missing point is looked for in every ledger after a second, a
+        changed ledger within the index's ten, also while others are saved."""
+        self.assertIsNone(dashboard.point_ref('P600', self.ed))
+
+        def write(id, ahead):
+            p = points._path(self.a)
+            led = json.loads(p.read_text(encoding='utf-8'))
+            led['points'].append({**led['points'][0], 'n': int(id[1:]), 'id': id, 'text': id})
+            p.write_text(json.dumps(led), encoding='utf-8')
+            os.utime(p, ns=(p.stat().st_atime_ns, p.stat().st_mtime_ns + ahead))
+        write('P600', 10**9)
+        now = dashboard.time.monotonic()
+        with mock.patch.object(dashboard.time, 'monotonic', side_effect=lambda: now + 1.5):
+            self.assertEqual(dashboard.point_ref('P600', self.ed)['text'], 'P600')
+        write('P601', 2 * 10**9)
+        self.seed(self.b, 'P700', 'Saved elsewhere', 'open')
+        with mock.patch.object(dashboard.time, 'monotonic', side_effect=lambda: now + 12):
+            self.assertEqual(dashboard.point_ref('P601', self.ed)['text'], 'P601')
 
 
 if __name__ == '__main__':
