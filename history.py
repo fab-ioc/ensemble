@@ -31,6 +31,7 @@ from __future__ import annotations
 import copies
 import difflib
 import fnmatch
+import git_disk
 import os
 import re
 import startup
@@ -182,6 +183,11 @@ def ensure(home: str) -> tuple[bool, str]:
             ex.write_text(want, encoding="utf-8")
     except OSError as e:
         return False, f"cannot write the exclude rules: {e}"
+    try:
+        # A folder moved from another disk: a wrong answer here stops git add.
+        git_disk.fix_ignorecase(lambda *args: _git(home, *args), home, DIR_NAME)
+    except (OSError, subprocess.SubprocessError):
+        pass                    # git add says what is wrong, if anything is
     return True, "ok"
 
 

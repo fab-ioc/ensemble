@@ -23,6 +23,7 @@ from pathlib import Path
 
 import durable
 import fslinks
+import git_disk
 import git_lock
 
 # Windows: never a console window for the git the hub runs (a console-less
@@ -377,6 +378,11 @@ def ensure_repo(root: Path, remote: str = "") -> dict:
         # A task folder's name plus a file deep inside it passes 260 characters;
         # without this git add stops at "Filename too long".
         _git(root, "config", "core.longpaths", "true")
+    # In a repository the person made too: it is a fact about the disk, not a
+    # choice, and a wrong one keeps files out of the backup.
+    note = git_disk.fix_ignorecase(lambda *args: _git(root, *args), root, ".git")
+    if note:
+        notes.append(note)
     gi = root / ".gitignore"
     if not gi.exists():
         try:
@@ -437,7 +443,11 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
         # Staged by a run that was cut off, or before the limit saw it. Here, so
         # that add does not read a large file again only for it to go.
         _unstage_kept_out(root)
-        add = _git(root, "add", "-A", timeout=LONG_S)
+        # Said to this add only, not written: a person may have turned it off
+        # in a repository of their own, for their own git.
+        keeps = git_disk.keeps_exec_bit(root / ".git" / "config")
+        mode = [] if keeps is None else ["-c", f"core.filemode={'true' if keeps else 'false'}"]
+        add = _git(root, *mode, "add", "-A", timeout=LONG_S)
         if add.returncode != 0:
             result["msg"] += "git add failed: " + (add.stderr or "").strip()[:200]
             return result

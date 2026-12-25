@@ -41,6 +41,7 @@ The repository keeps these root modules in place because tests, packaging and im
 | `agent_hooks.py`, `agent_hook.py` | What each Claude agent says it is doing, through its Claude Code hooks; `attention.py` reads it before the agent's screen. Also since when it works or is idle, its last step and its to-do item (`doing`), which the pages show where the agent wrote no note |
 | `usage.py`, `usage_statusline.py` | Plan allowance readings for Claude and Codex |
 | `backup.py`, `git_lock.py` | Backup of the projects folder to git, and a remote if one is set; the leftover git locks it may clear |
+| `git_disk.py` | What the disk under the backup or a file history does with capitals and executable marks, so a repository moved from another disk goes on |
 | `captures.py` | Video captures (experimental): recordings of a browser tab, received in pieces and stored outside every project ([captures.md](captures.md)) |
 | `capture_jobs.py`, `capture_worker.py`, `capture_tools.py` | Transcript and pictures of a video capture: the hub's side; the program that makes them, which nothing imports; the setup of its optional environment ([captures.md](captures.md)) |
 | `legacy_install.py` | Moving from claude-dashboard: copies its state into `~/.ensemble` at startup |
