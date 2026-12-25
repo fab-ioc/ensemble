@@ -31,6 +31,7 @@ from __future__ import annotations
 import copies
 import difflib
 import fnmatch
+import git_disk
 import os
 import re
 import startup
@@ -118,7 +119,9 @@ def _git(home: str, *args: str, input_bytes: bytes | None = None, text: bool = T
          read: bool = False, timeout: int = 120) -> subprocess.CompletedProcess:
     argv = ["git", f"--git-dir={git_dir(home)}", f"--work-tree={home}",
             "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false",
-            "-c", "core.longpaths=true", "-c", f"user.email={EMAIL}", *args]
+            "-c", "core.longpaths=true", "-c", f"user.email={EMAIL}",
+            # Contents only: another disk's executable marks are no change of a file.
+            "-c", "core.filemode=false", *git_disk.case_option(home, DIR_NAME), *args]
     kw: dict = {"capture_output": True, "timeout": timeout, "creationflags": _NO_WINDOW,
                 "env": _env(read), "cwd": home}
     if text:
@@ -182,6 +185,11 @@ def ensure(home: str) -> tuple[bool, str]:
             ex.write_text(want, encoding="utf-8")
     except OSError as e:
         return False, f"cannot write the exclude rules: {e}"
+    try:
+        # A folder moved from another disk: a wrong answer here stops git add.
+        git_disk.fix_ignorecase(lambda *args: _git(home, *args), home, DIR_NAME)
+    except (OSError, subprocess.SubprocessError):
+        pass                    # git add says what is wrong, if anything is
     return True, "ok"
 
 
