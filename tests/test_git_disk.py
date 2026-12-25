@@ -52,7 +52,7 @@ class Base(unittest.TestCase):
 
     def moved(self, gd=".git"):
         """The repository says what the other disk did."""
-        self.git("config", "core.ignorecase", "true", gd=gd)
+        self.git("config", "--local", "core.ignorecase", "true", gd=gd)
 
     def names(self, gd=".git"):
         return [n for n in self.git("ls-tree", "-r", "--name-only", "HEAD", gd=gd).split("\n")
@@ -170,7 +170,7 @@ class Disk(Base):
     def test_moved_to_a_disk_that_ignores_capitals(self):
         # Wrongly false there, both names would take the content of the one file.
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.git("config", "core.ignorecase", "false")
+        self.git("config", "--local", "core.ignorecase", "false")
         with mock.patch.object(git_disk, "ignores_case", return_value=True):
             self.assertTrue(backup.ensure_repo(self.root)["ok"])
         self.assertEqual(self.git("config", "core.ignorecase"), "true")
@@ -180,7 +180,7 @@ class Disk(Base):
         self.write("run.sh", "notes.md")
         os.chmod(self.root / "run.sh", 0o755)
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        self.git("config", "core.filemode", "false")
+        self.git("config", "--local", "core.filemode", "false")
         self.assertTrue(backup.run_backup(self.root)["ok"])
         self.assertTrue(self.git("ls-tree", "HEAD", "run.sh").startswith("100755"))
         self.assertTrue(self.git("ls-tree", "HEAD", "notes.md").startswith("100644"))
@@ -203,7 +203,7 @@ class Disk(Base):
     def test_an_executable_mark_is_no_change_for_the_history(self):
         self.write("notes.md")
         self.assertTrue(history.snapshot(str(self.root))["committed"])
-        self.git("config", "core.filemode", "true", gd=".history")
+        self.git("config", "--local", "core.filemode", "true", gd=".history")
         os.chmod(self.root / "notes.md", 0o755)
         self.assertEqual(history.status(str(self.root))["files"], [])
         self.assertFalse(history.snapshot(str(self.root))["committed"])
@@ -214,7 +214,7 @@ class Disk(Base):
 class RestoredWhereCapitalsDoNotMatter(Base):
     """Two names that differ in capitals, brought to a disk with room for one."""
     def both(self, gd):
-        self.git("config", "core.ignorecase", "false", gd=gd)       # made where they do matter
+        self.git("config", "--local", "core.ignorecase", "false", gd=gd)       # made where they do matter
         for n in ("set-A.txt", "set-a.txt"):
             blob = subprocess.run(["git", f"--git-dir={self.root / gd}", "hash-object", "-w", "--stdin"],
                                   input=f"this is {n}\n", capture_output=True, text=True).stdout.strip()
