@@ -97,6 +97,33 @@ class Moved(Base):
         self.assertTrue(history.snapshot(home)["committed"])
         self.assertEqual(self.names(".history"), ["set-A.txt", "set-a.txt"])
 
+    def test_a_folder_git_refused_first_is_corrected_later(self):
+        # A moved folder often has another owner; allowing it leaves the config as it was.
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.moved()
+        self.write("set-a.txt", "set-A.txt")
+        with mock.patch.dict(os.environ, GIT_TEST_ASSUME_DIFFERENT_OWNER="1"):
+            self.assertFalse(backup.run_backup(self.root)["ok"])
+        self.assertEqual(self.git("config", "core.ignorecase"), "true")
+        r = backup.run_backup(self.root)
+        self.assertTrue(r["ok"], r["msg"])
+        self.assertEqual(self.names(), ["set-A.txt", "set-a.txt"])
+        self.assertEqual(self.git("config", "core.ignorecase"), "false")
+
+    def test_nothing_is_left_out_when_the_config_cannot_be_written(self):
+        self.write("set-a.txt")
+        for gd, run in ((".git", lambda: backup.run_backup(self.root)["ok"]),
+                        (".history", lambda: history.snapshot(str(self.root))["ok"])):
+            with self.subTest(gd):
+                self.assertTrue(run())
+                self.moved(gd)
+                (self.root / gd / "config.lock").touch()
+                self.write("set-A.txt")
+                self.assertTrue(run())
+                self.assertEqual(self.git("config", "core.ignorecase", gd=gd), "true")
+                self.assertEqual(self.names(gd), ["set-A.txt", "set-a.txt"])
+                (self.root / "set-A.txt").unlink()
+
     def test_an_unchanged_repository_is_not_written_to(self):
         self.write("set-a.txt")
         for gd, run in ((".git", lambda: backup.run_backup(self.root)["ok"]),
@@ -164,6 +191,22 @@ class Disk(Base):
         with mock.patch.object(git_disk, "keeps_exec_bit", return_value=False):
             self.assertTrue(backup.run_backup(self.root)["committed"])
         self.assertTrue(self.git("ls-tree", "HEAD", "run.sh").startswith("100755"))
+
+    def test_a_disk_that_refuses_the_mark_has_none(self):
+        f = self.root / "config"
+        self.assertIsNone(git_disk.keeps_exec_bit(f))
+        f.touch()
+        with mock.patch.object(os, "chmod", side_effect=PermissionError):
+            self.assertIs(git_disk.keeps_exec_bit(f), False)
+
+    @unittest.skipUnless(os.name == "posix", "needs a disk with executable marks")
+    def test_an_executable_mark_is_no_change_for_the_history(self):
+        self.write("notes.md")
+        self.assertTrue(history.snapshot(str(self.root))["committed"])
+        self.git("config", "core.filemode", "true", gd=".history")
+        os.chmod(self.root / "notes.md", 0o755)
+        self.assertEqual(history.status(str(self.root))["files"], [])
+        self.assertFalse(history.snapshot(str(self.root))["committed"])
 
 
 @unittest.skipUnless(shutil.which("git"), "git not installed")

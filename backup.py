@@ -446,8 +446,9 @@ def run_backup(root: Path, remote: str = "", export_hook=None) -> dict:
         # Said to this add only, not written: a person may have turned it off
         # in a repository of their own, for their own git.
         keeps = git_disk.keeps_exec_bit(root / ".git" / "config")
-        mode = [] if keeps is None else ["-c", f"core.filemode={'true' if keeps else 'false'}"]
-        add = _git(root, *mode, "add", "-A", timeout=LONG_S)
+        disk = [] if keeps is None else ["-c", f"core.filemode={'true' if keeps else 'false'}"]
+        disk += git_disk.case_option(root, ".git")      # the config may not have been writable
+        add = _git(root, *disk, "add", "-A", timeout=LONG_S)
         if add.returncode != 0:
             result["msg"] += "git add failed: " + (add.stderr or "").strip()[:200]
             return result

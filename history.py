@@ -119,7 +119,9 @@ def _git(home: str, *args: str, input_bytes: bytes | None = None, text: bool = T
          read: bool = False, timeout: int = 120) -> subprocess.CompletedProcess:
     argv = ["git", f"--git-dir={git_dir(home)}", f"--work-tree={home}",
             "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false",
-            "-c", "core.longpaths=true", "-c", f"user.email={EMAIL}", *args]
+            "-c", "core.longpaths=true", "-c", f"user.email={EMAIL}",
+            # Contents only: another disk's executable marks are no change of a file.
+            "-c", "core.filemode=false", *git_disk.case_option(home, DIR_NAME), *args]
     kw: dict = {"capture_output": True, "timeout": timeout, "creationflags": _NO_WINDOW,
                 "env": _env(read), "cwd": home}
     if text:

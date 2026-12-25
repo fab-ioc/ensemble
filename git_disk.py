@@ -24,7 +24,9 @@ _AGREED: dict[str, tuple] = {}
 
 def ignores_case(folder, name: str) -> bool | None:
     """Whether ``folder`` takes ``name``, an entry it holds, in other capitals
-    for the same entry; None when that cannot be told. Nothing is written."""
+    for the same entry; None when that cannot be told. Nothing is written.
+    It answers for ``folder``: Windows and ext4 can set this per folder, so one
+    below it may differ, and git has one setting for them all."""
     folder, other = str(folder), name.swapcase()
     try:
         os.lstat(os.path.join(folder, name))
@@ -36,6 +38,13 @@ def ignores_case(folder, name: str) -> bool | None:
         return not {name, other} <= set(os.listdir(folder))
     except OSError:
         return None
+
+
+def case_option(folder, name: str) -> list[str]:
+    """The disk's answer as options for one git command, which then is right
+    even where the config could not be corrected."""
+    disk = ignores_case(folder, name)
+    return [] if disk is None else ["-c", f"core.ignorecase={'true' if disk else 'false'}"]
 
 
 def fix_ignorecase(git: Callable, folder, git_dir_name: str) -> str:
@@ -57,8 +66,11 @@ def fix_ignorecase(git: Callable, folder, git_dir_name: str) -> str:
     now = seen()
     if now and _AGREED.get(config) == now:
         return ""
-    # Not --local: a person's global setting counts too. Unset means false.
-    r = git("config", "--type=bool", "--get", "core.ignorecase")
+    # --local: it fails (128) when git refuses the repository, as it does a moved
+    # folder with another owner; without it that looks like "unset" (1).
+    r = git("config", "--local", "--type=bool", "--get", "core.ignorecase")
+    if r.returncode not in (0, 1):
+        return "core.ignorecase not read: " + (r.stderr or "").strip()[:200]
     note = ""
     if ((r.stdout or "").strip() == "true") != disk:
         want = "true" if disk else "false"
@@ -74,14 +86,18 @@ def fix_ignorecase(git: Callable, folder, git_dir_name: str) -> str:
 
 def keeps_exec_bit(path) -> bool | None:
     """Whether the disk remembers that ``path``, a file of ours, is executable;
-    None when that cannot be told. Asked as ``git init`` does: the mark is
-    flipped and put back, the content and its time stay."""
+    None when it is not there. Asked as ``git init`` does: the mark is flipped
+    and put back, the content and its time stay. A refusal counts as no, as it
+    does for git: the marks recorded so far then stay."""
     try:
         before = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+    try:
+        os.chmod(path, before ^ stat.S_IXUSR)
         try:
-            os.chmod(path, before ^ stat.S_IXUSR)
             return stat.S_IMODE(os.stat(path).st_mode) == before ^ stat.S_IXUSR
         finally:
             os.chmod(path, before)
     except OSError:
-        return None
+        return False
