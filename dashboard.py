@@ -3844,8 +3844,10 @@ VISUAL_FIRST_NOTE = (
     "their order and dependencies, what is decided and what is open); Markdown may accompany it, "
     "never replace it. A PO's plan of tasks gets it from the hub when the plan picture is on: "
     "`PO Plan.html`, drawn from the board; link that by its name. Link a page, like any document, as "
-    "[its name](its absolute path). A UI choice for the CEO is "
-    "still ONE side-by-side PNG on the ask card.")
+    "[its name](its absolute path). Never give the person an "
+    "image file (PNG, JPEG) of a proposed screen, a chart, a diagram or a report: not a PNG of an "
+    "HTML page, and not an HTML page that only wraps screenshots. A UI choice for the CEO is ONE "
+    "HTML page with the choices side by side, linked on the ask card.")
 
 # Simple file names (GitHub issue 79, file_names.py): a new file's name never
 # needs encoding in a link. For POs and tasks alike; name_notes.py says it once
@@ -3871,7 +3873,7 @@ DOCUMENTS_NOTE = (
     "Your deliverable reports and design-decision notes go in the project's Documents folder "
     "(`project.documentsDir` in ensemble_get_task) as `<task ref>-<short-title>.html` (a page, for "
     "anything that can be shown) or `.md` (text), e.g. `ED-24-retry-policy.md`, or a folder "
-    "`<task ref>-<title>/` for several files (a drawing and its PNG too); link them in "
+    "`<task ref>-<title>/` for several files; link them in "
     "ensemble_report, each as [its name](its absolute path). TASK-HANDOVER.md and other working "
     "notes stay in your task folder. " + FILE_NAMES_NOTE + " " + VISUAL_FIRST_NOTE + " "
     + NO_WEB_ARTIFACT_NOTE)

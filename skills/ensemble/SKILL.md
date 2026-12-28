@@ -237,8 +237,7 @@ reference (`ref` in `ensemble_get_task`: the project's key and the task's
 number): `<ref>-<short-title>.html` for a page or `.md` for text (see *Visual
 first* below), e.g. `ED-26-where-our-tokens-go.html` (a measurement, shown) or
 `ED-31-retry-policy.md` (notes), or a folder `<ref>-<title>/` when there are
-several files or images (a drawing page and its PNG too:
-`ED-31-retry-policy/layout-options.html`). The project's Workspace opens on this folder, newest first, so the product owner finds it
+several files (`ED-31-retry-policy/layout-options.html`). The project's Workspace opens on this folder, newest first, so the product owner finds it
 there. Link it in your `ensemble_report` text. Working notes stay in your task
 folder: `TASK-HANDOVER.md`, `REVIEW-LOG.md`, scratch files, evidence nobody
 will read again.
@@ -264,8 +263,8 @@ was read as an anchor).
   use (`file_names.suggest`). It never renames anything itself; the rule is
   written once, in `file_names.py` (`is_simple`, `suggest`).
 
-**Visual first: an HTML page for what can be shown, Markdown for text** (P371,
-for tasks and POs alike). Prefer a visual.
+**Visual first: an HTML page for what can be shown, Markdown for text, never an
+image file** (P371, for tasks and POs alike). Prefer a visual.
 
 - Anything that can be shown (a plan, a roadmap or timeline, a sequence of
   tasks and their dependencies, an architecture or data flow, a comparison of
@@ -281,8 +280,16 @@ for tasks and POs alike). Prefer a visual.
   wider fixed `width`, columns wrap or stack when narrow (a grid with
   `minmax(0,…)` or a media query), and an inline SVG has a `viewBox` and
   `width:100%; height:auto` (a `min-width` where its text would get too small:
-  it then scrolls sideways in its own box). A PNG made from a drawing page is
-  still rendered at 1440px wide.
+  it then scrolls sideways in its own box).
+- **Never an image file for the person**: a proposed screen, a chart, a diagram
+  or a report is HTML or Markdown, never a PNG, JPEG or other image. Text in an
+  image cannot be selected or commented on, and it does not adapt to the width.
+  Two forms of the same mistake: a PNG made of an HTML page and linked in its
+  place or beside it (link the page), and an HTML page that only wraps
+  screenshots (draw the content in HTML, CSS and inline SVG). A screenshot you
+  take to check your own work stays in your task folder. A real picture is fine
+  inside a page where it is itself the subject: a capture's pictures, a photo,
+  a screenshot the person sent or of a fault as it looked.
 - Plain text that is not better shown (a spec, notes, a log, a long
   explanation) is **Markdown** (`.md`), as before.
 - **Every plan, without being asked** (P469), comes with a visual page: at
@@ -305,10 +312,8 @@ for tasks and POs alike). Prefer a visual.
 - Link the page in reports and chat by its name, like any document (see *How
   to link Ensemble things*).
 
-A UI choice put to the CEO is unchanged: ONE side-by-side PNG on the ask card,
-made from a static drawing page (an HTML file with no script, like any page
-here). That PNG is the picture of a question; this rule is
-about the documents the work leaves behind.
+A UI choice put to the CEO follows the same rule: ONE static HTML page with the
+choices side by side, linked by its name on the ask card, never a PNG of it.
 
 **Never publish to claude.ai** (the CEO's rule, P171, for tasks and POs alike):
 no claude.ai artifact, page or doc (the `Artifact` or Claude Docs tools), even
@@ -353,7 +358,7 @@ point at the wrong machine and show a long URL instead of a name).
 |---|---|---|
 | A file | `[app.py](C:\Users\alex\proj\src\app.py)`, `[app.py](/home/alex/proj/src/app.py)`: its name, linked to its absolute path | `app.py`, `src/app.py`, `` `src/app.py` ``, `[app.py](http://127.0.0.1:8765/fileview?path=C%3A%5C...)` |
 | A folder | `[Documents](/Users/alex/Projects/Shop/Documents/)`, `[src](C:\Users\alex\proj\src\)` | `Documents/`, `` `src/` `` |
-| A picture or page | `[Screen layout](/home/alex/proj/Documents/ED-12-screen-layout.png)` | `Documents/ED-12-screen-layout.png` |
+| A page | `[Screen layout](/home/alex/proj/Documents/ED-12-screen-layout.html)` | `Documents/ED-12-screen-layout.html` |
 | A document | `[ED-26 Where our tokens go](C:\Users\alex\proj\Documents\ED-26-where-our-tokens-go.html)` | `http://localhost:8765/fileview?path=<URL-encoded path>` |
 | A task | `#18` in your project, `ED-18` across projects | `room-1a2b3c4d`, `/?task=room-…` |
 | A point | `P123` | "the CEO's comment from this morning" |
