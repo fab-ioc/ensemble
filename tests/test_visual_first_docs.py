@@ -35,7 +35,8 @@ class ThePrompts(unittest.TestCase):
         for words in ("Prefer a visual", "HTML page, one self-contained static `.html` file in the Documents folder",
                       "inline SVG", "no scripts, no external loads, light theme, readable at phone width",
                       "is Markdown (`.md`)", "Every plan, without being asked, comes with such a page",
-                      "never replace it", "ONE side-by-side PNG"):
+                      "never replace it", "Never give the person an image file",
+                      "only wraps screenshots", "ONE HTML page with the choices side by side"):
             self.assertIn(words, text, f"{where}: {words}")
 
     def test_the_owner_note_names_both_kinds_and_keeps_p171(self):
@@ -62,12 +63,13 @@ class ThePrompts(unittest.TestCase):
                 self.assertIn(dashboard.NO_WEB_ARTIFACT_NOTE, ch)
 
     def test_the_skill(self):
-        i = SKILL.index("**Visual first: an HTML page for what can be shown, Markdown for text**")
+        i = SKILL.index("**Visual first: an HTML page for what can be shown, Markdown for text, never an\nimage file**")
         rule = SKILL[i:SKILL.index("**Never publish to claude.ai**", i)]
         for words in ("Prefer a visual", "**HTML page**", "`<ref>-<short-title>.html`", "inline SVG for diagrams",
                       "no scripts, no external loads", "light theme, readable at phone width",
                       "never a claude.ai Artifact", "**Markdown** (`.md`)", "**Every plan, without being asked**", "when the plan picture is on", "`PO Plan.html`",
-                      "it never replaces it", "by its name", "ONE side-by-side PNG on the ask card"):
+                      "it never replaces it", "by its name", "Never an image file for the person",
+                      "only wraps\n  screenshots", "ONE static HTML page with the\nchoices side by side", "never a PNG of it"):
             self.assertIn(words, rule, words)
         self.assertIn("`<ref>-<short-title>.html` for a page or `.md` for text (see *Visual\nfirst* below)", SKILL)
         self.assertIn("as `PO-<short-title>.html` for anything that\ncan be shown", SKILL, "the PO's own documents")

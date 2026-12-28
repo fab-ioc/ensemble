@@ -980,7 +980,7 @@ Under the least the visual keeps it and scrolls sideways in `main`, never the pa
 grows past its own width (`--img-w`, set on load). It follows a resize at once, with no script for a
 page and CSS alone for a picture at 100%. Markdown keeps its reading column (820px) and code its editor.
 A drawing page is fluid itself: no fixed page width, `min-width` and `max-width` with the same bounds,
-SVG by `viewBox` at `width: 100%`; its PNG is still rendered at 1440px wide.
+SVG by `viewBox` at `width: 100%`. The person gets the page itself, never a PNG of it.
 
 ### Panel zoom (#423)
 
