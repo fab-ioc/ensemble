@@ -512,6 +512,14 @@ class OneLook(Inbox):
             conn.set_trace_callback(None)
         self.assertEqual(asked, ["PRAGMA data_version"])
 
+    def test_a_chat_the_lists_read_first(self):
+        """The lists share the cards: once they have read a change, the database is as they saw it."""
+        db_inbox.room(A)
+        self.chat(A, msg(1, "user", "Go"), updatedAt=NOW + 5)
+        self.saved(A)
+        db_lists.rooms()
+        self.assertEqual(db_inbox.room(A)["updatedAt"], NOW + 5)
+
     def test_a_room_that_is_gone(self):
         self.assertIsNotNone(db_inbox.room(A))
         with db_inbox.one_look():

@@ -82,7 +82,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 ### agents/codex.py
 
 - **Lock between copies:** `_TRUST_LOCK`
-- Per copy, checked against its source: `_META_CACHE`, `_ROLLOUT_CACHE`, `_TABLES`
+- Per copy, checked against its source: `_META_CACHE`, `_ROLLOUT_CACHE`, `_TABLES`, `_LISTED`
 - Per copy, for a short time: `_FALLBACK_INDEX`
 - Per copy, its own work: `_FALLBACK_LOCK`
 
@@ -207,7 +207,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 ### db_inbox.py
 
 - Per copy, checked against its source: `_KEPT`
-- Per copy, its own work: `_PAUSED`
+- Per copy, its own work: `_PAUSED`, `_LOOK`
 
 ### db_lists.py
 
@@ -379,6 +379,10 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 - Per copy, its own work: `_TICK`
 - Per copy, for the reason below: `_CACHE`
 
+### peer_process.py
+
+- Per copy, checked against its source: `_PROXIES`
+
 ### permission_mode.py
 
 - Per copy, checked against its source: `_SEEN`
@@ -522,7 +526,7 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 
 - **Told to the others:** `state_db.saves`, `state_db.repaired`, `state_db.state`
 - **Lock between copies:** `_STATUS_LOCK`, `_ALONE`, `_COPY_ALONE`
-- Per copy, its own work: `_WRITER`, `_LAST`, `_NEXT_CHECK`, `_REPAIRS`, `_LOCK`
+- Per copy, its own work: `_WRITER`, `_LAST`, `_NEXT_CHECK`, `_REPAIRS`, `_STATUS_WRITES`, `_LOCK`
 - Per copy, set at the start: `LET_GO`, `AGAIN`
 - Per copy, for the reason below: `_STOP`, `_RUNNING`, `_COPYING`
 

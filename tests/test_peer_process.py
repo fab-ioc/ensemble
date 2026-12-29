@@ -281,6 +281,13 @@ class KnownProxy(unittest.TestCase):
         self.assertGreaterEqual(self.refused(), 59)
         self.assertGreaterEqual(self.refused(), 59, "no proxy is never remembered")
 
+    def test_a_remembered_program_that_is_no_proxy(self):
+        """It took another name while the full look read it."""
+        for name, holds in (("other", False), ("tailscaled", True)):
+            self.process(21, name, ROOT)
+            peer_process._PROXIES = (("21", "1000", name, ROOT),)
+            self.assertIs(peer_process._known_proxy_holds(ROOT), holds, name)
+
     def test_an_agent_connects_directly(self):
         """Also one that calls itself tailscaled: its socket is the hub's user's."""
         self.ask()
