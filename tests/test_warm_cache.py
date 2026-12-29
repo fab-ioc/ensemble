@@ -85,6 +85,31 @@ class WarmCacheTest(unittest.TestCase):
                 got = warm_cache.load(home, state)
                 self.assertEqual((got["sessions"]["300"], got["threads"]["index"]), ([{"id": "two"}], index))
 
+    def test_a_locked_database_is_not_taken_for_a_damaged_one(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td, \
+                mock.patch.object(warm_cache, "BUSY_S", 0.05):
+            home, state = Path(td), Path(td) / ".ensemble"
+            index = {"room-one": build("a")}
+            warm_cache.save(home, state, {"300": [{"id": "one"}]}, {}, {"index": index})
+            file = warm_cache.path(state)
+            removed = mock.patch.object(warm_cache, "_remove", side_effect=AssertionError("deleted"))
+            other = sqlite3.connect(file, isolation_level=None)
+            try:
+                other.execute("BEGIN EXCLUSIVE")
+                self.assertIsNone(warm_cache.load(home, state))
+                self.assertNotIn(str(file), warm_cache._ANEW)
+                other.execute("ROLLBACK")
+            finally:
+                other.close()
+            with removed:
+                warm_cache.save(home, state, {"300": [{"id": "two"}]}, {}, {"index": index})
+            self.assertEqual(warm_cache.load(home, state)["sessions"]["300"], [{"id": "two"}])
+            # Marked, but a later load reads it: the mark goes.
+            warm_cache._ANEW.add(str(file))
+            self.assertIsNotNone(warm_cache.load(home, state))
+            with removed:
+                warm_cache.save(home, state, {"300": [{"id": "three"}]}, {}, {"index": index})
+
     def rows_of(self, state):
         with sqlite3.connect(warm_cache.path(state)) as conn:
             rows = {(p, f, n): r for r, p, f, n in conn.execute("SELECT rowid, part, field, n FROM piece")}

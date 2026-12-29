@@ -103,6 +103,7 @@ def old_path(state: Path) -> Path:
     return state / "cache" / "restart-warm.json"
 
 
+BUSY_S = 5              # how long to wait for another hub that has the database
 PIECE = 200             # entries of a long list or dict kept in one row
 _SIG = "(sig)"          # the field of a chat's build that holds its signature
 _ROOM = "room/"
@@ -122,7 +123,16 @@ CREATE TABLE IF NOT EXISTS piece (part TEXT NOT NULL, field TEXT NOT NULL, n INT
 
 def _open(file: Path) -> sqlite3.Connection:
     # isolation_level None: the transactions are the ones written here.
-    return sqlite3.connect(file, timeout=5, isolation_level=None)
+    return sqlite3.connect(file, timeout=BUSY_S, isolation_level=None)
+
+
+def _locked(e: Exception) -> bool:
+    if not isinstance(e, sqlite3.OperationalError):
+        return False
+    code = getattr(e, "sqlite_errorcode", None)     # Python 3.11
+    if code is None:
+        return "is locked" in str(e)
+    return code & 0xFF in (5, 6)                    # SQLITE_BUSY, SQLITE_LOCKED
 
 
 def _remove(file: Path) -> None:
@@ -183,6 +193,9 @@ class _Save:
             at = (part, name, n)
             self.seen.add(at)
             held = self.held.get(at)
+            # Compared with the very objects of the last save: a balloon or
+            # its turn changed in place would look unchanged and never be
+            # written. A changed one must be a new object.
             if before is not None and held and held[0] == kind and some == (
                     before[n * PIECE:(n + 1) * PIECE] if kind == "list" else before):
                 continue
@@ -293,9 +306,12 @@ def load(home: Path, state: Path) -> dict | None:
         return _load_old(home, state)
     with _LOCK:
         try:
-            return _load(file, home)
-        except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
-            _ANEW.add(str(file))
+            got = _load(file, home)
+            _ANEW.discard(str(file))
+            return got
+        except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as e:
+            if not _locked(e):      # another hub has it: it is not damaged
+                _ANEW.add(str(file))
             return None
         except OSError:         # a .py locked while hashed
             return None

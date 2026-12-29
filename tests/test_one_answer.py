@@ -2,6 +2,7 @@
 waits gets an answer begun after it asked, and each page its own 304 or gzip."""
 import own_home  # noqa: F401  (first: this run gets its own home)
 import gzip
+import http.client
 import json
 import threading
 import time
@@ -243,3 +244,55 @@ def test_pages_that_share_an_answer_each_get_it_their_own_way(hub):
     assert (out["holds"][0], out["holds"][2]) == (304, b"")
     assert out["far"][1]["Content-Encoding"] == "gzip"
     assert gzip.decompress(out["far"][2]) == body
+
+
+def test_the_real_handler_shares_on_connections_that_stay_open(hub):
+    """Several pages at once, each asking twice on one kept-alive connection,
+    through the handler as it is: the second round is shared as the first."""
+    room = dashboard.chatroom.create_room("Kept connections", [])
+    rid = room["id"]
+    for i in range(20):
+        dashboard.chatroom.post_message(rid, "user", f"message {i}", to="all")
+    path = f"/api/room?id={rid}"
+    want = _plain(hub + path)[2]
+    real, lock, state = dashboard.Handler._made_answer, threading.Lock(), {}
+
+    def made(self):
+        with lock:
+            state["calls"] += 1
+            first = state["calls"] == 1
+        if first:
+            state["entered"].set()
+            assert state["go"].wait(20)
+        return real(self)
+
+    conns = [http.client.HTTPConnection(hub.split("//")[1], timeout=20) for _ in range(5)]
+    socks = []
+
+    def page(conn, out):
+        def run():
+            conn.request("GET", path)
+            r = conn.getresponse()
+            out.append((r.status, r.read()))
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+    with patch.object(dashboard.Handler, "protocol_version", "HTTP/1.1"), \
+            patch.object(dashboard.Handler, "_made_answer", made), \
+            patch.object(dashboard, "ONE_ANSWER", one_answer.OneAnswer()):
+        for _ in range(2):
+            _Counted.n, out = 0, []
+            state.update(calls=0, entered=threading.Event(), go=threading.Event())
+            ts = [page(conns[0], out)]
+            assert state["entered"].wait(20)
+            ts += [page(c, out) for c in conns[1:]]
+            waiting(4)
+            state["go"].set()
+            for t in ts:
+                t.join(20)
+            assert out == [(200, want)] * 5
+            assert state["calls"] == 2
+            socks.append([c.sock for c in conns])
+    for c in conns:
+        c.close()
+    assert None not in socks[0] and socks[0] == socks[1], "the same connections"

@@ -10198,6 +10198,7 @@ _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
 # Reads of a chat that several open pages ask alike at the same moment. Their
 # answer depends on the address alone, not on who asks (the gate is before it).
+# A route here answers only through _send_json: that is what is shared.
 ONE_ANSWER_GETS = frozenset({"/api/room", "/api/room/channel", "/api/room/thread", "/api/point/refs"})
 ONE_ANSWER = one_answer.OneAnswer()
 # Video captures (#510, captures.py; docs/captures.md).
@@ -24340,7 +24341,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _room_resume(self, data: dict) -> tuple[int, dict]:
         """/api/room/resume (see there) as (status, reply): a send of the
-        person's, and the quick answer to an ask, go this one way."""
+        person's, and the quick answer to an ask, go this one way. The reply
+        names the room by its id alone (ED-540: a large chat is 37 MB, sent
+        with every message); :meth:`_with_whole_room` puts the chat back."""
         rid, bad = http_task_id(data.get("roomId") or data.get("task") or "", data.get("projectId") or "")
         if bad:
             return (404, bad)
@@ -24497,7 +24500,15 @@ class Handler(BaseHTTPRequestHandler):
         return (200, {"ok": True, **result,
                       **({"send": sends.get(rid, key)} if text and key else {}),
                       **({"answered": {"mid": card[0], "n": card[1]}, "points": _points_view(rid)} if card else {}),
-                      "room": chatroom.get_room(rid)})
+                      "room": {"id": rid}})
+
+    @staticmethod
+    def _with_whole_room(reply: dict) -> dict:
+        """A reply of :meth:`_room_resume` with all the chat holds, as the
+        answers to a card's buttons have it."""
+        if "room" not in reply:
+            return reply
+        return {**reply, "room": chatroom.get_room(reply["room"]["id"])}
 
     def _box_answer(self, room_full: dict, answers, text: str, to: str, key: str) -> tuple[str, str, tuple | None]:
         """P409, #408: a message typed in the box after the person pressed a
@@ -29038,7 +29049,7 @@ class Handler(BaseHTTPRequestHandler):
                         asks.forget()
                 if code == 200:
                     points.refresh_close_ask_time(rid, mid, n, notice_key=key)
-                self._send_json(code, {**reply, "points": _points_view(rid)})
+                self._send_json(code, {**self._with_whole_room(reply), "points": _points_view(rid)})
                 return
             got = ((points.load(rid).get("asks") or {}).get(mid) or {}).get(str(n))
             if not isinstance(got, dict) or not got.get("closed") or time.time() - float(got.get("at") or 0) > 10:
@@ -29164,7 +29175,7 @@ class Handler(BaseHTTPRequestHandler):
                     points.unanswer_ask(rid, mid, n)
                 except Exception as e:  # noqa: BLE001
                     print(f"[asks] {rid}: answer not taken back: {e!r}", flush=True)
-            self._send_json(code, {**reply, "points": _points_view(rid)})
+            self._send_json(code, {**self._with_whole_room(reply), "points": _points_view(rid)})
             return
         if p == "/api/room/ask/undo":
             # Undo of a quick answer, offered for 10 s after it was sent
@@ -29234,7 +29245,7 @@ class Handler(BaseHTTPRequestHandler):
             code, reply = self._room_resume({"roomId": rid, "to": to, "key": "undo:" + key, "text": text})
             if code == 200 or reply.get("kept"):
                 points.undo_ask(rid, mid, n)
-            self._send_json(code, {**reply, "followUp": True, "points": _points_view(rid)})
+            self._send_json(code, {**self._with_whole_room(reply), "followUp": True, "points": _points_view(rid)})
             return
         if p == "/api/room/roles":
             # Assign/clear team roles on an existing room's agents:
