@@ -6,7 +6,11 @@ import own_home  # noqa: F401  (first: this run gets its own home)
 import contextlib
 import io
 import json
+import os
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import types
@@ -128,6 +132,22 @@ class Installs(ByItself):
 
 
 REAL_ROUNDTRIP = db_lists._roundtrip
+
+
+class TheProgram(unittest.TestCase):
+    def test_it_loads_on_the_settings_an_older_version_saved(self):
+        """The settings are read while dashboard.py is still loading."""
+        self.assertEqual(dashboard._READ_KEYS, {s: c.key for s, (_n, c, _d) in dashboard.READ_SETTINGS.items()})
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home) / ".ensemble"
+            state.mkdir()
+            (state / "settings.json").write_text(older_dump())
+            (state / state_db.STATUS_NAME).write_text('{"lists": {"switched": {"at": 1}}}')
+            env = {**os.environ, "HOME": home, "USERPROFILE": home, "ENSEMBLE_PTY_PREFLIGHT": "1"}
+            p = subprocess.run([sys.executable, "-c", "import dashboard as d; "
+                                "print(d.load_settings()['database'], *d._choices(d._saved_settings()))"],
+                               cwd=Path(dashboard.__file__).parent, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.stdout.split()[-2:], ["True", "readListsFrom"], p.stderr)
 
 
 class InstallsOfOneOnTheList(Installs):

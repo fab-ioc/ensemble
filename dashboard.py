@@ -2678,6 +2678,8 @@ _SETTINGS_LOCK = copies.RLock("settings")
 # any save, so there a default is no choice. This one leaves out what nobody
 # chose, and says with the mark that what is there was chosen.
 _OLD_DEFAULTS = {"database": False, "readListsFrom": "files", "readInboxFrom": "files", "readChatsFrom": "files"}
+# Their names in the database's status. Not from READ_SETTINGS: the settings are read while this file is still loading.
+_READ_KEYS = {"readListsFrom": "lists", "readInboxFrom": "inbox", "readChatsFrom": "chats"}
 _CHOICES_MARK = "databaseChoices"
 # In every settings.json an older version with a "database" saved; hardly all in one written by hand.
 _WRITTEN_WHOLE = frozenset(("openMode", "agentModels", "hubId", "experimental", "agentsOff", "pinnedProjects",
@@ -2717,7 +2719,7 @@ def _choices(saved: dict | None) -> dict:
             return k in noted
         if k == "database":
             return any(status.get(x) for x in ("copy", "import", "catchUp", "lastCheck"))
-        of = status.get(READ_SETTINGS[k][1].key)
+        of = status.get(_READ_KEYS[k])
         return isinstance(of, dict) and not of.get("refused")
     return {k: v for k, v in out.items() if v != _OLD_DEFAULTS[k] or chosen(k)}
 
