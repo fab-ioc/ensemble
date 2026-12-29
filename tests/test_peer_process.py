@@ -9,7 +9,10 @@
   kernel's socket table, by tailscaled's uid and not the hub's counts as a
   request from another machine; an unknown owner, a closed socket (TIME_WAIT
   reads as uid 0), the hub's own uid and an agent are still refused, whatever
-  headers they send (#432).
+  headers they send (#432);
+* the proxy found once is read again at each use, never believed: a restarted
+  one, its pid under another program, none at all or an unreadable /proc answer
+  as a look at every process does (#536).
 """
 from __future__ import annotations
 
@@ -133,6 +136,7 @@ class TailnetProxy(unittest.TestCase):
         with mock.patch.object(peer_process.sys, "platform", "linux"), \
              mock.patch.object(peer_process.os, "getuid", lambda: ME, create=True), \
              mock.patch.object(peer_process, "_linux_tcp_rows", lambda *a: list(rows)), \
+             mock.patch.object(peer_process, "_PROXIES", ()), \
              mock.patch.object(peer_process, "_linux_proxy_uids", lambda: set(proxy_uids)), \
              mock.patch.object(peer_process, "_posix_owners", lambda c: list(owners)), \
              mock.patch.object(peer_process, "_posix_processes", lambda: dict(procs or PROCS)):
@@ -179,6 +183,162 @@ class TailnetProxy(unittest.TestCase):
             self.assertIn(os.getuid(), peer_process._linux_proxy_uids())
         with mock.patch.object(peer_process, "PROXY_EXES", {"no-such-program-here"}):
             self.assertEqual(peer_process._linux_proxy_uids(), set())
+
+
+class KnownProxy(unittest.TestCase):
+    """The proxy found once is where the next look starts, and is read again
+    each time. A /proc of files: 60 processes, tailscaled (root) one of them.
+    Each answer is also asked without the memory: they never differ."""
+
+    CLIENT = ("127.0.0.1", 41000)
+    PROXY = 50
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.proc = Path(tmp.name)
+        for pid in range(1, 61):
+            self.process(pid, f"program-{pid}", ME)
+        self.process(self.PROXY, "tailscaled", ROOT)
+        self.rows, self.owners, self.procs, self.opened = [(*self.CLIENT, *HUB, ROOT)], [], PROCS, []
+        for target, name, val in (
+                (peer_process, "_PROC", str(self.proc)), (peer_process, "_PROXIES", ()),
+                (peer_process.sys, "platform", "linux"),
+                (peer_process, "_linux_tcp_rows", lambda *a: list(self.rows)),
+                (peer_process, "_posix_owners", lambda c: list(self.owners)),
+                (peer_process, "_posix_processes", lambda: dict(self.procs))):
+            p = mock.patch.object(target, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(peer_process.os, "getuid", lambda: ME, create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+        def opens(path, *a, **k):
+            self.opened.append(str(path))
+            return open(path, *a, **k)
+        p = mock.patch.object(peer_process, "open", opens, create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def process(self, pid, name, uid, start=1000):
+        d = self.proc / str(pid)
+        d.mkdir(exist_ok=True)
+        (d / "comm").write_text(name + "\n", encoding="utf-8")
+        (d / "stat").write_text(f"{pid} ({name}) S 1 " + "0 " * 17 + f"{start} 0 0\n", encoding="utf-8")
+        (d / "status").write_text(f"Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n", encoding="utf-8")
+
+    def gone(self, pid):
+        d = self.proc / str(pid)
+        for f in d.iterdir():
+            f.unlink()
+        d.rmdir()
+
+    def ask(self, agents=frozenset()) -> tuple[str, int]:
+        """The answer and the files opened for it."""
+        self.opened.clear()
+        why = peer_process.from_agent(self.CLIENT, HUB, set(agents))
+        n, known = len(self.opened), peer_process._PROXIES
+        with mock.patch.object(peer_process, "_PROXIES", ()):
+            self.assertEqual(peer_process.from_agent(self.CLIENT, HUB, set(agents)), why, "as a look at them all")
+        peer_process._PROXIES = known
+        return why, n
+
+    def refused(self, agents=frozenset()) -> int:
+        why, n = self.ask(agents)
+        self.assertTrue(why.startswith("cannot tell which program sent it"), why)
+        return n
+
+    def test_the_second_answer_costs_three_files(self):
+        why, n = self.ask()
+        self.assertEqual(why, "")
+        self.assertGreater(n, 60)
+        self.assertEqual(self.ask(), ("", 3))
+
+    def test_the_proxy_was_restarted(self):
+        self.ask()
+        self.gone(self.PROXY)
+        self.process(61, "tailscaled", ROOT, start=2000)
+        why, n = self.ask()
+        self.assertEqual(why, "")
+        self.assertGreater(n, 60, "looked at them all")
+        self.assertEqual(self.ask(), ("", 3))
+        self.process(61, "tailscaled", ROOT, start=3000)
+        self.assertGreater(self.ask()[1], 60, "another start under the same pid: looked at them all")
+
+    def test_its_pid_is_another_programs_now(self):
+        for name, uid, start in (("sshd", ROOT, 2000), ("sshd", ROOT, 1000), ("tailscaled", ME, 2000),
+                                 ("tailscaled", 1001, 1000)):
+            with self.subTest(name=name, uid=uid, start=start):
+                self.process(self.PROXY, "tailscaled", ROOT)
+                self.assertEqual(self.ask()[0], "")
+                self.process(self.PROXY, name, uid, start)
+                self.assertGreater(self.refused(), 60)
+
+    def test_no_proxy_runs(self):
+        self.ask()
+        self.gone(self.PROXY)
+        self.assertGreaterEqual(self.refused(), 59)
+        self.assertGreaterEqual(self.refused(), 59, "no proxy is never remembered")
+
+    def test_an_agent_connects_directly(self):
+        """Also one that calls itself tailscaled: its socket is the hub's user's."""
+        self.ask()
+        self.rows = [(*self.CLIENT, *HUB, ME)]
+        self.assertEqual(self.refused(), 0, "nobody can name it")
+        self.owners, self.procs = [320], PROCS
+        self.assertIn("agent's process (310)", self.ask({310})[0])
+        self.procs = {**PROCS, 320: (310, "tailscaled")}
+        self.process(20, "tailscaled", ME)
+        peer_process._linux_proxy_uids()
+        self.assertIn("agent's process (310)", self.ask({310})[0])
+        self.owners = []
+        self.refused({310})
+
+    def test_an_agent_after_the_proxy_on_the_same_port(self):
+        """The connection is judged anew: nothing is kept of a port."""
+        self.assertEqual(self.ask()[0], "")
+        self.rows, self.owners = [(*self.CLIENT, *HUB, ME)], [420]
+        self.assertIn("agent's process (400)", self.ask()[0])
+
+    def test_another_users_socket_is_not_the_proxys(self):
+        self.ask()
+        self.rows = [(*self.CLIENT, *HUB, 1001)]
+        self.assertGreater(self.refused(), 60)
+
+    def test_an_unreadable_proc(self):
+        self.ask()
+        real = peer_process.open
+
+        def refuses(path, *a, **k):
+            real(path, *a, **k).close()
+            raise PermissionError(path)
+        with mock.patch.object(peer_process, "open", refuses, create=True):
+            self.refused()
+        with mock.patch.object(peer_process, "_PROC", str(self.proc / "none")):
+            self.refused()
+        for torn in ("", "50 (tailscaled) S 1", "no brackets"):
+            with self.subTest(torn=torn):
+                (self.proc / str(self.PROXY) / "stat").write_text(torn, encoding="utf-8")
+                why, n = self.ask()
+                self.assertEqual(why, "", "as today: its name and user can be read")
+                self.assertGreater(n, 60)
+
+    def test_a_name_with_brackets_and_spaces(self):
+        self.process(self.PROXY, "a) S 1 (b", ROOT)
+        self.assertEqual(peer_process._linux_process("50"), ("50", "1000", "a) S 1 (b", ROOT))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc")
+    def test_the_real_proc_reads_the_same(self):
+        with mock.patch.object(peer_process, "_PROC", "/proc"):
+            pid, start, name, uid = peer_process._linux_process(str(os.getpid()))
+            self.assertEqual(name, Path("/proc/self/comm").read_text(encoding="utf-8").strip())
+            self.assertEqual(uid, os.stat("/proc/self").st_uid)
+            self.assertTrue(start.isdigit() and int(start) > 0)
+            with mock.patch.object(peer_process, "PROXY_EXES", {name}):
+                self.assertIn(uid, peer_process._linux_proxy_uids())
+                self.assertTrue(peer_process._known_proxy_holds(uid))
+                self.assertFalse(peer_process._known_proxy_holds(uid + 1))
 
 
 if __name__ == "__main__":

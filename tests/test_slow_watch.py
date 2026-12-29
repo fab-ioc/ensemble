@@ -83,6 +83,26 @@ class SlowWatch(unittest.TestCase):
             self.assertEqual(rows[1:3], ["GET /api/room1", "GET /api/room0"])
             self.assertRegex(rows[3], "^busy-[ab]")
 
+    def test_a_thread_that_ends_during_the_look_is_still_counted(self):
+        """Even when a new thread gets its Python id at once."""
+        def works_first():
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                sum(range(2000))
+        with mock.patch.object(slow_watch, "USED_S", 0.1):
+            t = threading.Thread(target=works_first, name="works-first", daemon=True)
+            t.start()
+            self.addCleanup(threading.Thread.join, t)
+            starts = threading.Timer(0.6, self.busy, ("comes-later",))
+            starts.start()
+            self.addCleanup(starts.join)
+            line = slow_watch.look(1.0)
+        self.assertFalse(t.is_alive())
+        self.assertRegex(line, r"works-first \d.*works_first")
+        self.assertRegex(line, r"comes-later \d.*spins_here")
+        if os.path.isdir(slow_watch._TASKS):
+            self.assertRegex(line, r"works-first 0\.[1-9]")
+
     def test_no_ids_or_paths_of_a_thread_name(self):
         self.busy("reader room-1a2b3c /home/someone 77")
         words = slow_watch.look(0.3)
@@ -118,6 +138,20 @@ class SlowWatch(unittest.TestCase):
             slow_watch.run()
         self.assertEqual(slept, [.5, .5, 60.0, .5, 60.0])
         self.assertEqual(said, ["[held] x", "[held] not recorded: RuntimeError"])
+
+    def test_a_print_that_fails_does_not_end_it(self):
+        """A log that cannot be written (a full disk) for one line."""
+        slept = []
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) == 4:
+                raise SystemExit
+        with mock.patch.object(slow_watch.time, "sleep", sleep), \
+                mock.patch.object(slow_watch, "once", lambda skip: "[held] x"), \
+                mock.patch("builtins.print", side_effect=OSError("no space")), self.assertRaises(SystemExit):
+            slow_watch.run()
+        self.assertEqual(slept, [.5, 60.0, .5, 60.0])
 
 
 if __name__ == "__main__":

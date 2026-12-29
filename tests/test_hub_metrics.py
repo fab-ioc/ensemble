@@ -34,6 +34,7 @@ class RouteOf(unittest.TestCase):
         self.assertEqual(hub_metrics.route_of("GET", "/api/tasks/18"), "GET /api/tasks/:id")
         self.assertEqual(hub_metrics.route_of("GET", "/static/app.js?v=3"), "GET /static/*")
         self.assertEqual(hub_metrics.route_of("GET", "/session"), "GET /session")
+        self.assertEqual(hub_metrics.route_of("GET", "/api/file-at/home/someone/Notes/secret.md"), "GET /api/file-at/*")
         self.assertEqual(hub_metrics.route_of("GET", "/wp-login.php"), "GET other")
 
     def test_routes_are_capped(self):
