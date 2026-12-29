@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -100,6 +101,20 @@ class Screens(test_tidy_hub._Hub):
         self.press(t, ".td-dlg [data-td=undo]")
         self.says(t, "Everything is back in its place.")
         self.assertTrue((self.docs / "#5 Speed.md").exists())
+
+    def test_an_undo_that_misses_a_file_says_so(self):
+        self.doc("#5 Speed.md")
+        self.assertEqual(self.prepared(self.model)["error"], "")
+        t = self.tree()
+        self.press(t, ".td-note [data-td=open]")
+        self.press(t, ".td-dlg [data-td=approve]")
+        self.says(t, "Tidied up.")
+        kept = tidy.archived(str(self.docs))
+        self.assertEqual([r["rel"] for r in kept], ["#5 Speed.md"])
+        os.unlink(kept[0]["path"])
+        self.press(t, ".td-dlg [data-td=undo]")
+        self.says(t, "Undone, but not everything is back in its place.")
+        self.says(t, "#5 Speed.md")
 
     def test_what_was_left_out_or_went_wrong_is_said(self):
         self.doc("#5 Speed.md", "The password: Sonnenschein opens it")

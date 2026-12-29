@@ -542,16 +542,20 @@ def undo(home: str, docs_dir: str, *, plan_lock: ContextManager | None = None) -
                 except OSError as e:
                     problems.append(f"{w['path']}: {e.strerror or e}")
                 _save(folder, run)
+        lost = []
         for it in run["items"]:
             if it["state"] in ("moved", "planned"):
                 try:
-                    _bring_back(run, it, folder)
+                    # moved, and neither here nor there (an undo cut short may have brought it back): gone, and no other undo finds it
+                    if not _bring_back(run, it, folder) and it["state"] == "moved" and not os.path.lexists(os.path.join(run["docs"], it["rel"])):
+                        it["state"] = "deleted"
+                        lost.append(f"{it['rel']}: it is no longer in the archive")
                 except OSError as e:
                     problems.append(f"{it['rel']}: {e.strerror or e}")
         if not problems:
             run["state"] = "undone"
         _save(folder, run)
-        return {**run, "id": rid, "problems": problems}
+        return {**run, "id": rid, "problems": problems + lost}
 
 
 def empty(docs_dir: str, home: str, *, sources: bool = False) -> dict:

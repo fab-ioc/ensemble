@@ -429,6 +429,18 @@ class PutBack(Base):
             self.assertEqual(self.undo()["problems"], ["ROADMAP.md: its earlier text is not in the archive"])
         self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# New plan\n")
 
+    def test_a_document_that_is_gone_from_the_archive_is_named_and_the_undo_ends(self):
+        run = self.apply()
+        folder = self.home / tidy.ARCHIVE / run["id"] / "Documents"
+        gone, back = [i["rel"] for i in run["items"] if i["state"] == "moved" and (folder / i["rel"]).is_file()][:2]
+        (folder / gone).unlink()
+        (folder / back).rename(self.docs / back)                 # as an undo cut short leaves it
+        got = self.undo()
+        self.assertEqual(got["problems"], [f"{gone}: it is no longer in the archive"])
+        self.assertEqual(got["state"], "undone")
+        with self.assertRaisesRegex(tidy.Refused, "no tidy-up to undo"):
+            self.undo()
+
     def test_restore_one(self):
         run = self.apply()
         got = tidy.restore(str(self.docs), run["id"], "#3 Shots")

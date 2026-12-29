@@ -749,6 +749,7 @@ class Checks(unittest.TestCase):
         for t in ("the password is asked again", "token: the one of the hub", "`GITHUB_TOKEN` is set", "secret: see docs/keys-2026-12.md"):
             self.assertEqual(tidy_check.clean(t), t)
         self.assertEqual(tidy_check.clean("password: Sonnenschein"), f"password: {tidy_check.WORD_GONE}")
+        self.assertEqual(tidy_check.clean("| password | Sonnenschein |"), f"| password | {tidy_check.WORD_GONE} |")
 
     def test_what_is_nowhere(self):
         with tempfile.TemporaryDirectory() as d:
