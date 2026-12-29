@@ -832,8 +832,8 @@ class TheSetting(with_lists._Rooms):
             for other in ("side", "files"):
                 self.settings(**({off: other} if off else {}))
                 self.assertEqual(dashboard.chats_leave_memory(), off is None)
-        self.settings(experimental=False)
-        self.assertFalse(dashboard.chats_leave_memory())
+        self.settings(experimental=False)               # the database is for everyone
+        self.assertTrue(dashboard.chats_leave_memory())
 
     def test_the_settings_are_read_once_for_it(self):
         self.settings()

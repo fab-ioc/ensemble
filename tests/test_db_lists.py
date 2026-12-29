@@ -722,6 +722,7 @@ class TheSetting(Hub):
         return st, body.get("message", "")
 
     def test_the_choices(self):
+        dashboard.save_settings({"database": False})
         self.assertEqual(self.reads(), "files")
         self.assertEqual(self.put("side"), (409, "Saving to a database as well is off."))
         self.assertEqual(self.put("files")[0], 200)

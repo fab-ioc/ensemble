@@ -1200,17 +1200,16 @@ class TheSetting(Hub):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_off_by_default_and_only_with_experimental(self):
-        self.assertIs(dashboard.load_settings()["database"], False)
-        st, body = self.req("PUT", "/api/settings", {"database": True})
-        self.assertEqual((st, body["message"]), (403, dashboard.DATABASE_REFUSAL))
-        self.assertEqual(self.req("PUT", "/api/settings", {"database": True, "experimental": True})[0], 200)
-        self.assertEqual(self.switched, [(True, True)])
+    def test_on_by_default_with_experimental_or_without(self):
+        self.assertIs(dashboard.load_settings()["database"], True)
+        self.assertEqual(self.req("PUT", "/api/settings", {"experimental": True})[0], 200)
         self.assertEqual(self.req("PUT", "/api/settings", {"experimental": False})[0], 200)
-        self.assertEqual(self.switched[1:], [(False, False)])
-        self.assertEqual(self.req("PUT", "/api/settings", {"database": False})[0], 200)     # off is always taken
+        self.assertEqual(self.switched, [(True, False)] * 2)
+        self.assertEqual(self.req("PUT", "/api/settings", {"database": False})[0], 200)
         self.assertIs(dashboard.load_settings()["database"], False)
         self.allowed = False
+        self.assertEqual(self.req("PUT", "/api/settings", {"database": True})[0], 200)
+        self.assertEqual(self.switched[2:], [(False, False), (True, True)])
         self.assertNotIn("database", dashboard.settings_for_page())
 
     def test_page_or_po_only(self):
@@ -1220,6 +1219,7 @@ class TheSetting(Hub):
         self.assertEqual(self.switched, [])
 
     def test_check_and_start(self):
+        dashboard.save_settings({"database": False})
         st, body = self.req("POST", "/api/database", {"do": "check"})
         self.assertEqual((st, body["message"]), (409, "Saving to a database as well is off."))
         dashboard.save_settings({"experimental": True, "database": True})

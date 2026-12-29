@@ -309,7 +309,7 @@ class DatabaseSettingTests(unittest.TestCase):
         state = base / "state"
         for d in (state, base / "EnsembleProjects", base / "transcripts", base / "cs"):
             d.mkdir()
-        (state / "settings.json").write_text(json.dumps({experimental.SETTING: True}))
+        (state / "settings.json").write_text(json.dumps({experimental.SETTING: True, "database": False}))      # on by itself: a person switched it off
         calls: list = []
         now: dict = {"state": "off"}
 
