@@ -39,12 +39,49 @@ class SlowWatch(unittest.TestCase):
     def test_the_busy_thread_and_its_function_come_first(self):
         t = self.busy("Thread-7 room-1a2b /home/someone")
         self.open[t.ident] = (time.monotonic() - 3, "GET /api/inbox")
-        with mock.patch.object(slow_watch, "look", lambda real=slow_watch.look: real(0.4)):
-            line = slow_watch.once()
+        began = time.monotonic()
+        line = slow_watch.once()
+        self.assertLess(time.monotonic() - began, slow_watch.OVER_S, "LOOK_S is read when it looks")
         self.assertTrue(line.startswith("[held] 1 open for 2 s or more, the longest GET /api/inbox 3."), line)
         if os.path.isdir(slow_watch._TASKS):
             first = line.split(" s: ", 1)[1]
             self.assertRegex(first, r"^GET /api/inbox 0\.[1-9]\d s in \d+ turns \(test_slow_watch\.spins_here")
+
+    def waiting(self, name, on):
+        def waits_here():
+            on.wait(20)
+        t = threading.Thread(target=waits_here, name=name, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+        self.addCleanup(on.set)
+        return t
+
+    def test_a_request_that_waits_is_said_beside_the_one_that_holds_it(self):
+        """More threads than a line holds, idle and busy ones, and a request
+        that uses no processor: it waits for a lock."""
+        on = threading.Event()
+        idle = [self.waiting(f"idle-{'abcdefgh'[n]}", on) for n in range(slow_watch.THREADS_MAX + 2)]
+        now = time.monotonic()
+        # A stream is open for long by nature: no slow request.
+        for t in idle[:slow_watch.THREADS_MAX]:
+            self.open[t.ident] = (now - 900, "GET /api/pty/stream")
+        for n, ago in enumerate((3, 5)):
+            self.open[self.waiting(f"asked-{n}", on).ident] = (now - ago, f"GET /api/room{n}")
+
+        def said():
+            line = slow_watch.once(("/api/pty/stream",))
+            rows = line.split(" s: ", 1)[1].split("; ")
+            self.assertLessEqual(len(rows), slow_watch.THREADS_MAX)
+            return [" ".join(r.split(" ")[:2]) for r in rows]
+        with mock.patch.object(slow_watch, "_TASKS", "/nowhere"):       # macOS, Windows
+            self.assertEqual(said()[:2], ["GET /api/room1", "GET /api/room0"])
+        if os.path.isdir(slow_watch._TASKS):
+            for n in range(2):
+                self.busy(f"busy-{'ab'[n]}")
+            rows = said()
+            self.assertRegex(rows[0], "^busy-[ab]")
+            self.assertEqual(rows[1:3], ["GET /api/room1", "GET /api/room0"])
+            self.assertRegex(rows[3], "^busy-[ab]")
 
     def test_no_ids_or_paths_of_a_thread_name(self):
         self.busy("reader room-1a2b3c /home/someone 77")

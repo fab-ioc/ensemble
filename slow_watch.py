@@ -2,8 +2,9 @@
 
 A ``[slow]`` line says that an answer waited, not for whom. When a request has
 been open for OVER_S, this thread notes for LOOK_S where every thread is, and
-what each used of the processor from the first look to the last, then says the
-busiest ones by function. Afterwards it rests for REST_S, so a bad hour gives a
+what each used of the processor from the first look to the last, then says by
+function the busiest one, the slow requests (one that waits for a lock uses no
+processor) and the next busiest. Afterwards it rests for REST_S, so a bad hour gives a
 few dozen lines at most. While nothing is slow it looks at one small dict twice
 a second.
 
@@ -27,7 +28,7 @@ LOOK_S = 3.0
 STEP_S = 0.05
 REST_S = 60.0
 EVERY_S = 0.5
-THREADS_MAX = 6             # the busiest, in a line
+THREADS_MAX = 6             # in a line
 PLACES_MAX = 3              # where each was most
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _TASKS = "/proc/self/task"
@@ -81,9 +82,15 @@ def kind(name: str) -> str:
     return re.match(r"[a-z_]*(?:-[a-z_]+)?", name)[0] or "thread"
 
 
-def look(look_s: float = LOOK_S, step_s: float = STEP_S) -> str:
-    """Watch every thread for ``look_s``; the busiest in words."""
+def look(look_s: float | None = None, step_s: float = STEP_S, skip: tuple = ()) -> str:
+    """Watch every thread for ``look_s`` (LOOK_S); in words the busiest, then
+    the slow requests, the longest first, then the others by their work.
+    ``skip``: as in slow_now."""
+    look_s = LOOK_S if look_s is None else look_s
     me = threading.get_ident()
+    asked = {ident: (at, route) for ident, (at, route) in list(hub_metrics._OPEN.items())
+             if route.split(" ", 1)[-1] not in skip}
+    slow = {ident: o for ident, o in asked.items() if time.monotonic() - o[0] >= OVER_S}
     began, before = time.monotonic(), used()
     places: dict[int, collections.Counter] = {}
     whose: dict[int, str] = {}
@@ -107,12 +114,20 @@ def look(look_s: float = LOOK_S, step_s: float = STEP_S) -> str:
             continue
         cpu, turns = after.get(t.native_id, (0.0, 0))
         cpu0, turns0 = before.get(t.native_id, (0.0, 0))
-        rows.append((cpu - cpu0, turns - turns0, whose.get(t.ident) or kind(t.name), places.get(t.ident) or collections.Counter()))
-    rows.sort(key=lambda r: (-r[0], -sum(r[3].values())))
+        opened = slow.get(t.ident)
+        who = opened[1] if opened else whose.get(t.ident) or kind(t.name)
+        at = places.get(t.ident) or collections.Counter()
+        # Without processor times (macOS, Windows) a request goes before the
+        # threads that only wait for work.
+        order = (opened is None, opened[0] if opened else 0.0, cpu0 - cpu, t.ident not in asked, -sum(at.values()))
+        rows.append((cpu - cpu0, turns - turns0, who, at, order))
+    rows.sort(key=lambda r: r[4])
+    busiest = max(rows, key=lambda r: r[0], default=None)
+    if busiest and busiest[0] > 0:          # what held the others, whoever it is
+        rows.remove(busiest)
+        rows.insert(0, busiest)
     said = []
-    for cpu, turns, who, at in rows[:THREADS_MAX]:
-        if not at and cpu < 0.05:
-            continue
+    for cpu, turns, who, at, _ in [r for r in rows if r[3] or r[0] >= 0.05][:THREADS_MAX]:
         where = ", ".join(f"{p} {100 * n // looks}%" for p, n in at.most_common(PLACES_MAX))
         said.append(f"{who} {cpu:.2f} s in {turns} turns" + (f" ({where})" if where else ""))
     return f"in {took:.1f} s, {len(rows)} threads, computed {sum(max(0.0, r[0]) for r in rows):.1f} s: " + "; ".join(said)
@@ -124,7 +139,7 @@ def once(skip: tuple = ()) -> str | None:
     if not slow:
         return None
     took, route = slow[0]
-    return f"[held] {len(slow)} open for {OVER_S:.0f} s or more, the longest {route} {took:.1f} s; {look()}"
+    return f"[held] {len(slow)} open for {OVER_S:.0f} s or more, the longest {route} {took:.1f} s; {look(skip=skip)}"
 
 
 def run(skip: tuple = ()) -> None:
