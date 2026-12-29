@@ -13,17 +13,18 @@ every address that starts that way.
   something of its own. `/api/room/channel` and `/api/room/thread` can save the
   chat's threads and with that type a notice to the PO, `/api/history/status`
   can create the history repository, `/api/notify` and `/api/notify/status`
-  create the push key at first use.
+  create the push key at first use, `/api/tidy` goes on writing answers that a
+  restart cut short.
 - **write**: changes something, or makes the hub do something.
 - **stream**: sent in pieces, as they come or as the client takes them.
 
 | Batch | Read | Write | Stream | All |
 |---|---|---|---|---|
 | B3 (#500) | 3 | 0 | 1 | 4 |
-| B5 (#502) | 111 | 0 | 0 | 111 |
-| B6 (#503) | 0 | 126 | 0 | 126 |
+| B5 (#502) | 114 | 0 | 0 | 114 |
+| B6 (#503) | 0 | 135 | 0 | 135 |
 | B7 (#504) | 1 | 10 | 3 | 14 |
-| All | 115 | 136 | 4 | 255 |
+| All | 118 | 145 | 4 | 267 |
 
 ## B3 (#500)
 
@@ -127,6 +128,9 @@ every address that starts that way.
 | GET | `/api/task/refs` | read |
 | GET | `/api/theme-colors` | read |
 | GET | `/api/themes` | read |
+| GET | `/api/tidy` | read |
+| GET | `/api/tidy/archive` | read |
+| GET | `/api/tidy/proposal` | read |
 | GET | `/api/update-check` | read |
 | GET | `/api/update-status` | read |
 | GET | `/api/usage` | read |
@@ -275,6 +279,15 @@ every address that starts that way.
 | POST | `/api/slack/resume` | write |
 | POST | `/api/slack/share` | write |
 | POST | `/api/theme` | write |
+| POST | `/api/tidy/answer` | write |
+| POST | `/api/tidy/approve` | write |
+| POST | `/api/tidy/cancel` | write |
+| POST | `/api/tidy/decide` | write |
+| POST | `/api/tidy/discard` | write |
+| POST | `/api/tidy/later` | write |
+| POST | `/api/tidy/prepare` | write |
+| POST | `/api/tidy/restore` | write |
+| POST | `/api/tidy/undo` | write |
 | POST | `/mcp` | write |
 | PUT | `/api/backup/now` | write |
 | PUT | `/api/jira-links/*` | write |

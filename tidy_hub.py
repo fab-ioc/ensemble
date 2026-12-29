@@ -355,12 +355,111 @@ def _prepare(project: dict, stop: Callable[[], bool]) -> dict:
 
 def approve(project: dict, seen: str) -> dict:
     """Carry out the proposal the person saw. What waits or runs is looked at again now."""
-    pid = project["id"]
+    _may_approve(project["id"], seen)
+    return _approve(project, seen)
+
+
+def _may_approve(pid: str, seen: str) -> None:
     if status(pid)["running"] or _waiting(proposal(pid)):
         raise tidy.Refused("The proposal is being changed. Look at it again when that is done.")
     with _LOCK:
-        run = tidy.apply(_seen(pid, seen), seen, held=held(project), open_tasks=[t["no"] for t in open_tasks(project)],
+        _seen(pid, seen)
+
+
+def _approve(project: dict, seen: str) -> dict:
+    pid = project["id"]
+    holds, tasks = held(project), [t["no"] for t in open_tasks(project)]    # slow: not under the lock
+    with _LOCK:
+        run = tidy.apply(_seen(pid, seen), seen, held=holds, open_tasks=tasks,
                          title_of=title_of(project), places=_d.protected_places())
         _file(pid).unlink(missing_ok=True)
     changes.note("tasks", pid)
     return run
+
+
+# --- what the page asks for ------------------------------------------------------------
+
+QUIET_FROM = 40         # new documents before the quiet line shows, and again after "Not now"
+
+
+def _docs(project: dict) -> str:
+    return _d.project_documents_dir(project, persist=False)
+
+
+def _counts(run: dict) -> dict:
+    """A run as the page tells it."""
+    moved = [i for i in run["items"] if i["state"] == "moved"]
+    return {"id": run["id"], "at": run["at"], "state": run["state"], "archived": len(moved),
+            "written": sum(w["state"] == "written" for w in run["writes"]),
+            "skipped": [{"rel": x.get("rel") or x.get("path"), "why": x.get("why", "")}
+                        for x in (*run["items"], *run["writes"]) if x["state"] == "skipped"],
+            "problems": run.get("problems") or []}
+
+
+def state(project: dict) -> dict:
+    """Small, for a page that asks each second while a job runs. ``run`` is the
+    tidy-up that Undo would put back; ``quiet``: show the line that says how
+    many documents are new."""
+    pid, docs = project["id"], _docs(project)
+    live = [r for r in tidy.runs(docs) if r.get("state") != "undone"]
+    new, later, p = tidy.new_entries(docs), _read(_file(pid, "-later")), proposal(pid)
+    run = live[-1] if live else None
+    said = later.get("new", 0) if later.get("run") == (run["id"] if run else "") else 0
+    job = status(pid)
+    return {**job, "new": new, "run": _counts(run) if run else None, "archived": len(tidy.archived(docs)),
+            "quiet": new - said >= QUIET_FROM and not p and not job["running"],
+            "proposal": {"digest": p["digest"], "at": p["at"]} if p else None}
+
+
+def _later(project: dict) -> None:
+    """"Not now": the line stays away until as many again are new."""
+    docs = _docs(project)
+    live = [r for r in tidy.runs(docs) if r.get("state") != "undone"]
+    _keep(_file(project["id"], "-later"), {"new": tidy.new_entries(docs), "run": live[-1]["id"] if live else ""}, project["id"])
+
+
+def _undo(project: dict) -> dict:
+    with _LOCK:
+        run = tidy.undo(_d.project_home(project, create=False), _docs(project))
+    changes.note("tasks", project["id"])
+    return run
+
+
+def _in_background(pid: str, kind: str, fn: Callable[[], dict]) -> None:
+    if not _start(pid, kind, lambda stop: {"run": _counts(fn())}):
+        raise tidy.Refused(BUSY)
+
+
+def act(project: dict, what: str, data: dict) -> dict:
+    """One thing the person does on the page (POST /api/tidy/<what>). Answers
+    :func:`state`; what takes long goes on in the background. Raises tidy.Refused."""
+    pid, seen = project["id"], str(data.get("seen") or "")
+    if what == "prepare":
+        if not prepare(project):
+            raise tidy.Refused(BUSY)
+    elif what == "cancel":
+        cancel(pid)
+    elif what == "decide":
+        decide(pid, seen, str(data.get("rel") or ""), str(data.get("action") or ""), str(data.get("into") or ""))
+    elif what == "answer":
+        n = data.get("n")
+        if not isinstance(n, int) or isinstance(n, bool):
+            raise tidy.Refused("Name the question.")
+        answer(pid, seen, {n: str(data.get("text") or "")})
+    elif what == "discard":
+        discard(pid)
+    elif what == "approve":
+        _may_approve(pid, seen)
+        _in_background(pid, "approve", lambda: _approve(project, seen))
+    elif what == "undo":
+        if proposal(pid):
+            raise tidy.Refused("A new proposal waits. Approve or discard it first.")
+        _in_background(pid, "undo", lambda: _undo(project))
+    elif what == "restore":
+        tidy.restore(_docs(project), str(data.get("run") or ""), str(data.get("rel") or ""))
+        changes.note("tasks", pid)
+    elif what == "later":
+        _later(project)
+    else:
+        raise tidy.Refused("There is no such action.")
+    return state(project)

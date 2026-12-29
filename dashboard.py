@@ -55,6 +55,7 @@ import front_door
 import sys
 import tempfile
 import tidy
+import tidy_find
 import tidy_hub
 import threading
 import time
@@ -23886,6 +23887,22 @@ class Handler(BaseHTTPRequestHandler):
                                   "intervalMin": bs.get("backupIntervalMin", 60),
                                   "enabled": bool(bs.get("backupEnabled"))})
             return
+        if p in ("/api/tidy", "/api/tidy/proposal", "/api/tidy/archive"):
+            # ?project=<id>: its tidy-up (#539): what runs and waits, the
+            # proposal whole, or what is in the archive (&q= to search it).
+            q = parse_qs(u.query)
+            proj = find_project(q.get("project", [""])[0].strip())
+            if proj is None:
+                self._send_json(404, {"error": "no_such_project"})
+                return
+            if p == "/api/tidy":
+                self._send_json(200, tidy_hub.state(proj))
+            elif p == "/api/tidy/proposal":
+                self._send_json(200, {"proposal": tidy_hub.proposal(proj["id"])})
+            else:
+                self._send_json(200, {"rows": tidy_find.search(project_documents_dir(proj, persist=False),
+                                                               q.get("q", [""])[0][:200])})
+            return
         if p == "/api/prune":
             # Freeing disk space (#260): the preview, the deletion's progress
             # and its result, and the retention rule's last run.
@@ -28586,6 +28603,23 @@ class Handler(BaseHTTPRequestHandler):
                                                           "message": msg or "A preview or a deletion is already running."})
                 return
             self._send_json(200, prune_state())
+            return
+        if p in ("/api/tidy/prepare", "/api/tidy/cancel", "/api/tidy/decide", "/api/tidy/answer", "/api/tidy/discard",
+                 "/api/tidy/approve", "/api/tidy/undo", "/api/tidy/restore", "/api/tidy/later"):
+            # {projectId, ...}: a project's tidy-up (#539, tidy_hub.act). It moves
+            # documents and costs tokens: only the dashboard page, never an agent.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            proj = find_project(str(data.get("projectId") or "").strip())
+            if proj is None:
+                self._send_json(404, {"error": "no_such_project"})
+                return
+            try:
+                self._send_json(200, tidy_hub.act(proj, p.rpartition("/")[2], data))
+            except tidy.Refused as e:
+                self._send_json(409, {"error": "refused", "message": str(e)})
             return
         if p == "/api/history/restore":
             # {projectId, rev, path}: put an old version back. A write, so only

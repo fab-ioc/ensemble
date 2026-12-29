@@ -20,6 +20,7 @@ import points  # noqa: E402
 import tidy  # noqa: E402
 import tidy_find  # noqa: E402
 import tidy_hub  # noqa: E402
+import test_documents_project  # noqa: E402
 from test_points import _World  # noqa: E402
 from test_tidy_read import Model  # noqa: E402
 
@@ -119,6 +120,95 @@ class Facts(_Hub):
         self.assertEqual([(d["id"], d["text"], d["label"]) for d in got],
                          [("C1", "Put the list on the left, always.", "said in #1"),
                           ("C2", "Is it good? -> Yes", "answered in #1")])
+
+
+class Page(_Hub):
+    """What the page asks for, over HTTP."""
+    call = test_documents_project.Hub.call
+    json_call = test_documents_project.Hub.json_call
+    page_headers = test_documents_project.Hub.page_headers
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(dashboard.Handler, "_agent_peer", lambda h: "")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def get(self, what="", more=""):
+        status, body = self.json_call("GET", f"/api/tidy{what}?project={self.pid}{more}")
+        self.assertEqual(status, 200, body)
+        return body
+
+    def do(self, what, status=200, **data):
+        got, body = self.json_call("POST", f"/api/tidy/{what}", {"projectId": self.pid, **data}, self.page_headers())
+        self.assertEqual(got, status, body)
+        return body
+
+    def end(self):
+        tidy_hub.JOB._thread.join(30)
+        return self.get()
+
+    def test_from_the_proposal_to_undo(self):
+        self.doc("#1 Inbox.md")
+        self.doc("#5 Speed.md", "Ten times faster.")
+        self.use(Model())
+        s = self.get()
+        self.assertEqual((s["new"], s["proposal"], s["run"], s["archived"], s["running"]), (2, None, None, 0, ""))
+        self.do("prepare")
+        s = self.end()
+        self.assertEqual(s["last"]["error"], "")
+        p = self.get("/proposal")["proposal"]
+        self.assertEqual(s["proposal"]["digest"], p["digest"])
+        self.assertTrue(all(w["text"] for w in p["writes"]))
+        s = self.do("decide", seen=p["digest"], rel="#5 Speed.md", action="keep")
+        self.assertIn("changed", self.do("approve", 409, seen=p["digest"])["message"])
+        s = self.do("decide", seen=s["proposal"]["digest"], rel="#5 Speed.md", action="archive")
+        self.do("answer", 409, seen=s["proposal"]["digest"], n=True, text="x")
+        s = self.do("answer", seen=s["proposal"]["digest"], n=0, text="This one.")
+        s = self.end()
+        self.assertEqual(self.get("/proposal")["proposal"]["questions"][0]["answer"], "This one.")
+        self.do("approve", seen=s["proposal"]["digest"])
+        s = self.end()
+        self.assertEqual((s["last"]["error"], s["proposal"], s["new"]), ("", None, 0))
+        self.assertEqual((s["run"]["archived"], s["run"]["skipped"], s["last"]["run"]["id"]), (2, [], s["run"]["id"]))
+        self.assertFalse((self.docs / "#5 Speed.md").exists())
+        self.assertEqual([r["rel"] for r in self.get("/archive", "&q=faster")["rows"]], ["#5 Speed.md"])
+        self.do("restore", run=s["run"]["id"], rel="#5 Speed.md")
+        self.assertTrue((self.docs / "#5 Speed.md").exists())
+        self.assertIn("not in the archive", self.do("restore", 409, run=s["run"]["id"], rel="#5 Speed.md")["message"])
+        self.do("undo")
+        s = self.end()
+        self.assertEqual((s["last"]["kind"], s["last"]["error"], s["run"], s["archived"]), ("undo", "", None, 0))
+        self.assertEqual({f.name for f in self.docs.iterdir()}, {"#1 Inbox.md", "#5 Speed.md"})
+        self.do("undo")
+        self.assertIn("no tidy-up to undo", self.end()["last"]["error"])
+
+    def test_undo_waits_for_the_proposal_and_discard_takes_it_away(self):
+        self.doc("#1 Inbox.md")
+        self.prepared()
+        self.assertIn("Approve or discard", self.do("undo", 409)["message"])
+        self.assertIsNone(self.do("discard")["proposal"])
+
+    def test_the_quiet_line_and_not_now(self):
+        with mock.patch.object(tidy_hub, "QUIET_FROM", 3):
+            for i in range(2):
+                self.doc(f"a{i}.md")
+            self.assertFalse(self.get()["quiet"])
+            self.doc("a2.md")
+            self.assertTrue(self.get()["quiet"])
+            self.assertFalse(self.do("later")["quiet"])
+            self.doc("a3.md")
+            self.doc("a4.md")
+            self.assertFalse(self.get()["quiet"])
+            self.doc("a5.md")
+            self.assertTrue(self.get()["quiet"])
+
+    def test_only_the_page_may_act(self):
+        for what in ("prepare", "cancel", "decide", "answer", "discard", "approve", "undo", "restore", "later"):
+            got, body = self.json_call("POST", f"/api/tidy/{what}", {"projectId": self.pid})
+            self.assertEqual((got, body["error"]), (403, "page_only"), what)
+        self.assertEqual(self.json_call("GET", "/api/tidy?project=proj-nope")[0], 404)
+        self.assertEqual(self.json_call("POST", "/api/tidy/undo", {"projectId": "x"}, self.page_headers())[0], 404)
 
 
 class DocumentsProject(_Hub):
