@@ -106,6 +106,7 @@ import agent_hooks
 import artifact_guard
 # Notifications on the person's devices (Web Push, #359).
 import notify
+import one_answer
 # A Claude model at its own limit: seen, remembered, seated around (ED-159).
 import model_limit
 import provider_retry
@@ -10195,6 +10196,10 @@ _FILE_NAME_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1,
                        *(f"lpt{i}" for i in range(1, 10))}
 _FILES_PATH_MAX = 1024
 _UPLOAD_CHUNK = 1024 * 1024
+# Reads of a chat that several open pages ask alike at the same moment. Their
+# answer depends on the address alone, not on who asks (the gate is before it).
+ONE_ANSWER_GETS = frozenset({"/api/room", "/api/room/channel", "/api/room/thread", "/api/point/refs"})
+ONE_ANSWER = one_answer.OneAnswer()
 # Video captures (#510, captures.py; docs/captures.md).
 CAPTURE_GETS = frozenset({"/api/captures", "/api/captures/status", "/api/captures/video",
                           "/api/captures/tools", "/api/captures/transcript", "/api/captures/room",
@@ -22705,6 +22710,25 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, code: int, payload):
         hub_metrics.checkpoint()        # #485: nobody to send it to: not encoded
         body = json.dumps(payload, default=chat_log.plain).encode()
+        if self._making:
+            self._making.append((code, body))
+        else:
+            self._send_body(code, body)
+
+    # The answer being made for every page that asks the same (one_answer.py):
+    # what _send_json is given goes here instead of to this page.
+    _making: list | None = None
+
+    def _made_answer(self) -> tuple[int, bytes]:
+        self._making = [None]
+        try:
+            self.do_GET()
+            return self._making[-1]
+        finally:
+            self._making = None
+
+    def _send_body(self, code: int, body: bytes):
+        """JSON as it goes to this page: by the copy it holds and what it reads."""
         etag = weak_etag(body) if self._revalidates(code) else ""
         if etag and etag_matches(self.headers.get("If-None-Match"), etag):
             self.send_response(304)
@@ -22858,6 +22882,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/", "/startup", "/api/health", "/api/platform", "/api/version",
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
+            return
+        if p in ONE_ANSWER_GETS and not self._making:
+            self._send_body(*ONE_ANSWER.get(self.path, self._made_answer))
             return
         if p in CAPTURE_GETS and experimental.enabled():
             self._captures_get(p, u)            # #510; off: an unknown address
