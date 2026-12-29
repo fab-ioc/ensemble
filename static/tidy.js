@@ -255,7 +255,7 @@
     return title + `<div class="td-body td-pad">
       <p>Ensemble goes through every document and every decision. What is still true goes into one documentation, which becomes the Roadmap. What is obsolete goes to the archive.</p>
       <p>You see all of it first. Nothing happens before you approve, and one Undo puts everything back.</p>
-      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time takes the longest and uses the most of your plan: about a quarter of an hour for 500 documents.`}</p></div>`
+      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time takes the longest and uses the most of your plan: about half an hour for 500 documents.`}</p></div>`
       + acts(s.busy ? 'Another initiative is being tidied up now.' : '', big('prepare', 'Prepare', 'primary', s.busy));
   }
   function doneHtml(l) {
