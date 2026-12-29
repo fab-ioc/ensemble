@@ -562,6 +562,8 @@ when [several copies of the hub](copies.md) serve one state (#498). Listed on
 ### warm_cache.py
 
 - Per copy, set at the start: `_CODE_VERSION`
+- Per copy, checked against its source: `_HELD` (by the mark each save leaves in the database)
+- Per copy, its own work: `_ANEW`, `_LOCK`
 
 ### webpush.py
 
