@@ -716,6 +716,7 @@ def leave(folder: Path, *keys: str) -> None:
     with _SWITCH_LOCK:
         for key in keys or ("lists",):
             _SWITCHING.pop(key, None)
+            _UNWRITTEN.pop((str(folder), key), None)
             if _lists_status(folder, key):
                 _put_status(folder, key, switched=None, refused=None, tries=None)
 

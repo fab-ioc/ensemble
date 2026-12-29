@@ -54,7 +54,8 @@ another setting is saved before that (an open page saves its theme by itself),
 the unreadable file is kept beside the new one as
 `settings.json.unreadable-<date>-<time>`, and the new one says
 `"database": false`, as the old one may have. To have the database on again,
-take that line out and start Ensemble again.
+copy your other lines (such as `readListsFrom`) from the kept file, take
+`"database": false` out and start Ensemble again.
 
 The hub never changes a value that is written there. Take the line out again and
 the hub decides by itself once more. `state.sqlite3` can be deleted while

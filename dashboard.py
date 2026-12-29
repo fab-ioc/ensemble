@@ -2723,7 +2723,12 @@ def _keep_unreadable() -> None:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     names = (SETTINGS_FILE.with_name(f"{_UNREADABLE}{stamp}{more}") for more in ("", *(f"-{n}" for n in range(2, 100))))
     kept = next(p for p in names if not p.exists())
-    durable.write_tmp(kept, text)
+    try:
+        durable.write_tmp(kept, text)
+    except OSError:
+        with contextlib.suppress(OSError):
+            kept.unlink()           # cut off, and the next save would leave another
+        raise
     with contextlib.suppress(OSError):
         shutil.copymode(SETTINGS_FILE, kept)
     print(f"[settings] settings.json could not be read; it is kept as {kept.name}", flush=True)
@@ -2739,8 +2744,8 @@ def _database_settings_problem() -> str:
     except OSError as e:
         return f"settings.json cannot be opened ({e})."
     return (f"An earlier settings.json could not be read and is kept as {kept}. What it said of the database is not "
-            "known, so the database is off. To have it on, take \"database\": false out of settings.json, "
-            "and start Ensemble again.") if kept else ""
+            "known, so the database is off. To have it on, copy your other lines (such as readListsFrom) from the kept "
+            "file into settings.json, take \"database\": false out of it, and start Ensemble again.") if kept else ""
 
 
 def _written_by_older(saved: dict) -> bool:

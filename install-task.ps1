@@ -107,8 +107,14 @@ switch ($Action) {
         try {
           $existing = Get-Content $settingsFile -Raw -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop
           $existing.PSObject.Properties | ForEach-Object { $ht[$_.Name] = $_.Value }
-        } catch {}
+        } catch {
+          # Never saved over: a person typed it, and it may say "database": false.
+          $ht = $null
+          Write-Warning "$settingsFile cannot be read ($_). It is left as it is and Jira is not set: correct the file and run this again."
+        }
       }
+    }
+    if ($JiraBase -and $null -ne $ht) {
       $ht['jiraEnabled'] = $true
       $ht['jiraBase'] = $JiraBase
       if ($JiraPrefixes) {

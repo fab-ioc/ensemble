@@ -366,6 +366,7 @@ class ASettingsFileThatCannotBeRead(ByItself):
                     self.look()
                 self.assertEqual(state_db.health(self.dir)["state"], "off")
                 self.assertIn("is kept as settings.json.unreadable-", dashboard.database_health()["settings"])
+                self.assertIn("readListsFrom", dashboard.database_health()["settings"])
         dashboard.save_settings({"theme": "light"})
         self.assertEqual(self.kept(), sorted(texts))            # once each
         saved = self.saved_file()
@@ -384,10 +385,15 @@ class ASettingsFileThatCannotBeRead(ByItself):
     def test_a_file_that_cannot_be_kept_is_not_saved_over(self):
         text = self.TEXTS["a missing comma"]
         dashboard.SETTINGS_FILE.write_bytes(text)
-        with mock.patch.object(dashboard.durable, "write_tmp", side_effect=OSError("planted")), \
-                self.assertRaises(OSError):
-            dashboard.save_settings({"theme": "dark"})
+        def full(tmp, _text):
+            tmp.write_bytes(text[:5])
+            raise OSError("planted")
+        with mock.patch.object(dashboard.durable, "write_tmp", full):
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    dashboard.save_settings({"theme": "dark"})
         self.assertEqual(dashboard.SETTINGS_FILE.read_bytes(), text)
+        self.assertEqual(self.kept(), [])           # nothing cut off stays behind
 
     def test_health_answers_when_the_file_cannot_be_opened(self):
         dashboard.SETTINGS_FILE.write_text("{}")
@@ -447,6 +453,17 @@ class NotSaved(ByItself):
         self.assertLessEqual(self.tries(db_lists, "_put_status", mock.Mock(side_effect=OSError("planted"))), 1)
         self.assertIn(1, [d["tries"] for d in db_lists._UNWRITTEN.values()])        # one try, held in memory
         self.assertIn("planted", dashboard.database_health()["lists"]["refused"]["why"])        # and shown
+        db_lists.leave(self.dir, *KEYS)             # the person chose
+        self.assertNotIn("refused", dashboard.database_health()["lists"])
+
+
+class TheWindowsInstaller(unittest.TestCase):
+    def test_a_settings_file_that_cannot_be_read_is_left_alone(self):
+        """Read, not run: there is no PowerShell here."""
+        text = (Path(dashboard.__file__).parent / "install-task.ps1").read_text(encoding="utf-8")
+        part = text[text.index("if ($JiraBase)"):text.index("Out-File -Encoding utf8 $settingsFile")]
+        self.assertNotIn("catch {}", part)
+        self.assertLess(part.index("$ht = $null"), part.index("if ($JiraBase -and $null -ne $ht)"))
         self.assertFalse(db_lists._SWITCHING)
 
 
