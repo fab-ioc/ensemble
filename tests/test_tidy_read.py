@@ -55,6 +55,8 @@ class Model:
             return answer("", error="too busy")
         if "THE PLAN AS IT IS" in prompt:
             return answer("# Roadmap\n\n## Now\n\n- It runs. [R1][T4]\n- Invented.\n%%%\nCHANGED: old [R1] -> new [P1]")
+        if re.search(r"(?m)^C1 \|", prompt):         # an answer to a question, to be written into the text
+            return answer("# Inbox\n\nAs answered. [C1]\n%%%\n")
         return answer("# Inbox\n\nOne list. [D1]\nof all [P1]\n\n- Made up.\n- From nowhere [D55].\n\n## Empty\n\n%%%\n"
                       "QUESTION: Is it one list or two? [D1]\n")
 

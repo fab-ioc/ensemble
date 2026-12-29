@@ -322,6 +322,7 @@ _WRITE_SYSTEM = (
     "Nothing else there; leave it empty when there is none.")
 _ID = re.compile(r"\[((?:[CDPRT]\d+[a-z]?)(?:\s*[,;]\s*[CDPRT]\d+[a-z]?)*)\]")
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
+_LABEL = re.compile(r"\([^()\n]{2,60}, \d{4}-\d\d-\d\d\)")          # as _label writes it
 
 
 def _blocks(text: str) -> list[str]:
@@ -338,9 +339,15 @@ def _blocks(text: str) -> list[str]:
     return out
 
 
-def checked(text: str, known: dict[str, str], old_links: set[str] = frozenset()) -> tuple[str, list[str], int]:
+def _cited(text: str) -> set[str]:
+    """The sources a finished text names: its links and its (P12, 2026-11-30)."""
+    return set(_LINK.findall(text)) | set(_LABEL.findall(text))
+
+
+def checked(text: str, known: dict[str, str], old: set[str] = frozenset()) -> tuple[str, list[str], int]:
     """``text`` with its ids drawn as ``known`` says, without the pieces that
-    name no known source. Returns (text, the ids used, how many pieces went)."""
+    name no known source: an id, or one that the text named before (``old``).
+    Returns (text, the ids used, how many pieces went)."""
     used, dropped, out = [], 0, []
     for b in _blocks(text):
         table_head = re.match(r"\s*\|", b) and (re.fullmatch(r"[\s|:-]+", b) or not (out and out[-1].lstrip().startswith("|")))
@@ -349,7 +356,7 @@ def checked(text: str, known: dict[str, str], old_links: set[str] = frozenset())
             continue
         ids = [i for m in _ID.finditer(b) for i in re.split(r"\s*[,;]\s*", m.group(1))]
         good = [i for i in ids if i in known]
-        if not good and not old_links & set(_LINK.findall(b)):
+        if not good and not old & _cited(b):
             dropped += 1
             continue
         used += good
@@ -411,14 +418,14 @@ def write(g: dict, docs: dict[str, dict], decisions: dict[str, dict], ask: Calla
     more = ""
     old_body = old.partition("\n## Sources\n")[0]
     if old:
-        more = " and the document as it is now, whose lines end with links to their sources: keep those links"
+        more = " and the document as it is now, whose lines end with their sources, as links or like (P12, 2026-11-30): keep those as they are"
         prompt += "\n\nTHE DOCUMENT AS IT IS NOW\n" + old_body
     r = ask(WRITER, prompt, _WRITE_SYSTEM.replace("{more}", more).replace("{words}", "900"), 600)
     spend.add(WRITER, r)
     body, changed, qs = _after(_written(r))
     known = {d: link(docs[d]["rel"], _short(docs[d])) for d in g["sources"]} \
         | {p: _label(decisions[p]) for p in g["decisions"] if p in decisions}
-    text, _used, dropped = checked(body, known, set(_LINK.findall(old_body)))
+    text, _used, dropped = checked(body, known, _cited(old_body))
     if not re.search(r"(?m)^(?!#)\S", text):
         raise Stopped("nothing in the answer named its source")
     if not text.startswith("# "):
@@ -433,8 +440,8 @@ def write(g: dict, docs: dict[str, dict], decisions: dict[str, dict], ask: Calla
 
 def _named(s: str, known: dict[str, str]) -> str:
     s = _ID.sub(lambda m: " ".join(known.get(i, "") for i in re.split(r"\s*[,;]\s*", m.group(1))), s)
-    # C ids are this run's own: they say nothing to the person
-    s = re.sub(r"\bC\d+\b", lambda m: known.get(m.group(0)) or m.group(0), s)
+    # C and D ids are this run's own: they say nothing to the person
+    s = re.sub(r"\b[CD]\d+\b", lambda m: known.get(m.group(0)) or m.group(0), s)
     return _once(s)[:600].strip()
 
 
@@ -458,9 +465,13 @@ def _asked_once(questions: list[dict]) -> list[dict]:
     return out
 
 
+LISTED = "## Current documents\n"
+
+
 def write_roadmap(old: str, tasks: list[dict], decisions: list[dict], ask: Callable, spend: Spend,
                   docs_name: str = "Documents", new: list[dict] = ()) -> dict:
     """The current plan, out of the plan as it is, the board and the decisions."""
+    old = old.partition("\n" + LISTED)[0]               # the list is made again below
     pieces = [b for b in re.split(r"\n(?=\s*(?:[-*+]|\d+[.)])\s|#|\s*\n)", old) if b.strip()]
     src, size = [], 0
     for n, b in enumerate(pieces, 1):
@@ -478,7 +489,7 @@ def write_roadmap(old: str, tasks: list[dict], decisions: list[dict], ask: Calla
     r = ask(WRITER, prompt, _WRITE_SYSTEM.replace("{more}", more).replace("{words}", "1200"), 600)
     spend.add(WRITER, r)
     body, changed, qs = _after(_written(r))
-    known = {f"R{n}": "" for n in range(1, len(src) + 1)} | {f"T{t['no']}": f"(#{t['no']})" for t in tasks} \
+    known = {f"R{n}": " ".join(dict.fromkeys(_LABEL.findall(b))) for n, b in enumerate(src, 1)} | {f"T{t['no']}": f"(#{t['no']})" for t in tasks} \
         | {p["id"]: _label(p) for p in decisions}
     text, _used, dropped = checked(body, known)
     if not re.search(r"(?m)^(?!#)\S", text):
@@ -486,7 +497,7 @@ def write_roadmap(old: str, tasks: list[dict], decisions: list[dict], ask: Calla
     if not text.startswith("# "):
         text = "# Roadmap\n\n" + text
     if new:
-        text += "\n## Current documents\n\n" + "\n".join(
+        text += "\n" + LISTED + "\n" + "\n".join(
             f"- {link(w['path'], w['title'], quote(docs_name) + '/')}" for w in new) + "\n"
     return {"path": tidy.ROADMAP, "title": "The plan", "text": text, "dropped": dropped,
             "sources": [tidy.ROADMAP], "changed": [_named(c, known) for c in changed],
@@ -605,20 +616,43 @@ def note_of(p: dict, rel: str, notes: dict[str, dict]) -> dict | None:
     return note if note and not note.get("empty") else None
 
 
-def add(p: dict, rel: str, into: str, notes: dict[str, dict], ask: Callable) -> dict:
-    """The proposal with ``rel`` merged into ``into``, whose text is written
-    again with the facts of ``rel``. Raises Stopped when that does not work."""
+def add(p: dict, rel: str, into: str, notes: dict[str, dict], ask: Callable, spend: Spend) -> dict:
+    """The text ``into`` of the proposal written again with the facts of ``rel``
+    (:func:`put` puts it in). Raises Stopped when that does not work."""
     note, w = note_of(p, rel, notes), next(w for w in p["writes"] if w["path"] == into)
     if note is None:
-        raise Stopped(f"“{rel}” has no text that can be merged")
-    spend, it = Spend(), next(i for i in p["items"] if i["rel"] == rel)
+        raise Stopped(f"“{rel}” has no text that can be merged.")
+    it = next(i for i in p["items"] if i["rel"] == rel)
     docs = {"D1": {"rel": rel, "no": it.get("no"), "at": _when(p["docs"], rel), "note": note}}
-    new = write({"path": into, "title": w["title"], "about": "", "sources": ["D1"], "decisions": []},
-                docs, {}, ask, spend, w["text"])
-    q = tidy.decide(p, rel, tidy.MERGE, into)
-    q["writes"] = [{**x, "text": new["text"], "sources": list(dict.fromkeys(x["sources"] + [rel])),
-                    "changed": x["changed"] + new["changed"], "dropped": x["dropped"] + new["dropped"]}
-                   if x is w else x for x in q["writes"]]
-    q["questions"] = q["questions"] + [{"text": t, "about": into, "sources": []} for t in new["questions"]]
+    return write({"path": into, "title": w["title"], "about": "", "sources": ["D1"], "decisions": []},
+                 docs, {}, ask, spend, w["text"])
+
+
+def text_for(p: dict, q: dict) -> str:
+    """The text of the proposal that a question is about; "" when none is."""
+    paths = {w["path"]: w for w in p["writes"]}
+    if q["about"] in paths:
+        return q["about"]
+    held = [w for w in p["writes"] if w["path"] != tidy.ROADMAP and set(q["sources"]) & set(w["sources"])]
+    return held[0]["path"] if held else tidy.ROADMAP if tidy.ROADMAP in paths else ""
+
+
+def settle(p: dict, path: str, said: list[dict], tasks: list[dict], ask: Callable, spend: Spend) -> dict:
+    """The text ``path`` of the proposal written again with the answers to its
+    questions: ``said`` as decisions, [{id, at, text, label}]."""
+    w = next(w for w in p["writes"] if w["path"] == path)
+    if path == tidy.ROADMAP:
+        return write_roadmap(w["text"], tasks, said, ask, spend, os.path.basename(p["docs"]),
+                             [x for x in p["writes"] if x is not w])
+    return write({"path": path, "title": w["title"], "about": "", "sources": [], "decisions": [d["id"] for d in said]},
+                 {}, {d["id"]: d for d in said}, ask, spend, w["text"])
+
+
+def put(p: dict, new: dict) -> dict:
+    """The proposal with a text written again. Its questions join the others."""
+    q = {**p, "writes": [{**w, "text": new["text"], "sources": list(dict.fromkeys(w["sources"] + new["sources"])),
+                          "changed": list(dict.fromkeys(w["changed"] + new["changed"])), "dropped": w["dropped"] + new["dropped"]}
+                         if w["path"] == new["path"] else w for w in p["writes"]]}
+    q["questions"] = _asked_once(p["questions"] + [{"text": t, "about": new["path"], "sources": []} for t in new["questions"]])
     q["digest"] = tidy.digest(q)
     return q

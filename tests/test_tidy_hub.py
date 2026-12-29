@@ -76,8 +76,14 @@ class _Hub(_World):
         return asks.open_cards(chatroom.get_room(rid))[-1]
 
     def prepared(self, model=None):
-        self.assertTrue(tidy_hub.prepare(self.project, model or Model()))
+        self.use(model or Model())
+        self.assertTrue(tidy_hub.prepare(self.project))
         return self.ended()
+
+    def use(self, model):
+        p = mock.patch.object(tidy_hub, "_ask", model)
+        p.start()
+        self.addCleanup(p.stop)
 
     def ended(self):
         tidy_hub.JOB._thread.join(30)
@@ -199,10 +205,11 @@ class Proposal(_Hub):
         def slow(*a):
             go.wait(20)
             return inner(*a)
-        self.assertTrue(tidy_hub.prepare(self.project, slow))
+        self.use(slow)
+        self.assertTrue(tidy_hub.prepare(self.project))
         self.assertEqual(tidy_hub.status(self.pid)["running"], "prepare")
         self.assertEqual((tidy_hub.status("proj-other")["running"], tidy_hub.status("proj-other")["busy"]), ("", True))
-        self.assertFalse(tidy_hub.prepare(self.project, slow))
+        self.assertFalse(tidy_hub.prepare(self.project))
         go.set()
         self.ended()
         self.assertIsNone(tidy_hub.status("proj-other")["last"])
@@ -213,7 +220,7 @@ class Proposal(_Hub):
         p = tidy_hub.proposal(self.pid)
         before = next(w for w in p["writes"] if w["path"] == "Inbox.md")
         self.assertNotIn("#2 Tints.md", before["sources"])
-        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md", ask=Model())
+        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md")
         self.assertEqual(self.ended()["error"], "")
         q = tidy_hub.proposal(self.pid)
         self.assertNotEqual(q["digest"], p["digest"])
@@ -230,9 +237,43 @@ class Proposal(_Hub):
         p = tidy_hub.proposal(self.pid)
         model = Model()
         model.fail_write = True
-        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md", ask=model)
+        self.use(model)
+        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md")
         self.assertIn("too busy", self.ended()["error"])
         self.assertEqual(tidy_hub.proposal(self.pid)["digest"], p["digest"])
+
+    def test_an_answer_is_written_into_its_text_and_remembered(self):
+        self.prepared()
+        p = tidy_hub.proposal(self.pid)
+        n = next(i for i, q in enumerate(p["questions"]) if q["about"] == "Inbox.md")
+        model = Model()
+        self.use(model)
+        q = tidy_hub.answer(self.pid, p["digest"], {n: "It is one list."}, by="the PO")
+        self.assertEqual(q["questions"][n]["state"], "waits")
+        with self.assertRaises(tidy.Refused):
+            tidy_hub.approve(self.project, q["digest"])     # its text is being written
+        self.ended()
+        q = tidy_hub.proposal(self.pid)
+        self.assertEqual((q["questions"][n]["answer"], q["questions"][n]["by"], q["questions"][n]["state"]),
+                         ("It is one list.", "the PO", "written"))
+        self.assertIn("-> It is one list.", model.calls[-1][1])
+        self.assertIn(("answered by the PO"), [d["label"] for d in tidy_hub.decisions(self.project)])
+        q = tidy_hub.answer(self.pid, q["digest"], {n: "Two lists."})      # the person's word wins
+        self.ended()
+        with self.assertRaises(tidy.Refused):
+            tidy_hub.answer(self.pid, tidy_hub.proposal(self.pid)["digest"], {n: "One."}, by="the PO")
+        self.assertEqual([d["text"].rpartition("-> ")[2] for d in tidy_hub.decisions(self.project)], ["Two lists."])
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+
+    def test_an_answer_that_cannot_be_written_does_not_block_the_approval(self):
+        self.prepared()
+        p = tidy_hub.proposal(self.pid)
+        self.use(lambda *a: {"text": "", "tokens": 0, "costUsd": 0, "error": "limit reached"})
+        tidy_hub.answer(self.pid, p["digest"], {0: "This one."})
+        self.ended()
+        q = tidy_hub.proposal(self.pid)
+        self.assertEqual(q["questions"][0]["state"], "failed")
+        tidy_hub.approve(self.project, q["digest"])
 
     def test_the_archive_is_found_by_title_and_by_words(self):
         self.doc("#2 Tints.md", "The accent is a dark teal, for contrast.")

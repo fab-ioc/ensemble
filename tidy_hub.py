@@ -127,6 +127,9 @@ def decisions(project: dict) -> list[dict]:
                 if said and a.get("question"):
                     out.append({"id": "", "at": float(a.get("at") or 0), "text": f"{a['question']} -> {said}",
                                 "label": "answered" + (f" in {where}" if where else "")})
+    for a in _read(_file(project["id"], "-answers")).get("answers") or []:
+        out.append({"id": "", "at": a["at"], "text": f"{a['question']} -> {a['answer']}",
+                    "label": f"answered by {a['by']}" if a.get("by") else "answered"})
     out = sorted(out, key=lambda p: p["at"])[-DECISIONS_MAX:]
     n = 0
     for p in out:
@@ -183,7 +186,7 @@ def _seen(pid: str, seen: str) -> dict:
     return p
 
 
-def decide(pid: str, seen: str, rel: str, action: str, into: str = "", ask: Callable | None = None) -> dict:
+def decide(pid: str, seen: str, rel: str, action: str, into: str = "") -> dict:
     """Another decision for one entry of the proposal the person sees (``seen``).
     Merged into a text that does not have its facts, the text is first written
     again in the background; the decision and the text change together."""
@@ -196,23 +199,94 @@ def decide(pid: str, seen: str, rel: str, action: str, into: str = "", ask: Call
             return new
         if tidy_read.note_of(p, rel, _read(_file(pid, "-notes"))) is None:
             raise tidy.Refused(f"“{rel}” has no text that can be merged.")
-    if not _start(pid, "merge", lambda stop: _merge(pid, seen, rel, into, ask or _ask)):
+    if not _start(pid, "merge", lambda stop: _merge(pid, rel, into)):
         raise tidy.Refused(BUSY)
     return p
 
 
-def _merge(pid: str, seen: str, rel: str, into: str, ask: Callable) -> None:
+def _merge(pid: str, rel: str, into: str) -> dict:
     JOB.progress("writing", 0, 1)
+    p, spend = proposal(pid), tidy_read.Spend()
+    if p is None:
+        raise tidy.Refused(GONE)
+    new = tidy_read.add(p, rel, into, _read(_file(pid, "-notes")), _ask, spend)
+    _put(pid, p, new, lambda q: tidy.decide(q, rel, tidy.MERGE, into))
+    return {"spend": spend.total()}
+
+
+def _put(pid: str, was: dict, new: dict, also: Callable[[dict], dict]) -> None:
+    """A text written again goes into the proposal as it is now: the person may
+    have decided on other rows meanwhile, never on this text."""
+    def text(p: dict) -> str:
+        return next((w["text"] for w in p["writes"] if w["path"] == new["path"]), "")
+    with _LOCK:
+        now = proposal(pid)
+        if now is None or now["at"] != was["at"] or text(now) != text(was):
+            raise tidy.Refused(GONE)
+        _keep(_file(pid), also(tidy_read.put(now, new)), pid)
+
+
+def answer(pid: str, seen: str, said: dict[int, str], by: str = "") -> dict:
+    """Answers to the proposal's questions, {place in the list: words}. ``by``:
+    "" the person, else who. The texts they are about are written again in the
+    background. An answer is kept for later tidy-ups too."""
     with _LOCK:
         p = _seen(pid, seen)
-    q = tidy_read.add(p, rel, into, _read(_file(pid, "-notes")), ask)
-    with _LOCK:
-        _seen(pid, seen)            # nothing else was decided meanwhile
-        _keep(_file(pid), q, pid)
+        qs = [dict(q) for q in p["questions"]]
+        kept = _read(_file(pid, "-answers")).get("answers") or []
+        for n, words in said.items():
+            words = str(words).strip()[:2000]
+            if not 0 <= n < len(qs) or not words:
+                raise tidy.Refused("There is no such question, or the answer is empty.")
+            if by and qs[n].get("answer") and not qs[n].get("by"):
+                raise tidy.Refused("The person has answered this one already.")
+            qs[n].update(answer=words, by=by, state="waits" if tidy_read.text_for(p, qs[n]) else "written")
+            kept = [k for k in kept if k["question"] != qs[n]["text"]] \
+                + [{"question": qs[n]["text"], "answer": words, "by": by, "at": time.time()}]
+        p = {**p, "questions": qs}
+        p["digest"] = tidy.digest(p)
+        _keep(_file(pid, "-answers"), {"answers": kept[-200:]}, pid)
+        _keep(_file(pid), p, pid)
+    _start(pid, "answers", lambda stop: None)           # when a job runs, it writes them at its end
+    return p
+
+
+def _waiting(p: dict | None) -> bool:
+    return any(q.get("state") == "waits" for q in (p or {}).get("questions") or ())
+
+
+def _write_answers(pid: str, stop: Callable[[], bool]) -> None:
+    while not stop():
+        p, spend = proposal(pid), tidy_read.Spend()
+        if not _waiting(p):
+            return
+        path = next(tidy_read.text_for(p, q) for q in p["questions"] if q.get("state") == "waits")
+        mine = [q for q in p["questions"] if q.get("state") == "waits" and tidy_read.text_for(p, q) == path]
+        asked = {(q["text"], q["answer"]) for q in mine}
+        JOB.progress("writing", 0, 1)
+
+        def mark(q: dict, state: str) -> dict:
+            q = {**q, "questions": [{**x, "state": state} if (x["text"], x.get("answer")) in asked else x for x in q["questions"]]}
+            q["digest"] = tidy.digest(q)
+            return q
+        try:
+            said = [{"id": f"C{n}", "at": time.time(), "text": f"{q['text']} -> {q['answer']}",
+                     "label": f"answered by {q['by']}" if q.get("by") else "answered"} for n, q in enumerate(mine, 1)]
+            project = _d.find_project(pid)
+            new = tidy_read.settle(p, path, said, open_tasks(project) if project else [], _ask, spend)
+            _put(pid, p, new, lambda q: mark(q, "written"))
+        except (tidy_read.Stopped, tidy.Refused) as e:
+            print(f"[tidy] an answer could not be written into {path}: {e}", flush=True)
+            with _LOCK:
+                now = proposal(pid)
+                if now is None:
+                    return
+                _keep(_file(pid), mark(now, "failed"), pid)
 
 
 # --- the job -------------------------------------------------------------------------
 
+GONE = "The proposal has changed meanwhile. Look at it again."
 BUSY = "Another tidy-up is being prepared. Try again when it is done."
 
 
@@ -222,6 +296,7 @@ def _start(pid: str, kind: str, fn: Callable[[Callable[[], bool]], dict | None])
         end = {"pid": pid, "kind": kind, "error": ""}
         try:
             end |= fn(stop) or {}
+            _write_answers(pid, stop)
         except (tidy_read.Stopped, tidy.Refused) as e:
             end["error"] = str(e)
         except Exception as e:                      # noqa: BLE001 (the page must hear of it)
@@ -235,6 +310,9 @@ def _start(pid: str, kind: str, fn: Callable[[Callable[[], bool]], dict | None])
 def status(pid: str) -> dict:
     """What the page shows of the job: {running, phase, done, total, busy, last}."""
     s = JOB.snapshot()
+    if not s["running"] and _waiting(proposal(pid)):   # answered just as a job ended, or before a restart
+        _start(pid, "answers", lambda stop: None)
+        s = JOB.snapshot()
     kind, _, of = s["running"].partition(" ")
     mine, last = of == pid, s["result"] or {}
     return {"running": kind if mine else "", "phase": s["phase"] if mine else "", "done": s["done"] if mine else 0,
@@ -254,12 +332,12 @@ def _ask(model: str, prompt: str, system: str, timeout: int) -> dict:
                                    extra_args=("--strict-mcp-config",))
 
 
-def prepare(project: dict, ask: Callable = _ask) -> bool:
+def prepare(project: dict) -> bool:
     """Start making a proposal in the background. False when the hub is making one."""
-    return _start(project["id"], "prepare", lambda stop: _prepare(project, stop, ask))
+    return _start(project["id"], "prepare", lambda stop: _prepare(project, stop))
 
 
-def _prepare(project: dict, stop: Callable[[], bool], ask: Callable) -> dict:
+def _prepare(project: dict, stop: Callable[[], bool]) -> dict:
     pid = project["id"]
     home, docs = _d.project_home(project, create=False), _d.project_documents_dir(project, persist=False)
     JOB.progress("looking")
@@ -267,7 +345,7 @@ def _prepare(project: dict, stop: Callable[[], bool], ask: Callable) -> dict:
     items = tidy.sort_entries(docs, title_of=title_of(project), open_tasks=[t["no"] for t in tasks],
                               held=held(project), made_by_agent=made_by_agent(project, home))
     notes = _read(_file(pid, "-notes"))
-    p, spend = tidy_read.make(home, docs, items, notes=notes, decisions=decisions(project), tasks=tasks, ask=ask,
+    p, spend = tidy_read.make(home, docs, items, notes=notes, decisions=decisions(project), tasks=tasks, ask=_ask,
                               save=lambda: _keep(_file(pid, "-notes"), notes, pid), stop=stop, progress=JOB.progress)
     if p is not None:
         with _LOCK:
@@ -278,7 +356,7 @@ def _prepare(project: dict, stop: Callable[[], bool], ask: Callable) -> dict:
 def approve(project: dict, seen: str) -> dict:
     """Carry out the proposal the person saw. What waits or runs is looked at again now."""
     pid = project["id"]
-    if status(pid)["running"]:
+    if status(pid)["running"] or _waiting(proposal(pid)):
         raise tidy.Refused("The proposal is being changed. Look at it again when that is done.")
     with _LOCK:
         run = tidy.apply(_seen(pid, seen), seen, held=held(project), open_tasks=[t["no"] for t in open_tasks(project)],
