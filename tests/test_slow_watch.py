@@ -1,0 +1,83 @@
+"""What held the hub during a slow moment, said in its log (ED-535)."""
+import own_home  # noqa: F401  (first: this run gets its own home)
+import os
+import threading
+import time
+import unittest
+from unittest import mock
+
+import hub_metrics
+import slow_watch
+
+
+class SlowWatch(unittest.TestCase):
+    def setUp(self):
+        self.open = {}
+        for target, name, val in ((hub_metrics, "_OPEN", self.open), (slow_watch, "_HERE", os.path.dirname(__file__)),
+                                  (slow_watch, "LOOK_S", 0.4)):
+            p = mock.patch.object(target, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def busy(self, name):
+        stop = threading.Event()
+
+        def spins_here():
+            while not stop.is_set():
+                sum(range(2000))
+        t = threading.Thread(target=spins_here, name=name, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+        self.addCleanup(stop.set)
+        return t
+
+    def test_nothing_slow_says_nothing(self):
+        self.open[1] = (time.monotonic() - 1, "GET /api/room")
+        self.open[2] = (time.monotonic() - 900, "GET /api/pty/stream")
+        self.assertIsNone(slow_watch.once(("/api/pty/stream",)))
+
+    def test_the_busy_thread_and_its_function_come_first(self):
+        t = self.busy("Thread-7 room-1a2b /home/someone")
+        self.open[t.ident] = (time.monotonic() - 3, "GET /api/inbox")
+        with mock.patch.object(slow_watch, "look", lambda real=slow_watch.look: real(0.4)):
+            line = slow_watch.once()
+        self.assertTrue(line.startswith("[held] 1 open for 2 s or more, the longest GET /api/inbox 3."), line)
+        if os.path.isdir(slow_watch._TASKS):
+            first = line.split(" s: ", 1)[1]
+            self.assertRegex(first, r"^GET /api/inbox 0\.[1-9]\d s in \d+ turns \(test_slow_watch\.spins_here")
+
+    def test_no_ids_or_paths_of_a_thread_name(self):
+        self.busy("reader room-1a2b3c /home/someone 77")
+        words = slow_watch.look(0.3)
+        self.assertNotIn("/", words)
+        self.assertNotRegex(words, r"1a2b3c|77")
+
+    def test_a_system_that_does_not_tell_the_processor_time(self):
+        self.busy("spinner")
+        with mock.patch.object(slow_watch, "_TASKS", "/nowhere"):
+            self.assertEqual(slow_watch.used(), {})
+            self.assertIn("spins_here", slow_watch.look(0.2))
+
+    def test_it_rests_after_a_line_and_outlives_a_failure(self):
+        slept, said = [], []
+
+        def sleep(s):
+            slept.append(s)
+            if len(slept) == 5:
+                raise SystemExit
+        lines = iter([None, "[held] x", RuntimeError("room-1 secret")])
+
+        def once(skip):
+            v = next(lines)
+            if isinstance(v, Exception):
+                raise v
+            return v
+        with mock.patch.object(slow_watch.time, "sleep", sleep), mock.patch.object(slow_watch, "once", once), \
+                mock.patch("builtins.print", lambda s, **k: said.append(s)), self.assertRaises(SystemExit):
+            slow_watch.run()
+        self.assertEqual(slept, [.5, .5, 60.0, .5, 60.0])
+        self.assertEqual(said, ["[held] x", "[held] not recorded: RuntimeError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

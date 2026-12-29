@@ -185,6 +185,7 @@ import restart_guard
 import sends
 # Slash commands from the chat: what to suggest, what a command is (#253).
 import slash
+import slow_watch
 # A project's Documents folder: its tasks' reports, newest first.
 import project_docs
 # Task numbers (#18, ED-18) and project keys.
@@ -30083,6 +30084,7 @@ def main():
     hub_copies.tell(booted=True)
     threading.Thread(target=_warm_first_lists, name="warm-first-lists", daemon=True).start()
     threading.Thread(target=_warm_rooms_at_start, name="warm-rooms", daemon=True).start()
+    slow_watch.start(LONG_PATHS)    # what held the hub when answers stand still (ED-535)
 
     if lead:
         _start_once()

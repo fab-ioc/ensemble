@@ -133,6 +133,31 @@ class Folder(unittest.TestCase):
         return self.status()["lastCheck"]
 
 
+class InOneStep(unittest.TestCase):
+    """Rows handed over as one value (ED-535), as they were one by one."""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.addCleanup(self.conn.close)
+        self.conn.execute("CREATE TABLE t(a TEXT, b, c BLOB)")
+
+    def test_odd_values_come_through(self):
+        texts = ["", "nul \0 in it", "\U0001f600 \u2028\u2029 \x7f \x01", 'a "quote" \\ and\r\nlines', "[1,2]", "null", None]
+        numbers = [0, -1, 2 ** 63 - 1, -2 ** 63, 1798537384809293123, "text", None]
+        self.conn.executemany("INSERT INTO t VALUES(?,?,?)",
+                              [(a, b, bytes([0, 255, n])) for n, (a, b) in enumerate(zip(texts, numbers))])
+        self.assertEqual([(a, b, bytes.fromhex(c)) for a, b, c in state_db.in_one_step(self.conn, "a, b, hex(c)", "FROM t")],
+                         self.conn.execute("SELECT a, b, c FROM t").fetchall())
+
+    def test_order_arguments_and_nothing_found(self):
+        self.conn.executemany("INSERT INTO t VALUES(?,?,NULL)", [(str(n % 2), (n * 7919) % 3001) for n in range(3000)])
+        for order in ("b", "b DESC", "a, b"):
+            rest = f"FROM t WHERE a>=? ORDER BY {order}"
+            self.assertEqual([tuple(r) for r in state_db.in_one_step(self.conn, "a, b", rest, ("0",))],
+                             self.conn.execute(f"SELECT a, b {rest}", ("0",)).fetchall())
+        self.assertEqual(state_db.in_one_step(self.conn, "a", "FROM t WHERE a=?", ("none",)), [])
+
+
 class RoundTrip(Folder):
     def test_every_byte_comes_back(self):
         self.fill()
