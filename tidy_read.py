@@ -37,11 +37,11 @@ import tidy
 import tidy_check
 
 READER, WRITER = "haiku", "sonnet"
-NOTES_V = 3                     # another prompt or another form of note: read again
+NOTES_V = 4                     # another prompt or another form of note: read again
 TEXTS = frozenset((".md", ".markdown", ".html", ".htm", ".txt", ".csv"))
 PIECE_CHARS = 24_000            # of one text, and of one reading
 TEXT_MAX = 600_000              # a longer one is data, not a document: left alone
-LIVE_CHARS = 6_000              # of a text that says how things stand now, where every line counts: read in smaller pieces
+LIVE_CHARS = 6_000              # of a text that says how things stand now, where every line counts: read in smaller pieces, by the better model
 BATCH_DOCS = 6
 AT_ONCE = 16                    # model runs side by side: they wait on the network
 SAVE_EVERY = 20                 # seconds
@@ -296,7 +296,7 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
         prompt = "\n\n".join([f"K is {word}\n{_numbered(areas)}",
                               *(f"<doc {n} {word}>\n{f} ({day})\n{t}\n</doc {n} {word}>" for n, (_k, f, t, day) in enumerate(batch, 1))])
         try:
-            got = runs.one(READER, prompt, _READ_SYSTEM, 420, keep=False)
+            got = runs.one(WRITER if batch[0][0] in live else READER, prompt, _READ_SYSTEM, 420, keep=False)
         except Stopped as e:
             why[0] = str(e)
             return 0
@@ -317,7 +317,8 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
     for most in (BATCH_DOCS, 1):                        # what an answer left out: again, alone
         batches, size = [[]], 0
         for w in waiting:
-            if batches[-1] and (size + len(w[2]) > (LIVE_CHARS if w[0] in live else PIECE_CHARS) or len(batches[-1]) >= most):
+            if batches[-1] and (size + len(w[2]) > (LIVE_CHARS if w[0] in live else PIECE_CHARS) or len(batches[-1]) >= most
+                                or (w[0] in live) != (batches[-1][0][0] in live)):
                 batches.append([])
                 size = 0
             batches[-1].append(w)
@@ -1048,7 +1049,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
                 raise Stopped("The roadmap could not be read this time.")
             continue
         for s in d["st"]:
-            if d.get("code") and s["kind"] not in ("run", "where", "is", "limit"):
+            if d.get("code") and s["kind"] not in ("run", "where", "is", "limit", "decision"):
                 continue                                # the code's own documents stay, and are named
             n += 1
             said[f"S{n}"] = {"text": s["text"], "why": s["why"], "area": s["area"], "part": _KINDS[s["kind"]], "kind": s["kind"],

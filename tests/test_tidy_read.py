@@ -324,10 +324,11 @@ class Making(Base):
 
     def test_of_the_code_only_what_somebody_needs_to_begin(self):
         code = self.home.parent / "README.md"
-        code.write_text("run: Type make\nlimit: Never on a Sunday\nHow it works inside")
+        code.write_text("run: Type make\nlimit: Never on a Sunday\ndecision: Ask before a release\nHow it works inside")
         p, _ = self.make(more=[{"rel": "README.md", "path": str(code), "code": True}])
         self.assertIn("Type make", self.text(p))
         self.assertIn("Never on a Sunday", self.text(p))
+        self.assertIn("Ask before a release", self.text(p))
         self.assertNotIn("works inside", self.text(p))
         self.assertIn("- [README.md](", self.text(p))
 
@@ -336,6 +337,8 @@ class Making(Base):
         hand.write_text(text)
         (self.docs / "#5 Speed.md").write_text(text.replace("Fact", "Speed"))
         p, _ = self.make(more=[{"rel": "PO-HANDOVER.md", "path": str(hand)}])
+        self.assertEqual({(c[0], "Fact" in c[1]) for c in self.model.step(tr._READ_SYSTEM) if re.search("Fact|Speed 1 ", c[1])},
+                         {(tr.WRITER, True), (tr.READER, False)})       # it by the better model, never beside another
         reads = [c[1] for c in self.model.step(tr._READ_SYSTEM)]
         self.assertEqual(len([r for r in reads if "Fact" in r]), 3)
         self.assertEqual(len([r for r in reads if "Speed 1 " in r or "Speed 149 " in r]), 1)
