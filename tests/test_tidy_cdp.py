@@ -100,6 +100,29 @@ class Screens(test_tidy_hub._Hub):
         self.says(t, "Everything is back in its place.")
         self.assertTrue((self.docs / "#5 Speed.md").exists())
 
+    def test_stop_ends_the_run_and_leaves_everything(self):
+        self.doc("#5 Speed.md")
+        at_work, on = threading.Event(), threading.Event()
+        self.addCleanup(on.set)
+
+        def slow(*a):
+            at_work.set()
+            on.wait(30)
+            return self.model(*a)
+        self.use(slow)
+        t = self.tree()
+        self.press(t, ".td-in")
+        self.press(t, ".td-dlg [data-td=prepare]")
+        self.assertTrue(at_work.wait(20))
+        self.press(t, ".td-dlg [data-td=stop]")
+        self.assertTrue(tidy_hub.JOB._stop.wait(10))
+        on.set()                                # the answer under way comes; no other is asked for
+        self.b.until(t, "!document.querySelector('.td-dlg [data-td=stop]')")
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertIsNone(tidy_hub.proposal(self.pid))
+        self.assertTrue((self.docs / "#5 Speed.md").exists())
+        self.assertEqual(self.b.ev(t, DLG + ".querySelector('.td-bad').innerText"), "Stopped.")
+
     def test_restore_in_the_file_view_goes_to_the_document(self):
         paths = self.put_away()
         self.b.close(self.tree())               # the dashboard gives the browser its key

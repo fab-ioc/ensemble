@@ -114,7 +114,7 @@ class Runs:
         why = ""
         for _ in range(2):
             if self.stop():
-                raise Stopped("Stopped. What was read is kept.")
+                raise Stopped("Stopped.")
             r = self.ask(model, prompt, system, timeout)
             self.spend.add(model, r)
             why = r.get("error") or ("" if (r.get("text") or "").strip() else "an empty answer")
@@ -122,7 +122,7 @@ class Runs:
                 if keep:
                     self.memo[key] = r["text"]
                 return r["text"]
-        raise Stopped(f"A model run failed ({why}). What was read is kept.")
+        raise Stopped(f"A model run failed ({why}).")
 
     def many(self, phase: str, jobs: list[tuple[str, str, str]], warm: bool = False) -> list[str]:
         """[(model, prompt, system)] side by side. ``warm``: the first of each
@@ -333,13 +333,13 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
         with lock:
             runs.save()
         if runs.stop():
-            raise Stopped("Stopped. What was read is kept.")
+            raise Stopped("Stopped.")
         left = [w for w in waiting if w[0] not in notes]
         none_read, waiting = len(left) == len(waiting), left
         if not waiting or none_read:                    # none read: asking again costs as much, for nothing
             break
     if len(waiting) * 4 > total:                        # a proposal on so little would look like a finished one
-        raise Stopped(f"{len(waiting)} of {total} texts could not be read" + (f" ({why[0]})" if why[0] else "") + ". What was read is kept.")
+        raise Stopped(f"{len(waiting)} of {total} texts could not be read" + (f" ({why[0]})" if why[0] else "") + ".")
     for d in docs:
         d["st"] = None if any(k not in notes for k, _ in d["pieces"]) else [{**s, "at": at} for k, at in d["pieces"] for s in notes[k]]
 
@@ -1045,7 +1045,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
             if it:
                 it.update(action=tidy.LEAVE, reason="Its text could not be read this time")
             elif d["rel"] == tidy.ROADMAP:              # it will be replaced: nothing of it may be lost
-                raise Stopped("The roadmap could not be read this time. What was read is kept.")
+                raise Stopped("The roadmap could not be read this time.")
             continue
         for s in d["st"]:
             if d.get("code") and s["kind"] not in ("run", "where", "is", "limit"):
