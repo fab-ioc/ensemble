@@ -76,6 +76,7 @@ dialog.td-dlg[open] { display: flex; flex-direction: column; }
 .td-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-200); padding: var(--s-300) var(--s-400); border-top: 1px solid var(--border); }
 .td-acts .l { margin-right: auto; color: var(--fg-subtle); font-size: var(--fs-200); }
 .td-acts .l.bad { color: var(--c-danger-fg); }
+.td-dlg .rm-btn:disabled { cursor: default; border-color: var(--border); background: var(--surface-sunken); color: var(--fg-muted); }
 .td-back { display: none; }
 .td-check { display: flex; align-items: flex-start; gap: var(--s-200); margin: var(--s-200) 0; }
 .td-check input { flex: none; margin: var(--s-050) 0 0; }

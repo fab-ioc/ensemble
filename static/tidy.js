@@ -275,7 +275,7 @@
   const up = p => p.docs.replace(/[\\/][^\\/]*[\\/]?$/, '');
   function lineHtml(ln, p) {
     const q = p.questions.findIndex(x => x.about === ln.id && x.state !== 'written');
-    return `<li><div class="td-line"><span>${md(ln.text, up(p))}${ln.why ? ` <span class="td-why">Why: ${md(ln.why, up(p))}</span>` : ''}${
+    return `<li data-l="${h(ln.id)}"><div class="td-line"><span>${md(ln.text, up(p))}${ln.why ? ` <span class="td-why">Why: ${md(ln.why, up(p))}</span>` : ''}${
       ln.cites ? ` <span class="td-src">(${md(ln.cites, up(p))})</span>` : ''}</span>${
       q < 0 ? btn('obsolete', 'Obsolete', { id: ln.id }) : ''}</div>${q < 0 ? '' : questionHtml(p.questions[q], q)}</li>`;
   }
@@ -292,7 +292,7 @@
       const loose = part.id === 'open' ? p.questions.map((q, n) => [q, n]).filter(([q]) => q.state !== 'written' && !p.lines.some(l => l.id === q.about)) : [];
       if (!own.length && !loose.length) continue;
       if (!areas) {
-        out += `<h4>${h(part.title)}</h4><ul>${own.map(l => lineHtml(l, p)).join('')}${loose.map(([q, n]) => `<li>${md(q.text, up(p))}${questionHtml(q, n)}</li>`).join('')}</ul>`;
+        out += `<h4>${h(part.title)}</h4><ul>${own.map(l => lineHtml(l, p)).join('')}${loose.map(([q, n]) => `<li data-l="q${n}">${md(q.text, up(p))}${questionHtml(q, n)}</li>`).join('')}</ul>`;
         continue;
       }
       const c = p.counts.decisions[0];
@@ -305,7 +305,7 @@
     }
     return `<div class="td-doc">${out}</div>`;
   }
-  const row = (words, sub, right, on) => `<div class="td-row${on ? ' on' : ''}"><span class="n">${words}${sub ? `<span class="td-sub">${sub}</span>` : ''}</span>${right || ''}</div>`;
+  const row = (words, sub, right, on, l) => `<div class="td-row${on ? ' on' : ''}"${l ? ` data-l="${h(l)}"` : ''}><span class="n">${words}${sub ? `<span class="td-sub">${sub}</span>` : ''}</span>${right || ''}</div>`;
   function group(k, title, xs, one) {
     if (!xs.length) return '';
     const some = D.more.has(k) ? xs : xs.slice(0, 20);
@@ -314,10 +314,10 @@
   }
   const by = (x, p) => (x.by ? ` <span class="td-src">(${md(x.by, up(p))})</span>` : '');
   const docName = (i, sub) => row(`<button type="button" class="td-open" data-td="doc" data-rel="${h(i.rel)}"${D.rel === i.rel ? ' aria-current="true"' : ''}>${i.no ? '#' + i.no + ' ' : ''}${h(i.title)}</button>`,
-    sub, '', D.rel === i.rel);
+    sub, '', D.rel === i.rel, i.rel);
   function outHtml(p) {
     const left = group('dec', 'Decisions', p.decisions, d => row(`${md(d.text, up(p))}${d.at ? ` (${day(d.at)})` : ''}`,
-      `${h(d.why)}${d.note || d.now ? `: ${md(d.note || d.now, up(p))}` : ''}${by(d, p)}`, btn('true', 'Still true', { id: d.id })))
+      `${h(d.why)}${d.note || d.now ? `: ${md(d.note || d.now, up(p))}` : ''}${by(d, p)}`, btn('true', 'Still true', { id: d.id }), false, d.id))
       + group('part', 'Documents, a part is taken over', partial(p), i => docName(i, `${plural(i.taken, 'statement')} ${i.taken === 1 ? 'goes' : 'go'} in, ${num(i.gone)} ${i.gone === 1 ? 'is' : 'are'} obsolete`))
       + group('none', 'Documents, nothing left to take over', spent(p), i => docName(i, h(i.reason) || (i.gone ? plural(i.gone, 'obsolete statement') : '')));
     if (!left) return '<div class="td-doc"><p>Nothing is obsolete.</p></div>';
@@ -345,7 +345,7 @@
     else {
       const xs = D.tab === 'kept' ? kept : left;
       body = xs.length ? group(D.tab, D.tab === 'kept' ? 'Kept as they are' : 'Work that is not finished', xs, i => row(`${i.no ? '#' + i.no + ' ' : ''}${h(i.title)}`, h(i.reason),
-        D.tab === 'kept' ? btn('drop', 'Obsolete', { rel: i.rel }) : '')) : `<div class="td-doc"><p>None.</p></div>`;
+        D.tab === 'kept' ? btn('drop', 'Obsolete', { rel: i.rel }) : '', false, i.rel)) : `<div class="td-doc"><p>None.</p></div>`;
     }
     const waits = s.running === 'answers' || p.questions.some(q => q.state === 'waits');
     const open = p.questions.filter(q => q.state !== 'written').length;
@@ -360,6 +360,21 @@
       + acts(h(say), big('discard', 'Discard', '', D.busy || waits) + big('approve', 'Approve', 'primary', D.busy || waits), !!D.said);
   }
   const sel = b => `[data-td="${b.dataset.td}"]` + ['id', 'rel', 'n', 'k'].map(k => b.dataset[k] == null ? '' : `[data-${k}="${CSS.escape(b.dataset[k])}"]`).join('');
+  // What is in sight, and how far down: the line worked on first. A number of
+  // pixels does not find the place again, since the links get their names (and
+  // the lines their height) only after the text is drawn.
+  function inSight(body, f) {
+    const r = body.getBoundingClientRect(), on = f && body.contains(f) && f.closest('[data-l]');
+    const all = [...body.querySelectorAll('[data-l]')].map(x => [x, x.getBoundingClientRect()]).filter(([, b]) => b.height && b.bottom > r.top && b.top < r.bottom);
+    return all.sort((a, b) => (b[0] === on) - (a[0] === on)).map(([x, b]) => [x.dataset.l, b.top - r.top]);
+  }
+  function putBack(body, top, seen) {
+    body.scrollTop = top;
+    for (const [l, y] of seen) {
+      const x = body.querySelector(`[data-l="${CSS.escape(l)}"]`);
+      if (x) { body.scrollTop += x.getBoundingClientRect().top - body.getBoundingClientRect().top - y; return; }
+    }
+  }
   function paint() {
     const el = D.el;
     if (!el) return;
@@ -370,14 +385,14 @@
       D.key = words; run.textContent = runWords(D.st); return;
     }
     const at = `${kind}:${D.tab}:${D.one}`, body = el.querySelector('.td-body'), top = body && D.at === at ? body.scrollTop : 0;
-    const f = el.ownerDocument.activeElement, had = f && el.contains(f), back = had && f.dataset && f.dataset.td ? sel(f) : '';
+    const f = el.ownerDocument.activeElement, sight = top ? inSight(body, f) : [], had = f && el.contains(f), back = had && f.dataset && f.dataset.td ? sel(f) : '';
     const typed = had && f.matches('textarea') ? [f.selectionStart, f.selectionEnd] : null;
     D.key = words; D.at = at; D.kind = kind + (kind === 'run' ? ':' + D.st.running : '');
     el.classList.toggle('full', kind === 'prop');
     el.classList.toggle('small', kind !== 'prop');
     el.innerHTML = words;
     const now = el.querySelector('.td-body');
-    if (now) now.scrollTop = top;
+    if (now) putBack(now, top, sight);
     if (typed) { const t = el.querySelector('.td-answer textarea'); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(...typed); } }
     else if (had) (back && el.querySelector(back) || now || el).focus({ preventScroll: true });
     if (window.FileLinks && FileLinks.scan) FileLinks.scan(el);
