@@ -1149,7 +1149,7 @@ PAGE_FILES = ("index.html", "session.html", "fileview.html", "capture.html", "st
               "static/capture-meet.js", "static/capture-watch.js", "static/capture.js", "static/captures.js", "static/captures.css", "static/hub-resilience.js", "static/hub-line.js",
               "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
-              "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
+              "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css", "static/tidy.js", "static/tidy.css",
               "static/hl.js", "static/comments.js", "static/attach.js", "static/actions.js",
               "static/selbar.js", "static/noun.js", "static/taskcard.js", "static/pointrefs.js",
               "static/pagekey.js", "static/filelinks.js", "static/mdtables.js", "static/progress.js", "static/progress.css",
@@ -9100,6 +9100,7 @@ def made_po_first_input(project: dict, brought: dict | None = None) -> str:
                  f"works in, {'were' if n != 1 else 'was'} copied to the project's folder "
                  f"{project_home(project, create=False)} ({n} file{'s' if n != 1 else ''}): that copy is the "
                  f"one to work on from now on, and the original folder is left as it was. ")
+    known = tidy_hub.start_note(project, po=True)
     return board_brief.prepend(sys.modules[__name__], project, (
         f"{MADE_PO_PREFIX}{po_usage.head()} | You are now the product owner (PO) of the project '{name}' in "
         f"Ensemble ({'a documents project' if docs else 'a code project'}); "
@@ -9110,10 +9111,11 @@ def made_po_first_input(project: dict, brought: dict | None = None) -> str:
         f"{' and its paragraph on a documents project’s PO' if docs else ''}. "
         f"2) From what you already know, write {hp} (your handover: what the project is, "
         f"priorities, decisions and why, what is in flight, what you have promised) and {rp} "
-        f"(the roadmap). Write the handover first: this conversation is long, and the hub will "
+        f"({'the documentation; it exists, see below' if known else 'the roadmap'}). Write the handover first: this conversation is long, and the hub will "
         f"later start a fresh PO session that knows only those two files. "
         f"3) Then tell {operator_name()} in a few lines what you understood the project to be "
-        f"and what you would start first, and wait for the answer before starting any task."))
+        f"and what you would start first, and wait for the answer before starting any task."
+        f"{' ' + known if known else ''}"))
 
 
 def made_po_fresh_input(project: dict) -> str:
@@ -9124,6 +9126,7 @@ def made_po_fresh_input(project: dict) -> str:
     name = project.get("name") or project["id"]
     hp, rp = rotation.handover_path(project), roadmap_path(project)
     where = project_home(project, create=False) if docs else project.get("path", "")
+    known = tidy_hub.start_note(project, po=True)
     return board_brief.prepend(sys.modules[__name__], project, (
         f"{MADE_PO_PREFIX}{po_usage.head()} | You are the new product owner (PO) of the project '{name}' in Ensemble "
         f"({'a documents project' if docs else 'a code project'}), started fresh by {operator_name()} "
@@ -9131,10 +9134,10 @@ def made_po_fresh_input(project: dict) -> str:
         f"report to you and you have the ensemble_* tools of a PO. {ASK_NOTE} {LINK_NOTE} {TASK_NAME_NOTE} "
         f"1) Read the `ensemble` skill, section \"Running a project as its PO\""
         f"{' and its paragraph on a documents project’s PO' if docs else ''}. "
-        f"2) Learn the project from its folder {where}: read what is there (a README, notes, "
+        f"2) {known + ' For what it does not say, look in the folder' if known else 'Learn the project from its folder'} {where}: read what is there (a README, notes, "
         f"{'the documents' if docs else 'the code and its history'}) without changing anything. "
-        f"3) Write {hp} (your handover: what the project is, what you found, open questions) and {rp} "
-        f"(the roadmap as far as you can tell). "
+        f"3) Write {hp} (your handover: what the project is, what you found, open questions)"
+        f"{'' if known else f' and {rp} (the roadmap as far as you can tell)'}. "
         f"4) Then tell {operator_name()} in a few lines what you understood the project to be, what you "
         f"need to know from them, and what you would start first, and wait for the answer before "
         f"starting any task."))
@@ -12823,8 +12826,24 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
     # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel);
     # title: the name a person reads (issue 79), new after a save that changed the heading
     return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
-                 "path": str(fp), "title": readable_names.readable_name(
+                 "path": str(fp), "tidied": tidied_document(str(fp)), "title": readable_names.readable_name(
                      str(fp), is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns)}
+
+
+def tidied_document(path: str) -> dict | None:
+    """What a tidy-up (#539) says of a document in its archive, for the strip
+    above it: {projectId, run, rel, at, reason}. ``rel`` is "" when it cannot be
+    restored by itself (the earlier words of a document that has new ones)."""
+    if f"{os.sep}{tidy.ARCHIVE}{os.sep}" not in path:
+        return None
+    for pr in load_projects():
+        docs = project_documents_dir(pr, persist=False)
+        if tidy._under(path, str(tidy.archive_dir(docs))) is None:
+            continue
+        for x in tidy.archived(docs):
+            if path == x["path"] or tidy._under(path, x["path"]) is not None:
+                return {"projectId": pr["id"], "run": x["run"], "rel": "" if x["replaced"] else x["rel"], "at": x["at"], "reason": x["reason"]}
+    return None
 
 
 def file_download_mime(path: Path) -> str:
@@ -25203,18 +25222,20 @@ class Handler(BaseHTTPRequestHandler):
         cwd = seat_folders.launch_folder(room_full, ident, cwd or recorded or default,
                                          scratch, moved=moved)
         rtk_args, rtk_env, rtk_brief = _rtk_task_wiring(room_full, agent_key, part.get("role", ""))
+        known = tidy_hub.start_note(find_project(room_full.get("projectId") or "")) if prompt is None else ""
+        known = f"\n\n{known}" if known else ""
         if prompt is not None:
             briefing = prompt
         elif collab:
             teammates = [{"identity": p["identity"], "role": p.get("role", "")}
                          for p in room_full["participants"]
                          if p.get("kind") == "agent" and p["identity"] != ident]
-            briefing = collab_briefing(ident, part.get("role", ""), teammates, task)
+            briefing = collab_briefing(ident, part.get("role", ""), teammates, task) + known
         else:
             # solo: the task is just the first prompt, plus how to report —
             # a one-agent task has no chat, so without the tool its finished
             # work is only visible to whoever is watching this terminal.
-            briefing = task + SOLO_REPORT_NOTE
+            briefing = task + SOLO_REPORT_NOTE + known
         if rtk_brief:
             briefing += "\n\n" + rtk_brief
         ag = agents.get_agent(agent_key)

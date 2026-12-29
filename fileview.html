@@ -3546,9 +3546,32 @@ const fvChg = window.fvChg = (() => {
       const r = await fetch('/api/file/version?path=' + encodeURIComponent(PATH_Q) + CTX, { cache: 'no-store' });
       if (r.status === 404) return 'gone';
       const j = r.ok ? await r.json() : null;
+      if (j) archived(j.tidied || null);
       if (j && typeof j.title === 'string' && j.title !== FV_NAME.title) { FV_NAME.title = j.title; fvNamePaint(); }
       return (j && j.version) || '';
     } catch (e) { return ''; }
+  }
+  // A document that a tidy-up put away (#539) says so in the same line, until
+  // the file changes: when, why, and the way back.
+  function archived(t) {
+    const n = line();
+    if (!n || S.pending || !t === !S.tidied) return;
+    S.tidied = t;
+    if (!t) { show(false); n.innerHTML = 'This file changed · <button type="button">Reload</button>'; return; }
+    const when = new Date(t.at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    n.textContent = `In the archive since ${when}: ${t.reason}`;
+    if (t.rel) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = 'Restore';
+      n.append(' · ', b);
+    }
+    n.title = n.textContent;
+    show(true);
+  }
+  async function restore() {
+    const t = S.tidied, r = await sendJson('/api/tidy/restore', { projectId: t.projectId, run: t.run, rel: t.rel }).catch(e => e);
+    if (r && r.ok) { reload(); return; }
+    line().textContent = 'Not restored: ' + ((r && r.data && r.data.message) || 'the hub did not answer. Try again.');
   }
   // Shown or gone, the line moves what is under it by its height: a page
   // scrolled down is moved by as much, so the words in view stay put.
@@ -3674,7 +3697,7 @@ const fvChg = window.fvChg = (() => {
         if (place && place.url) location.replace(place.url); else location.reload();
         return;
       }
-      S.pending = false;
+      S.pending = false; S.tidied = null;
       show(false);
     } finally { S.reloading = false; }
   }
@@ -3705,6 +3728,7 @@ const fvChg = window.fvChg = (() => {
       const v = await version();
       if (v && v !== S.seen && !S.reloading) {
         S.pending = true;
+        if (S.tidied) { S.tidied = null; line().innerHTML = 'This file changed · <button type="button">Reload</button>'; }
         show(true);
         if (!S.timer) S.timer = setInterval(maybe, RECHECK_MS);
         maybe();
@@ -3721,10 +3745,13 @@ const fvChg = window.fvChg = (() => {
     if (!S.pending) { S.checkedAt = 0; await tick(); }
     if (S.pending && !frameHolds() && !ensUpd.holdingText() && !ensUpd.pending && !document.querySelector('dialog[open]')) reload();
   }
-  return Object.assign(S, { version, start, reload, maybe, tick, now, show, watchFrame, frameHolds, frameState, frameRestore, keepTyped, putTyped });
+  return Object.assign(S, { version, start, reload, maybe, tick, now, show, restore, watchFrame, frameHolds, frameState, frameRestore, keepTyped, putTyped });
 })();
 document.getElementById('fv-reload').addEventListener('click', () => fvChg.reload());
-document.getElementById('fv-chg').addEventListener('click', () => fvChg.reload());   // the whole line; the button is where the keyboard lands
+document.getElementById('fv-chg').addEventListener('click', e => {   // the whole line; the button is where the keyboard lands
+  if (!fvChg.tidied) fvChg.reload();
+  else if (e.target.closest('button')) fvChg.restore();
+});
 (async function () {
   const path = new URLSearchParams(location.search).get('path') || '';
   const main = document.getElementById('main');

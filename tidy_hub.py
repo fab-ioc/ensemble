@@ -377,6 +377,28 @@ def _prepare(project: dict, stop: Callable[[], bool]) -> dict:
     return {"nothing": p is None, "spend": spend}
 
 
+# --- what an agent hears of it at its start -----------------------------------------------
+
+def start_note(project: dict | None, po: bool = False) -> str:
+    """One paragraph that points a new agent to the documentation, "" when the
+    project's ROADMAP.md is not one. It says what a reading costs, so that a
+    task's agent reads the general part and its own subjects, not everything."""
+    try:
+        path = _d.roadmap_path(project) if project else None
+        text = path.read_text(encoding="utf-8") if path else ""
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ""
+    if tidy_read._INTRO not in text[:4000]:
+        return ""
+    part = tidy_read.READ_TO.search(text[:4000])
+    how = (f"Read it from the top down to “{part[1]}” ({part[2]} tokens) before you {'start' if po else 'plan'}, then only the subjects "
+           f"{'you need' if po else 'your task is about'}; its list of subjects is at the top, and all of it is {tidy_read._about(tidy_read.tokens(text))} tokens."
+           if part else "Read it before you start.")
+    keep = ("Add or change single lines in it as things change; never write it anew: it holds every decision in force."
+            if po else "Its links lead to the sources. Do not change it.")
+    return f"What is true about this project today is in {path}: what it is, the plan, how to work here, the decisions in force and why. {how} {keep}"
+
+
 # --- the PO's part ---------------------------------------------------------------------
 
 def _tell_po(project: dict, p: dict) -> None:

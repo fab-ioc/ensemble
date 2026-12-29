@@ -668,6 +668,8 @@ _EARLIER = "earlier roadmap"
 _INTRO = "This is the whole documentation of the project: what is true now and the plan. It is made by Tidy up; lines can be added by hand."
 _HOW = "**New here?** Read from the top down to “{last}” ({few} tokens). Then read only the subjects you work on, below “{first}” and “{second}”. Everything together is {all} tokens."
 
+READ_TO = re.compile(r"\*\*New here\?\*\* Read from the top down to “([^”]+)” \((about [\d,]+) tokens\)")
+
 
 def tokens(text: str) -> int:
     """About as many as a model counts."""
