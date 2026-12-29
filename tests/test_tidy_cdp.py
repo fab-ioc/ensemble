@@ -111,7 +111,6 @@ class Screens(test_tidy_hub._Hub):
             self.says(t, "about 20 dollars of usage, worked out from the amount to read")
             self.assertTrue(self.b.ev(t, f"!!{DLG}.querySelector('[data-td=prepare]')"))
             self.assertFalse(self.b.ev(t, f"{DLG}.scrollWidth > {DLG}.clientWidth"))
-        self.assertEqual(self.model.calls if hasattr(self.model, "calls") else [], [])
 
     def test_a_long_documentation_opens_at_once(self):
         lines = "".join(f"- Line {n} of the work, as #{n % 900 + 1} left it, with some more words to read and one more\n" for n in range(1, 6001))

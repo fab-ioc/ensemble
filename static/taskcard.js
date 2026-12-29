@@ -103,9 +103,9 @@ const TaskCard = (() => {
       let a = -1;
       for (const m of plain.slice(from, end).matchAll(SENTENCE_END_RE)) a = from + m.index + m[0].length;
       if (a >= 0) return plain.slice(a, start);
-      if (!from) return plain.slice(0, start);
+      if (from <= 1) return plain.slice(0, start);   // 1: the text begins with an empty line
       const prev = from > 1 ? plain.lastIndexOf('\n', from - 2) : -1;
-      if (prev >= 0 && !plain.slice(prev + 1, from - 1).trim()) return plain.slice(from, start);   // an empty line ends it
+      if (prev >= 0 && /^[ \t]*$/.test(plain.slice(prev + 1, from - 1))) return plain.slice(from, start);   // an empty line ends it
       end = from - 1;
     }
   }
