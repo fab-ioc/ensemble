@@ -6110,6 +6110,12 @@ _TURNS_CACHE_LOCK = threading.Lock()
 # chats name came to 11.7 M chars; 20 M keeps the cache near 100 MB at most.
 _TURNS_CACHE_CHARS = 20_000_000
 _TURNS_CACHE_SIZE = [0]
+# (path, its state) -> [Event, turns or None, waiting]: the reading of a transcript now under
+# way. A page opening asks for one chat's sessions from several threads at
+# once (the chat, its threads, its cards), and each parsed the same file
+# beside the others, all sharing one interpreter (ED-535).
+_TURNS_READING: dict = {}
+_TURNS_READING_WAIT_S = 30.0
 _TURNSTORE_VER: list[str] = []
 _SESSION_INPUT_CONTEXT_CACHE: dict[tuple[str, str], tuple[str, str]] = {}
 _SESSION_INPUT_CONTEXT_LOCK = threading.Lock()
@@ -6191,21 +6197,64 @@ def claude_turns_classified(tpath: Path) -> list[dict]:
     room_id, identity = _session_input_context(tpath.stem)
     provenance_sig = input_provenance.signature(room_id)
     sig = (*sig, *provenance_sig)
+    held = _held_turns(key, sig)
+    if held is not None:
+        return held
+    turns = classify_turns(_shared_turns((key, file_sig), lambda: _stored_text_turns(tpath, file_sig)),
+                           room_id=room_id, identity=identity, session_id=tpath.stem)
+    _hold_turns(key, sig, turns)
+    return turns
+
+
+def _held_turns(key: str, sig: tuple) -> list[dict] | None:
+    """The classified turns kept in memory for a transcript at ``sig``."""
     with _TURNS_CACHE_LOCK:
         hit = _TURNS_CACHE.get(key)
-        if hit and hit[0] == sig:
-            return copy.deepcopy(hit[1])
-    turns = classify_turns(_stored_text_turns(tpath, file_sig), room_id=room_id,
-                           identity=identity, session_id=tpath.stem)
+    # Copied outside the lock: what is kept is never changed.
+    return copy.deepcopy(hit[1]) if hit and hit[0] == sig else None
+
+
+def _hold_turns(key: str, sig: tuple, turns: list[dict]) -> None:
     chars = sum(len(t.get("text") or "") + 200 for t in turns)
+    kept = copy.deepcopy(turns)
     with _TURNS_CACHE_LOCK:
         old = _TURNS_CACHE.pop(key, None)
         if old:
             _TURNS_CACHE_SIZE[0] -= old[2]
-        _TURNS_CACHE[key] = (sig, copy.deepcopy(turns), chars)
+        _TURNS_CACHE[key] = (sig, kept, chars)
         _TURNS_CACHE_SIZE[0] += chars
         while _TURNS_CACHE_SIZE[0] > _TURNS_CACHE_CHARS and len(_TURNS_CACHE) > 1:
             _TURNS_CACHE_SIZE[0] -= _TURNS_CACHE.pop(next(iter(_TURNS_CACHE)))[2]
+
+
+def _shared_turns(key: tuple, read) -> list[dict] | None:
+    """``read()``, done once for all the threads that ask for ``key`` at the
+    same time. Only the reading is shared: it takes no lock but the turn
+    store's, so a thread that waits here while holding one of the hub's locks
+    never waits for a reader that needs that lock."""
+    with _TURNS_CACHE_LOCK:
+        reading = _TURNS_READING.get(key)
+        mine = reading is None
+        if mine:
+            reading = _TURNS_READING[key] = [threading.Event(), None, 0]
+        else:
+            reading[2] += 1             # how many wait for it
+    if not mine:
+        reading[0].wait(_TURNS_READING_WAIT_S)
+        if reading[1] is not None:
+            return copy.deepcopy(reading[1])
+        return read()                   # the other reader failed or is stuck
+    turns = None
+    try:
+        turns = read()
+    finally:
+        with _TURNS_CACHE_LOCK:
+            _TURNS_READING.pop(key, None)
+        try:
+            if turns is not None and reading[2]:
+                reading[1] = copy.deepcopy(turns)   # classify_turns changes its own
+        finally:
+            reading[0].set()
     return turns
 
 
@@ -6302,7 +6351,7 @@ def kept_session(sid: str) -> tuple[Path, list] | None:
     if hit and hit[0] not in _KEPT_READ:
         # A row that does not read (damaged) is no kept session: a 404,
         # not an empty chat.
-        _KEPT_READ[hit[0]] = _kept_turns(Path(hit[0])) is not None
+        _KEPT_READ[hit[0]] = turnstore.reads(_turnstore_db(), hit[0])
     if hit and not _KEPT_READ[hit[0]]:
         hit = None
     return (Path(hit[0]), [hit[1], round(hit[2] / 1e9, 3)]) if hit else None
@@ -6318,12 +6367,24 @@ def kept_turns_classified(tpath: Path) -> list[dict] | None:
     (damaged since it was listed): no session, not an empty one."""
     if tpath.exists():
         return claude_turns_classified(tpath)
-    kept = _kept_turns(tpath)
-    if kept is None:
-        _KEPT_READ[str(tpath)] = False
-        return None
+    # In memory like a transcript's (ED-535): every balloon link into a past
+    # conversation unpacked and parsed its whole text again.
+    key = str(tpath)
+    state = turnstore.state(_turnstore_db(), key)
     room_id, identity = _session_input_context(tpath.stem)
-    return classify_turns(kept, room_id=room_id, identity=identity, session_id=tpath.stem)
+    sig = ("kept", state, *input_provenance.signature(room_id))
+    if state is not None:
+        held = _held_turns(key, sig)
+        if held is not None:
+            return held
+    kept = _shared_turns((key, "kept", state), lambda: _kept_turns(tpath))
+    if kept is None:
+        _KEPT_READ[key] = False
+        return None
+    turns = classify_turns(kept, room_id=room_id, identity=identity, session_id=tpath.stem)
+    if state is not None:
+        _hold_turns(key, sig, turns)
+    return turns
 
 
 def read_session_turns(sid: str, immediate: bool = True) -> list[dict] | None:
