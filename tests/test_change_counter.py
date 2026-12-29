@@ -413,6 +413,7 @@ NOT_COUNTED = {
         project_docs.apply_migration slack_channel._copy_canvas slack_join.set_up plan_picture._redraw
         backup._add_excludes backup.ensure_repo""",
     "counted by the project record it saves next": "dashboard.set_project_icon",
+    "counted by the settings saved next": "dashboard._keep_unreadable",
     "caches, and state no page shows": """
         chatroom.save_cards filefacts._append_locked filefacts.flush warm_cache.save link_notes.Notes.save
         name_notes.Notes.save plan_picture._save reader_nudge._save

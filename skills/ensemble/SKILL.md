@@ -1535,10 +1535,9 @@ handover):
 ## Experimental features
 
 Some features are for a few people only, while they are tried: today a
-project's collaboration channel in Slack (#431, #434: reading and posting),
-the hub's Services (#437, see *Services*) and saving the hub's state to a
-database beside its files (#491, `docs/database.md`; the files stay in charge), from which the task and
-project lists can be read (#494).
+project's collaboration channel in Slack (#431, #434: reading and posting) and
+the hub's Services (#437, see *Services*). The database beside the hub's files
+(`docs/database.md`) is not one of them any more: it is on for everyone.
 They work only when the operating-system user that runs the hub is on the list
 in `experimental.py` **and** Hub Settings, *Experimental*, is switched on (off
 by default). Otherwise they show nothing and do nothing: no *Collaboration

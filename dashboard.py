@@ -2436,10 +2436,12 @@ _SETTINGS_DEFAULTS = {
     # for a person on the list; Slack and Services stay off and hidden without it.
     "experimental": False,
     # The hub's saves go to a database beside the files too (#491,
-    # state_db.py); counts only while experimental.enabled().
-    "database": False,
+    # state_db.py). This one and the three below are on disk only when a person
+    # chose them, or the hub's own switch did (_choices, _database_by_itself).
+    "database": True,
     # Where the task and project lists are read from (#494, db_lists.py):
     # files, side (by side) or database; counts only while "database" does.
+    # Never chosen: files until the hub has moved it to the database itself.
     "readListsFrom": "files",
     # The same for the Inbox and "needs you" (#495, db_inbox.py).
     "readInboxFrom": "files",
@@ -2671,20 +2673,144 @@ _SETTINGS_ALLOWED_VALUES = {
 _SETTINGS_LOCK = copies.RLock("settings")
 
 
+# What the hub decides by itself unless a person did, each with the default an
+# older version had. Those versions wrote every default into settings.json with
+# any save, so there a default is no choice. This one leaves out what nobody
+# chose, and says with the mark that what is there was chosen.
+_OLD_DEFAULTS = {"database": False, "readListsFrom": "files", "readInboxFrom": "files", "readChatsFrom": "files"}
+# Their names in the database's status. Not from READ_SETTINGS: the settings are read while this file is still loading.
+_READ_KEYS = {"readListsFrom": "lists", "readInboxFrom": "inbox", "readChatsFrom": "chats"}
+_CHOICES_MARK = "databaseChoices"
+# In every settings.json an older version with a "database" saved; hardly all in one written by hand.
+_WRITTEN_WHOLE = frozenset(("openMode", "agentModels", "hubId", "experimental", "agentsOff", "pinnedProjects",
+                            "setupWizardDone", "notifyDeviceChoices", "poRotateTokens", "paceWeek"))
+
+
+def _read_settings() -> tuple[dict | None, str]:
+    """settings.json as it is, or None: with no file, or with one that cannot
+    be parsed, and then why."""
+    try:
+        with _SETTINGS_LOCK.inner:
+            text = durable.read_kept(SETTINGS_FILE)
+        saved = json.loads(text.removeprefix("\ufeff"))      # some editors on Windows begin a file with that mark
+    except FileNotFoundError:
+        return None, ""
+    except ValueError as e:                 # not JSON, or not UTF-8
+        return None, str(e)
+    return (saved, "") if isinstance(saved, dict) else (None, "it does not hold settings between { and }")
+
+
+def _saved_settings() -> dict | None:
+    return _read_settings()[0]
+
+
+def settings_problem() -> str:
+    """Why settings.json cannot be read, "" when it can or there is none. What
+    a person chose in such a file is not known: the hub turns nothing on by
+    itself, and any other save keeps the file (:func:`_keep_unreadable`)."""
+    why = _read_settings()[1]
+    return (f"settings.json cannot be read ({why}), so Ensemble does not switch the database on. "
+            "Correct the file and start Ensemble again.") if why else ""
+
+
+_UNREADABLE = "settings.json.unreadable-"
+
+
+def _keep_unreadable() -> None:
+    """The settings.json that cannot be read, beside the one about to replace
+    it: a person typed it. Raises when it cannot be kept, and nothing is saved."""
+    text = SETTINGS_FILE.read_bytes()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    names = (SETTINGS_FILE.with_name(f"{_UNREADABLE}{stamp}{more}") for more in ("", *(f"-{n}" for n in range(2, 100))))
+    kept = next(p for p in names if not p.exists())
+    try:
+        durable.write_tmp(kept, text)
+    except OSError:
+        with contextlib.suppress(OSError):
+            kept.unlink()           # cut off, and the next save would leave another
+        raise
+    with contextlib.suppress(OSError):
+        shutil.copymode(SETTINGS_FILE, kept)
+    print(f"[settings] settings.json could not be read; it is kept as {kept.name}", flush=True)
+
+
+def _database_settings_problem() -> str:
+    """What to say of the settings beside the database's status. Never raises."""
+    try:
+        why = settings_problem()
+        if why or load_settings()["database"]:
+            return why
+        kept = max((p.name for p in SETTINGS_FILE.parent.glob(_UNREADABLE + "*")), default="")
+    except OSError as e:
+        return f"settings.json cannot be opened ({e})."
+    return (f"An earlier settings.json could not be read and is kept as {kept}. What it said of the database is not "
+            "known, so the database is off. To have it on, copy your other lines (such as readListsFrom) from the kept "
+            "file into settings.json, take \"database\": false out of it, and start Ensemble again.") if kept else ""
+
+
+def _written_by_older(saved: dict) -> bool:
+    return _CHOICES_MARK not in saved and _WRITTEN_WHOLE <= saved.keys()
+
+
+def _choices(saved: dict | None) -> dict:
+    """Which of ``_OLD_DEFAULTS`` a person chose, with their values. In a file
+    an older version saved, a default counts as chosen when this version noted
+    so before that one ran (:func:`_note_choices`), or, never noted, when the
+    database's status shows it was on once: then a person switched it back."""
+    out = {k: saved[k] for k in _OLD_DEFAULTS if k in saved} if saved else {}
+    if not out or not _written_by_older(saved):
+        return out
+    status = state_db.read_status(DASHBOARD_DIR)
+    if not status and (DASHBOARD_DIR / state_db.STATUS_NAME).exists():
+        return out                              # it cannot be read: nothing is taken for unchosen
+    noted = status.get("chosen")
+
+    def chosen(k: str) -> bool:
+        if isinstance(noted, dict):
+            return k in noted
+        if k == "database":
+            return any(status.get(x) for x in ("copy", "import", "catchUp", "lastCheck"))
+        of = status.get(_READ_KEYS[k])
+        return isinstance(of, dict) and not of.get("refused")
+    return {k: v for k, v in out.items() if v != _OLD_DEFAULTS[k] or chosen(k)}
+
+
+def _note_choices() -> None:
+    """Keep the choices, and what the hub's own switches wrote, beside the
+    database too: an older version that saves the settings writes its defaults
+    among them. Never raises: the settings themselves are saved."""
+    try:
+        saved, why = _read_settings()
+        now = _choices(saved)
+        if not why and state_db.read_status(DASHBOARD_DIR).get("chosen") != now:     # no choice at all is noted too
+            state_db.update_status(DASHBOARD_DIR, chosen=now)
+    except Exception as e:      # noqa: BLE001
+        print(f"[database] the choices were not noted: {e!r}", flush=True)
+
+
+def _settle_choices() -> None:
+    """At the start, a settings.json an older version saved is written once as
+    this one does. Never raises: unwritten, it is read the same way."""
+    try:
+        saved = _saved_settings()
+        if saved and _written_by_older(saved):
+            save_settings({})
+    except Exception as e:      # noqa: BLE001
+        print(f"[database] the settings were not rewritten: {e!r}", flush=True)
+
+
 def load_settings() -> dict:
     """Merge saved settings over the defaults so a missing key doesn't crash
     the caller after we add new preferences later."""
     out = dict(_SETTINGS_DEFAULTS)
-    try:
-        with _SETTINGS_LOCK.inner:
-            text = durable.read_kept(SETTINGS_FILE)
-        saved = json.loads(text)
-        if isinstance(saved, dict):
-            for k, v in saved.items():
-                if k in _SETTINGS_DEFAULTS:
-                    out[k] = v
-    except (FileNotFoundError, json.JSONDecodeError):
-        saved = None
+    saved, unreadable = _read_settings()
+    if unreadable:
+        out["database"] = False             # it may say so: settings_problem
+    if saved is not None:
+        chosen = _choices(saved)
+        for k, v in saved.items():
+            if k in _SETTINGS_DEFAULTS and (k in chosen or k not in _OLD_DEFAULTS):
+                out[k] = v
     # One Claude model, under both names: a defaultModel saved before
     # agentModels existed is Claude's model.
     saved = saved if isinstance(saved, dict) else {}
@@ -3436,6 +3562,8 @@ def save_settings(settings: dict) -> dict:
 def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
     global PROJECTS_ROOT, PROJECTS_ROOT_IGNORED
     current = load_settings()
+    saved, unreadable = _read_settings()
+    chosen = set(_choices(saved))
     projects_root_changed = agents_switched = False
     if pins is not None:
         current["pinnedProjects"] = clean_pinned_projects(pins)
@@ -3613,11 +3741,16 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
                 continue
             v = v.strip()
         current[k] = v
+        chosen.add(k)
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+    if unreadable:
+        chosen.add("database")          # off, unless this save says otherwise: the file may have said so
+        _keep_unreadable()
     # A temp file of its own, and a few tries at the swap: on Windows another
     # process reading settings.json (a preflight hub) makes a replace fail.
     tmp = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    durable.write_tmp(tmp, json.dumps(current, indent=2, sort_keys=True))
+    on_disk = {k: v for k, v in current.items() if k in chosen or k not in _OLD_DEFAULTS}
+    durable.write_tmp(tmp, json.dumps({**on_disk, _CHOICES_MARK: True}, indent=2, sort_keys=True))
     try:
         for attempt in range(10):
             try:
@@ -7323,10 +7456,6 @@ def tell_po_review_limit(room: dict, rounds: int, limit: int) -> bool:
     return bool(res)
 
 
-DATABASE_REFUSAL = ("Saving to a database as well is experimental: it is for the people on this hub's list, "
-                    "with Experimental switched on in Settings.")
-
-
 def _upkeep_po() -> tuple[str, dict | None]:
     """(room id, room) of the PO who works on Ensemble here; ("", None) on a
     hub without one."""
@@ -7377,14 +7506,19 @@ def tell_backup(kind: str, text: str, record: dict, plain: str) -> bool:
 
 
 def switch_database(*, by_person: bool = False) -> None:
-    """The database writing follows its setting, which counts only while
-    Experimental is on. ``by_person``: switched on just now, which also
-    starts it again after a failure. Never raises."""
+    """The database writing follows its setting: on, unless a person chose
+    otherwise. ``by_person``: switched on just now, which also starts it
+    again after a failure. Never raises."""
     try:
-        on = load_settings().get("database") is True and experimental.enabled()
+        why = settings_problem()
+        if why:
+            print(f"[database] {why}", flush=True)
+            return                  # what runs goes on; nothing is started
+        on = load_settings().get("database") is True
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
             db_lists.leave(DASHBOARD_DIR, "lists", db_inbox.KEY, db_chats.KEY)    # on again, each needs its copy and checks again
+        _note_choices()
     except Exception as e:      # noqa: BLE001 — the hub runs on its files
         print(f"[database] not switched: {e!r}", flush=True)
     switch_indexer()
@@ -7397,18 +7531,68 @@ def switch_database(*, by_person: bool = False) -> None:
 state_db.AGAIN.append(switch_database)      # started again in another copy of the hub
 
 
+def _read_switched(setting: str) -> None:
+    """Every check before it went well: this is read from the database."""
+    with _SETTINGS_LOCK:
+        why = settings_problem()
+        if why:
+            raise RuntimeError(why)         # not saved over: it holds what a person wrote
+        save_settings({setting: "database"})
+    _note_choices()
+
+
 def _lists_switched() -> None:
-    """Every check before it went well: the lists come from the database."""
-    save_settings({"readListsFrom": "database"})
+    _read_switched("readListsFrom")
     changes.note("tasks")
 
 
 def _inbox_switched() -> None:
-    save_settings({"readInboxFrom": "database"})
+    _read_switched("readInboxFrom")
 
 
 def _chats_switched() -> None:
-    save_settings({"readChatsFrom": "database"})
+    _read_switched("readChatsFrom")
+
+
+def _database_by_itself() -> None:
+    """One look at what the hub still has to do by itself: end the writing
+    when settings.json says so now, start it again after a failure that broke
+    nothing, and move the lists, the Inbox and the chats to the database, one
+    after the other. What a person set to files or side by side stays."""
+    st = _settings_now()
+    if st is None or settings_problem():
+        return
+    if st.get("database") is not True:
+        if state_db.folder() is not None:       # written into the file by hand
+            switch_database()
+        return
+    state_db.again_by_itself(DASHBOARD_DIR, tell_po_database)
+
+    def free(setting: str) -> bool:
+        return _choices(_saved_settings()).get(setting, "database") == "database"
+
+    def only_free(setting: str, done):
+        def go() -> None:
+            with _SETTINGS_LOCK:
+                if not free(setting):
+                    raise db_lists.ChosenOtherwise(setting)
+                done()
+        return go
+    db_lists.step_by_itself(DASHBOARD_DIR, [(compare, only_free(setting, done))
+                                            for setting, (now, compare, done) in READ_SETTINGS.items()
+                                            if free(setting) and now() != "database"])
+
+
+DATABASE_LOOK_S = 20.0
+
+
+def _database_loop() -> None:
+    while True:
+        time.sleep(DATABASE_LOOK_S)
+        try:
+            _database_by_itself()
+        except Exception as e:      # noqa: BLE001 — the hub runs on its files
+            print(f"[database] {e!r}", flush=True)
 
 
 def switch_indexer() -> None:
@@ -7420,7 +7604,7 @@ def switch_indexer() -> None:
     try:
         st = load_settings()
         codex = agents.get_agent("codex")
-        index_reader.switch(st.get("database") is True and st.get("indexer") is not False and experimental.enabled(),
+        index_reader.switch(st.get("database") is True and st.get("indexer") is not False,
                             {"state": str(DASHBOARD_DIR), "claude": str(PROJ_DIR),
                              "codex": str(codex.sessions_dir()) if codex is not None else "",
                              "jiraBase": JIRA_BASE or "", "jiraPrefixes": sorted(JIRA_PREFIXES)})
@@ -8109,9 +8293,10 @@ def _was_key(setting: str) -> tuple:
 
 def _settings_now() -> dict | None:
     """The settings, or None when they cannot be read just now (out of file
-    handles, a Windows sharing error, #519)."""
+    handles, a Windows sharing error, #519; a file broken while the hub runs)."""
     try:
-        return load_settings()
+        st = load_settings()
+        return None if st.get("database") is False and settings_problem() else st       # False: always, of such a file
     except (OSError, ValueError):
         return None
 
@@ -8130,7 +8315,7 @@ def _read_from(setting: str, key: str, st: dict | None = None) -> str:
     if st is None:
         return _READ_FROM_WAS.get(_was_key(setting), "files")
     mode = st.get(setting)
-    if mode not in ("side", "database") or st.get("database") is not True or not experimental.enabled(st):
+    if mode not in ("side", "database") or st.get("database") is not True:
         mode = "files"
     elif mode == "database":
         # Read once (#520). A status that cannot be read is empty; one that says no is not.
@@ -8332,7 +8517,8 @@ READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
 
 def database_health() -> dict:
     """How the database stands and what is read from it (#491, #494)."""
-    return {**state_db.health(DASHBOARD_DIR),
+    why = _database_settings_problem()
+    return {**state_db.health(DASHBOARD_DIR), **({"settings": why} if why else {}),
             **{compare.key: db_lists.health(DASHBOARD_DIR, now(), compare)
                for now, compare, _done in READ_SETTINGS.values()}}
 
@@ -23803,10 +23989,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
             if "database" in data:
                 # #491: the person on the page, or the PO through its bearer token.
-                # Off is taken always: left on, it would come back with Experimental.
-                refusal = ((self._restart_refusal() if self._bearer_token() else self._page_refusal())
-                           or (None if data["database"] is not True or experimental.enabled()
-                               or data.get(experimental.SETTING) is True else DATABASE_REFUSAL))
+                refusal = self._restart_refusal() if self._bearer_token() else self._page_refusal()
                 if refusal:
                     self._send_json(403, {"error": "forbidden", "message": refusal})
                     return
@@ -23821,9 +24004,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "bad_value", "message": f"{setting}: files, side or database"})
                     return
                 had = load_settings()
-                if data[setting] != "files" and not (
-                        (data.get("database", had.get("database")) is True)
-                        and (experimental.enabled() or data.get(experimental.SETTING) is True)):
+                if data[setting] != "files" and data.get("database", had.get("database")) is not True:
                     self._send_json(409, {"error": "not_done", "message": "Saving to a database as well is off."})
                     return
             if "indexer" in data:
@@ -23918,6 +24099,8 @@ class Handler(BaseHTTPRequestHandler):
                 save_settings(data)
             if "database" in data or "experimental" in data or "indexer" in data:
                 switch_database(by_person=data.get("database") is True)
+            elif READ_SETTINGS.keys() & data.keys():
+                _note_choices()
             if "scheduler" in data or "experimental" in data:
                 switch_scheduler()
             self._send_json(200, {**settings_for_page(), "bindOverride": _BIND_OVERRIDE})
@@ -27307,7 +27490,7 @@ class Handler(BaseHTTPRequestHandler):
             if do not in ("check", "start"):
                 self._send_json(400, {"error": "bad_do", "message": "do: check or start"})
                 return
-            if load_settings().get("database") is not True or not experimental.enabled():
+            if load_settings().get("database") is not True:
                 why = "Saving to a database as well is off."
             elif do == "start":
                 why = state_db.start_again(DASHBOARD_DIR, tell_po_database)
@@ -29637,10 +29820,12 @@ def _start_once() -> None:
     # The PO's progress digest: checks each project with a PO on its interval,
     # wakes the PO only when something changed.
     digest.start_scheduler()
-    # The database beside the files (#491), when its setting is on, and the
+    # The database beside the files (#491), unless a person switched it off, and the
     # indexer helper (#493).
     index_reader.HUB = capture_jobs.HUB = True
+    _settle_choices()
     switch_database()
+    threading.Thread(target=_database_loop, daemon=True, name="database-by-itself").start()
     # The scheduler helper (#499), when its setting is on: it asks for the
     # jobs of the loops started here, which then leave them to it.
     scheduler_hub.HUB = True
