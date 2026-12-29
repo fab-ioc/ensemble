@@ -55,6 +55,7 @@ import front_door
 import sys
 import tempfile
 import tidy
+import tidy_hub
 import threading
 import time
 import traceback
@@ -267,6 +268,7 @@ experimental.bind(sys.modules[__name__])
 agent_switch.bind(sys.modules[__name__])
 usage.kind_on = agent_switch.is_on       # a kind switched off is not read (#445)
 service_hub.bind(sys.modules[__name__])
+tidy_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])

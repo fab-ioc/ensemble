@@ -471,16 +471,16 @@ CLAUDE_OFF = "Claude is off in Settings, so no model run is made."
 
 
 def _run_claude(prompt: str, *, system: str = "", timeout: int = MODEL_TIMEOUT_S,
-                extra_args: tuple = ()) -> dict:
-    """One ``claude -p`` run on the cheapest model. Returns {text, tokens,
-    costUsd, error}. Tests mock this."""
+                extra_args: tuple = (), model: str = "haiku") -> dict:
+    """One ``claude -p`` run, on the cheapest model when no other is named.
+    Returns {text, tokens, costUsd, error}. Tests mock this."""
     if not agent_switch.is_on("claude"):
         # #445: the last door, as slack_reader.run: no Claude run while it is off.
         return {"text": "", "tokens": 0, "costUsd": 0.0, "error": CLAUDE_OFF}
     import slack_reader                                 # noqa: PLC0415 (its claude finder and env)
     cwd = os.path.join(tempfile.gettempdir(), "ensemble-services")
     os.makedirs(cwd, exist_ok=True)
-    cmd = [slack_reader.find_claude(), "-p", "--model", "haiku", "--output-format", "json",
+    cmd = [slack_reader.find_claude(), "-p", "--model", model, "--output-format", "json",
            "--no-session-persistence", "--setting-sources", "", "--tools", "",
            *(["--system-prompt", system] if system else []), *extra_args]
     try:

@@ -1,0 +1,215 @@
+"""The hub's part of a tidy-up (#539): its facts, the proposal it keeps, the approval."""
+import own_home  # noqa: F401  (first: this run gets its own home)
+import os
+import sys
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import asks  # noqa: E402
+import chatroom  # noqa: E402
+import dashboard  # noqa: E402
+import ensemble_tools  # noqa: E402
+import history  # noqa: E402
+import points  # noqa: E402
+import tidy  # noqa: E402
+import tidy_hub  # noqa: E402
+from test_points import _World  # noqa: E402
+from test_tidy_read import Model  # noqa: E402
+
+TASK = [{"id": "room-abc", "title": "Sort the papers"}]
+
+
+class _Hub(_World):
+    KIND = "code"
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.temp.name)
+        root = base / "EnsembleProjects"
+        root.mkdir()
+        for p in (mock.patch.object(dashboard, "PROJECTS_ROOT", root),
+                  mock.patch.object(dashboard, "PROJECTS_FILE", base / "projects.json"),
+                  mock.patch.object(dashboard, "SESSION_PROJECTS_FILE", base / "session_projects.json")):
+            p.start()
+            self.addCleanup(p.stop)
+        tidy_hub._JOBS.clear()
+        ensemble_tools._ASK_RECENT.clear()
+        asks.forget()
+        ok, proj, why = dashboard.register_project("Motors")
+        self.assertTrue(ok, why)
+        self.pid = proj["id"]
+        dashboard.set_project_kind(self.pid, self.KIND)
+        self.home = root / "Motors"
+        self.docs = Path(dashboard.project_documents_dir(self.project))
+        self.docs.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def project(self):
+        return dashboard.find_project(self.pid)
+
+    def task(self, no, column):
+        rid = self.team_room()
+        room = chatroom.get_room(rid, public=False)
+        room.update(projectId=self.pid, workflow=column, workflowAt=1500)
+        chatroom.update_room(room)
+        chatroom.set_task_number(rid, self.pid, no)
+        return rid
+
+    def doc(self, name, text="Some words."):
+        f = self.docs / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+        return f
+
+    def ask(self, rid, question, context):
+        room = chatroom.get_room(rid, public=False)
+        ctx = {"room": room, "identity": "claude", "part": room["participants"][0], "projectId": self.pid}
+        handler = types.SimpleNamespace(_ring_recipients=lambda *a: [], _ring_report=lambda *a: [])
+        with mock.patch.object(ensemble_tools, "_project_po", return_value=None):
+            ensemble_tools._ask(ctx, {"questions": [{"question": question, "yesno": True}], "context": context}, handler)
+        return asks.open_cards(chatroom.get_room(rid))[-1]
+
+    def prepared(self, model=None):
+        self.assertTrue(tidy_hub.prepare(self.project, model or Model()))
+        j = tidy_hub.job(self.pid)
+        j._thread.join(30)
+        self.assertEqual(j.snapshot()["running"], "")
+        return j.snapshot()
+
+
+class Facts(_Hub):
+    def test_only_tasks_that_are_not_done_are_open(self):
+        self.task(1, "done")
+        self.task(2, "inreview")
+        self.assertEqual([(t["no"], t["column"]) for t in tidy_hub.open_tasks(self.project)], [(2, "inreview")])
+
+    def test_a_document_an_open_question_links_to_is_held_until_it_is_answered(self):
+        f = self.doc("#1 Inbox.md")
+        self.doc("#1 Other.md")
+        rid = self.task(1, "done")
+        card = self.ask(rid, "Is it good?", f"See [the page]({f}) in [Documents]({self.docs}).")
+        self.assertEqual({os.path.realpath(k): v for k, v in tidy_hub.held(self.project).items()},
+                         {os.path.realpath(f): tidy_hub.CARD_HOLDS})
+        points.answer_ask(rid, card["mid"], card["n"], {"option": "Yes", "key": "k1", "question": "Is it good?"})
+        asks.forget()
+        self.assertEqual(tidy_hub.held(self.project), {})
+
+    def test_decisions_are_what_the_person_said_and_answered(self):
+        rid = self.task(1, "done")
+        self.send(rid, "Put the list on the left, always.", at=self.t0)
+        self.send(rid, "ok", at=self.t0 + 1)
+        card = self.ask(rid, "Is it good?", "The page.")
+        points.answer_ask(rid, card["mid"], card["n"], {"option": "Yes", "key": "k1", "question": "Is it good?"})
+        got = tidy_hub.decisions(self.project)
+        self.assertEqual([(d["id"], d["text"], d["label"]) for d in got],
+                         [("C1", "Put the list on the left, always.", "said in #1"),
+                          ("C2", "Is it good? -> Yes", "answered in #1")])
+
+
+class DocumentsProject(_Hub):
+    KIND = "documents"
+
+    def test_only_files_that_agents_alone_made_may_go(self):
+        history.snapshot(str(self.home), None)
+        self.doc("#1 Report.md")
+        self.doc("Contract.md")
+        history.snapshot(str(self.home), TASK)
+        made = tidy_hub.made_by_agent(self.project, str(self.home))
+        self.assertTrue(made(str(self.docs / "#1 Report.md")))
+        self.assertFalse(made(str(self.docs / "Contract.md")))      # no task's number: may be the person's
+        self.doc("#1 Report.md", "The person's words.")
+        history.snapshot(str(self.home), None)
+        self.assertFalse(made(str(self.docs / "#1 Report.md")))
+        self.assertFalse(made(str(self.docs / "#9 Never seen.md")))
+
+
+class Proposal(_Hub):
+    def setUp(self):
+        super().setUp()
+        self.task(1, "done")
+        self.task(2, "done")
+        self.task(3, "inprogress")
+        for name in ("#1 Inbox.md", "#2 Inbox again.md", "#3 Inbox now.md"):
+            self.doc(name)
+
+    def test_a_code_project_asks_nobody_who_made_a_file(self):
+        self.assertIsNone(tidy_hub.made_by_agent(self.project, str(self.home)))
+
+    def test_preparing_moves_nothing_and_approving_does(self):
+        snap = self.prepared()
+        self.assertFalse(snap["error"])
+        self.assertFalse(snap["result"]["nothing"])
+        p = tidy_hub.proposal(self.pid)
+        self.assertTrue((self.docs / "#1 Inbox.md").exists())
+        run = tidy_hub.approve(self.project, p["digest"])
+        self.assertFalse((self.docs / "#1 Inbox.md").exists())
+        self.assertTrue((self.docs / "#3 Inbox now.md").exists())   # its task is open
+        self.assertTrue((self.docs / "Inbox.md").exists())
+        self.assertIsNone(tidy_hub.proposal(self.pid))
+        self.assertTrue(run["id"])
+        tidy.undo(str(self.home), str(self.docs))
+        self.assertTrue((self.docs / "#1 Inbox.md").exists())
+
+    def test_an_approval_of_something_else_than_what_is_kept_is_refused(self):
+        self.prepared()
+        seen = tidy_hub.proposal(self.pid)["digest"]
+        rel = next(i["rel"] for i in tidy_hub.proposal(self.pid)["items"] if i["rel"].startswith("#1"))
+        now = tidy_hub.decide(self.pid, seen, rel, "keep")
+        self.assertNotEqual(now["digest"], seen)
+        for act in (lambda: tidy_hub.approve(self.project, seen),
+                    lambda: tidy_hub.decide(self.pid, seen, rel, "archive")):
+            with self.assertRaises(tidy.Refused):
+                act()
+        tidy_hub.approve(self.project, now["digest"])
+        self.assertTrue((self.docs / "#1 Inbox.md").exists())
+        self.assertFalse((self.docs / "#2 Inbox again.md").exists())
+
+    def test_a_task_opened_again_after_the_proposal_keeps_its_document(self):
+        self.prepared()
+        rid = next(r["id"] for r in dashboard._task_index() if r.get("no") == 1)
+        chatroom.patch_room(rid, workflow="inprogress")
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        self.assertTrue((self.docs / "#1 Inbox.md").exists())
+        self.assertFalse((self.docs / "#2 Inbox again.md").exists())
+
+    def test_discard_keeps_the_notes_so_nothing_is_read_twice(self):
+        model = Model()
+        self.prepared(model)
+        read = len(model.of(tidy_hub.tidy_read.READER))
+        self.assertGreater(read, 0)
+        tidy_hub.discard(self.pid)
+        self.assertIsNone(tidy_hub.proposal(self.pid))
+        self.prepared(model)
+        self.assertEqual(len(model.of(tidy_hub.tidy_read.READER)), read)
+        self.assertIsNotNone(tidy_hub.proposal(self.pid))
+
+    def test_one_at_a_time_for_a_project(self):
+        go = threading.Event()
+        inner = Model()
+
+        def slow(*a):
+            go.wait(20)
+            return inner(*a)
+        self.assertTrue(tidy_hub.prepare(self.project, slow))
+        self.assertFalse(tidy_hub.prepare(self.project, slow))
+        go.set()
+        tidy_hub.job(self.pid)._thread.join(30)
+
+    def test_when_the_model_does_not_answer_there_is_a_reason_and_no_proposal(self):
+        snap = self.prepared(lambda *a: {"text": "", "tokens": 0, "costUsd": 0, "error": "limit reached"})
+        self.assertTrue(snap["error"])
+        self.assertIsNone(tidy_hub.proposal(self.pid))
+
+    def test_the_state_of_another_place_is_never_read(self):
+        with self.assertRaises(ValueError):
+            tidy_hub.proposal("../rooms")
+
+
+if __name__ == "__main__":
+    unittest.main()

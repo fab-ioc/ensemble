@@ -201,7 +201,8 @@ def proposal(home: str, docs_dir: str, items: list[dict], writes: Iterable[dict]
         target = _target(home, docs_dir, rel)
         old = fingerprint(target) if os.path.lexists(target) else None
         ws.append({"path": rel, "text": w["text"], "sources": list(w["sources"]),
-                   "replaces": old["sha"] if old else ""})
+                   "replaces": old["sha"] if old else "", "title": w.get("title") or rel,
+                   "changed": list(w.get("changed") or ()), "dropped": int(w.get("dropped") or 0)})
     p = {"v": 1, "home": str(home), "docs": str(docs_dir), "at": time.time(),
          "items": list(by.values()), "writes": ws, "questions": list(questions)}
     p["digest"] = digest(p)
@@ -479,6 +480,12 @@ def _known(docs_dir: str) -> dict[str, str]:
         return {}
     r = live[-1]
     return {**r.get("kept", {}), **{w["path"]: w["sha"] for w in r["writes"] if w["state"] == "written"}}
+
+
+def written(docs_dir: str) -> set[str]:
+    """The names of the documents that tidy-ups wrote and nobody undid."""
+    return {w["path"] for r in runs(docs_dir) if r.get("state") == "applied"
+            for w in r["writes"] if w["state"] == "written"}
 
 
 def new_entries(docs_dir: str) -> int:
