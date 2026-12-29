@@ -13,7 +13,7 @@ from pathlib import Path
 import hub_copies
 
 # The release workflow refuses a tag that is not "v" + this.
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 
 # Where releases are published: the app's updates come from here.
 REPO = "fab-ioc/ensemble"

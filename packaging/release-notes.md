@@ -1,11 +1,9 @@
 ## In this release
 
-- **Your own Claude and Codex conversations stay in the list:** a task or a PO in the same folder no longer hides them, a Codex conversation is no longer replaced by its sub-agents, and a draft task can no longer take one over.
-- **Faster and lighter:** the board and open chats listen for changes instead of asking every few seconds, busy chats no longer hold up the rest, and memory is kept in check on a hub that runs for days.
-- **See what a task is doing:** its chat and the lists say what it does now and what comes next.
-- Tables in a chat read well on a phone, and the PO's messages land in the right thread.
-- The hourly backup recovers by itself, and says so when it keeps failing. A message sent after a dropped connection is sent again at once.
-- **Linux:** Start at sign-in works on an install from the download.
+- **Your history now also lives in a database:** the lists, the Inbox and the chats are read from it, which in our own use halved the answers that took five seconds or more. It happens by itself after the update: Ensemble makes a full copy of its files, copies your history in the background while you keep working (a little over two minutes for a large history in our test), and switches over only when a check finds no difference. Your files stay as they are and are still written. It needs some free disk space; without it, Ensemble goes on with the files. To turn it off, set `"database": false` in `settings.json`.
+- **Quicker after a start:** chats, the lists and the P-number links answer sooner, and very large chats hold up the rest less.
+- **Moving between computers:** the backup and the file history go on after a projects folder moved between Windows, Mac and Linux.
+- Agents give you pages and text you can read and comment on, not pictures of them.
 
 ## Install
 
