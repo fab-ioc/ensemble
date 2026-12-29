@@ -37,10 +37,11 @@ import tidy
 import tidy_check
 
 READER, WRITER = "haiku", "sonnet"
-NOTES_V = 2                     # another prompt or another form of note: read again
+NOTES_V = 3                     # another prompt or another form of note: read again
 TEXTS = frozenset((".md", ".markdown", ".html", ".htm", ".txt", ".csv"))
 PIECE_CHARS = 24_000            # of one text, and of one reading
 TEXT_MAX = 600_000              # a longer one is data, not a document: left alone
+LIVE_CHARS = 6_000              # of a text that says how things stand now, where every line counts: read in smaller pieces
 BATCH_DOCS = 6
 AT_ONCE = 16                    # model runs side by side: they wait on the network
 SAVE_EVERY = 20                 # seconds
@@ -212,12 +213,12 @@ def texts_of(path: str, most: int = TEXT_MAX) -> list[dict] | None:
     return out
 
 
-def _pieces(text: str) -> list[str]:
+def _pieces(text: str, most: int = PIECE_CHARS) -> list[str]:
     """``text`` cut at line ends into what one run reads."""
     out, cur, size = [], [], 0
     for ln in text.split("\n"):
-        for part in ([ln[i:i + PIECE_CHARS] for i in range(0, len(ln), PIECE_CHARS)] or [""]):
-            if cur and size + len(part) > PIECE_CHARS:
+        for part in ([ln[i:i + most] for i in range(0, len(ln), most)] or [""]):
+            if cur and size + len(part) > most:
                 out.append("\n".join(cur))
                 cur, size = [], 0
             cur.append(part)
@@ -261,7 +262,8 @@ _READ_SYSTEM = (
     "where: where something is: a folder, code, a tool, a service, an address\n"
     "run: how to start, test, check, release or repair something\n"
     "plan: what is planned, in progress or proposed (a proposal nobody accepted is a plan)\n"
-    "open: a question without an answer\n"
+    "open: a question without an answer: who has to answer it, and what waits for it\n"
+    "What a text says is so now (a version, a place, what is switched on or off, what must not be done) is never left out. "
     "statement: at most 30 words, clear on its own, with its names, numbers and conditions; the names of files, folders, commands "
     "and settings in backticks, exactly as written. why = the reason, at most 20 words, only when the document gives one. "
     "Join statements that say the same. Leave out the story of the work: commits, branches, counts of tests, review "
@@ -273,14 +275,17 @@ def _piece_key(file: str, text: str, areas: list[str]) -> str:
 
 
 def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs) -> None:
-    """Fill ``notes`` for the texts of ``docs`` [{texts: [{file, at, text}]}],
+    """Fill ``notes`` for the texts of ``docs`` [{texts: [{file, at, text}], live?}],
     and give each ``st`` [{kind, area, text, why, at}], or None when a part could not be read."""
-    todo = {}
+    todo, live = {}, set()
     for d in docs:
-        d["pieces"] = [(_piece_key(t["file"], p, areas), t["at"]) for t in d["texts"] for p in _pieces(t["text"])]
+        d["pieces"] = []
         for t in d["texts"]:
-            for p in _pieces(t["text"]):
+            for p in _pieces(t["text"], LIVE_CHARS if d.get("live") else PIECE_CHARS):
                 k = _piece_key(t["file"], p, areas)
+                d["pieces"].append((k, t["at"]))
+                if d.get("live"):
+                    live.add(k)
                 if k not in notes:
                     todo.setdefault(k, (k, t["file"], p, _day(t["at"])))
     waiting, total, why = list(todo.values()), len(todo), [""]
@@ -312,7 +317,7 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
     for most in (BATCH_DOCS, 1):                        # what an answer left out: again, alone
         batches, size = [[]], 0
         for w in waiting:
-            if batches[-1] and (size + len(w[2]) > PIECE_CHARS or len(batches[-1]) >= most):
+            if batches[-1] and (size + len(w[2]) > (LIVE_CHARS if w[0] in live else PIECE_CHARS) or len(batches[-1]) >= most):
                 batches.append([])
                 size = 0
             batches[-1].append(w)
@@ -985,7 +990,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     and a number) and what the project's PO answered (A and a number), oldest first;
     ``tasks``: the unfinished ones, [{no, title, column}]. ``more``: texts that
     are read and stay where they are, [{rel, path, code: bool}]; of one of the
-    code only what somebody needs to begin is taken. ``missing(names)``: which of
+    code only what somebody needs to begin, and its limits, is taken. ``missing(names)``: which of
     these files, commands and settings are not there any more."""
     runs, items = Runs(ask, memo, save=save, stop=stop, progress=progress), [dict(i) for i in items]
     back = {i.get("to") or i["rel"] for r in tidy.runs(docs_dir) if r.get("state") != "undone"
@@ -1019,13 +1024,13 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
         docs.append({"rel": it["rel"], "no": it.get("no"), "it": it, "texts": read_to[it["rel"]]})
     if rest:
         docs.append({"rel": tidy.ROADMAP, "texts": [{"file": tidy.ROADMAP, "at": os.stat(os.path.join(home, tidy.ROADMAP)).st_mtime,
-                                                     "text": plain(rest, tidy.ROADMAP)}], "file": tidy.ROADMAP})
+                                                     "text": plain(rest, tidy.ROADMAP)}], "file": tidy.ROADMAP, "live": True})
     for x in more:
         if old and _written(x["path"]) <= float(last.get("began") or 0):
             continue                                    # not changed since: its lines are there
         if texts := texts_of(x["path"]):
             near = tidy._under(x["path"], home)
-            docs.append({"rel": x["rel"], "texts": texts, "file": near or x["path"], "code": x.get("code")})
+            docs.append({"rel": x["rel"], "texts": texts, "file": near or x["path"], "code": x.get("code"), "live": True})
     known_areas = notes.setdefault("areas", [])
     if not known_areas:
         runs.progress("grouping", 0, 0)
@@ -1043,7 +1048,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
                 raise Stopped("The roadmap could not be read this time. What was read is kept.")
             continue
         for s in d["st"]:
-            if d.get("code") and s["kind"] not in ("run", "where", "is"):
+            if d.get("code") and s["kind"] not in ("run", "where", "is", "limit"):
                 continue                                # the code's own documents stay, and are named
             n += 1
             said[f"S{n}"] = {"text": s["text"], "why": s["why"], "area": s["area"], "part": _KINDS[s["kind"]], "kind": s["kind"],
