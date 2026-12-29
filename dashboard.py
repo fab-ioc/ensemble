@@ -11951,7 +11951,8 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
     """(bases, search): folders a relative file mention ("docs/plan.md") may be relative to, in
     the order file_refs documents: an explicit cwd, then the room's own
     folders (cwd, task dir, shared cwd, each agent's cwd), then its project's
-    home, Documents folder and code folder. The other tasks' folders are not
+    home, Documents folder and code folder. Without a room, a cwd that is a
+    project's home brings that project's code folder. The other tasks' folders are not
     among them: a file of another task is reached through the project home,
     and trying or walking each one costs a whole checkout.
     The project is found the same way _task_project finds it for a task-id
@@ -11991,6 +11992,14 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
             except Exception:
                 pass
             add(pj.get("path"))
+    elif cwd:                   # the Roadmap, or its proposal (#539): it names files of the code too
+        at = os.path.normcase(os.path.normpath(cwd))
+        for x in load_projects():
+            try:
+                if os.path.normcase(os.path.normpath(project_home(x, create=False))) == at:
+                    add(x.get("path"))
+            except Exception:       # noqa: BLE001 — a project without a folder has no code either
+                pass
     # P261: agents also write a path from the user's home or from the folder
     # that holds the projects ("EnsembleProjects/<project>/x.html"). Those
     # folders are tried for the path as written, never walked for a name.

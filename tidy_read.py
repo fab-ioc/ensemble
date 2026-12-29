@@ -148,7 +148,10 @@ def _rows(text: str, n: int) -> list[list[str]]:
     """The lines "a | b | c" of an answer, each in at most ``n`` fields."""
     out = []
     for ln in text.splitlines():
-        f = [x.strip() for x in ln.strip().strip("`").split(" |", n - 1)]
+        ln = ln.strip()
+        if ln.count("`") == 2 and ln[0] == ln[-1] == "`":        # the whole line as code, not a command at its end
+            ln = ln[1:-1]
+        f = [x.strip() for x in ln.split(" |", n - 1)]
         if len(f) > 1:
             out.append([f[0].lstrip("-* "), *f[1:]])
     return out

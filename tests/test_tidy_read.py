@@ -29,13 +29,15 @@ def answer(text, tokens=100, error=""):
 
 class Model:
     """A stand-in for both models: every line of a document is a statement, which
-    may begin with its kind ("run: ..."). ``skip``: names the reader leaves out;
+    may begin with its kind ("run: ..."); what is run is for everybody, but for
+    the words in ``one``. ``agree``: {words in a line: how a rule corrects it}. ``skip``: names the reader leaves out;
     ``judge``, ``decide``: {words in it: the verdict}; ``lose``: words of what the
     writer forgets; ``poor``: words of what the check finds missing in its line."""
 
     def __init__(self):
         self.calls, self.skip, self.fail_write = [], set(), False
         self.judge, self.decide, self.lose, self.poor = {"Inbox.md": "ask | - | Which one?"}, {}, (), ()
+        self.one, self.agree = (), {}
         self.meanwhile = lambda: None                    # what happens while a text is written
 
     def of(self, model):
@@ -78,10 +80,10 @@ class Model:
         self.meanwhile()
         if self.fail_write:
             return answer("", error="too busy")
-        rows = re.findall(r"(?m)^([A-Z]\d+) \| [^|]* \| [^|]* \| (.*)", prompt)
-        return answer("\n".join(f"works | {i} | {t.partition('QUESTION: ')[2] or t.partition(' Why: ')[0]} | "
+        rows = re.findall(r"(?m)^([A-Z]\d+) \| [^|]* \| ([^|]*) \| (.*)", prompt)
+        return answer("\n".join(f"{'work' if k in ('run', 'where') and not any(w in t for w in self.one) else 'works'} | {i} | {t.partition('QUESTION: ')[2] or t.partition(' Why: ')[0]} | "
                                 f"{t.partition(' QUESTION: ')[0].partition(' Why: ')[2]}"
-                                for i, t in rows if not any(w in t for w in self.lose)) or "nothing")
+                                for i, k, t in rows if not any(w in t for w in self.lose)) or "nothing")
 
     def checks(self, prompt, _system):
         out, n = [], ""
@@ -91,6 +93,11 @@ class Model:
                 out.append(f"{n} | {ln.split(' |')[0].strip()}")
         return answer("\n".join(out) or "none | none")
 
+    def agrees(self, prompt, system):
+        rule = re.search(r"(?m)^(N\d+|L\d+) \|", system)[1]
+        return answer("\n".join(f"{i} | {rule} | {new}" for i, t in re.findall(r"(?m)^(N\d+) \| (.*)", prompt)
+                                for w, new in self.agree.items() if w in t) or "none | none")
+
     def keeps(self, prompt, _system):
         return answer("\n".join(f"{k} | People copy it" for k in re.findall(r"(?m)^(K\d+) \| Wordmark", prompt)) or "none | none")
 
@@ -99,7 +106,7 @@ class Model:
 
 
 STEPS = ((tr._READ_SYSTEM, "reads"), (tr._AREAS_SYSTEM, "areas"), (tr._DECIDE_SYSTEM, "decides"), (tr._JUDGE_SYSTEM, "judges"),
-         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
+         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._AGREE_SYSTEM, "agrees"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
 
 
 class Base(unittest.TestCase):
@@ -169,6 +176,37 @@ class Making(Base):
         self.assertEqual(tr.uncarried(p), [])
         self.assertEqual(len(p["whole"]), 4)
         self.assertEqual(len([c for c in self.model.step(tr._WRITE_SYSTEM) if "One list for" in c[1]]), 2)      # asked for once more
+
+    def practical(self, **model):
+        """The proposal, and the line about the inbox's own test."""
+        (self.docs / "Wordmark.md").write_text("run: Try the inbox with `old.sh`")
+        vars(self.model).update({"one": ("old.sh",), **model})
+        p, _ = self.make()
+        return p, next(ln for ln in p["lines"] if "Wordmark.md" in str([p["said"][i]["text"] for i in ln["from"] if i in p["said"]]))
+
+    def test_what_is_practical_for_one_subject_stands_with_it(self):
+        p, ln = self.practical()
+        self.assertEqual((ln["part"], ln["area"]), ("works", p["said"][ln["from"][0]]["area"] or tr._OTHER))
+        self.assertGreater(self.text(p).index("old.sh"), self.text(p).index("## How things work today"))
+        self.assertLess(self.text(p).index("go.sh"), self.text(p).index("## Open questions"))
+
+    def test_word_for_word_it_stands_there_too(self):
+        p, ln = self.practical(lose=("old.sh",))
+        self.assertIn(ln["from"][0], p["whole"])
+        self.assertEqual(ln["part"], "works")
+
+    def test_a_line_a_general_rule_contradicts_is_corrected(self):
+        p, ln = self.practical(agree={"old.sh": "Wordmark.md Try the inbox with `go.sh`"})
+        self.assertEqual(ln["text"], "Wordmark.md Try the inbox with `go.sh`")
+        rule = next(x for x in p["lines"] if x["part"] == "work")
+        self.assertIn(rule["from"][0], ln["from"])                          # its own source, and the rule's
+        self.assertEqual(len(ln["from"]), 2)
+        self.assertNotIn("old.sh", self.text(p))
+        self.assertEqual(tr.uncarried(p), [])
+
+    def test_a_correction_that_loses_the_line_is_not_taken(self):
+        _p, ln = self.practical(agree={"old.sh": "No."})
+        self.assertIn("old.sh", ln["text"])
 
     def test_a_statement_nobody_judged_goes_in(self):
         self.model.judge["#5 Speed"] = "out | replaced | S99 | an invented id"

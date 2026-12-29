@@ -269,14 +269,14 @@
   function md(text, base) {
     const room = FILE_LINK_ROOM, was = FILE_LINK_BASE;
     FILE_LINK_ROOM = ''; FILE_LINK_BASE = base;
-    try { return mdToHtml(text).trim().replace(/^<p>([\s\S]*)<\/p>$/, (m, x) => x.includes('<p>') ? m : x); }
+    try { return mdToHtml(String(text).replace(/^([-+*#>]|\d+[.)])(?=\s)/, '\u200b$1')).trim().replace(/^<div class="ln">([\s\S]*)<\/div>$/, (m, x) => x.includes('<div') ? m : x); }
     finally { FILE_LINK_ROOM = room; FILE_LINK_BASE = was; }
   }
   const up = p => p.docs.replace(/[\\/][^\\/]*[\\/]?$/, '');
   function lineHtml(ln, p) {
     const q = p.questions.findIndex(x => x.about === ln.id && x.state !== 'written');
     return `<li><div class="td-line"><span>${md(ln.text, up(p))}${ln.why ? ` <span class="td-why">Why: ${md(ln.why, up(p))}</span>` : ''}${
-      ln.cites ? ` <span class="td-src">${md(ln.cites, up(p))}</span>` : ''}</span>${
+      ln.cites ? ` <span class="td-src">(${md(ln.cites, up(p))})</span>` : ''}</span>${
       q < 0 ? btn('obsolete', 'Obsolete', { id: ln.id }) : ''}</div>${q < 0 ? '' : questionHtml(p.questions[q], q)}</li>`;
   }
   function questionHtml(q, n) {
@@ -312,12 +312,12 @@
     return `<div class="td-grp"><div class="td-ghead"><span class="n">${title}</span><span class="w">${num(xs.length)}</span></div>${some.map(one).join('')}${
       some.length < xs.length ? btn('more', `${num(xs.length - some.length)} more`, { k }, 'quiet td-more') : ''}</div>`;
   }
-  const by = (x, p) => (x.by ? ` <span class="td-src">${md(x.by, up(p))}</span>` : '');
+  const by = (x, p) => (x.by ? ` <span class="td-src">(${md(x.by, up(p))})</span>` : '');
   const docName = (i, sub) => row(`<button type="button" class="td-open" data-td="doc" data-rel="${h(i.rel)}"${D.rel === i.rel ? ' aria-current="true"' : ''}>${i.no ? '#' + i.no + ' ' : ''}${h(i.title)}</button>`,
     sub, '', D.rel === i.rel);
   function outHtml(p) {
-    const left = group('dec', 'Decisions', p.decisions, d => row(`${h(d.text)}${d.at ? ` (${day(d.at)})` : ''}`,
-      `${h(d.why)}${d.note || d.now ? `: ${h(d.note || d.now)}` : ''}${by(d, p)}`, btn('true', 'Still true', { id: d.id })))
+    const left = group('dec', 'Decisions', p.decisions, d => row(`${md(d.text, up(p))}${d.at ? ` (${day(d.at)})` : ''}`,
+      `${h(d.why)}${d.note || d.now ? `: ${md(d.note || d.now, up(p))}` : ''}${by(d, p)}`, btn('true', 'Still true', { id: d.id })))
       + group('part', 'Documents, a part is taken over', partial(p), i => docName(i, `${plural(i.taken, 'statement')} ${i.taken === 1 ? 'goes' : 'go'} in, ${num(i.gone)} ${i.gone === 1 ? 'is' : 'are'} obsolete`))
       + group('none', 'Documents, nothing left to take over', spent(p), i => docName(i, h(i.reason) || (i.gone ? plural(i.gone, 'obsolete statement') : '')));
     if (!left) return '<div class="td-doc"><p>Nothing is obsolete.</p></div>';
@@ -330,8 +330,8 @@
     let body = '<p class="td-why">Loading…</p>';
     if (typeof d === 'string') body = `<p class="td-bad">${h(d)}</p>`;
     else if (d) {
-      body = (d.in.length ? `<h4>Goes into the documentation</h4><ul>${d.in.map(x => `<li>${h(x.text)}${x.to ? `<span class="td-sub">to ${h(x.to)}</span>` : ''}</li>`).join('')}</ul>` : '')
-        + (d.out.length ? `<h4>Obsolete</h4><ul>${d.out.map(x => `<li><div class="td-line"><span>${h(x.text)}<span class="td-sub">${h(x.why)}${x.now ? `: ${h(x.now)}` : ''}${by(x, p)}</span></span>${btn('true', 'Still true', { id: x.id })}</div></li>`).join('')}</ul>` : '')
+      body = (d.in.length ? `<h4>Goes into the documentation</h4><ul>${d.in.map(x => `<li>${md(x.text, up(p))}${x.to ? `<span class="td-sub">to ${h(x.to)}</span>` : ''}</li>`).join('')}</ul>` : '')
+        + (d.out.length ? `<h4>Obsolete</h4><ul>${d.out.map(x => `<li><div class="td-line"><span>${md(x.text, up(p))}<span class="td-sub">${h(x.why)}${x.now ? `: ${md(x.now, up(p))}` : ''}${by(x, p)}</span></span>${btn('true', 'Still true', { id: x.id })}</div></li>`).join('')}</ul>` : '')
         || `<p class="td-why">${h(it.reason) || 'Nothing was found in it.'}</p>`;
     }
     return `<div class="td-doc td-picked">${btn('back', 'Back', null, 'td-back')}<div class="td-head" style="padding:0"><h3>${it.no ? '#' + it.no + ' ' : ''}${h(it.title)}</h3><a class="td-src" href="${h(fileHref(path))}" target="_blank" rel="noopener">Open</a>${btn('keep', 'Keep', { rel: it.rel })}</div>${body}</div>`;
