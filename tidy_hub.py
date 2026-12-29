@@ -391,10 +391,10 @@ def start_note(project: dict | None, po: bool = False) -> str:
     if tidy_read._INTRO not in text[:4000]:
         return ""
     part = tidy_read.READ_TO.search(text[:4000])
-    how = (f"Read it from the top down to “{part[1]}” ({part[2]} tokens) before you {'start' if po else 'plan'}, then only the subjects "
-           f"{'you need' if po else 'your task is about'}; its list of subjects is at the top, and all of it is {tidy_read._about(tidy_read.tokens(text))} tokens."
-           if part else "Read it before you start.")
-    keep = ("Add or change single lines in it as things change; never write it anew: it holds every decision in force."
+    how = (f"Do not read the file whole: all of it is {tidy_read._about(tidy_read.tokens(text))} tokens. Before you {'start' if po else 'plan'}, "
+           f"ensemble_get_roadmap gives you {f'the general part, down to “{part[1]}” ({part[2]} tokens),' if part else 'the general part'} and the list of "
+           f"subjects; with `subject` it gives one of them. Read only the subjects {'you need' if po else 'your task is about'}.")
+    keep = ("Add or change single lines as things change, with ensemble_update_roadmap and `changes`; never write it anew: it holds every decision in force."
             if po else "Its links lead to the sources. Do not change it.")
     return f"What is true about this project today is in {path}: what it is, the plan, how to work here, the decisions in force and why. {how} {keep}"
 

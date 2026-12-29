@@ -29,6 +29,7 @@ import collections
 import json
 import re
 import threading
+import tidy_doc
 import time
 from datetime import datetime
 from urllib.parse import unquote
@@ -631,13 +632,20 @@ _ALL_TOOLS = [
             "Workspace Documents list. Defaults to your own project. Returns the Markdown "
             "text, the file path, whether it exists yet, and its `version`: pass "
             "that version to ensemble_update_roadmap so a newer edit is never "
-            "overwritten."
+            "overwritten. A documentation made by Tidy up (`documentation: true`) is "
+            "too long to return whole: you get it from the top down to its open "
+            "questions, and `subjects`, the list of its subjects with the tokens of "
+            "each. Pass `subject` for that subject's Decisions in force and How "
+            "things work today; read only the subjects your work touches."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "projectId": {"type": "string",
                               "description": "Project id (omit for your own project)."},
+                "subject": {"type": "string",
+                            "description": "A documentation made by Tidy up: one subject, named as "
+                                           "`subjects` names it. An ordinary roadmap has none."},
             },
         },
     },
@@ -650,7 +658,10 @@ _ALL_TOOLS = [
             "when it does not exist yet): if the product owner saved since you "
             "read it, the write is refused and their newer text is returned — "
             "merge your change into it and try again with the new version. "
-            "Send the whole document, not just the change."
+            "Send the whole document, not just the change. "
+            "A documentation made by Tidy up is changed line by line instead: pass "
+            "`changes` and neither `text` nor `baseVersion`. A `text` that drops "
+            "much of such a documentation is refused."
         ),
         "inputSchema": {
             "type": "object",
@@ -659,10 +670,21 @@ _ALL_TOOLS = [
                 "baseVersion": {"type": "string",
                                 "description": "The `version` from ensemble_get_roadmap that "
                                                "your text is based on (\"\" for a new roadmap)."},
+                "changes": {
+                    "type": "array", "minItems": 1, "maxItems": 50,
+                    "description": "Single lines of a documentation made by Tidy up, all or none. "
+                                   "To change a line: `old`, the whole line as you read it, and `new` "
+                                   "(\"\" takes it out). To add one: `part`, its `subject` where "
+                                   "the part has subjects, and `new`.",
+                    "items": {"type": "object", "properties": {
+                        "old": {"type": "string", "description": "The whole line as it is now."},
+                        "new": {"type": "string", "description": "The line as it shall be, one line."},
+                        "part": {"type": "string", "description": "The heading it stands below, e.g. The plan now, Decisions in force."},
+                        "subject": {"type": "string", "description": "The subject below Decisions in force or How things work today."},
+                    }, "required": ["new"]}},
                 "projectId": {"type": "string",
                               "description": "Project id (omit for your own project)."},
             },
-            "required": ["text", "baseVersion"],
         },
     },
     {
@@ -2551,7 +2573,24 @@ def _get_roadmap(ctx, args, handler):
     if not out["exists"]:
         out["note"] = ("no roadmap yet — ensemble_update_roadmap with baseVersion \"\" "
                        "creates it")
-    return out
+    name = args.get("subject")
+    name = name.strip() if isinstance(name, str) else ""
+    if not tidy_doc.is_doc(out["text"]):
+        if name and out["exists"]:
+            out["note"] = "an ordinary roadmap, without subjects: this is all of it"
+        return out
+    # It holds everything that is true, hundreds of kilobytes: never whole in an answer.
+    whole = out.pop("text")
+    out["documentation"] = True
+    if name:
+        found, text = tidy_doc.subject(whole, name)
+        if not found:
+            raise ToolError(f"no subject “{name}” in the documentation; it has: "
+                            + ", ".join(s["subject"] for s in tidy_doc.overview(whole)["subjects"]))
+        return {**out, "subject": found, "text": text}
+    return {**out, **tidy_doc.overview(whole),
+            "note": "the documentation down to its open questions; pass one of `subjects` as `subject` for its decisions "
+                    "and how it works today. `tokens` is the size of all of it. Do not read the file whole."}
 
 
 def _update_roadmap(ctx, args, handler):
@@ -2560,13 +2599,23 @@ def _update_roadmap(ctx, args, handler):
     if own and proj["id"] != own:
         raise ToolError(f"update_roadmap is out of scope: that roadmap belongs to project "
                         f"'{proj['id']}', you are scoped to '{own}'")
+    if args.get("changes") is not None:
+        return _change_roadmap(proj, args)
     text = args.get("text")
     if not isinstance(text, str) or not text.strip():
-        raise ToolError("text is required — the whole roadmap, Markdown")
+        raise ToolError("text is required — the whole roadmap, Markdown (or `changes`, for single "
+                        "lines of a documentation made by Tidy up)")
     base = args.get("baseVersion")
     if base is None:
         raise ToolError("baseVersion is required — read the roadmap with "
                         "ensemble_get_roadmap and pass its version (\"\" for a new one)")
+    now = _d.read_roadmap(proj)
+    doc = tidy_doc.is_doc(now["text"])
+    if doc and now["version"] == str(base).strip():
+        gone, of = tidy_doc.dropped(now["text"], text)
+        if gone > of * (1 - tidy_doc.KEEP):
+            raise ToolError(f"nothing was written: {gone} of the {of} lines of the documentation are not in your text, "
+                            "and it holds every decision in force. Change or add single lines with `changes`.")
     ok, res = _d.write_roadmap(proj, text, str(base).strip())
     if ok:
         return {"ok": True, "projectId": proj["id"], "path": res["path"],
@@ -2576,12 +2625,41 @@ def _update_roadmap(ctx, args, handler):
     # Refused, so it is an error result — but one that carries the newer text,
     # because the agent's next move is to merge into it.
     cur = res["current"]
+    if tidy_doc.is_doc(cur["text"]):
+        raise ToolError(f"conflict: the documentation changed since you read it (now version {cur['version']}); nothing "
+                        "was written. Change or add single lines with `changes`: that needs no version.")
     raise ToolError(
         "conflict: the roadmap changed since you read it (the product owner may have "
         "edited it) — nothing was written. Merge your change into the current text "
         "below and call ensemble_update_roadmap again with its version as baseVersion.\n"
         + _text({"current": {"exists": cur["exists"], "version": cur["version"],
                              "mtime": cur["mtime"], "text": cur["text"]}}))
+
+
+def _change_roadmap(proj: dict, args: dict) -> dict:
+    """Single lines of a documentation made by Tidy up. No version is asked for:
+    the line it changes must still read as the agent read it."""
+    changes = args["changes"]
+    if args.get("text") is not None:
+        raise ToolError("pass `text` or `changes`, not both")
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 50:
+        raise ToolError("`changes` is a list of 1 to 50 changes")
+    res: dict = {}
+    for _ in range(5):                                  # somebody else saved between the read and the write
+        now = _d.read_roadmap(proj)
+        if not tidy_doc.is_doc(now["text"]):
+            raise ToolError("`changes` is for a documentation made by Tidy up; this roadmap is an ordinary one: send its whole `text`")
+        text, why = tidy_doc.change(now["text"], changes)
+        if why:
+            raise ToolError(f"nothing was written: {why}")
+        ok, res = _d.write_roadmap(proj, text, now["version"])
+        if ok:
+            return {"ok": True, "projectId": proj["id"], "path": res["path"], "changed": len(changes),
+                    "version": res["version"], "mtime": res["mtime"]}
+        if res.get("error") != "conflict":
+            break
+    raise ToolError("nothing was written: " + (res.get("error") if res.get("error") != "conflict" else
+                    "the documentation is being saved by somebody else; try again"))
 
 
 def _points(ctx, args, handler):
