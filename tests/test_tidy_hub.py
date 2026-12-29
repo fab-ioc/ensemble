@@ -187,7 +187,8 @@ class Page(_Hub):
         self.assertEqual((s["run"]["archived"], s["run"]["skipped"], s["last"]["run"]["id"]), (2, [], s["run"]["id"]))
         self.assertFalse((self.docs / "#5 Speed.md").exists())
         self.assertEqual([r["rel"] for r in self.get("/archive", "&q=faster")["rows"]], ["#5 Speed.md"])
-        self.do("restore", run=s["run"]["id"], rel="#5 Speed.md")
+        back = self.do("restore", run=s["run"]["id"], rel="#5 Speed.md")
+        self.assertEqual(back["path"], str(self.docs / "#5 Speed.md"))     # the open file view goes there
         self.assertTrue((self.docs / "#5 Speed.md").exists())
         self.assertIn("not in the archive", self.do("restore", 409, run=s["run"]["id"], rel="#5 Speed.md")["message"])
         self.do("undo")
@@ -363,6 +364,7 @@ class Proposal(_Hub):
         row = next(r for r in tidy.archived(str(self.docs)) if not r["replaced"])
         said = dashboard.tidied_document(row["path"])
         self.assertEqual((said["projectId"], said["run"], said["rel"], said["reason"]), (self.pid, row["run"], row["rel"], row["reason"]))
+        self.assertEqual((said["below"], dashboard.tidied_document(row["path"] + "/a/b.md")["below"]), ("", "a/b.md"))
         self.assertIsNone(dashboard.tidied_document(str(self.docs / "#3 Inbox now.md")))
         self.assertIsNone(dashboard.tidied_document(str(self.home / "Archive" / "other" / "x.md")))
 

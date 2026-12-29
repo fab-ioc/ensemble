@@ -12844,8 +12844,9 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
 
 def tidied_document(path: str) -> dict | None:
     """What a tidy-up (#539) says of a document in its archive, for the strip
-    above it: {projectId, run, rel, at, reason}. ``rel`` is "" when it cannot be
-    restored by itself (the earlier words of a document that has new ones)."""
+    above it: {projectId, run, rel, at, reason, below}. ``rel`` is "" when it
+    cannot be restored by itself (the earlier words of a document that has new
+    ones); ``below`` is the file's path in an archived folder, "" for a file."""
     if f"{os.sep}{tidy.ARCHIVE}{os.sep}" not in path:
         return None
     for pr in load_projects():
@@ -12854,7 +12855,8 @@ def tidied_document(path: str) -> dict | None:
             continue
         for x in tidy.archived(docs):
             if path == x["path"] or tidy._under(path, x["path"]) is not None:
-                return {"projectId": pr["id"], "run": x["run"], "rel": "" if x["replaced"] else x["rel"], "at": x["at"], "reason": x["reason"]}
+                return {"projectId": pr["id"], "run": x["run"], "rel": "" if x["replaced"] else x["rel"], "at": x["at"], "reason": x["reason"],
+                        "below": tidy._under(path, x["path"]) or ""}
     return None
 
 

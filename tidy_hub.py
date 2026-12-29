@@ -508,8 +508,9 @@ def state(project: dict) -> dict:
     new, later, p = tidy.new_entries(docs), _read(_file(pid, "-later")), proposal(pid)
     run = live[-1] if live else None
     said = later.get("new", 0) if later.get("run") == (run["id"] if run else "") else 0
-    job = status(pid)
-    return {**job, "new": new, "run": _counts(run) if run else None, "archived": len(tidy.archived(docs)),
+    job, put_away = status(pid), tidy.archived(docs)
+    return {**job, "new": new, "run": _counts(run) if run else None, "archived": len(put_away),
+            "sources": sum(r["source"] for r in put_away),      # what "Empty…" leaves there
             "quiet": new - said >= QUIET_FROM and not p and not job["running"],
             "proposal": {"digest": p["digest"], "at": p["at"]} if p else None}
 
@@ -536,7 +537,7 @@ def _in_background(pid: str, kind: str, fn: Callable[[], dict]) -> None:
 def act(project: dict, what: str, data: dict) -> dict:
     """One thing the person does on the page (POST /api/tidy/<what>). Answers
     :func:`state`; what takes long goes on in the background. Raises tidy.Refused."""
-    pid, seen = project["id"], str(data.get("seen") or "")
+    pid, seen, more = project["id"], str(data.get("seen") or ""), {}
     if what == "prepare":
         if not prepare(project):
             raise tidy.Refused(BUSY)
@@ -559,7 +560,9 @@ def act(project: dict, what: str, data: dict) -> dict:
             raise tidy.Refused("A new proposal waits. Approve or discard it first.")
         _in_background(pid, "undo", lambda: _undo(project))
     elif what == "restore":
-        tidy.restore(_docs(project), str(data.get("run") or ""), str(data.get("rel") or ""))
+        docs = _docs(project)
+        it = tidy.restore(docs, str(data.get("run") or ""), str(data.get("rel") or ""))
+        more["path"] = os.path.join(docs, it["to"])         # an open file view goes there
         changes.note("tasks", pid)
     elif what == "empty":
         if status(pid)["running"]:
@@ -572,4 +575,4 @@ def act(project: dict, what: str, data: dict) -> dict:
         _later(project)
     else:
         raise tidy.Refused("There is no such action.")
-    return state(project)
+    return {**state(project), **more}

@@ -159,16 +159,16 @@
   // ---- Empty… ----
   let emptyEl = null;
   function emptyOpen(pid) {
-    const n = (ST.get(pid) || {}).archived || 0;
+    const { archived: all = 0, sources = 0 } = ST.get(pid) || {}, n = all - sources;
     if (!emptyEl) { emptyEl = document.createElement('dialog'); emptyEl.className = 'td-dlg small'; emptyEl.setAttribute('aria-labelledby', 'td-eh'); }
     const dlg = pdHostHere(emptyEl);
     dlg.innerHTML = `<div class="td-head"><h3 id="td-eh">Delete the archive for good?</h3></div><div class="td-body td-pad">
-      <p>${n === 1 ? 'One entry. It cannot be restored' : `${num(n)} entries. They cannot be restored`}, and Undo of the last tidy-up is no longer possible.</p>
-      <label class="td-check"><input type="checkbox"><span>Also delete the documents the Roadmap names as a source. Their links then no longer open.</span></label>
+      <p>${n === 1 ? 'One entry is deleted. It cannot be restored' : `${num(n)} entries are deleted. They cannot be restored`}, and Undo of the last tidy-up is no longer possible.</p>
+      ${sources ? `<label class="td-check"><input type="checkbox"><span>Also delete ${sources === 1 ? 'the document the Roadmap names as a source. Its link' : `the ${num(sources)} documents the Roadmap names as a source. Their links`} then no longer open${sources === 1 ? 's' : ''}.</span></label>` : ''}
       <p class="td-why">A backup of your projects, if you keep one, still has its own copy.</p></div>
       <div class="td-acts"><button type="button" class="rm-btn" data-x="no">Cancel</button><button type="button" class="rm-btn danger" data-x="yes">Delete for good</button></div>`;
     dlg.querySelector('[data-x="no"]').onclick = () => dlg.close();
-    dlg.querySelector('[data-x="yes"]').onclick = () => { act('empty', pid, { sources: dlg.querySelector('input').checked }); dlg.close(); };
+    dlg.querySelector('[data-x="yes"]').onclick = () => { act('empty', pid, { sources: !!dlg.querySelector('input:checked') }); dlg.close(); };
     if (!dlg.open) dlg.showModal();
     dlg.querySelector('[data-x="no"]').focus();
   }
@@ -254,7 +254,7 @@
     return title + `<div class="td-body td-pad">
       <p>Ensemble goes through every document and every decision. What is still true goes into one documentation, which becomes the Roadmap. What is obsolete goes to the archive.</p>
       <p>You see all of it first. Nothing happens before you approve, and one Undo puts everything back.</p>
-      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time is the longest and uses the most of your plan.`}</p></div>`
+      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time takes the longest and uses the most of your plan: about a quarter of an hour for 500 documents.`}</p></div>`
       + acts(s.busy ? 'Another initiative is being tidied up now.' : '', big('prepare', 'Prepare', 'primary', s.busy));
   }
   function doneHtml(l) {

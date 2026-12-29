@@ -12866,6 +12866,12 @@ function wsFrameMessage(src, d) {
       wsRecentNote(v.recent, t.path, t.st);
       clearTimeout(v.persistTimer);
       v.persistTimer = setTimeout(() => wsPersist(v), 400);
+    } else if (d.type === 'fv-moved') {
+      // Its Restore put the file back (#539): the new path in place of this tab.
+      if (typeof d.path !== 'string' || !d.path) return;
+      const old = t.path;
+      wsOpenTab(v, d.path);
+      if (!wsSame(old, d.path)) wsCloseTab(v, old);
     } else if (d.type === 'fv-missing') {
       if (wsPanelMissing(v, t)) return;   // a panel coming back after a reload, its file gone: closed quietly
       wsTabGone(t, v.dirs);
@@ -30313,7 +30319,7 @@ window.addEventListener('message', (ev) => {
   // "Changes in this turn" on a checkpoint mark in a chat framed here (#197).
   if (d && d.type === 'checkpoint-diff' && d.roomId && /^\d+$/.test(String(d.n)) && ev.origin === location.origin) openTurnChanges(String(d.roomId), +d.n);
   // A file viewer in a Workspace tab, saying how the tab was left.
-  if (d && (d.type === 'fv-state' || d.type === 'fv-missing' || d.type === 'fv-key') && ev.origin === location.origin) wsFrameMessage(ev.source, d);
+  if (d && (d.type === 'fv-state' || d.type === 'fv-missing' || d.type === 'fv-moved' || d.type === 'fv-key') && ev.origin === location.origin) wsFrameMessage(ev.source, d);
 });
 // A task named in text (room-1a2b3c4d) opens here, in the page; with a
 // modifier key it opens in a new tab, which lands on the same task.

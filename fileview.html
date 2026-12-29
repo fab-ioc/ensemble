@@ -3570,8 +3570,15 @@ const fvChg = window.fvChg = (() => {
   }
   async function restore() {
     const t = S.tidied, r = await sendJson('/api/tidy/restore', { projectId: t.projectId, run: t.run, rel: t.rel }).catch(e => e);
-    if (r && r.ok) { reload(); return; }
+    if (r && r.ok) { goTo(r.data.path + (t.below ? '/' + t.below : '')); return; }
     line().textContent = 'Not restored: ' + ((r && r.data && r.data.message) || 'the hub did not answer. Try again.');
+  }
+  // The document is at another path now: this page goes there. A Workspace tab
+  // is its path, so there the dashboard opens the new one in place of this.
+  function goTo(path) {
+    const host = hostPage();
+    if (host) host.postMessage({ type: 'fv-moved', path }, location.origin);
+    else { const u = new URL(fileHref(path), location.href); location.replace(u.pathname + u.search); }
   }
   // Shown or gone, the line moves what is under it by its height: a page
   // scrolled down is moved by as much, so the words in view stay put.
