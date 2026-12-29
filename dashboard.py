@@ -22723,7 +22723,7 @@ class Handler(BaseHTTPRequestHandler):
     def _made_answer(self) -> tuple[int, bytes]:
         self._making = [None]
         try:
-            self.do_GET()
+            self._do_GET(urlparse(self.path))
             return self._making[-1]
         finally:
             self._making = None
@@ -22884,9 +22884,15 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/sessions", "/api/projects"):
             self._send_json(503, {"error": "read_only_preflight"})
             return
-        if p in ONE_ANSWER_GETS and not self._making:
+        if p in ONE_ANSWER_GETS:
             self._send_body(*ONE_ANSWER.get(self.path, self._made_answer))
             return
+        self._do_GET(u)
+
+    def _do_GET(self, u):
+        """The routes, for a request do_GET let in. A shared answer is made
+        here (:meth:`_made_answer`), so do_GET runs once a request."""
+        p = u.path
         if p in CAPTURE_GETS and experimental.enabled():
             self._captures_get(p, u)            # #510; off: an unknown address
             return

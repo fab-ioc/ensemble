@@ -261,6 +261,11 @@ def test_the_real_handler_shares_on_connections_that_stay_open(hub):
     path = f"/api/room?id={rid}"
     want = _plain(hub + path)[2]
     real, lock, state = dashboard.Handler._made_answer, threading.Lock(), {}
+    get_once, came = dashboard.Handler.do_GET, []
+
+    def counted(self):
+        came.append(self.path)
+        return get_once(self)
 
     def made(self):
         with lock:
@@ -283,6 +288,7 @@ def test_the_real_handler_shares_on_connections_that_stay_open(hub):
         t.start()
         return t
     with patch.object(dashboard.Handler, "protocol_version", "HTTP/1.1"), \
+            patch.object(dashboard.Handler, "do_GET", counted), \
             patch.object(dashboard.Handler, "_made_answer", made), \
             patch.object(dashboard, "ONE_ANSWER", one_answer.OneAnswer()):
         for _ in range(2):
@@ -300,4 +306,5 @@ def test_the_real_handler_shares_on_connections_that_stay_open(hub):
             socks.append([c.sock for c in conns])
     for c in conns:
         c.close()
+    assert len(came) == 10, "do_GET runs once a request"
     assert None not in socks[0] and socks[0] == socks[1], "the same connections"
