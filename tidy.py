@@ -504,7 +504,9 @@ def new_entries(docs_dir: str) -> int:
 
 
 def archived(docs_dir: str) -> list[dict]:
-    """What is in the archive now, the newest tidy-up first."""
+    """What is in the archive now, the newest tidy-up first. ``replaced``: the
+    old words of a document that has new ones; it is read there, and comes back
+    with Undo only."""
     out = []
     for r in reversed(runs(docs_dir)):
         base = archive_dir(docs_dir) / r["id"] / "Documents"
@@ -512,7 +514,13 @@ def archived(docs_dir: str) -> list[dict]:
             p = base / it["rel"]
             if it["state"] in ("moved", "planned") and os.path.lexists(p):
                 out.append({"run": r["id"], "at": r["at"], "rel": it["rel"], "title": it["title"], "no": it["no"],
-                            "reason": it["reason"], "into": it["into"], "path": str(p)})
+                            "reason": it["reason"], "into": it["into"], "path": str(p), "replaced": False})
+        for w in r["writes"]:
+            p = archive_dir(docs_dir) / r["id"] / "replaced" / w["path"]
+            if r.get("state") != "undone" and w["state"] == "written" and w["replaces"] and p.is_file():
+                out.append({"run": r["id"], "at": r["at"], "rel": w["path"], "title": os.path.splitext(w["path"])[0],
+                            "no": None, "reason": "Its words before this tidy-up", "into": w["path"], "path": str(p),
+                            "replaced": True})
     return out
 
 

@@ -171,8 +171,10 @@ class CarriedOut(Base):
         self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# New plan\n")
         kept = self.home / tidy.ARCHIVE / run["id"] / "replaced" / "ROADMAP.md"
         self.assertEqual(kept.read_bytes(), b"# Old plan\r\nline\r\n")
-        self.assertEqual({a["rel"] for a in tidy.archived(str(self.docs))},
+        there = tidy.archived(str(self.docs))
+        self.assertEqual({a["rel"] for a in there if not a["replaced"]},
                          {"#1 Inbox.md", "AB-2-inbox-again.html", "#3 Shots"})
+        self.assertEqual([a["path"] for a in there if a["replaced"]], [str(kept)])
 
     def test_a_file_changed_since_the_proposal_stays(self):
         p = self.plan()

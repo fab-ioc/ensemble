@@ -596,3 +596,29 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict[str, dict],
     p["spend"] = spend.total()
     p["digest"] = tidy.digest(p)
     return p, spend.total()
+
+
+def note_of(p: dict, rel: str, notes: dict[str, dict]) -> dict | None:
+    """What was read of one entry of a proposal; None without a text."""
+    it = next((i for i in p["items"] if i["rel"] == rel), {})
+    note = notes.get(note_key(it))
+    return note if note and not note.get("empty") else None
+
+
+def add(p: dict, rel: str, into: str, notes: dict[str, dict], ask: Callable) -> dict:
+    """The proposal with ``rel`` merged into ``into``, whose text is written
+    again with the facts of ``rel``. Raises Stopped when that does not work."""
+    note, w = note_of(p, rel, notes), next(w for w in p["writes"] if w["path"] == into)
+    if note is None:
+        raise Stopped(f"“{rel}” has no text that can be merged")
+    spend, it = Spend(), next(i for i in p["items"] if i["rel"] == rel)
+    docs = {"D1": {"rel": rel, "no": it.get("no"), "at": _when(p["docs"], rel), "note": note}}
+    new = write({"path": into, "title": w["title"], "about": "", "sources": ["D1"], "decisions": []},
+                docs, {}, ask, spend, w["text"])
+    q = tidy.decide(p, rel, tidy.MERGE, into)
+    q["writes"] = [{**x, "text": new["text"], "sources": list(dict.fromkeys(x["sources"] + [rel])),
+                    "changed": x["changed"] + new["changed"], "dropped": x["dropped"] + new["dropped"]}
+                   if x is w else x for x in q["writes"]]
+    q["questions"] = q["questions"] + [{"text": t, "about": into, "sources": []} for t in new["questions"]]
+    q["digest"] = tidy.digest(q)
+    return q

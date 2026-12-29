@@ -18,6 +18,7 @@ import ensemble_tools  # noqa: E402
 import history  # noqa: E402
 import points  # noqa: E402
 import tidy  # noqa: E402
+import tidy_find  # noqa: E402
 import tidy_hub  # noqa: E402
 from test_points import _World  # noqa: E402
 from test_tidy_read import Model  # noqa: E402
@@ -38,7 +39,6 @@ class _Hub(_World):
                   mock.patch.object(dashboard, "SESSION_PROJECTS_FILE", base / "session_projects.json")):
             p.start()
             self.addCleanup(p.stop)
-        tidy_hub._JOBS.clear()
         ensemble_tools._ASK_RECENT.clear()
         asks.forget()
         ok, proj, why = dashboard.register_project("Motors")
@@ -77,10 +77,13 @@ class _Hub(_World):
 
     def prepared(self, model=None):
         self.assertTrue(tidy_hub.prepare(self.project, model or Model()))
-        j = tidy_hub.job(self.pid)
-        j._thread.join(30)
-        self.assertEqual(j.snapshot()["running"], "")
-        return j.snapshot()
+        return self.ended()
+
+    def ended(self):
+        tidy_hub.JOB._thread.join(30)
+        s = tidy_hub.status(self.pid)
+        self.assertEqual(s["running"], "")
+        return s["last"]
 
 
 class Facts(_Hub):
@@ -144,7 +147,7 @@ class Proposal(_Hub):
     def test_preparing_moves_nothing_and_approving_does(self):
         snap = self.prepared()
         self.assertFalse(snap["error"])
-        self.assertFalse(snap["result"]["nothing"])
+        self.assertFalse(snap["nothing"])
         p = tidy_hub.proposal(self.pid)
         self.assertTrue((self.docs / "#1 Inbox.md").exists())
         run = tidy_hub.approve(self.project, p["digest"])
@@ -197,9 +200,50 @@ class Proposal(_Hub):
             go.wait(20)
             return inner(*a)
         self.assertTrue(tidy_hub.prepare(self.project, slow))
+        self.assertEqual(tidy_hub.status(self.pid)["running"], "prepare")
+        self.assertEqual((tidy_hub.status("proj-other")["running"], tidy_hub.status("proj-other")["busy"]), ("", True))
         self.assertFalse(tidy_hub.prepare(self.project, slow))
         go.set()
-        tidy_hub.job(self.pid)._thread.join(30)
+        self.ended()
+        self.assertIsNone(tidy_hub.status("proj-other")["last"])
+
+    def test_merging_into_a_text_without_its_facts_writes_that_text_again(self):
+        self.doc("#2 Tints.md")
+        self.prepared()
+        p = tidy_hub.proposal(self.pid)
+        before = next(w for w in p["writes"] if w["path"] == "Inbox.md")
+        self.assertNotIn("#2 Tints.md", before["sources"])
+        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md", ask=Model())
+        self.assertEqual(self.ended()["error"], "")
+        q = tidy_hub.proposal(self.pid)
+        self.assertNotEqual(q["digest"], p["digest"])
+        w = next(w for w in q["writes"] if w["path"] == "Inbox.md")
+        self.assertIn("#2 Tints.md", w["sources"])
+        self.assertIn("Tints", w["text"])
+        self.assertEqual(next(i for i in q["items"] if i["rel"] == "#2 Tints.md")["into"], "Inbox.md")
+        tidy_hub.approve(self.project, q["digest"])
+        self.assertFalse((self.docs / "#2 Tints.md").exists())
+
+    def test_a_merge_that_cannot_be_written_changes_nothing(self):
+        self.doc("#2 Tints.md")
+        self.prepared()
+        p = tidy_hub.proposal(self.pid)
+        model = Model()
+        model.fail_write = True
+        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md", ask=model)
+        self.assertIn("too busy", self.ended()["error"])
+        self.assertEqual(tidy_hub.proposal(self.pid)["digest"], p["digest"])
+
+    def test_the_archive_is_found_by_title_and_by_words(self):
+        self.doc("#2 Tints.md", "The accent is a dark teal, for contrast.")
+        self.prepared()
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        find = lambda q: [r["rel"] for r in tidy_find.search(str(self.docs), q)]    # noqa: E731
+        self.assertEqual(len(find("")), 3)
+        self.assertEqual(find("tints"), ["#2 Tints.md"])
+        self.assertEqual(find("TEAL contrast"), ["#2 Tints.md"])
+        self.assertEqual(find("teal missing"), [])
+        self.assertIn("dark teal", tidy_find.search(str(self.docs), "teal")[0]["found"])
 
     def test_when_the_model_does_not_answer_there_is_a_reason_and_no_proposal(self):
         snap = self.prepared(lambda *a: {"text": "", "tokens": 0, "costUsd": 0, "error": "limit reached"})
