@@ -322,6 +322,49 @@ def _rollout_table(root: Path, fresh_s: float = 0.0) -> dict[str, tuple[float, i
     return t.files(fresh_s=fresh_s)
 
 
+_LISTED: dict[str, dict] = {}      # root -> {folder: (its time, its subfolders, its rollouts)}
+
+
+def _rollouts_now(root: Path, session_id: str) -> list[Path]:
+    """What ``root.glob("*/*/*/rollout-*-<id>.jsonl")`` finds, as fresh: every
+    folder's time is looked at, and one that changed is listed again. The glob
+    read every name of every folder, and Python lets its lock go at each: 800
+    names took 1 ms alone and 600 ms beside a busy thread, for each session
+    that has no rollout (ED-536)."""
+    held, now = _LISTED.get(str(root)) or {}, {}
+    tail, hits = f"-{session_id}.jsonl", []
+    level = [str(root)]
+    for depth in range(4):
+        below: list[str] = []
+        for d in level:
+            try:
+                at = os.stat(d).st_mtime_ns
+                hit = held.get(d)
+                if hit is None or hit[0] != at:
+                    # A folder that changed just now may change again within its clock's step.
+                    settled = time.time_ns() - at > filetable.SETTLE_NS
+                    with os.scandir(d) as it:
+                        if depth < 3:
+                            # A link stays in: what it points at may come back (a disk).
+                            hit = (at, [e.name for e in it if e.is_symlink() or e.is_dir()], [])
+                        else:
+                            hit = (at, [], [e.name for e in it
+                                            if e.name.startswith("rollout-") and e.name.endswith(".jsonl")])
+                else:
+                    settled = True
+            except OSError:
+                continue
+            if settled:
+                now[d] = hit
+            below += [os.path.join(d, n) for n in hit[1]]
+            hits += [filetable.as_path(os.path.join(d, n)) for n in hit[2] if n.endswith(tail)]
+        level = below
+    if len(_LISTED) > 8:
+        _LISTED.clear()
+    _LISTED[str(root)] = now
+    return hits
+
+
 def _indexed(path: Path) -> AgentSession | None:
     """The rollout as the indexer helper read it (#493), and what was added
     since; None without the helper."""
@@ -551,8 +594,8 @@ class CodexAgent(AgentType):
         """Every rollout belonging to ``session_id``, oldest first.
 
         The id is the uuid in the filename, so the rollout table (a second
-        old at most: one refresh asks for many sessions), else a targeted glob
-        (a rollout written since), finds it without touching the rest of the
+        old at most: one refresh asks for many sessions), else a look at the
+        folders as they are now (a rollout written since), finds it without touching the rest of the
         history — this runs on the dashboard's poll loop, so it must not cost
         a full scan. Only when both miss (older
         layouts, or a resume that forked a file under a different name) do we
@@ -568,7 +611,7 @@ class CodexAgent(AgentType):
         hits = [filetable.as_path(p) for p in _rollout_table(root, 1.0)
                 if p.endswith(tail) and os.path.basename(p).startswith("rollout-")]
         if not hits and new:
-            hits = list(root.glob(f"*/*/*/rollout-*-{session_id}.jsonl"))
+            hits = _rollouts_now(root, session_id)
         if not hits:
             # A missing old solo-session ID is common. Do not scan every
             # rollout's metadata per ID or every minute; the fallback index

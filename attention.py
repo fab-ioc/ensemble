@@ -2047,7 +2047,7 @@ def snapshot(max_age: float = _RESULT_TTL) -> dict:
         if cached and time.time() - ts <= max_age and changes.fresh(rev):
             return cached
         # #485: kept for every reader: never cut short
-        with hub_metrics.shared(), changes.building() as rev:
+        with hub_metrics.shared(), changes.building() as rev, db_inbox.one_look():
             items = _items()
         by_state: dict[str, int] = {}
         for it in items:

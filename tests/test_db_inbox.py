@@ -431,6 +431,96 @@ class Falls(Inbox):
         self.assertEqual(len(db_inbox.ledger(A)["points"][0]["id"]), 2)
 
 
+class OneLook(Inbox):
+    """One build looks at the settings and the status once, and at the rooms every time (ED-536)."""
+
+    def setUp(self):
+        super().setUp()
+        self.world()
+        self.trusted()
+        self.way = "database"
+        self.modes, self.trust = [], []
+        real = state_db.may_read
+        for on, name, value in ((db_inbox, "mode", lambda: self.modes.append(1) or self.way),
+                                (state_db, "may_read", lambda: self.trust.append(1) or real())):
+            p = mock.patch.object(on, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_once_in_a_build_and_every_time_outside_one(self):
+        with db_inbox.one_look():
+            db_inbox.room_index()
+            for rid in (A, B, C):
+                with db_inbox.one_look():       # one inside another is the same one
+                    db_inbox.room(rid)
+                db_inbox.ledger(rid)
+        self.assertEqual((len(self.modes), len(self.trust)), (1, 1))
+        db_inbox.room(A)
+        db_inbox.room(A)
+        self.assertEqual((len(self.modes), len(self.trust)), (3, 3))
+
+    def test_the_lists_are_built_in_one(self):
+        seen = []
+        for mod, name in ((attention, "_items"), (inbox, "_build_all")):
+            with mock.patch.object(mod, name, side_effect=lambda *a: seen.append(db_inbox._LOOK.held) or []):
+                attention._result = (0.0, None)
+                inbox.forget()
+                (attention if mod is attention else inbox).snapshot(*((0,) if mod is attention else ()))
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn(None, seen)
+        self.assertIsNone(db_inbox._LOOK.held)
+
+    def test_a_chat_and_a_ledger_written_during_a_build_are_seen(self):
+        self.ledger(A, self.point(1, "m1"))
+        self.saved(A)
+        with db_inbox.one_look():
+            before = db_inbox.room(A)["updatedAt"]
+            self.assertEqual(len(db_inbox.ledger(A)["points"]), 1)
+            self.chat(A, msg(1, "user", "Go"), updatedAt=NOW + 5)
+            self.ledger(A, self.point(1, "m1"), self.point(2, "m2"))
+            self.saved(A)
+            state_db.note("points")
+            self.assertNotEqual(before, NOW + 5)
+            self.assertEqual(db_inbox.room(A)["updatedAt"], NOW + 5)
+            self.assertEqual(len(db_inbox.ledger(A)["points"]), 2)
+
+    def test_a_database_no_longer_trusted_during_a_build_is_left(self):
+        with db_inbox.one_look():
+            db_inbox.room(A)
+            n = db_lists._fell(db_inbox.KEY)["count"]
+            state_db.update_status(self.dir, cleanSince=None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(db_inbox.room(A)["id"], A)      # from the files
+            self.assertEqual(db_lists._fell(db_inbox.KEY)["count"], n + 1)
+
+    def test_another_thread_has_its_own(self):
+        with db_inbox.one_look():
+            db_inbox.room(A)
+            t = threading.Thread(target=lambda: db_inbox.room(A))
+            t.start()
+            t.join()
+        self.assertEqual(len(self.modes), 2)
+
+    def test_an_unchanged_room_costs_one_question(self):
+        db_inbox.room(A)
+        asked = []
+        conn = db_inbox._KEPT.held.store.conn
+        conn.set_trace_callback(asked.append)
+        try:
+            db_inbox.room(A)
+        finally:
+            conn.set_trace_callback(None)
+        self.assertEqual(asked, ["PRAGMA data_version"])
+
+    def test_a_room_that_is_gone(self):
+        self.assertIsNotNone(db_inbox.room(A))
+        with db_inbox.one_look():
+            db_inbox.room(A)
+            (self.dir / f"rooms/{A}.json").unlink()
+            self.saved(A)
+            self.assertIsNone(db_inbox.room(A))
+
+
 class SideBySide(Inbox):
     def setUp(self):
         super().setUp()

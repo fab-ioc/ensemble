@@ -16,6 +16,7 @@ trouble are the lists' (``db_lists.py``). ``docs/database.md`` says more.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -33,7 +34,45 @@ PAUSE_S = 2.0           # after a miss the files answer this long: a build asks 
 mode = lambda: "files"  # noqa: E731 — where to read from now; the hub sets it (dashboard.inbox_from)
 
 _PAUSED = {"until": 0.0}
+_LOOK = threading.local()       # .held: what this thread's build has seen of the settings and the status
 COMPARE = None          # the hub's Compare below; it looks while the choice is side by side
+
+
+@contextlib.contextmanager
+def one_look():
+    """Around one build of a list, on its thread: where to read from and
+    whether the last check trusts the database are looked up once, not again
+    for each of its hundred rooms (three file looks each, ED-536). Never what
+    the rooms hold: that is asked of the database every time. Looked up again
+    as soon as this hub writes the status, a check puts the database right or
+    another writer is there."""
+    if getattr(_LOOK, "held", None) is not None:
+        yield
+        return
+    _LOOK.held = {}
+    try:
+        yield
+    finally:
+        _LOOK.held = None
+
+
+def _look() -> dict:
+    """What this build has looked up so far; outside one, nothing."""
+    held = getattr(_LOOK, "held", None)
+    if held is None:
+        return {}
+    of = (state_db.status_writes(), state_db.repairs(), state_db._WRITER)
+    if held.get("of") != of:
+        held.clear()
+        held["of"] = of
+    return held
+
+
+def _mode() -> str:
+    look = _look()
+    if "mode" not in look:
+        look["mode"] = mode()
+    return look["mode"]
 
 
 class Short(list):
@@ -142,7 +181,10 @@ def _entry(k: _Kept, room_id: str) -> dict | None:
 
 def _read(what, *, trusted: bool = True):
     """``what(kept)`` on the database as it is now. Raises NotNow."""
-    got = db_lists._settled(trusted)
+    look = _look()          # before the status is read: a change meanwhile empties it
+    got = db_lists._settled(trusted and not look.get("trusted"))
+    if trusted:
+        look["trusted"] = True
     with db_lists._LOCK:
         try:
             return what(_kept(got))
@@ -160,6 +202,12 @@ def _index(k: _Kept) -> list[dict]:
 
 
 def _one(k: _Kept, room_id: str) -> dict | None:
+    h = k.held
+    card, hit = h.cards.get(room_id), k.rooms.get(room_id)
+    # Nothing written since the cards were read: this one is still the room's.
+    if card and hit and hit[0] is card and h.repairs == k.repairs and h.version is not None \
+            and h.version == h.store.conn.execute("PRAGMA data_version").fetchone()[0]:
+        return chatroom._public(hit[1]["room"])
     with db_lists.moment(k.held.store.conn):
         db_lists._refresh(k.held)
         e = _entry(k, room_id)
@@ -211,7 +259,7 @@ def _file_ledger(room_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _answer(from_database, from_files):
-    if mode() == "database" and time.monotonic() >= _PAUSED["until"]:
+    if _mode() == "database" and time.monotonic() >= _PAUSED["until"]:
         try:
             return _read(from_database)
         except NotNow as e:
@@ -224,7 +272,7 @@ def room_index() -> list[dict]:
     """Every room: ``id``, ``signature`` (another one when it changed) and
     ``room``, to read and never change."""
     out = _answer(lambda k: [_as_card(e) for e in _index(k)], chatroom.room_index)
-    if COMPARE is not None and mode() == "side":
+    if COMPARE is not None and _mode() == "side":
         COMPARE.soon()
     return out
 
@@ -232,7 +280,7 @@ def room_index() -> list[dict]:
 def heads() -> dict[str, dict]:
     """The database's rooms by id, for one who needs no message of them;
     empty while the Inbox is not read from it."""
-    if mode() != "database":
+    if _mode() != "database":
         return {}
     return _answer(lambda k: {e["id"]: e for e in _index(k)}, dict)
 

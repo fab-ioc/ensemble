@@ -1049,6 +1049,7 @@ class Writer:
 # ---------------------------------------------------------------------------
 
 _STATUS_LOCK = copies.Lock("state_db.status")
+_STATUS_WRITES = 0
 
 
 def read_status(state_dir: Path) -> dict:
@@ -1060,12 +1061,25 @@ def read_status(state_dir: Path) -> dict:
     return d if isinstance(d, dict) else {}
 
 
+def status_writes() -> int:
+    """How often this program wrote a status: what was read of it before is asked again."""
+    return _STATUS_WRITES
+
+
+def _write_status(state_dir: Path, d: dict) -> None:
+    global _STATUS_WRITES
+    try:
+        durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+    finally:
+        _STATUS_WRITES += 1         # after the file: under _STATUS_LOCK
+
+
 def update_status(state_dir: Path, **fields) -> dict:
     """Change fields of the status (None takes one out)."""
     with _STATUS_LOCK:
         d = {**read_status(state_dir), **fields}
         d = {k: v for k, v in d.items() if v is not None}
-        durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+        _write_status(state_dir, d)
         return d
 
 
@@ -1076,7 +1090,7 @@ def change_status(state_dir: Path, key: str, change) -> dict:
         d = read_status(state_dir)
         held = d.get(key)
         d[key] = change(held if isinstance(held, dict) else {})
-        durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+        _write_status(state_dir, d)
         return d[key]
 
 
@@ -1088,7 +1102,7 @@ def _mark_told(state_dir: Path, key: str, at: float) -> None:
         d = read_status(state_dir)
         if (d.get(key) or {}).get("at") == at:      # not switched off, stopped or checked again meanwhile
             d[key]["told"] = True
-            durable.write_text(Path(state_dir) / STATUS_NAME, json.dumps(d, indent=1))
+            _write_status(state_dir, d)
 
 
 def record_check(state_dir: Path, began: float, same: int, moving: int, differences: list[dict],

@@ -720,7 +720,7 @@ def snapshot(project_id: str = "", debug: bool = False) -> dict:
                     with _LOCK:
                         gen = _GEN[0]
                     # kept for every reader: never cut short
-                    with hub_metrics.shared(), changes.building() as rev:
+                    with hub_metrics.shared(), changes.building() as rev, db_inbox.one_look():
                         hit = (now, _build_all(debug, now), rev)
                     with _LOCK:
                         if _GEN[0] == gen:  # a forget() during the build: it may be stale
