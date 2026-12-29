@@ -925,6 +925,22 @@ MOVE_TOOLS = [
 ]
 MOVE_TOOL_NAMES = frozenset(t["name"] for t in MOVE_TOOLS)
 
+# A tidy-up's questions (#539), for the project's PO. In each of its calls: kept short.
+TIDY_TOOLS = [
+    {
+        "name": "ensemble_tidy_questions",
+        "description": "The questions of your project's prepared tidy-up of documents. Without arguments it lists "
+                       "them; with `proposal` and `answers` it answers those you know from the roadmap, the tasks or "
+                       "the CEO's own words. Leave the others: the CEO answers them, and approves, on the page.",
+        "inputSchema": {"type": "object", "properties": {
+            "proposal": {"type": "string", "description": "As the list names it."},
+            "answers": {"type": "array", "items": {"type": "object", "properties": {
+                "n": {"type": "integer"}, "answer": {"type": "string"}}, "required": ["n", "answer"]}},
+        }},
+    },
+]
+TIDY_TOOL_NAMES = frozenset(t["name"] for t in TIDY_TOOLS)
+
 # Video captures (#513): for every agent of a project, about that project's
 # captures alone, and only while Experimental is on. Kept short: they are in
 # each of those agents' calls.
@@ -1079,6 +1095,7 @@ def tool_schemas(room: dict, identity: str, listing: bool = True) -> list[dict]:
         tools += list(PO_MESSAGE_TOOLS)
         tools += list(THREAD_TOOLS)
         tools += list(MOVE_TOOLS)
+        tools += list(TIDY_TOOLS)
         if _experimental_enabled():
             tools += list(SLACK_ROUTER_TOOLS)
         if not listing or _slack_listed(room or {}):
@@ -2923,6 +2940,19 @@ def _move_check(ctx, args, handler):
     return _d.move_check.last() or {"note": "the move check has not run yet: run: true runs it"}
 
 
+def _tidy_questions(ctx, args, handler):
+    pid, answers = _project_of_room(ctx["room"]), args.get("answers")
+    if not answers:
+        return _d.tidy_hub.questions(pid)
+    if not isinstance(answers, list) or not all(
+            isinstance(a, dict) and type(a.get("n")) is int and isinstance(a.get("answer"), str) for a in answers):
+        raise ToolError("answers is a list of {n, answer}")
+    try:
+        return _d.tidy_hub.po_answer(pid, str(args.get("proposal") or ""), {a["n"]: a["answer"] for a in answers})
+    except _d.tidy.Refused as e:
+        raise ToolError(str(e)) from e
+
+
 def _slack_router_import(ctx, args, handler):
     if not _is_project_po(ctx["room"], ctx["identity"]):
         raise ToolError("ensemble_slack_router_import is only for a project's PO")
@@ -3070,6 +3100,7 @@ _IMPL = {
     "ensemble_message_po": _message_po,
     "ensemble_read_message": _read_message,
     "ensemble_move_check": _move_check,
+    "ensemble_tidy_questions": _tidy_questions,
     "ensemble_list_threads": _list_threads,
     "ensemble_move_message": _move_message,
     "ensemble_slack_router_import": _slack_router_import,
@@ -3105,7 +3136,7 @@ def call(name: str, args: dict, room_id: str, identity: str, handler) -> tuple[s
                 raise ToolError("Turn on Experimental to use Slack Router migration tools.")
             if name in CAPTURE_TOOL_NAMES:
                 return f"unknown tool: {name}", True
-            if name in THREAD_TOOL_NAMES:
+            if name in THREAD_TOOL_NAMES or name in TIDY_TOOL_NAMES:
                 raise ToolError(f"{name} is only for a project's PO, in its own chat")
             if name in PO_MESSAGE_TOOL_NAMES or name in MOVE_TOOL_NAMES:
                 raise ToolError(

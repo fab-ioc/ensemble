@@ -17,6 +17,7 @@ from urllib.parse import unquote
 
 import changes
 import copies
+import digest
 import durable
 import history
 import link_check
@@ -350,7 +351,59 @@ def _prepare(project: dict, stop: Callable[[], bool]) -> dict:
     if p is not None:
         with _LOCK:
             _keep(_file(pid), p, pid)
+        _tell_po(project, p)
     return {"nothing": p is None, "spend": spend}
+
+
+# --- the PO's part ---------------------------------------------------------------------
+
+def _tell_po(project: dict, p: dict) -> None:
+    """The questions of a new proposal go to the project's PO first, when one
+    runs: it may know. The person can answer all the same, and alone approves."""
+    if not p["questions"]:
+        return
+    room, ident, _why = digest._po_target(project)
+    if room is None:
+        return
+    n = len(p["questions"])
+    head = f"A tidy-up of the documents is prepared and has {n} question{'s' if n > 1 else ''}."
+    ask = ("Answer with ensemble_tidy_questions what the roadmap, the tasks or the CEO's own words settle; leave the "
+           "rest to the CEO, who also approves the tidy-up on the page. Ask the CEO nothing about it in chat.")
+    rows = "\n".join(f"{i}. {' '.join(q['text'].split())}" for i, q in enumerate(p["questions"], 1))
+    if not _d.chatroom.post_report(room["id"], digest.SENDER, ident, f"**Tidy-up**: {head}\n\n{rows}\n\n{ask}",
+                                   {"reportKind": "tidy"}):
+        return
+    # The questions were written by a model from documents: they are read through
+    # the tool, never typed as if the hub had said them.
+    sess = _d.ptyrun.get((_d.chatroom.participant(room, ident) or {}).get("ptyId") or "")
+    if sess and sess.alive():
+        _d._type_input(sess, f"[tidy-up] {head} {ask}")
+
+
+def questions(pid: str) -> dict:
+    """What the PO's tool shows: {proposal, questions: [{n, question, about, ...}]}."""
+    p = proposal(pid)
+    if p is None:
+        return {"questions": [], "note": "No tidy-up waits for answers."}
+    title = {i["rel"]: i["title"] for i in p["items"]}
+    return {"proposal": _name(p), "questions": [
+        {"n": n, "question": q["text"], "about": q["about"], "documents": [title.get(s, s) for s in q["sources"]][:8]}
+        | ({"answer": q["answer"], "answeredBy": q.get("by") or "the CEO"} if q.get("answer") else {})
+        for n, q in enumerate(p["questions"], 1)]}
+
+
+def _name(p: dict) -> str:
+    """The same while answers and decisions change the proposal, another for the next one."""
+    return f"t{int(p['at'])}"
+
+
+def po_answer(pid: str, name: str, said: dict[int, str]) -> dict:
+    """The PO's answers, {n as :func:`questions` counts them: words}."""
+    p = proposal(pid)
+    if p is None or _name(p) != name:
+        raise tidy.Refused("That proposal is gone. Read the questions again.")
+    answer(pid, p["digest"], {n - 1: words for n, words in said.items()}, by="the PO")
+    return questions(pid)
 
 
 def approve(project: dict, seen: str) -> dict:

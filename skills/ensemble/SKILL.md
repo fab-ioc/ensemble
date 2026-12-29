@@ -49,6 +49,7 @@ go). Then:
 | Delete a task permanently | `ensemble_delete_task` |
 | Read a project's roadmap | `ensemble_get_roadmap` |
 | Replace your project's roadmap | `ensemble_update_roadmap` |
+| Read and answer the questions of a prepared tidy-up of the documents (project PO only) | `ensemble_tidy_questions` |
 | See your project's video captures (Experimental on) | `ensemble_list_captures` |
 | Read a capture: its transcript with times, and its pictures | `ensemble_read_capture` |
 | Say that a page in Documents is made from a capture; the hub checks it, then deletes the video | `ensemble_capture_page` |

@@ -1,5 +1,6 @@
 """The hub's part of a tidy-up (#539): its facts, the proposal it keeps, the approval."""
 import own_home  # noqa: F401  (first: this run gets its own home)
+import json
 import os
 import sys
 import threading
@@ -209,6 +210,59 @@ class Page(_Hub):
             self.assertEqual((got, body["error"]), (403, "page_only"), what)
         self.assertEqual(self.json_call("GET", "/api/tidy?project=proj-nope")[0], 404)
         self.assertEqual(self.json_call("POST", "/api/tidy/undo", {"projectId": "x"}, self.page_headers())[0], 404)
+
+
+class ThePO(_Hub):
+    """The PO hears of the questions and answers what it knows."""
+
+    def setUp(self):
+        super().setUp()
+        self.doc("#1 Inbox.md")
+        self.po = self.team_room()
+        room = chatroom.get_room(self.po, public=False)
+        room.update(projectId=self.pid, participants=room["participants"][:1])
+        chatroom.update_room(room)
+        dashboard._set_project_meta(self.pid, "poRoomId", self.po)
+        self.typed = []
+        sess = types.SimpleNamespace(alive=lambda: True)
+        for p in (mock.patch.object(dashboard, "_room_is_live", lambda r: True),
+                  mock.patch.object(dashboard.ptyrun, "get", lambda i: sess),
+                  mock.patch.object(dashboard, "_type_input", lambda s, line: self.typed.append(line) or True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tool(self, rid=None, **args):
+        text, bad = ensemble_tools.call("ensemble_tidy_questions", args, rid or self.po, "claude", None)
+        return text if bad else json.loads(text)
+
+    def test_the_po_answers_and_the_person_has_the_last_word(self):
+        self.assertEqual(self.tool()["questions"], [])
+        self.prepared()
+        self.assertEqual(len(self.typed), 1)
+        self.assertNotIn("\n", self.typed[0])
+        self.assertNotIn("Which one?", self.typed[0])
+        self.assertIn("Which one?", chatroom.get_room(self.po)["messages"][-1]["text"])
+        got = self.tool()
+        self.assertEqual(got["questions"][0]["question"], "Which one?")
+        self.assertIn("gone", self.tool(proposal="t1", answers=[{"n": 1, "answer": "This."}]))
+        self.assertIn("no such question", self.tool(proposal=got["proposal"], answers=[{"n": 0, "answer": "This."}]))
+        self.assertIn("list of", self.tool(proposal=got["proposal"], answers=[{"n": "1", "answer": "This."}]))
+        done = self.tool(proposal=got["proposal"], answers=[{"n": 1, "answer": "This."}])
+        self.assertEqual((done["questions"][0]["answer"], done["questions"][0]["answeredBy"]), ("This.", "the PO"))
+        self.ended()
+        tidy_hub.answer(self.pid, tidy_hub.proposal(self.pid)["digest"], {0: "That."})
+        self.ended()
+        self.assertIn("answered this one already", self.tool(proposal=got["proposal"], answers=[{"n": 1, "answer": "This."}]))
+
+    def test_only_the_po_has_the_tool(self):
+        task = self.task(1, "inprogress")
+        self.assertIn("only for a project's PO", self.tool(task))
+
+    def test_without_a_running_po_the_questions_wait_for_the_person(self):
+        with mock.patch.object(dashboard, "_room_is_live", lambda r: False):
+            self.prepared()
+        self.assertEqual(self.typed, [])
+        self.assertTrue(tidy_hub.proposal(self.pid)["questions"])
 
 
 class DocumentsProject(_Hub):
