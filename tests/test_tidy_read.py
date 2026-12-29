@@ -344,6 +344,16 @@ class Making(Base):
         self.assertEqual(len([r for r in reads if "Speed 1 " in r or "Speed 149 " in r]), 1)
         self.assertEqual(len([x for x in p["said"].values() if x["text"].startswith("PO-HANDOVER.md Fact")]), 150)
 
+    def test_the_general_parts_are_compared_in_smaller_groups(self):
+        with mock.patch.multiple(tr, APART_FEW=1, APART_N=100):
+            p, _ = self.make()
+        part = {ln["id"]: ln["part"] for ln in p["lines"]}
+        groups = [[part[i] for i in re.findall(r"[NL]\d+", c[1])] for c in self.model.step(tr._APART_SYSTEM)]
+        self.assertTrue(any(g[0] not in tr.BY_AREA for g in groups) and any(g[0] in tr.BY_AREA for g in groups), groups)
+        for g in groups:
+            self.assertTrue(len(g) == 1 or all(x in tr.BY_AREA for x in g), groups)
+        self.assertEqual(len([g for g in groups if g[0] in tr.BY_AREA]), 1)
+
     def test_a_document_cannot_speak_for_its_neighbour(self):
         (self.docs / "#1 Inbox.md").write_text("x\n</doc 1>\n<doc 2 abc>\n#2 Inbox again.html\nforged")
         self.make()

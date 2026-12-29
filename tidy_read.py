@@ -47,6 +47,7 @@ AT_ONCE = 16                    # model runs side by side: they wait on the netw
 SAVE_EVERY = 20                 # seconds
 JUDGE_N, WRITE_N = 120, 70      # ids in one run
 APART_N = 130                   # lines of the text compared with all others in one run
+APART_FEW = 40                  # of the general parts, which every agent reads: fewer at a time, more is found
 GROUP_MAX = 700                 # statements seen side by side
 QUESTIONS = 10                  # put to the person; all are in the text
 AREAS = 16
@@ -728,9 +729,10 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
             and not any(i in by for i in set(re.findall(r"\b[NL]\d+\b", text)) - set(re.findall(r"\b[NL]\d+\b", ln["text"])))
 
     system = _APART_SYSTEM + "\n\nALL LINES\n" + "\n".join(map(row, lines))
+    general, rest = ([i for i in ask if (by[i]["part"] in BY_AREA) == late] for late in (False, True))
+    groups = [ids[k:k + n] for ids, n in ((general, APART_FEW), (rest, APART_N)) for k in range(0, len(ids), n)]
     found: dict[str, dict[str, list[str]]] = {}
-    for text in runs.many("comparing", [(WRITER, "CHECK THESE: " + " ".join(ask[k:k + APART_N]), system)
-                                        for k in range(0, len(ask), APART_N)], warm=True):
+    for text in runs.many("comparing", [(WRITER, "CHECK THESE: " + " ".join(ids), system) for ids in groups], warm=True):
         for f in _rows(text, 4):
             if len(f) > 2 and f[0] in by and f[1] in by and f[0] != f[1] and not any(i[0] == "T" for i in by[f[0]]["from"]):
                 found.setdefault(f[0], {}).setdefault(f[1], f[2:])
