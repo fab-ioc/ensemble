@@ -108,7 +108,7 @@ def in_archive(path: str, places: Iterable[tuple[str, str]]) -> str:
     """Why nothing may be put at ``path``, or "": an archive holds only what a tidy-up put there."""
     mine = _forms(path) if path else set()
     return next(("The archive holds only what a tidy-up put away. Choose another folder." for name, its in _item_forms(places)
-                 if name == ARCHIVE and any(_holds(m, it) for it in its for m in mine)), "")
+                 if name == ARCHIVE and any(_holds(it, m) for it in its for m in mine)), "")
 
 
 def refusal(path: str, places: Iterable[tuple[str, str]]) -> str:
