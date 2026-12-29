@@ -10,30 +10,44 @@ import subprocess
 from typing import Iterable
 
 GONE = "[secret removed]"
+WORD_GONE = "[word removed]"            # a plain word after "password:", which may be one: the person is told where
 _TOKENS = re.compile(
     r"-----BEGIN[^\n]*?PRIVATE KEY[^\n]*?-----[\s\S]*?(?:-----END[^\n]*?-----|\Z)"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
     r"|\bxox[abeposr]-[\w-]{8,}|\bxapp-[\w-]{8,}"
     r"|\bgithub_pat_\w{16,}|\bgh[pousr]_\w{16,}|\bglpat-[\w-]{16,}"
     r"|\b(?:sk|pk|rk)[-_](?:[a-z]+[-_])*[\w-]{16,}"
+    r"|\b\d{8,10}:AA[\w-]{32,}|\bGOCSPX-[\w-]{16,}|\bwhsec_[\w+/=]{16,}"
     r"|\bAIza[\w-]{30,}|\bya29\.[\w.-]{20,}|\bnpm_\w{30,}"
     r"|\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?"
     r"|https://hooks\.slack\.com/services/[\w/]+")
 _LOGIN = re.compile(r"(\b[a-z][\w+.-]*://[^\s/:@]+:)[^\s/@]+(?=@)", re.I)
 _BEARER = re.compile(r"(\b(?:bearer|basic)\s+)(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}", re.I)
+_NAME = r"""[\w-]*(?:password|passwd|passphrase|pwd|secret|api[_ -]?key|access[_ -]?key|private[_ -]?key|auth[_ -]?key|token)s?|\w+[_-]pass|\w*_PASS"""
 _FIELD = re.compile(
-    r"""(\b[\w-]*(?:password|passwd|passphrase|secret|api[_ -]?key|access[_ -]?key|private[_ -]?key|auth[_ -]?key|token)s?\b
-        ["'`*]{0,3}\s*(?:=|:|\bis\b)\s*["'`*]{0,3})([^\s"'`,;<>()|]+)""", re.I | re.X)
+    rf"""(\b(?:{_NAME})\b["'`*]{{0,3}}\s*(?:=|:|\bis\b)\s*["'`*]{{0,3}}
+        |\|[ \t]*["'`*]{{0,3}}(?:{_NAME})["'`*]{{0,3}}[ \t]*\|[ \t]*["'`*]{{0,3}})([^\s"'`,;<>()|]+)""", re.I | re.X)
+_PASS = re.compile(r"passw|passphrase|pwd|[_-]pass\b", re.I)
+_BASE64 = re.compile(r"(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[A-Za-z0-9/+]{32,}={0,2}")      # with "/", as a key of AWS has
+_NO_SECRET = frozenset("""required optional none empty missing unknown hidden removed needed set unset not no yes true false null str string
+    bool text prompt secret password token never always ask asked see the a an is in from by via only if when stored kept changed wrong
+    invalid correct same field input value""".split())
 
 
 def _field(m: re.Match) -> str:
     """``password: x``: a value goes when it can be one; a word of a sentence stays."""
     v = m.group(2).rstrip(".")
-    named = re.search(r"passw|passphrase", m.group(1), re.I) and re.search(r"[=:]", m.group(1))
-    mixed = len(v) >= 12 and re.search(r"\d", v) and re.search(r"[A-Za-z]", v) and not re.search(r"[/\\]|\.\w{1,5}$", v)
-    if v.startswith(("$", "{", "[", "…", "...")) or not (mixed or (named and len(v) >= 4 and not v.isalpha())):
+    named, after = _PASS.search(m.group(1)), re.search(r"[=:|]", m.group(1))
+    path = re.search(r"[/\\]|\.\w{1,5}$", v)
+    mixed = re.search(r"\d", v) and re.search(r"[A-Za-z]", v) and (
+        len(v) >= 12 and not path or named and not after and len(v) >= 6 and not path)
+    if v.startswith(("$", "{", "[", "…", "...")) or re.search(r"pwd\W*$", m.group(1), re.I) and v.startswith(("/", "~")):
         return m.group(0)
-    return m.group(1) + GONE + m.group(2)[len(v):]
+    if mixed or after and _BASE64.fullmatch(v) or named and after and len(v) >= 4 and not v.isalpha():
+        return m.group(1) + GONE + m.group(2)[len(v):]
+    if named and after and len(v) >= 4 and v.lower() not in _NO_SECRET:
+        return m.group(1) + WORD_GONE + m.group(2)[len(v):]
+    return m.group(0)
 
 
 def clean(text: str) -> str:

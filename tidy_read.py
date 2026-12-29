@@ -59,7 +59,8 @@ BY_AREA = ("decision", "works")
 _KINDS = {"is": "is", "decision": "decision", "works": "works", "limit": "works", "where": "work", "run": "work",
           "plan": "plan", "open": "open"}
 WHY = {"replaced": "Replaced", "done": "Done", "dropped": "Proposed and not chosen", "detail": "A detail of finished work",
-       "gone": "What it is about is no longer there", "said": "Said elsewhere", "yours": "Your choice"}
+       "gone": "What it is about is no longer there", "said": "Said elsewhere", "yours": "Your choice",
+       "none": "No lasting decision"}
 _OTHER = "Other"
 
 
@@ -153,6 +154,15 @@ class Runs:
             del self.memo[k]
 
 
+def _split(ln: str, most: int) -> list[str]:
+    """``ln`` cut at " |", at most ``most`` times, never inside a command in backticks."""
+    hidden, out, at = re.sub(r"`[^`]*`", lambda m: "`" * len(m.group()), ln), [], 0
+    while len(out) < most and (n := hidden.find(" |", at)) >= 0:
+        out.append(ln[at:n])
+        at = n + 2
+    return [*out, ln[at:]]
+
+
 def _rows(text: str, n: int) -> list[list[str]]:
     """The lines "a | b | c" of an answer, each in at most ``n`` fields."""
     out = []
@@ -160,7 +170,7 @@ def _rows(text: str, n: int) -> list[list[str]]:
         ln = ln.strip()
         if ln.count("`") == 2 and ln[0] == ln[-1] == "`":        # the whole line as code, not a command at its end
             ln = ln[1:-1]
-        f = [x.strip() for x in ln.split(" |", n - 1)]
+        f = [x.strip() for x in _split(ln, n - 1)]
         if len(f) > 1:
             out.append([f[0].lstrip("-* "), *f[1:]])
     return out
@@ -307,9 +317,9 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
             if not 1 <= n <= len(batch):
                 continue
             st = out.setdefault(n, [])
-            if f[1].lower() in _KINDS and len(f) >= 4 and f[3]:
+            if len(f) >= 4 and f[3]:                    # a kind that is not in the list: how it works, never left out
                 a = int(f[2]) if f[2].isdigit() else 0
-                st.append({"kind": f[1].lower(), "area": areas[a - 1] if 1 <= a <= len(areas) else _OTHER,
+                st.append({"kind": f[1].lower() if f[1].lower() in _KINDS else "limit", "area": areas[a - 1] if 1 <= a <= len(areas) else _OTHER,
                            "text": _line(tidy_check.clean(f[3]))[:600], "why": _why(f[4]) if len(f) > 4 else ""})
         with lock:
             notes.update({batch[n - 1][0]: st for n, st in out.items()})
@@ -419,9 +429,11 @@ def judge_decisions(decisions: list[dict], said: dict[str, dict], areas: list[st
         ask(left)
     for i, f in got.items():
         if i in by:
-            if f[1].lower() == "none":
-                continue
             d = by[i]
+            if f[1].lower() == "none":                  # shown with its words: nothing is left out unnamed
+                said[i] = {"text": _line(tidy_check.clean(d["text"]))[:600], "why": "", "area": _OTHER, "part": "decision", "at": d["at"],
+                           "label": d.get("label") or i, "rel": "", "v": "out", "reason": "none", "by": "", "note": ""}
+                continue
             x = said[i] = {"text": "", "why": "", "area": "", "part": "decision", "at": d["at"], "label": d.get("label") or i,
                            "rel": "", "v": f[1].lower(), "reason": "", "by": "", "note": ""}
             if x["v"] == "in":
@@ -433,6 +445,7 @@ def judge_decisions(decisions: list[dict], said: dict[str, dict], areas: list[st
                          reason="said" if f[2].startswith("L") else "replaced", by=f[2], note=_line(f[4])[:200] if len(f) > 4 else "")
         elif f[1].lower() == "out":
             said[i].update(v="out", reason="replaced", by=f[2], note=_line(f[3])[:200] if len(f) > 3 else "")
+    _circles(said)
     for i in by:                                        # never judged: nothing is lost silently
         if i not in got:
             said[i] = {"text": _line(tidy_check.clean(by[i]["text"]))[:600], "why": "", "area": _OTHER, "part": "decision",
@@ -443,8 +456,28 @@ def _verdict_ok(f: list[str], by: dict, said: dict) -> bool:
     v = f[1].lower()
     if f[0] in by:
         return v == "none" or (v == "in" and len(f) >= 5 and bool(f[4])) or (
-            v == "out" and len(f) >= 3 and f[2] != f[0] and (f[2] in by or f[2] in said))
+            v == "out" and len(f) >= 3 and f[2] != f[0] and (_later(f[2], f[0], by) if f[2] in by else f[2] in said))
     return v == "out" and len(f) >= 3 and f[2] in by
+
+
+def _later(a: str, b: str, by: dict) -> bool:
+    """Whether the decision ``a`` can replace ``b``: it came later, and an agent's answer never replaces the owner's words."""
+    order = list(by)
+    return (a[0] != "A", order.index(a)) > (b[0] != "A", order.index(b))
+
+
+def _circles(said: dict[str, dict]) -> None:
+    """Some that replace one another, or say it for one another, do not all go out: the newest stays."""
+    def after(i: str) -> str:
+        x = said.get(i) or {}
+        return x["by"] if x.get("v") == "out" and x["reason"] in ("replaced", "said") and x["by"] in said else ""
+    for i in list(said):
+        way = [i]
+        while (n := after(way[-1])) and n not in way:
+            way.append(n)
+        if n:
+            stays = max(way[way.index(n):], key=lambda k: said[k]["at"] or 0)
+            said[stays].update(v="in", reason="", by="", note="")
 
 
 def _area(s: str, areas: list[str]) -> str:
@@ -551,6 +584,7 @@ def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, 
                 said[i]["change"] = f[2]
             else:
                 said[i].update(v="out", reason=f[2].lower(), by=f[3] if len(f) > 3 else "", note=_line(f[4])[:200] if len(f) > 4 else "")
+    _circles(said)
     for i in systems:                                   # "said elsewhere" must end at something that goes in
         x, seen = said[i], set()
         while x["v"] == "out" and x["reason"] == "said" and x["by"] in said and x["by"] not in seen:
@@ -888,7 +922,10 @@ def render(p: dict) -> str:
                 "below “{first}” and “{second}”", "below " + " and ".join(f"“{s}”" for s in subjects)).replace("{all}", _about(tokens(text)))
     areas = [a for a in p["areas"] if any(ln["area"] == a for ln in p["lines"])]
     how += "\n\n**Contents:** " + " · ".join(heads) + (f"\n\n**Subjects:** {' · '.join(areas)}" if areas else "")
-    return f"# {p['title']}\n\n{how}\n\n{text}"
+    return tidy_check.clean(f"# {p['title']}\n\n{how}\n\n{text}")
+
+
+_SOURCE = re.compile(r"- \[[^\]\n]*\]\(\S+\)\s*$")          # as render writes it
 
 
 def parse(text: str) -> tuple[list[dict], list[str], str]:
@@ -912,10 +949,9 @@ def parse(text: str) -> tuple[list[dict], list[str], str]:
                 rest.append(ln)
             continue
         m = re.match(r"[-*+] +(.+)", ln)
-        if part == "sources":
-            if m:
-                sources.append(ln)
-        elif part and m:
+        if part == "sources" and _SOURCE.match(ln):     # anything else there was added by somebody
+            sources.append(ln)
+        elif part and part != "sources" and m:
             t = m.group(1).strip()
             c = re.search(r" \(((?:[^()]|\([^()]*\))*)\)$", t)
             named = c and re.search(r"#\d|\bP\d|\d{4}-\d\d-\d\d|\]\(|\.\w{2,4}$|" + _EARLIER, c.group(1))
@@ -995,7 +1031,8 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     are read and stay where they are, [{rel, path, code: bool}]; of one of the
     code only what somebody needs to begin, and its limits, is taken. ``missing(names)``: which of
     these files, commands and settings are not there any more."""
-    runs, items = Runs(ask, memo, save=save, stop=stop, progress=progress), [dict(i) for i in items]
+    runs, items = Runs(ask, memo, save=save, stop=stop, progress=progress), [{**i, "title": tidy_check.clean(i["title"])} for i in items]
+    tasks = [{**t, "title": tidy_check.clean(t["title"])} for t in tasks]
     back = {i.get("to") or i["rel"] for r in tidy.runs(docs_dir) if r.get("state") != "undone"
             for i in r["items"] if i["state"] == "restored"}
     for it in items:
@@ -1029,7 +1066,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
         docs.append({"rel": tidy.ROADMAP, "texts": [{"file": tidy.ROADMAP, "at": os.stat(os.path.join(home, tidy.ROADMAP)).st_mtime,
                                                      "text": plain(rest, tidy.ROADMAP)}], "file": tidy.ROADMAP, "live": True})
     for x in more:
-        if old and _written(x["path"]) <= float(last.get("began") or 0):
+        if old and _written(x["path"]) <= float(last.get("began") or 0) and x["rel"] not in (last.get("unread") or ()):
             continue                                    # not changed since: its lines are there
         if texts := texts_of(x["path"]):
             near = tidy._under(x["path"], home)
@@ -1041,7 +1078,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     areas = list(dict.fromkeys([*(ln["area"] for ln in old if ln["area"] and ln["area"] != _OTHER), *known_areas]))
     statements = notes.setdefault("read", {})
     read(docs, statements, known_areas, runs)
-    n = 0
+    n, unread = 0, []
     for d in docs:
         it = d.get("it")
         if d["st"] is None:
@@ -1049,6 +1086,10 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
                 it.update(action=tidy.LEAVE, reason="Its text could not be read this time")
             elif d["rel"] == tidy.ROADMAP:              # it will be replaced: nothing of it may be lost
                 raise Stopped("The roadmap could not be read this time.")
+            elif not d.get("code"):                     # it says how things stand now
+                raise Stopped(f"{d['rel']} could not be read this time.")
+            else:
+                unread.append(d["rel"])                 # named to the person, and read the next time
             continue
         for s in d["st"]:
             if d.get("code") and s["kind"] not in ("run", "where", "is", "limit", "decision"):
@@ -1057,6 +1098,10 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
             said[f"S{n}"] = {"text": s["text"], "why": s["why"], "area": s["area"], "part": _KINDS[s["kind"]], "kind": s["kind"],
                              "at": s["at"], "label": "", "rel": d["rel"], "no": d.get("no"), "v": "", "reason": "", "by": "", "note": ""} \
                 | ({"file": d["file"]} if d.get("file") else {})
+    masked = list(dict.fromkeys(f"{rel}: {ln.strip()[:200]}" for rel, text in (
+        *((d["rel"], t["text"]) for d in docs for t in d["texts"]), *((tidy.ROADMAP, ln["text"]) for ln in old),
+        *((x.get("label") or x["id"], tidy_check.clean(x["text"])) for x in decisions))
+        for ln in text.split("\n") if tidy_check.WORD_GONE in ln))
     # 2. to 4. what still holds
     judge_decisions(decisions, said, areas, runs)
     running = {f"#{t['no']}" for t in tasks}
@@ -1089,7 +1134,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
                               "sources": list(dict.fromkeys(said[i]["rel"] or said[i]["label"] for i in ln["from"] if i in said))})
     out = tidy.proposal(home, docs_dir, items, [{"path": tidy.ROADMAP, "title": p["title"], "text": render(p), "replaces": plan_sha,
                                                  "sources": _rels(p) or [tidy.ROADMAP]}] if lines else [], questions,
-                        said=said, lines=lines, areas=areas, title=p["title"], whole=whole, old_sources=sources, began=began,
+                        said=said, lines=lines, areas=areas, title=p["title"], whole=whole, old_sources=sources, began=began, unread=unread, masked=masked,
                         decided=max([d["at"] for d in decisions], default=float(last.get("decided") or 0)))
     runs.tidy_memo()
     runs.save()
@@ -1217,7 +1262,7 @@ def settled(p: dict, q: dict, new: list[dict]) -> dict:
     who = f"answered by {q['by']}" if q.get("by") else "answered"
     aid = f"Q{len([i for i in p['said'] if i[0] == 'Q']) + 1}"
     before = {i: {**p["said"][i], "v": "out", "reason": "replaced", "by": aid} for x in was for i in x["from"] if i[0] == "Q"}
-    said = {**p["said"], **before, aid: {"text": f"{q['text']} -> {q['answer']}", "why": "", "area": new[0]["area"], "part": new[0]["part"], "at": at,
+    said = {**p["said"], **before, aid: {"text": tidy_check.clean(f"{q['text']} -> {q['answer']}"), "why": "", "area": new[0]["area"], "part": new[0]["part"], "at": at,
                                "label": who, "rel": "", "v": "in", "reason": "", "by": "", "note": ""}}
     n = max((int(x["id"][1:]) for x in p["lines"] if x["id"][0] == "N"), default=0)
     fresh = [{"id": f"N{n + k}", **x, "from": [aid, *_sources_of(p, was)], "asked": q["about"]} for k, x in enumerate(new, 1)]
@@ -1246,10 +1291,12 @@ def view(p: dict) -> dict:
                       for ln in p["lines"]],
             "decisions": [{"id": i, "text": said[i]["text"], "at": said[i]["at"], "by": _who(p, said[i]["by"]), "note": said[i]["note"],
                            "why": WHY.get(said[i]["reason"], ""), "now": said.get(said[i]["by"], {}).get("text", "")}
-                          for i in said if i[0] != "S" and said[i]["v"] == "out" and said[i]["reason"] != "said"],
+                          for i in said if i[0] != "S" and said[i]["v"] == "out" and said[i]["reason"] not in ("said", "none")],
+            "none": [{"id": i, "text": said[i]["text"], "at": said[i]["at"]} for i in dec if said[i]["reason"] == "none"],
             "items": [{k: it.get(k) for k in ("rel", "title", "no", "action", "reason", "taken", "gone")} for it in p["items"]],
             "questions": p["questions"], "missing": [said[i]["text"] for i in uncarried(p)], "notfound": p.get("notfound") or [],
-            "counts": {"decisions": [sum(said[i]["v"] == v for i in dec) for v in ("in", "out")],
+            "unread": p.get("unread") or [], "masked": p.get("masked") or [],
+            "counts": {"decisions": [sum(said[i]["v"] == v and said[i]["reason"] != "none" for i in dec) for v in ("in", "out")],
                        "statements": [sum(said[i]["v"] == v for i in st) for v in ("in", "out")]},
             "tokens": tokens(text)}
 

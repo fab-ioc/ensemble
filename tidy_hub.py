@@ -223,7 +223,7 @@ def answer(pid: str, seen: str, said: dict[int, str], by: str = "") -> dict:
         qs = [dict(q) for q in p["questions"]]
         kept = _read(_file(pid, "-answers")).get("answers") or []
         for n, words in said.items():
-            words = str(words).strip()[:2000]
+            words = tidy_check.clean(str(words).strip()[:2000])
             if not 0 <= n < len(qs) or not words:
                 raise tidy.Refused("There is no such question, or the answer is empty.")
             if qs[n].get("state") == "waits":

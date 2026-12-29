@@ -111,7 +111,7 @@ def refusal(path: str, places: Iterable[tuple[str, str]]) -> str:
     for name, its in _item_forms(places):
         for it in its:
             for m in mine:
-                if name == ARCHIVE and _holds(m, it):
+                if name == ARCHIVE and (_holds(m, it) or _holds(it, m)):
                     return "The archive holds the documents that a tidy-up put away. Only “Empty…” at the archive, under Documents, deletes them."
                 if m == it:
                     return f"“{name}” is protected: the project's PO works from it, so it is never deleted."
