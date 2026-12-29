@@ -346,6 +346,55 @@ class ASettingsFileThatCannotBeRead(ByItself):
         self.assertNotIn("settings", dashboard.database_health())
         self.assertEqual(self.saved_file()["theme"], "dark")
 
+    def kept(self) -> list:
+        return sorted(p.read_bytes() for p in self.dir.glob("settings.json.unreadable-*"))
+
+    def test_another_save_keeps_the_file_and_the_database_off(self):
+        """A page that opens saves its theme by itself."""
+        texts = []
+        for name, text in self.TEXTS.items():
+            with self.subTest(name):
+                dashboard.SETTINGS_FILE.write_bytes(text)
+                texts.append(text)
+                self.start()
+                dashboard.save_settings({"theme": "dark"})
+                self.assertEqual(self.kept(), sorted(texts))
+                self.assertEqual((self.saved_file()["theme"], self.saved_file()["database"]), ("dark", False))
+                self.kill()
+                self.start()
+                for _ in range(3):
+                    self.look()
+                self.assertEqual(state_db.health(self.dir)["state"], "off")
+                self.assertIn("is kept as settings.json.unreadable-", dashboard.database_health()["settings"])
+        dashboard.save_settings({"theme": "light"})
+        self.assertEqual(self.kept(), sorted(texts))            # once each
+        saved = self.saved_file()
+        del saved["database"]
+        dashboard.SETTINGS_FILE.write_text(json.dumps(saved))
+        self.start()
+        self.assertTrue(self.drive())
+        self.assertNotIn("settings", dashboard.database_health())
+
+    def test_a_save_of_the_database_itself_counts(self):
+        dashboard.SETTINGS_FILE.write_bytes(self.TEXTS["a missing comma"])
+        dashboard.save_settings({"database": True})
+        self.assertIs(self.saved_file()["database"], True)
+        self.assertEqual(self.kept(), [self.TEXTS["a missing comma"]])
+
+    def test_a_file_that_cannot_be_kept_is_not_saved_over(self):
+        text = self.TEXTS["a missing comma"]
+        dashboard.SETTINGS_FILE.write_bytes(text)
+        with mock.patch.object(dashboard.durable, "write_tmp", side_effect=OSError("planted")), \
+                self.assertRaises(OSError):
+            dashboard.save_settings({"theme": "dark"})
+        self.assertEqual(dashboard.SETTINGS_FILE.read_bytes(), text)
+
+    def test_health_answers_when_the_file_cannot_be_opened(self):
+        dashboard.SETTINGS_FILE.write_text("{}")
+        dashboard.lists_from()
+        with mock.patch.object(dashboard.durable, "read_kept", side_effect=PermissionError("planted")):
+            self.assertIn("planted", dashboard.database_health()["settings"])
+
     def test_broken_while_the_hub_runs(self):
         text = self.TEXTS["a missing comma"]
         self.start()
@@ -397,6 +446,7 @@ class NotSaved(ByItself):
         self.addCleanup(db_lists._UNWRITTEN.clear)
         self.assertLessEqual(self.tries(db_lists, "_put_status", mock.Mock(side_effect=OSError("planted"))), 1)
         self.assertIn(1, [d["tries"] for d in db_lists._UNWRITTEN.values()])        # one try, held in memory
+        self.assertIn("planted", dashboard.database_health()["lists"]["refused"]["why"])        # and shown
         self.assertFalse(db_lists._SWITCHING)
 
 

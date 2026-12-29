@@ -45,10 +45,16 @@ folder (`~/.ensemble`), and start it again:
 | `"indexer": false` | the indexer helper stays off |
 
 With several copies of the hub (`hubCopies`), all of them follow the file only
-after Ensemble was closed. A `settings.json` that cannot be read (a missing
-comma) is never saved over by the hub itself: it starts without the database,
-says why in `GET /api/health` under `database.settings`, and goes on once the
-file is correct and Ensemble was started again.
+after Ensemble was closed.
+
+**A `settings.json` that cannot be read** (a missing comma): the hub starts
+without the database, says why in `GET /api/health` under `database.settings`,
+and goes on once the file is correct and Ensemble was started again. When
+another setting is saved before that (an open page saves its theme by itself),
+the unreadable file is kept beside the new one as
+`settings.json.unreadable-<date>-<time>`, and the new one says
+`"database": false`, as the old one may have. To have the database on again,
+take that line out and start Ensemble again.
 
 The hub never changes a value that is written there. Take the line out again and
 the hub decides by itself once more. `state.sqlite3` can be deleted while

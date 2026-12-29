@@ -2707,10 +2707,40 @@ def _saved_settings() -> dict | None:
 def settings_problem() -> str:
     """Why settings.json cannot be read, "" when it can or there is none. What
     a person chose in such a file is not known: the hub turns nothing on by
-    itself, and does not save over it by itself."""
+    itself, and any other save keeps the file (:func:`_keep_unreadable`)."""
     why = _read_settings()[1]
     return (f"settings.json cannot be read ({why}), so Ensemble does not switch the database on. "
             "Correct the file and start Ensemble again.") if why else ""
+
+
+_UNREADABLE = "settings.json.unreadable-"
+
+
+def _keep_unreadable() -> None:
+    """The settings.json that cannot be read, beside the one about to replace
+    it: a person typed it. Raises when it cannot be kept, and nothing is saved."""
+    text = SETTINGS_FILE.read_bytes()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    names = (SETTINGS_FILE.with_name(f"{_UNREADABLE}{stamp}{more}") for more in ("", *(f"-{n}" for n in range(2, 100))))
+    kept = next(p for p in names if not p.exists())
+    durable.write_tmp(kept, text)
+    with contextlib.suppress(OSError):
+        shutil.copymode(SETTINGS_FILE, kept)
+    print(f"[settings] settings.json could not be read; it is kept as {kept.name}", flush=True)
+
+
+def _database_settings_problem() -> str:
+    """What to say of the settings beside the database's status. Never raises."""
+    try:
+        why = settings_problem()
+        if why or load_settings()["database"]:
+            return why
+        kept = max((p.name for p in SETTINGS_FILE.parent.glob(_UNREADABLE + "*")), default="")
+    except OSError as e:
+        return f"settings.json cannot be opened ({e})."
+    return (f"An earlier settings.json could not be read and is kept as {kept}. What it said of the database is not "
+            "known, so the database is off. To have it on, take \"database\": false out of settings.json, "
+            "and start Ensemble again.") if kept else ""
 
 
 def _written_by_older(saved: dict) -> bool:
@@ -3527,7 +3557,8 @@ def save_settings(settings: dict) -> dict:
 def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
     global PROJECTS_ROOT, PROJECTS_ROOT_IGNORED
     current = load_settings()
-    chosen = set(_choices(_saved_settings()))
+    saved, unreadable = _read_settings()
+    chosen = set(_choices(saved))
     projects_root_changed = agents_switched = False
     if pins is not None:
         current["pinnedProjects"] = clean_pinned_projects(pins)
@@ -3707,6 +3738,9 @@ def _save_settings_locked(settings: dict, pins: list | None = None) -> dict:
         current[k] = v
         chosen.add(k)
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
+    if unreadable:
+        chosen.add("database")          # off, unless this save says otherwise: the file may have said so
+        _keep_unreadable()
     # A temp file of its own, and a few tries at the swap: on Windows another
     # process reading settings.json (a preflight hub) makes a replace fail.
     tmp = SETTINGS_FILE.with_name(f"{SETTINGS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -8477,7 +8511,7 @@ READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
 
 def database_health() -> dict:
     """How the database stands and what is read from it (#491, #494)."""
-    why = settings_problem()
+    why = _database_settings_problem()
     return {**state_db.health(DASHBOARD_DIR), **({"settings": why} if why else {}),
             **{compare.key: db_lists.health(DASHBOARD_DIR, now(), compare)
                for now, compare, _done in READ_SETTINGS.values()}}

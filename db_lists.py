@@ -723,6 +723,7 @@ def leave(folder: Path, *keys: str) -> None:
 def health(folder: Path, mode: str, compare: Compare) -> dict:
     """How the lists are read, for /api/health and the setting's line."""
     d, fell = _lists_status(folder, compare.key), _fell(compare.key)
+    d = {**d, **_UNWRITTEN.get((str(folder), compare.key), {})}
     out = {"from": mode}
     s = _SWITCHING.get(compare.key)
     if s:
