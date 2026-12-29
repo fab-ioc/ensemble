@@ -54,6 +54,7 @@ import file_owner
 import front_door
 import sys
 import tempfile
+import tidy
 import threading
 import time
 import traceback
@@ -10385,6 +10386,21 @@ def protected_places() -> list[tuple[str, str]]:
     return out
 
 
+def tidied():
+    """Where a tidy-up put the document that was at a path (tidy.py), as a
+    function answering "" when none moved it: an old link opens the document in
+    the archive. The projects are read at its first call, once: most links open
+    without it."""
+    docs: list[str] | None = None
+
+    def to(path: str) -> str:
+        nonlocal docs
+        if docs is None:
+            docs = [d for _, d in protected_places() if d and tidy.archive_dir(d).is_dir()]
+        return next((at for at in (tidy.moved_to(path, d) for d in docs) if at), "")
+    return to
+
+
 def _files_protected(rel: str, full: str) -> None:
     """A Files-panel delete, move or replace aimed at a project's PO
     documents (ROADMAP.md, PO-HANDOVER.md, its Documents folder...) is refused."""
@@ -12007,7 +12023,7 @@ def unlinked_mentions(text: str, room_id: str = "") -> list[dict]:
     search = [x for x in search if ok(x)]
 
     def resolve(raw: str):
-        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget)[0]
+        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget, moved=tidied())[0]
     return link_check.unlinked(text, resolve)
 
 
@@ -12050,13 +12066,13 @@ def link_check_content(name: str, args: dict, room_id: str, answer: str = "", id
 def resolve_file_ref_how(raw: str, room_id: str = "", cwd: str = "",
                          dirs: bool = False) -> tuple[Path | None, str]:
     """file_refs.resolve over the room's folders: (the file, how it was
-    found — "absolute", "relative" or "tail"), or (None, "")."""
+    found — "absolute", "relative", "moved" or "tail"), or (None, "")."""
     if not (raw or "").strip():
         return None, ""
     bases, search = _file_ref_places(room_id, cwd)
     ok = _readable_check()
     return file_refs.resolve(raw, bases, dirs=dirs, search=[x for x in search if ok(x)],
-                             budget=file_refs.Budget())
+                             budget=file_refs.Budget(), moved=tidied())
 
 
 def resolve_file_ref(raw: str, room_id: str = "", cwd: str = "") -> Path | None:
@@ -12287,7 +12303,8 @@ def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tai
     periodic recheck walks no folder). ``ok``: _readable_check(). An "ok"
     answer also has "at", the file it opens (for its readable name)."""
     try:
-        fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget)
+        fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget,
+                                     moved=tidied())
     except (OSError, ValueError):
         fp, how = None, ""
     written = path.strip()
@@ -12329,7 +12346,7 @@ def link_review(text: str, room_id: str = "", cwd: str = "") -> dict:
     search = [x for x in search if ok(x)]
 
     def resolve(raw: str):
-        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget)[0]
+        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget, moved=tidied())[0]
     return link_check.check(text, resolve, lambda p: link_verdict(p, bases, search, budget, ok))
 
 
@@ -12695,6 +12712,11 @@ def resolve_file_at(tail: str) -> Path | None:
     if not workspace_access_ok(real):
         return None
     fp = Path(real)
+    if not fp.is_file():
+        to = tidied()(real)            # a page's own link to a document a tidy-up moved
+        if not to or not workspace_access_ok(to):
+            return None
+        fp = Path(to)
     return fp if fp.is_file() else None
 
 

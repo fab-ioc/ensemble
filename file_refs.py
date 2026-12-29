@@ -345,19 +345,23 @@ def _in_order(want: list[str], have: list[str]) -> bool:
 
 def resolve(raw: str, bases: list[str], dirs: bool = False,
             search: list[str] | None = None,
-            budget: Budget | None = None) -> tuple[Path | None, str]:
-    """(the file ``raw`` names, how it was found: "absolute", "relative" or
-    "tail"), or (None, "") when nothing is there. ``bases`` are the folders a
+            budget: Budget | None = None, moved=None) -> tuple[Path | None, str]:
+    """(the file ``raw`` names, how it was found: "absolute", "relative",
+    "moved" or "tail"), or (None, "") when nothing is there. ``bases`` are the folders a
     relative path is tried under, in order (the module docstring). ``dirs``:
     a folder counts too (a link to a folder opens its listing). ``search``:
     the folders walked for step 6, when not all of ``bases`` (``[]``: no
-    search by name). ``budget``: shared by the resolves of one request."""
+    search by name). ``budget``: shared by the resolves of one request.
+    ``moved(path)``: where a tidy-up put the file that was at a path, or "";
+    asked when nothing is there, before any search by name."""
     forms = spellings(raw)
+    gone: list[Path] = []
     for s in forms:
         fp = _expand(s)
         if fp is not None and fp.is_absolute():
             if _is(fp, dirs):
                 return fp, "absolute"
+            gone.append(fp)
             continue
         rel = os.sep.join(_parts(s)) if s.strip() not in (".", "./") else ""
         if not rel or any(x in _ELLIPSIS for x in _parts(s)):
@@ -369,6 +373,11 @@ def resolve(raw: str, bases: list[str], dirs: bool = False,
             cand = bp / rel
             if _is(cand, dirs):
                 return cand, "relative"
+            gone.append(cand)
+    for p in gone if moved else ():
+        to = moved(str(p))
+        if to and _is(Path(to), dirs):
+            return Path(to), "moved"
     for s in forms:
         fp = _expand(s)
         if fp is None or fp.is_absolute():
