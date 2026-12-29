@@ -360,6 +360,7 @@ def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
                "decided": p.get("decided") or 0,
                "began": p.get("began") or 0,
                "unread": p.get("unread") or [],
+               "running": p.get("running") or [],       # the tasks that were not finished then
                "kept": {i["rel"]: i.get("sha", "") for i in p["items"] if i["action"] == KEEP},
                "left": [i["rel"] for i in p["items"] if i["action"] == LEAVE],
                "items": [{k: i.get(k, "") for k in ("rel", "title", "no", "reason", "sha", "into", "taken")}

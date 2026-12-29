@@ -580,13 +580,14 @@ class TheNextTime(Base):
             self.assertIn(words, self.text(p))
 
     def test_a_plan_line_the_owner_decided_stays_when_its_task_is_finished(self):
-        self.tidied()
+        self.tidied(tasks=[{"no": n, "title": "Running", "column": "inprogress"} for n in (4, 9)])
         s = self.road.read_text()
-        self.road.write_text(s.replace("## Sources", "## The plan now\n\n- First the harbour (P7; #9)\n- Then the station (#9)\n\n## Sources"))
+        self.road.write_text(s.replace("## Sources", "## The plan now\n\n- First the harbour (P7; #9)\n- Then the station (#9)\n- Perhaps a bridge, not built (#8)\n\n## Sources"))
         (self.docs / "New.md").write_text("one more")
         p, _ = self.make()
         self.assertIn("First the harbour", self.text(p))
         self.assertNotIn("Then the station", self.text(p))
+        self.assertIn("Perhaps a bridge, not built", self.text(p))      # #8 is the report it came from, finished long ago
 
     def test_a_task_finished_since_leaves_the_plan(self):
         self.tidied()
