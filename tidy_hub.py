@@ -369,7 +369,7 @@ def _tell_po(project: dict, p: dict) -> None:
     head = f"A tidy-up of the documents is prepared and has {n} question{'s' if n > 1 else ''}."
     ask = ("Answer with ensemble_tidy_questions what the roadmap, the tasks or the CEO's own words settle; leave the "
            "rest to the CEO, who also approves the tidy-up on the page. Ask the CEO nothing about it in chat.")
-    rows = "\n".join(f"{i}. {' '.join(q['text'].split())}" for i, q in enumerate(p["questions"], 1))
+    rows = "\n".join(f"{i}. {_unlinked(q['text'])}" for i, q in enumerate(p["questions"], 1))
     if not _d.chatroom.post_report(room["id"], digest.SENDER, ident, f"**Tidy-up**: {head}\n\n{rows}\n\n{ask}",
                                    {"reportKind": "tidy"}):
         return
@@ -380,6 +380,11 @@ def _tell_po(project: dict, p: dict) -> None:
         _d._type_input(sess, f"[tidy-up] {head} {ask}")
 
 
+def _unlinked(text: str) -> str:
+    """One line, its links as their words: they start from the Documents folder, not from a chat."""
+    return " ".join(re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text).split())
+
+
 def questions(pid: str) -> dict:
     """What the PO's tool shows: {proposal, questions: [{n, question, about, ...}]}."""
     p = proposal(pid)
@@ -387,7 +392,7 @@ def questions(pid: str) -> dict:
         return {"questions": [], "note": "No tidy-up waits for answers."}
     title = {i["rel"]: i["title"] for i in p["items"]}
     return {"proposal": _name(p), "questions": [
-        {"n": n, "question": q["text"], "about": q["about"], "documents": [title.get(s, s) for s in q["sources"]][:8]}
+        {"n": n, "question": _unlinked(q["text"]), "about": q["about"], "documents": [title.get(s, s) for s in q["sources"]][:8]}
         | ({"answer": q["answer"], "answeredBy": q.get("by") or "the CEO"} if q.get("answer") else {})
         for n, q in enumerate(p["questions"], 1)]}
 

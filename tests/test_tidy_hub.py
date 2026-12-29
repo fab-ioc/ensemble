@@ -254,6 +254,9 @@ class ThePO(_Hub):
         self.ended()
         self.assertIn("answered this one already", self.tool(proposal=got["proposal"], answers=[{"n": 1, "answer": "This."}]))
 
+    def test_links_that_start_from_documents_are_words_in_the_chat(self):
+        self.assertEqual(tidy_hub._unlinked("Built [#3](%233%20A.md)(P1)?\nOr\tnot"), "Built #3(P1)? Or not")
+
     def test_only_the_po_has_the_tool(self):
         task = self.task(1, "inprogress")
         self.assertIn("only for a project's PO", self.tool(task))
