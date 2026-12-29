@@ -575,9 +575,23 @@ def refusal(folder: Path) -> str:
     return "" if state_db.may_read() else "The database was not found the same as the files."
 
 
+class ChosenOtherwise(Exception):
+    """A person set what is read to something else while its switch was under way."""
+
+
+# (folder, key) -> the refusal that could not be written down (a full disk), so that it holds all the same.
+_UNWRITTEN: dict[tuple, dict] = {}
+
+
 def _put_refused(folder: Path, key: str, why: str) -> None:
-    tries = int(_lists_status(folder, key).get("tries") or 0) + 1
-    _put_status(folder, key, refused={"at": time.time(), "why": why}, tries=tries)
+    held = _UNWRITTEN.pop((str(folder), key), {})
+    tries = max(int(_lists_status(folder, key).get("tries") or 0), held.get("tries", 0)) + 1
+    refused = {"at": time.time(), "why": why}
+    try:
+        _put_status(folder, key, refused=refused, tries=tries, switched=None)
+    except Exception as e:                  # noqa: BLE001
+        _UNWRITTEN[(str(folder), key)] = {"refused": refused, "tries": tries}
+        print(f"[{key}] the refusal was not written down: {e!r}", flush=True)
 
 
 def step_by_itself(folder: Path, todo: list) -> None:
@@ -593,6 +607,7 @@ def step_by_itself(folder: Path, todo: list) -> None:
         return                              # copying, filling, checking; or stopped, which says why itself
     compare, done = todo[0]
     d, last = _lists_status(folder, compare.key), h.get("lastCheck")
+    d = {**d, **_UNWRITTEN.get((str(folder), compare.key), {})}
     refused = d.get("refused") or {}
     wait = min(TRY_AGAIN_MOST_S, TRY_AGAIN_S * 2 ** min(10, max(0, int(d.get("tries") or 0) - 1)))
     if refused and 0 <= time.time() - refused["at"] < wait:
@@ -619,14 +634,19 @@ def switch(folder: Path, compare: Compare, done, *, by_itself: bool = False) -> 
             _put_refused(folder, key, why)
             return why
         mark = uuid.uuid4().hex
+        try:
+            _put_status(folder, key, refused=None)
+        except Exception as e:              # noqa: BLE001 — nor could its outcome be written
+            why = f"The database's status could not be written ({e})."
+            _put_refused(folder, key, why)
+            return why
         _SWITCHING[key] = {"step": "copy", "id": mark}
-    _put_status(folder, key, refused=None)
     threading.Thread(target=_switch, args=(folder, compare, done, mark, by_itself), name=f"{key}-switch", daemon=True).start()
     return ""
 
 
 def _switch(folder: Path, compare: Compare, done, mark: str, by_itself: bool = False) -> None:
-    key, passed = compare.key, 0
+    key, passed, theirs = compare.key, 0, False
     try:
         with _CHECKS:
             copy = state_db.switch_copy(folder) if by_itself else state_db.full_copy(folder)
@@ -647,15 +667,21 @@ def _switch(folder: Path, compare: Compare, done, mark: str, by_itself: bool = F
         if _SWITCHING.get(key, {}).get("id") != mark:
             return                          # the person chose otherwise meanwhile
         try:
-            if why:
-                _put_refused(folder, key, why)
-            else:
-                _put_status(folder, key, tries=None,
-                            switched={"at": time.time(), "copy": str(copy), "notCompared": passed})
+            if not why:
+                _put_status(folder, key, switched={"at": time.time(), "copy": str(copy), "notCompared": passed})
                 done()
-        except Exception as e:              # noqa: BLE001
-            print(f"[{key}] not switched to the database: {e!r}", flush=True)
+                _UNWRITTEN.pop((str(folder), key), None)
+                with contextlib.suppress(Exception):    # it is switched: an old count does no harm
+                    _put_status(folder, key, tries=None)
+        except ChosenOtherwise as e:
+            why, theirs = f"{e} was set to something else meanwhile.", True
+            with contextlib.suppress(Exception):
+                _put_status(folder, key, switched=None, tries=None)
+        except Exception as e:              # noqa: BLE001 — refused as by a check, or it would be tried again at once
+            why = f"The setting could not be saved ({e})."
         finally:
+            if why and not theirs:
+                _put_refused(folder, key, why)
             _SWITCHING.pop(key, None)
     print(f"[{key}] not switched to the database: {why}" if why else
           f"[{key}] read from the database now" + (f"; {passed} not compared, read from the files" if passed else ""),

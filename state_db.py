@@ -1366,7 +1366,8 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False, after
                 with _LOCK:
                     if _COPYING is not mark:
                         return          # switched off meanwhile: the next switch-on makes its own copy
-                    update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+                    update_status(state_dir, copy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size},
+                                  switchCopy=None)      # one of an earlier time does not do for the switches after it
         with _LOCK:
             if _COPYING is not mark:
                 return

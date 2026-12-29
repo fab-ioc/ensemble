@@ -326,6 +326,105 @@ class Refused(ByItself):
                 self.start()
 
 
+class ASettingsFileThatCannotBeRead(ByItself):
+    TEXTS = {"a missing comma": b'{"theme": "dark"\n "database": false}', "not UTF-8": '{"database": false}'.encode("utf-16"),
+             "no settings": b"[]", "empty": b""}
+
+    def test_nothing_is_started_or_saved(self):
+        for name, text in self.TEXTS.items():
+            with self.subTest(name):
+                dashboard.SETTINGS_FILE.write_bytes(text)
+                self.start()
+                for _ in range(3):
+                    self.look()
+                self.assertEqual(state_db.health(self.dir)["state"], "off")
+                self.assertIn("settings.json cannot be read", dashboard.database_health()["settings"])
+                self.assertEqual(dashboard.SETTINGS_FILE.read_bytes(), text)
+        dashboard.SETTINGS_FILE.write_text('{"theme": "dark"}')         # corrected, and started again
+        self.start()
+        self.assertTrue(self.drive())
+        self.assertNotIn("settings", dashboard.database_health())
+        self.assertEqual(self.saved_file()["theme"], "dark")
+
+    def test_broken_while_the_hub_runs(self):
+        text = self.TEXTS["a missing comma"]
+        self.start()
+        self.settled()
+
+        def broken(_folder):
+            dashboard.SETTINGS_FILE.write_bytes(text)
+            return ""
+        with mock.patch.object(db_lists, "_roundtrip", broken):
+            self.assertTrue(until(lambda: self.look() or db_lists._lists_status(self.dir).get("refused")))
+        for _ in range(3):
+            self.look()
+        self.assertEqual(state_db.health(self.dir)["state"], "on")      # what ran goes on
+        self.assertEqual(dashboard.SETTINGS_FILE.read_bytes(), text)
+        self.assertEqual(self.reads(), ["files"] * 3)
+
+    def test_the_mark_some_editors_begin_a_file_with(self):
+        dashboard.SETTINGS_FILE.write_text('\ufeff{"database": false}', encoding="utf-8")
+        self.start()
+        self.assertIs(dashboard.load_settings()["database"], False)
+        self.assertEqual((state_db.health(self.dir)["state"], dashboard.settings_problem()), ("off", ""))
+
+
+class NotSaved(ByItself):
+    """The last step of a switch, or its refusal, cannot be written down."""
+
+    def tries(self, on, name, fails, looks=6):
+        self.start()
+        self.settled()
+        runs = []
+        with mock.patch.object(db_lists, "_roundtrip", lambda _f: runs.append(1) or ""), \
+                mock.patch.object(on, name, fails):
+            for _ in range(looks):
+                self.look()
+                self.assertTrue(until(lambda: not self.switching()))
+        return len(runs)
+
+    def test_the_setting(self):
+        self.assertEqual(self.tries(dashboard, "save_settings", mock.Mock(side_effect=OSError("planted"))), 1)
+        d = db_lists._lists_status(self.dir)
+        self.assertIn("planted", d["refused"]["why"])
+        self.assertNotIn("switched", d)
+        self.assertFalse(db_lists._SWITCHING)
+        db_lists._put_status(self.dir, refused={**d["refused"], "at": d["refused"]["at"] - db_lists.TRY_AGAIN_S})
+        self.assertTrue(self.drive())
+        self.assertNotIn("tries", db_lists._lists_status(self.dir))
+
+    def test_the_status(self):
+        self.addCleanup(db_lists._UNWRITTEN.clear)
+        self.assertLessEqual(self.tries(db_lists, "_put_status", mock.Mock(side_effect=OSError("planted"))), 1)
+        self.assertIn(1, [d["tries"] for d in db_lists._UNWRITTEN.values()])        # one try, held in memory
+        self.assertFalse(db_lists._SWITCHING)
+
+
+class ChosenInAnOlderVersion(ByItself):
+    def test_files_after_the_hubs_own_switch(self):
+        self.start()
+        self.assertTrue(self.drive())
+        self.kill()
+        self.assertEqual(self.status()["chosen"], dict.fromkeys(READS, "database"))
+        dashboard.SETTINGS_FILE.write_text(older_dump(readListsFrom="files", readInboxFrom="database",
+                                                      readChatsFrom="database"))
+        self.start()
+        self.assertTrue(until(lambda: self.reads() == ["files", "database", "database"]))
+        self.settled()
+        self.look()
+        self.assertEqual(self.reads()[0], "files")
+
+    def test_a_note_that_cannot_be_written_fails_nothing(self):
+        with mock.patch.object(state_db, "update_status", side_effect=OSError("planted")):
+            dashboard._note_choices()
+
+    def test_an_old_copy_for_the_switches_goes_with_a_new_one_before_the_import(self):
+        state_db.update_status(self.dir, switchCopy={"at": 1.0, "path": str(self.put("backups/old.tar.gz", "x"))})
+        self.start()
+        self.settled()
+        self.assertNotIn("switchCopy", self.status())
+
+
 class OtherSystems(unittest.TestCase):
     """The branches of Windows and macOS, on whatever this runs on."""
 
@@ -381,7 +480,7 @@ class StoppedInTheMiddle(ByItself):
                         at.set()
                         if where != "saving":           # that one holds the lock of the settings
                             go.wait(20)
-                        raise RuntimeError("the hub has ended")
+                        raise SystemExit            # as a kill: nothing after it runs
                     on, name = {"copy": (state_db, "switch_copy"), "check": (db_lists, "_roundtrip"),
                                 "saving": (dashboard, "save_settings")}[where]
                     with mock.patch.object(on, name, hold):

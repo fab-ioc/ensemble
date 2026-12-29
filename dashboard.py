@@ -2686,15 +2686,31 @@ _WRITTEN_WHOLE = frozenset(("openMode", "agentModels", "hubId", "experimental", 
                             "setupWizardDone", "notifyDeviceChoices", "poRotateTokens", "paceWeek"))
 
 
-def _saved_settings() -> dict | None:
-    """settings.json as it is, None without one that can be parsed."""
+def _read_settings() -> tuple[dict | None, str]:
+    """settings.json as it is, or None: with no file, or with one that cannot
+    be parsed, and then why."""
     try:
         with _SETTINGS_LOCK.inner:
             text = durable.read_kept(SETTINGS_FILE)
-        saved = json.loads(text)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
-    return saved if isinstance(saved, dict) else None
+        saved = json.loads(text.removeprefix("\ufeff"))      # some editors on Windows begin a file with that mark
+    except FileNotFoundError:
+        return None, ""
+    except ValueError as e:                 # not JSON, or not UTF-8
+        return None, str(e)
+    return (saved, "") if isinstance(saved, dict) else (None, "it does not hold settings between { and }")
+
+
+def _saved_settings() -> dict | None:
+    return _read_settings()[0]
+
+
+def settings_problem() -> str:
+    """Why settings.json cannot be read, "" when it can or there is none. What
+    a person chose in such a file is not known: the hub turns nothing on by
+    itself, and does not save over it by itself."""
+    why = _read_settings()[1]
+    return (f"settings.json cannot be read ({why}), so Ensemble does not switch the database on. "
+            "Correct the file and start Ensemble again.") if why else ""
 
 
 def _written_by_older(saved: dict) -> bool:
@@ -2725,11 +2741,16 @@ def _choices(saved: dict | None) -> dict:
 
 
 def _note_choices() -> None:
-    """Keep the choices beside the database too: an older version that saves
-    the settings writes its defaults among them."""
-    now = _choices(_saved_settings())
-    if state_db.read_status(DASHBOARD_DIR).get("chosen") != now:     # no choice at all is noted too
-        state_db.update_status(DASHBOARD_DIR, chosen=now)
+    """Keep the choices, and what the hub's own switches wrote, beside the
+    database too: an older version that saves the settings writes its defaults
+    among them. Never raises: the settings themselves are saved."""
+    try:
+        saved, why = _read_settings()
+        now = _choices(saved)
+        if not why and state_db.read_status(DASHBOARD_DIR).get("chosen") != now:     # no choice at all is noted too
+            state_db.update_status(DASHBOARD_DIR, chosen=now)
+    except Exception as e:      # noqa: BLE001
+        print(f"[database] the choices were not noted: {e!r}", flush=True)
 
 
 def _settle_choices() -> None:
@@ -2747,7 +2768,9 @@ def load_settings() -> dict:
     """Merge saved settings over the defaults so a missing key doesn't crash
     the caller after we add new preferences later."""
     out = dict(_SETTINGS_DEFAULTS)
-    saved = _saved_settings()
+    saved, unreadable = _read_settings()
+    if unreadable:
+        out["database"] = False             # it may say so: settings_problem
     if saved is not None:
         chosen = _choices(saved)
         for k, v in saved.items():
@@ -7448,6 +7471,10 @@ def switch_database(*, by_person: bool = False) -> None:
     otherwise. ``by_person``: switched on just now, which also starts it
     again after a failure. Never raises."""
     try:
+        why = settings_problem()
+        if why:
+            print(f"[database] {why}", flush=True)
+            return                  # what runs goes on; nothing is started
         on = load_settings().get("database") is True
         state_db.switch(on, DASHBOARD_DIR, tell_po_database, by_person=by_person)
         if not on:
@@ -7465,18 +7492,27 @@ def switch_database(*, by_person: bool = False) -> None:
 state_db.AGAIN.append(switch_database)      # started again in another copy of the hub
 
 
+def _read_switched(setting: str) -> None:
+    """Every check before it went well: this is read from the database."""
+    with _SETTINGS_LOCK:
+        why = settings_problem()
+        if why:
+            raise RuntimeError(why)         # not saved over: it holds what a person wrote
+        save_settings({setting: "database"})
+    _note_choices()
+
+
 def _lists_switched() -> None:
-    """Every check before it went well: the lists come from the database."""
-    save_settings({"readListsFrom": "database"})
+    _read_switched("readListsFrom")
     changes.note("tasks")
 
 
 def _inbox_switched() -> None:
-    save_settings({"readInboxFrom": "database"})
+    _read_switched("readInboxFrom")
 
 
 def _chats_switched() -> None:
-    save_settings({"readChatsFrom": "database"})
+    _read_switched("readChatsFrom")
 
 
 def _database_by_itself() -> None:
@@ -7485,7 +7521,7 @@ def _database_by_itself() -> None:
     nothing, and move the lists, the Inbox and the chats to the database, one
     after the other. What a person set to files or side by side stays."""
     st = _settings_now()
-    if st is None:
+    if st is None or settings_problem():
         return
     if st.get("database") is not True:
         if state_db.folder() is not None:       # written into the file by hand
@@ -7500,7 +7536,7 @@ def _database_by_itself() -> None:
         def go() -> None:
             with _SETTINGS_LOCK:
                 if not free(setting):
-                    raise RuntimeError(f"{setting} was set to something else meanwhile")
+                    raise db_lists.ChosenOtherwise(setting)
                 done()
         return go
     db_lists.step_by_itself(DASHBOARD_DIR, [(compare, only_free(setting, done))
@@ -8441,7 +8477,8 @@ READ_SETTINGS = {"readListsFrom": (lists_from, LISTS_COMPARE, _lists_switched),
 
 def database_health() -> dict:
     """How the database stands and what is read from it (#491, #494)."""
-    return {**state_db.health(DASHBOARD_DIR),
+    why = settings_problem()
+    return {**state_db.health(DASHBOARD_DIR), **({"settings": why} if why else {}),
             **{compare.key: db_lists.health(DASHBOARD_DIR, now(), compare)
                for now, compare, _done in READ_SETTINGS.values()}}
 

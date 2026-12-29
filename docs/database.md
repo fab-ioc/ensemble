@@ -44,6 +44,12 @@ folder (`~/.ensemble`), and start it again:
 | `"readListsFrom": "side"` | the same, and the database is compared with them |
 | `"indexer": false` | the indexer helper stays off |
 
+With several copies of the hub (`hubCopies`), all of them follow the file only
+after Ensemble was closed. A `settings.json` that cannot be read (a missing
+comma) is never saved over by the hub itself: it starts without the database,
+says why in `GET /api/health` under `database.settings`, and goes on once the
+file is correct and Ensemble was started again.
+
 The hub never changes a value that is written there. Take the line out again and
 the hub decides by itself once more. `state.sqlite3` can be deleted while
 Ensemble is closed and `database` is off: the files hold everything.
@@ -56,7 +62,9 @@ missing `databaseChoices` mark and by the many settings in it, and does not take
 the old default for a choice, unless `state-database.json` shows that the
 database was on once and was switched off, or that a read was on *Side by side*
 or *Database* once. What it cannot tell: somebody who typed `"database": false`
-into a file that an older version had written, where it stood already. The
+into a file that an older version had written, where it stood already; and
+somebody who, back on an older version after this one had run, switched the
+database on and off again there. The
 choices are kept in `state-database.json` too (`chosen`), so that an older
 version that runs in between does not undo them.
 
