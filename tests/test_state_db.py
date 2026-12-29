@@ -157,6 +157,21 @@ class InOneStep(unittest.TestCase):
                              self.conn.execute(f"SELECT a, b {rest}", ("0",)).fetchall())
         self.assertEqual(state_db.in_one_step(self.conn, "a", "FROM t WHERE a=?", ("none",)), [])
 
+    def test_a_chat_s_rows_come_in_pieces_and_in_order(self):
+        """ED-535: a whole chat as one value kept every thread out for 0.12 s."""
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE messages(chat TEXT, seq INTEGER, body TEXT, PRIMARY KEY(chat, seq))")
+        odd = ["", '"', "\\", "a\nb\u2028c", "\U0001f600 \u00e9", "\x00after", "\x7f\x01", '{"a": [1, null]}']
+        n = state_db.PIECE
+        for chat, seqs in {"long": range(2 * n + 7), "edge": range(n), "gaps": [0, 3, n - 1, n, 5 * n + 1, 9 * n],
+                           "late": [7 * n + 3]}.items():
+            conn.executemany("INSERT INTO messages VALUES(?,?,?)",
+                             [(chat, q, f"{odd[q % len(odd)]}{q}{odd[q % 3]}") for q in reversed(list(seqs))])
+        for chat in ("long", "edge", "gaps", "late", "none"):
+            by_row = [b for b, in conn.execute("SELECT body FROM messages WHERE chat=? ORDER BY seq", (chat,))]
+            self.assertEqual(state_db.bodies(conn, "messages", chat), by_row, chat)
+
 
 class RoundTrip(Folder):
     def test_every_byte_comes_back(self):

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
@@ -315,7 +316,6 @@ class TurnStoreTest(unittest.TestCase):
         asked = []
         turnstore._conn(self.db).set_trace_callback(asked.append)
         self.assertTrue(all(turnstore.has(self.db, f"p{i}") for i in range(5)))
-        self.assertFalse(turnstore.has(self.db, "gone"))
         self.assertEqual(asked, [])
         # A row stored by this hub is there at once, with no new listing.
         turnstore.put(self.db, "new", (1, 1), "v", [])
@@ -327,6 +327,51 @@ class TurnStoreTest(unittest.TestCase):
             other.execute("DELETE FROM turns WHERE path='p0'")
         with mock.patch.object(turnstore, "PATHS_S", -1.0):
             self.assertFalse(turnstore.has(self.db, "p0"))
+
+    def _another_hub_stores(self, path, sig, text):
+        blob = zlib.compress(json.dumps([{"role": "user", "text": text, "timestamp": ""}]).encode(), 3)
+        with closing(sqlite3.connect(self.db)) as other, other:
+            other.execute("INSERT OR REPLACE INTO turns(path, size, mtime, ver, data) VALUES (?,?,?,?,?)",
+                          (path, *sig, "v", blob))
+
+    def test_a_row_another_process_just_stored_is_there_at_once(self):
+        """ED-535: a "no" from the listing gave a 404 the caller remembered."""
+        turnstore.put(self.db, "p", (1, 1), "v", [])
+        self.assertFalse(turnstore.has(self.db, "theirs.jsonl"))
+        self._another_hub_stores("theirs.jsonl", (1, 1), "x")
+        self.assertTrue(turnstore.has(self.db, "theirs.jsonl"))
+        self.assertEqual(turnstore.kept(self.db)["theirs"], ("theirs.jsonl", 1, 1))
+
+    def test_a_kept_conversation_another_process_stored_anew_is_read_again(self):
+        turnstore.put(self.db, str(self.t), (1, 1), "v", [{"role": "user", "text": "old", "timestamp": ""}])
+        self.t.unlink()
+        self.assertEqual(dashboard.kept_turns_classified(self.t)[0]["text"], "old")
+        self._another_hub_stores(str(self.t), (2, 2), "new")
+        with mock.patch.object(turnstore, "PATHS_S", -1.0):     # the listing is old
+            self.assertEqual(dashboard.kept_turns_classified(self.t)[0]["text"], "new")
+
+    def test_an_older_reading_that_is_not_stored_leaves_the_listing_as_it_was(self):
+        turnstore.put(self.db, "p.jsonl", (5, 5), "v", [])
+        self.assertTrue(turnstore.has(self.db, "p.jsonl"))
+        turnstore.put(self.db, "p.jsonl", (1, 1), "v", [], force=True)
+        self.assertEqual(turnstore._listed(self.db)[3]["p.jsonl"], (5, 5))
+
+    def test_turns_are_classified_again_once_the_owner_is_known(self):
+        """ED-535: the owner's room and seat are part of what the memory is
+        checked against, for a live and for a deleted conversation."""
+        turnstore.put(self.db, str(self.t), self._sig(), "v", [{"role": "user", "text": "hello", "timestamp": ""}])
+        for read in (dashboard.claude_turns_classified, dashboard.kept_turns_classified):
+            if read is dashboard.kept_turns_classified:
+                self.t.unlink()
+            owner = ["", ""]
+            with mock.patch.object(dashboard, "_session_input_context", side_effect=lambda sid: tuple(owner)), \
+                    mock.patch.object(input_provenance, "signature", return_value=("same",)):
+                read(self.t)
+                sig = dashboard._TURNS_CACHE[str(self.t)][0]
+                self.assertEqual(sig[-2:], ("", ""))
+                owner[:] = "room-1", "claude"
+                read(self.t)
+                self.assertEqual(dashboard._TURNS_CACHE[str(self.t)][0][-2:], ("room-1", "claude"))
 
     def test_the_turns_kept_in_memory_stay_well_under_150_mb(self):
         # The PO's read: 96 M chars was ~480 MB of the hub at ~5 MB per
