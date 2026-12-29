@@ -43,6 +43,6 @@ After some months a project has hundreds of documents, and most of them tell how
 2. Look at the proposal. **Documentation** is the new text, each line with its sources; mark a line **Obsolete** when it is not true any more, and answer the open questions you want settled. **Obsolete** lists what goes to the archive, and why; keep a document, or say that a decision is still true.
 3. Choose **Approve**. Nothing changes before that. **Undo** puts everything back. If an archived document no longer exists, Undo names it and brings back the rest.
 
-The first time takes the longest and uses the most of your plan. Later only what is new is read, and the lines that still hold stay as they are. New agents are pointed to the documentation when they start.
+The first time takes the longest and uses the most of your plan; the dialog says about how many dollars of usage, worked out from the amount to read, before you choose **Prepare**. Later only what is new is read, and the lines that still hold stay as they are. New agents are pointed to the documentation when they start. They read its general part and then only the subjects they work on, and a PO changes single lines in it; an agent cannot replace it with a much shorter text.
 
 The **Archive** is the last row under Documents. Search it, open what is in it, or use **Restore** to bring one document back; links to an archived document still open it. Nothing in it is deleted by itself: **Empty…** does that, for good, when you ask for it. Nothing else can be uploaded, moved or created in the archive.

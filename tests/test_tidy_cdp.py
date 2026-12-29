@@ -102,6 +102,29 @@ class Screens(test_tidy_hub._Hub):
         self.says(t, "Everything is back in its place.")
         self.assertTrue((self.docs / "#5 Speed.md").exists())
 
+    def test_the_cost_is_said_before_the_first_press(self):
+        for n in range(8):
+            self.doc(f"#{n + 1} Long.md", "word " * 92_500)                 # 3.7 million characters
+        for size in ((1280, 900), (390, 844)):
+            t = self.tree(size)
+            self.press(t, ".td-in")
+            self.says(t, "about 20 dollars of usage, worked out from the amount to read")
+            self.assertTrue(self.b.ev(t, f"!!{DLG}.querySelector('[data-td=prepare]')"))
+            self.assertFalse(self.b.ev(t, f"{DLG}.scrollWidth > {DLG}.clientWidth"))
+        self.assertEqual(self.model.calls if hasattr(self.model, "calls") else [], [])
+
+    def test_a_long_documentation_opens_at_once(self):
+        lines = "".join(f"- Line {n} of the work, as #{n % 900 + 1} left it, with some more words to read and one more\n" for n in range(1, 6001))
+        (self.home / "ROADMAP.md").write_text("# Motors\n\n## Decisions in force\n\n" + lines, encoding="utf-8")
+        t = self.tree((1280, 900))
+        self.b.until(t, "!!taskRefCtx('')")                                 # the projects a number is read in are there
+        took = self.b.ev(t, "(async () => { const j = await api('/api/roadmap?project=' + SELECTED_PROJECT); "
+                            "const a = performance.now(); mdToHtml(j.text); return performance.now() - a; })()")
+        self.assertLess(took, 1500)
+        self.press(t, "[data-roadmap]")
+        self.b.until(t, "document.querySelectorAll('#rm-panel .rm-doc li').length === 6000")
+        self.assertEqual(self.b.ev(t, "getComputedStyle(document.querySelector('#rm-panel .rm-doc > ul')).contentVisibility"), "auto")
+
     def test_an_undo_that_misses_a_file_says_so(self):
         self.doc("#5 Speed.md")
         self.assertEqual(self.prepared(self.model)["error"], "")

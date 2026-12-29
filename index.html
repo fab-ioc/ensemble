@@ -2279,6 +2279,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .rm-doc.md h4 { font-size: var(--fs-400); line-height: var(--lh-400); font-weight: 600; margin: var(--s-400) 0 var(--s-200); }
   .rm-doc.md h5, .rm-doc.md h6 { font-size: var(--fs-300); line-height: var(--lh-300); font-weight: 600; margin: var(--s-300) 0 var(--s-100); }
   .rm-doc.md ul, .rm-doc.md ol { padding-left: var(--s-600); }
+  .rm-doc.long > ul, .rm-doc.long > ol { content-visibility: auto; contain-intrinsic-size: auto 1500px; }
   .rm-doc.md pre.cb code { font-size: var(--fs-200); }
   .rm-doc.md pre.cb[data-lang]::before { font-size: var(--fs-100); }
   .rm-doc.md th { font-weight: 600; }
@@ -15826,6 +15827,9 @@ function rmPaint(panel, pid) {
       + `<p>The roadmap is <code>ROADMAP.md</code> in this ${esc(noun('one'))}’s folder. The ${esc(noun('one'))}’s PO keeps it current, and you can write or change it here.${tool ? '' : ' The file is created the first time someone saves.'}</p>`
       + `<button type="button" class="rm-btn primary" data-rm="edit">Write the roadmap</button></div>`);
   } else {
+    // A documentation of hundreds of KB (#539): the browser lays out only the
+    // lists on the screen. Finding text in the page still finds all of it.
+    doc.classList.toggle('long', d.text.length > 200000);
     writeSlot(doc, rmMd(st, d.text));
   }
 }

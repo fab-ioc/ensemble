@@ -47,8 +47,8 @@ go). Then:
 | Stop a running task (keeps everything) | `ensemble_stop_task` |
 | Move a task to another project | `ensemble_move_task` |
 | Delete a task permanently | `ensemble_delete_task` |
-| Read a project's roadmap | `ensemble_get_roadmap` |
-| Replace your project's roadmap | `ensemble_update_roadmap` |
+| Read a project's roadmap, or one subject of a documentation made by Tidy up | `ensemble_get_roadmap` |
+| Replace your project's roadmap, or change single lines of such a documentation | `ensemble_update_roadmap` |
 | Read and answer the questions of a prepared tidy-up of the documents (project PO only) | `ensemble_tidy_questions` |
 | See your project's video captures (Experimental on) | `ensemble_list_captures` |
 | Read a capture: its transcript with times, and its pictures | `ensemble_read_capture` |
@@ -746,6 +746,14 @@ through the tools.
   saved since you read it, the write is refused with `"error": "conflict"` and
   their current text. Merge your change into *their* text — their edit wins
   where you disagree — and try again with the new version.
+- **A documentation made by Tidy up** (`documentation: true`) holds everything
+  that is true about the project and is too long to read whole. You get its
+  general part, down to the open questions, and `subjects`; pass one as
+  `subject` for its decisions in force and how it works today. Read only the
+  subjects your work touches, and do not open the file itself. Change it line
+  by line with `changes`: `old` and `new` for a line, `part`, `subject` and
+  `new` for one more. That needs no version. A `text` that drops much of it is
+  refused.
 - Only your own project's roadmap can be written; any project's can be read.
   Name a file as `[plan.md](/abs/path/docs/plan.md)` and it opens in the file view.
 

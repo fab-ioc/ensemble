@@ -499,6 +499,32 @@ def _counts(run: dict) -> dict:
             "problems": run.get("problems") or [], "emptied": bool(run.get("emptied"))}
 
 
+# A first run on 445 documents, 3.7 million characters with the handover, the roadmap and
+# the code's documents, cost 21.54 dollars (2026-12). A page is mostly markup: a ninth is words.
+USD_PER_CHAR = 21.54 / 3_700_000
+PAGE_WORDS, PAGE_MAX = 0.11, 1_000_000
+
+
+def first_cost(project: dict) -> int:
+    """About how many dollars of usage a first run costs, worked out from the
+    sizes of what it reads: nothing is opened. 0 when there is nothing to read."""
+    home, docs, size = _d.project_home(project, create=False), _docs(project), 0.0
+    files = [os.path.join(home, tidy.ROADMAP), *(x["path"] for x in _more(project, str(home)))]
+    files += [os.path.join(d, f) for d, _, fs in os.walk(docs) for f in fs]
+    for f in files:
+        ext = os.path.splitext(f)[1].lower()
+        try:
+            n = os.lstat(f).st_size if ext in tidy_read.TEXTS and not os.path.islink(f) else 0
+        except OSError:
+            continue
+        if ext in (".html", ".htm"):
+            size += min(n, PAGE_MAX) * PAGE_WORDS       # above that it is pictures
+        elif n <= tidy_read.TEXT_MAX:
+            size += n
+    usd = size * USD_PER_CHAR
+    return 0 if not size else max(1, round(usd)) if usd < 10 else 5 * round(usd / 5)
+
+
 def state(project: dict) -> dict:
     """Small, for a page that asks each second while a job runs. ``run`` is the
     tidy-up that Undo would put back; ``quiet``: show the line that says how
@@ -509,7 +535,10 @@ def state(project: dict) -> dict:
     run = live[-1] if live else None
     said = later.get("new", 0) if later.get("run") == (run["id"] if run else "") else 0
     job, put_away = status(pid), tidy.archived(docs)
+    first = run is None and p is None and not job["running"]
     return {**job, "new": new, "run": _counts(run) if run else None, "archived": len(put_away),
+            "cost": first_cost(project) if first else 0,       # dollars, before a first run only
+            "again": first and _file(pid, "-notes").exists(),  # an earlier try read some of it
             "sources": sum(r["source"] for r in put_away),      # what "Empty…" leaves there
             "quiet": new - said >= QUIET_FROM and not p and not job["running"],
             "proposal": {"digest": p["digest"], "at": p["at"]} if p else None}

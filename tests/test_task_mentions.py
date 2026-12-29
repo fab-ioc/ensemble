@@ -104,6 +104,20 @@ class PageReads(unittest.TestCase):
         self.assertEqual(self.r["mdNested"], ["room-0badf00d"],
                          "a target with parentheses is the link's too; '](' with no link is prose")
 
+    def test_a_long_text_is_read_once(self):
+        """#539: the project a number belongs to is read from its own sentence;
+        reading the whole text before each number took 6 s for 689 KB."""
+        out = node(TASKCARD + "\n" + """
+          const ctx = () => ({ own: 'm', projects: [{ id: 'm', key: 'MO', name: 'Motors' }, { id: 'b', key: 'BO', name: 'Boats' }], nouns: [] });
+          const how = s => TaskCard.refsIn(s, ctx()).map(r => r.project);
+          const long = Array.from({ length: 8000 }, (_, n) => '- The line of the work that #' + (n + 1) + ' left, with some more words to read').join('\\n');
+          const a = performance.now(); const n = TaskCard.refsIn(long, ctx()).length; const ms = performance.now() - a;
+          const near = ['Boats #1', 'Boats\\n#1', 'Boats\\n\\n#1', 'Boats\\n \\n#1', 'Boats. #1', 'Boats.\\n#1', '- Boats\\n- #1', '# Boats #1', '# Boats\\n#1', 'Boats | #1', '\\n#1', '#1'].map(how);
+          console.log(JSON.stringify({ n, ms, near }));""")
+        self.assertEqual(out["n"], 8000)
+        self.assertLess(out["ms"], 1000)
+        self.assertEqual([x[0] for x in out["near"]], ["b", "b", "m", "m", "m", "m", "m", "m", "m", "m", "m", "m"])
+
     def test_task_as_a_word(self):
         self.assertEqual(self.r["words"], ["#70", "#71", "#9"], "not 7.5, not inside a word, not 01")
         self.assertEqual(self.r["wordsOff"], [])

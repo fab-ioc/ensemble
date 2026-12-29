@@ -362,6 +362,31 @@ class Proposal(_Hub):
         tidy.undo(str(self.home), str(self.docs))
         self.assertTrue((self.docs / "#1 Inbox.md").exists())
 
+    def test_a_first_run_says_what_it_costs(self):
+        self.docs.mkdir(exist_ok=True)
+        for f in self.docs.iterdir():
+            f.unlink()
+        self.assertEqual(tidy_hub.state(self.project)["cost"], 0)           # nothing to read
+        self.doc("#1 Inbox.md", "word " * 100)
+        s = tidy_hub.state(self.project)
+        self.assertEqual((s["cost"], s["again"]), (1, False))
+        for n in range(8):
+            self.doc(f"#2{n} Long.md", "word " * 100_000)                   # 4 million characters
+        self.assertIn(tidy_hub.state(self.project)["cost"], (20, 25))
+        self.doc("data.csv", "1,2," * 200_000)                              # too long to be a document: not read
+        self.doc("picture.png", "x" * 3_000_000)
+        self.assertIn(tidy_hub.state(self.project)["cost"], (20, 25))
+        for n in range(8):
+            (self.docs / f"#2{n} Long.md").unlink()
+        self.prepared()
+        self.assertEqual(tidy_hub.state(self.project)["cost"], 0)           # it has been paid
+        tidy_hub.discard(self.pid)
+        s = tidy_hub.state(self.project)
+        self.assertEqual((s["cost"], s["again"]), (1, True))
+        self.prepared()
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        self.assertEqual(tidy_hub.state(self.project)["cost"], 0)           # later only what is new is read
+
     def test_a_new_agent_is_pointed_to_the_documentation(self):
         self.assertEqual(tidy_hub.start_note(self.project), "")             # none yet
         self.assertEqual(tidy_hub.start_note(None), "")

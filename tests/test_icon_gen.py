@@ -190,6 +190,11 @@ class About(unittest.TestCase):
         self.assertEqual(len(long), 200)
         self.assertTrue(long.endswith("…"))
 
+    def test_a_documentation_says_first_how_to_read_it(self):
+        text = ("# Motors\n\nThis is the whole documentation of the project.\n\n**New here?** Read on.\n\n"
+                "**Contents:** What it is · The plan now\n\n## What it is\n\n- Motors for cargo bikes. (#1)\n")
+        self.assertEqual(icon_gen.about_text(text), "Motors for cargo bikes.")
+
     def test_nothing(self):
         self.assertEqual(icon_gen.about_text(""), "")
         self.assertEqual(icon_gen.about_text("# Title only\n\n## And a heading\n"), "")

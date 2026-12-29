@@ -1801,6 +1801,8 @@ def first_prompt(project: dict, room: dict, old_sid: str, tokens,
     rp = _d.roadmap_path(project)
     has_handover = handover_written(hp)
     known = _d.tidy_hub.start_note(project, po=True)
+    # A documentation made by Tidy up is far too long to read whole (#539).
+    plan = f"{rp} (the documentation; how to read it is said below)" if known else f"{rp} (the roadmap)"
     known = f" {known}" if known else ""
     if cause == "gone":
         opening = (f"[recovery] You are the product owner (PO) of the project '{name}', "
@@ -1856,12 +1858,12 @@ def first_prompt(project: dict, room: dict, old_sid: str, tokens,
         _d.ASK_NOTE,
         _d.LINK_NOTE,
         _d.TASK_NAME_NOTE,
-        (f"Now, before anything else, read {hp} (your handover) and {rp} (the roadmap). "
+        (f"Now, before anything else, read {hp} (your handover) and {plan}. "
          f"They give context for the hub's Board now: priorities, decisions and "
          f"why, what is in flight, what has been promised to {_d.operator_name()}, and "
          f"under '{DUE_HEADING}' what is due at a time.{known}" if has_handover or cause != "gone"
          else f"There is no {HANDOVER_NAME} to start from. Build your state from the "
-              f"hub's Board now above, {rp} (the roadmap) if it exists, and the last lines "
+              f"hub's Board now above, {plan} if it exists, and the last lines "
               f"of this chat below; then write {hp} with what you found, so the next fresh "
               f"session has a handover.{known}"),
         # The summary is not the end of the turn: a fresh PO that summarised and

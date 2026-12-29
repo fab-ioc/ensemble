@@ -241,6 +241,9 @@
     if (s.running !== 'prepare') return RUNS[s.running] || 'Working…';
     return (PHASE[s.phase] || 'Working') + (s.total ? `: ${num(s.done)} of ${num(s.total)}` : '') + '…';
   }
+  // What a first run costs, said before the first press (tidy_hub.first_cost).
+  const costWords = s => !s.cost ? '' : `${s.again ? 'at most ' : ''}about ${plural(s.cost, 'dollar')} of usage, worked out from the amount to read${
+    s.again ? ' (what an earlier try read is kept)' : ''}, and `;
   function html(kind) {
     const s = D.st || {}, name = h(nameOf(D.pid));
     const title = head(`Tidy up ${name}`);
@@ -257,7 +260,7 @@
     return title + `<div class="td-body td-pad">
       <p>Ensemble goes through every document and every decision. What is still true goes into one documentation, which becomes the Roadmap. What is obsolete goes to the archive.</p>
       <p>You see all of it first. Nothing happens before you approve, and one Undo puts everything back.</p>
-      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time takes the longest and uses the most of your plan: about half an hour for 500 documents.`}</p></div>`
+      <p class="td-why">${s.run ? `The last one was on ${day(s.run.at)}. Only what is new since is read: ${plural(s.new, 'document')}.` : `${plural(s.new, 'document')} to read. The first time takes the longest and uses the most of your plan: ${costWords(s)}about half an hour for 500 documents.`}</p></div>`
       + acts(s.busy ? 'Another initiative is being tidied up now.' : '', big('prepare', 'Prepare', 'primary', s.busy));
   }
   function doneHtml(l) {

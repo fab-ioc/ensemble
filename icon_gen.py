@@ -194,8 +194,12 @@ def parse(output: str) -> list[str]:
 def about_text(roadmap_text: str) -> str:
     """What the project is about, from its roadmap: its first line of prose
     (its title is mostly "<name> — roadmap", and its first note often who
-    owns it), cut at its first sentence, at most 200 characters."""
-    for line in (roadmap_text or "").splitlines()[:80]:
+    owns it), cut at its first sentence, at most 200 characters. A
+    documentation made by Tidy up says first how to read it: that is skipped."""
+    lines = (roadmap_text or "").splitlines()[:80]
+    if any(ln.startswith("**Contents:** ") for ln in lines):
+        lines = lines[next((i for i, ln in enumerate(lines) if ln.startswith("## ")), 0):]
+    for line in lines:
         t = line.strip()
         if not t or t.startswith(("#", "|", "<", "```", "---")) or t.lower().startswith("owned by"):
             continue
