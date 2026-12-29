@@ -2,17 +2,63 @@
 
 The hub can save its state to a database as well as to its files
 (`state_db.py`, #491, P547 step 6). The files stay the master: every save writes
-them exactly as before. The task and project lists can be read from the database
-once it has shown on the hub's own data that it holds the same as the files
-([below](#where-the-lists-are-read-from), #494); everything else is read from
-the files.
+them exactly as before. The task and project lists, the Inbox and the chats are
+read from the database once it has shown on the hub's own data that it holds the
+same as the files ([below](#where-the-lists-are-read-from), #494); everything
+else is read from the files.
 
-It is off by default: Hub Settings, *Experimental*, *Save to a database as well*
-(the setting `database`, `PUT /api/settings`), which counts only while the
-experimental features are on. The same setting starts
-[the indexer helper](indexer.md), which has a file of its own. A person sets it, or the PO. The line under the
-switch says how the writing stands, with *Check now*, or *Start again* after a
-stop.
+It is on for everyone, and the hub does all of it [by itself](#on-by-itself). The
+setting is `database` (`PUT /api/settings`, from the page or the PO); it does not
+need the experimental features. It also runs [the indexer helper](indexer.md),
+which has a file of its own. People who see Hub Settings, *Experimental* have the
+switch there, *Save to a database as well*; the line under it says how the
+writing stands, with *Check now*, or *Start again* after a stop.
+
+## On by itself
+
+On a new install and on an updated one, with nothing pressed:
+
+1. The first start makes the full copy and imports the past history in the
+   background ([below](#switching-on-and-off)). Everything is read from the files
+   meanwhile.
+2. When the check finds no differences, the lists, then the Inbox, then the chats
+   go to the database, each through the same checks as when a person
+   [chooses Database](#where-the-lists-are-read-from).
+3. Refused, the hub stays on the files and tries again by itself: after 1 hour,
+   then 2, 4, 8 and then every 12. Where a difference was the reason, the files
+   are compared again first. The reason is in `GET /api/health`, under
+   `database.lists.refused` (`inbox`, `chats`).
+
+**Full copies.** The three switches and all their tries share one full copy: the
+one from before the import when it is less than a day old, else one more
+(`switchCopy` in `state-database.json`). So there is one, at most two. A copy is
+the state folder packed, without what [is left out](#switching-on-and-off).
+
+**Turning it off.** Close Ensemble, add a line to `settings.json` in the state
+folder (`~/.ensemble`), and start it again:
+
+| In `settings.json` | What it does |
+|---|---|
+| `"database": false` | nothing is written to the database or read from it |
+| `"readListsFrom": "files"` | the lists come from the files (`readInboxFrom`, `readChatsFrom`: the Inbox, the chats) |
+| `"readListsFrom": "side"` | the same, and the database is compared with them |
+| `"indexer": false` | the indexer helper stays off |
+
+The hub never changes a value that is written there. Take the line out again and
+the hub decides by itself once more. `state.sqlite3` can be deleted while
+Ensemble is closed and `database` is off: the files hold everything.
+
+**What counts as chosen.** `settings.json` holds these four (`database` and the
+three reads) only when a person chose them, or when the hub's own switch wrote
+`"database"` for a read. Versions before this one wrote every setting into the
+file with any save, `"database": false` too. The hub knows such a file by the
+missing `databaseChoices` mark and by the many settings in it, and does not take
+the old default for a choice, unless `state-database.json` shows that the
+database was on once and was switched off, or that a read was on *Side by side*
+or *Database* once. What it cannot tell: somebody who typed `"database": false`
+into a file that an older version had written, where it stood already. The
+choices are kept in `state-database.json` too (`chosen`), so that an older
+version that runs in between does not undo them.
 
 ## What it holds
 
@@ -116,13 +162,14 @@ before the next one; nothing else in `backups/` is touched.
 
 ## Where the lists are read from
 
-Under *Where the hub reads from* a person, or the PO, chooses for *Task and
-project lists* (the setting `readListsFrom`, `PUT /api/settings`). It counts only
-while the database is on.
+The hub moves the lists to the database [by itself](#on-by-itself), unless a
+person or the PO chose: the setting `readListsFrom` (`PUT /api/settings`), or
+*Task and project lists* under *Where the hub reads from* for those who see it.
+It counts only while the database is on.
 
 | Choice | The lists show | The database |
 |---|---|---|
-| Files (`files`, the default) | the files' answer | is not read |
+| Files (`files`, until the hub has moved them) | the files' answer | is not read |
 | Side by side (`side`) | the files' answer | is compared with it, in the background |
 | Database (`database`) | the database's answer | is read |
 
@@ -146,8 +193,8 @@ of the facts. Otherwise the hub makes a full copy, runs the round trip in a
 program of its own, compares side by side once, and only then changes the
 setting. The files are read until that is done. Choosing something else
 meanwhile drops it. So does switching the writing off: on again, the lists are
-read side by side until *Database* is chosen once more. `"database"` written into the settings by hand counts as
-side by side.
+read side by side until the hub has made the checks once more. `"database"` written into the settings by hand counts as
+side by side until then too.
 
 **Falling back.** The database answers only while it is up to date with the
 saves and `state_db.may_read()` is true. At any other moment (the writing
@@ -281,9 +328,14 @@ system (glibc only).
 
 **The writing fails** (disk full, a damaged database, a file that cannot be
 read): it stops on this hub, the files are written as before, and the PO is told
-once. It stays off over restarts until a person switches it on again or
-`POST /api/database {"do": "start"}` is sent. A damaged database is then put
-aside as `state.sqlite3.damaged-<time>` and filled again.
+once. `database.stopped` in `GET /api/health` has the reason. After a failure
+that broke nothing (no room, a locked file, a file system without what sqlite
+needs) the hub starts the writing again by itself every 6 hours, with the full
+copy it has (`again` in `stopped`). A damaged database stays off over restarts
+until a person switches it on again or `POST /api/database {"do": "start"}` is
+sent: it is then put aside as `state.sqlite3.damaged-<time>` and filled again.
+Without the switch in Settings: close Ensemble, delete `state.sqlite3`,
+`state.sqlite3-wal`, `state.sqlite3-shm` and `state-database.json`, and start it.
 
 **The files look lost or damaged.** The database follows the files, so a loss
 must not be followed. When a start or the check finds `projects.json` or
@@ -316,7 +368,9 @@ disk does not let into that file is kept in memory until the hub ends. Between s
 
 To read the lists from the files again, choose *Files*. As long as the files are
 the master, going back altogether is switching the database off:
-the files are whole and current, also for an older version of the hub.
+the files are whole and current, also for an older version of the hub. Such a
+version finds the database off and works from the files; this one, started again
+after it, compares everything anew before it reads from the database.
 
 If the files themselves are lost or damaged, they can be made from the database
 alone. **Stop the hub first, and do not start it before the rebuild:** a hub

@@ -58,6 +58,7 @@ HUB_ANSWER_S = 5            # a hub that takes longer is taken for a running one
 TRACE = "hub.lock"          # a running hub holds this file locked
 KEEP_COPIES = 3             # full copies in backups/
 DB_PER_BYTE = 2             # the database's size against the files it holds, with its write-ahead log
+AGAIN_S = 6 * 3600.0        # after a failure that harmed nothing, the hub starts the writing again
 LOST_FILES = 20             # more held files than this gone at once is a loss, not deleted tasks
 
 # Where each area's files are, under the state folder. {} is the room's id.
@@ -156,6 +157,14 @@ class NewerDatabase(RuntimeError):
 
 class NoRoom(RuntimeError):
     """Too little free disk space for the import."""
+
+
+class NoPlace(RuntimeError):
+    """The file system of the hub's folder cannot hold the database."""
+
+
+class Damaged(RuntimeError):
+    """The database's own check found it damaged."""
 
 
 class LostFiles(RuntimeError):
@@ -346,7 +355,9 @@ class Store:
                 if version < len(MIGRATIONS):
                     raise RuntimeError(f"the database is version {version}: start the hub once to bring it up to date")
                 return
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            mode = self.conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if str(mode).lower() != "wal":      # sqlite says so and carries on in the mode it had
+                raise NoPlace("the file system of the hub's folder does not support the database's write-ahead log")
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute(f"PRAGMA journal_size_limit={64 * 2 ** 20}")
             for n in range(version, len(MIGRATIONS)):
@@ -652,6 +663,7 @@ def compare(store: Store, state_dir: Path, path: str, settle=lambda: None, wait:
 class Writer:
     def __init__(self, state_dir: Path, tell=None, files_right: bool = False):
         self.dir = Path(state_dir)
+        self.after = ""                     # started again by the hub itself: why it had stopped
         self.files_right = files_right      # a person said so: this catch-up follows them whatever is gone
         self.before: threading.Thread | None = None     # the last writer's thread, maybe still ending
         self.tell_person = tell
@@ -742,7 +754,7 @@ class Writer:
                     self.want_check = False
         except Exception as e:      # noqa: BLE001 — whatever it is, the files carry on without the database
             _stopped(self, str(e) if isinstance(e, LostFiles) else f"{type(e).__name__}: {e}",
-                     lost=isinstance(e, LostFiles))
+                     lost=isinstance(e, LostFiles), again=not _damage(e))
         finally:
             with self.cond:
                 self.busy, self.phase = False, "ended"
@@ -908,7 +920,7 @@ class Writer:
         began, t0 = time.time(), time.monotonic()
         damage = self.store.damage()
         if damage:
-            raise RuntimeError(f"the database is damaged: {damage}")
+            raise Damaged(f"the database is damaged: {damage}")
         paths = sorted(self.store.held().keys() | scan(self.dir).keys())
         same, moving, differences = 0, 0, []
         chats = {Path(p).stem for p in paths if p.startswith("rooms/") and p.count("/") == 1}
@@ -1251,14 +1263,21 @@ def _copy_place(state_dir: Path) -> str:
     return f" (the full copy of the hub's files made before: [{Path(path).name}]({path}))"
 
 
-def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
+def _damage(e: Exception) -> bool:
+    """Whether the database itself is broken: starting again would find the same."""
+    return (isinstance(e, Damaged) or "malformed" in str(e)
+            or type(e) is sqlite3.DatabaseError)        # "file is not a database"
+
+
+def _stopped(w: Writer, reason: str, lost: bool = False, again: bool = False) -> None:
     """The database failed: this hub writes its files alone from here on.
-    ``lost``: the files did, and the database is kept as it is."""
+    ``lost``: the files did, and the database is kept as it is. ``again``:
+    nothing is broken, and the hub starts the writing again itself (:func:`again_by_itself`)."""
     global _WRITER, _STOP
     if _WRITER is not w:
         return              # switched off meanwhile, or stopped already
     at = time.time()
-    stop = {"at": at, "reason": reason, **({"lost": True} if lost else {})}
+    stop = {"at": at, "reason": reason, **({"lost": True} if lost else {"again": True} if again else {})}
     _STOP = (w.dir, dict(stop))
     _WRITER = None
     with w.cond:
@@ -1274,13 +1293,19 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
             "files to an empty folder. If the files are right as they are, start the writing again."
             if lost else
             f"Writing to the database stopped: {reason}. The files are written as before and nothing is lost; "
-            "the database stays off on this hub until it is started again."
+            + ("the hub starts it again by itself in a few hours." if again else
+               "the database stays off on this hub until it is started again.")
             + ("" if _was_all_in(read_status(w.dir)) else
                f" The past history is not all in yet{_copy_place(w.dir)}; started again, it goes on where it was."))
 
+    # Started again by the hub and stopped for the same reason: told once is enough.
+    same = bool(w.after) and re.sub(r"\d+", "", w.after) == re.sub(r"\d+", "", reason)
+
     def tell() -> None:
         _let_go()                   # here: a save that finds the failure waits for no reader
-        if _say(w, text):
+        if same:
+            print(f"[database] stopped again: {reason}", flush=True)
+        elif _say(w, text):
             try:
                 _mark_told(w.dir, "stopped", at)
             except OSError as e:
@@ -1288,10 +1313,12 @@ def _stopped(w: Writer, reason: str, lost: bool = False) -> None:
     threading.Thread(target=tell, name="state-database-stopped", daemon=True).start()
 
 
-def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, files_right: bool = False) -> None:
+def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, files_right: bool = False,
+           after: str = "") -> None:
     """Database writing on or off, as the setting says. The first time on, a
     full copy of the state is made before anything is written. A stop after
-    a failure lasts over restarts, until a person switches it on again."""
+    a failure lasts over restarts, until a person switches it on again, or
+    the hub itself (``after``: why it had stopped)."""
     global _WRITER, _COPYING, _STOP
     if os.environ.get("ENSEMBLE_PTY_PREFLIGHT"):
         return
@@ -1304,7 +1331,8 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
             _let_go()
             _STOP = None
             if read_status(state_dir):
-                update_status(state_dir, copy=None, stopped=None, cleanSince=None, startedAgain=None)
+                update_status(state_dir, copy=None, switchCopy=None, stopped=None, cleanSince=None,
+                              startedAgain=None)
             return
         if _WRITER or _COPYING:
             return
@@ -1315,12 +1343,13 @@ def switch(on: bool, state_dir: Path, tell=None, *, by_person: bool = False, fil
             _STOP = None
             _STATE.touch("again")
         mark = _COPYING = object()
-    threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right), name="state-database-start", daemon=True).start()
+    threading.Thread(target=_begin, args=(state_dir, tell, mark, files_right, after), name="state-database-start", daemon=True).start()
 
 
-def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> None:
+def _begin(state_dir: Path, tell, mark: object, files_right: bool = False, after: str = "") -> None:
     global _WRITER, _COPYING, _LAST
     w = Writer(state_dir, tell, files_right)
+    w.after = after
     try:
         with _alone(lambda: _COPYING is not mark, _COPY_ALONE):      # another copy of the hub may be making it now
             if _COPYING is not mark:
@@ -1349,7 +1378,38 @@ def _begin(state_dir: Path, tell, mark: object, files_right: bool = False) -> No
             if _COPYING is not mark:
                 return
             _COPYING, _WRITER = None, w
-        _stopped(w, str(e) if isinstance(e, NoRoom) else f"the full copy of the state could not be made ({e})")
+        _stopped(w, str(e) if isinstance(e, NoRoom) else f"the full copy of the state could not be made ({e})",
+                 again=True)
+
+
+def again_by_itself(state_dir: Path, tell=None, now: float | None = None) -> bool:
+    """Start the writing again AGAIN_S after a failure that broke nothing
+    (no room, a locked file); whether it was started. The full copy made
+    before is still the one: no new one. Lost files and a damaged database
+    wait for a person."""
+    stop, now = _stop_of(state_dir), time.time() if now is None else now
+    if not stop.get("again") or 0 <= now - (stop.get("at") or 0) < AGAIN_S:
+        return False
+    switch(True, state_dir, tell, by_person=True, after=stop.get("reason") or "?")
+    return True
+
+
+SWITCH_COPY_S = 86400.0
+
+
+def switch_copy(state_dir: Path) -> Path:
+    """The full copy for a switch the hub makes by itself: the one all of them
+    share, however often they are tried. The copy from before the import does
+    when it is not a day old; else one more is made."""
+    status, now = read_status(state_dir), time.time()
+    for key, most in (("switchCopy", None), ("copy", SWITCH_COPY_S)):
+        c = status.get(key) or {}
+        if c.get("path") and Path(c["path"]).is_file() and (most is None or 0 <= now - c.get("at", 0) < most):
+            return Path(c["path"])
+    with _alone(lambda: False, _COPY_ALONE):
+        made = full_copy(state_dir)
+    update_status(state_dir, switchCopy={"at": time.time(), "path": str(made), "bytes": made.stat().st_size})
+    return made
 
 
 def start_again(state_dir: Path, tell=None) -> str:
@@ -1677,7 +1737,7 @@ def rebuild(db: Path, out_dir: Path) -> dict:
     try:
         damage = store.damage()
         if damage:
-            raise RuntimeError(f"the database is damaged: {damage}")
+            raise Damaged(f"the database is damaged: {damage}")
         store.conn.execute("BEGIN")         # one moment of a database that is being written
         for path, (mtime, _size) in sorted(store.held().items()):
             data = store.content(path)

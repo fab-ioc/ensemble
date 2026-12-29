@@ -6,8 +6,8 @@ list and the search need. The hub starts and watches it (`index_reader.py`). It 
 there so that this reading does not happen in the hub, where it holds up the pages
 and keeps every chat's words in memory.
 
-It runs while [the database setting](database.md) is on (Hub Settings,
-*Experimental*, *Save to a database as well*). `"indexer": false` in
+It runs while [the database setting](database.md) is on, as it is unless a person
+switched it off. `"indexer": false` in
 `settings.json`, or `PUT /api/settings {"indexer": false}` from the page or the PO,
 keeps it off alone. Without it the hub reads everything itself, as before.
 

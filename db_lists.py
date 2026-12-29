@@ -2,7 +2,8 @@
 
 ``state_db.py`` writes what the hub's files hold to a database beside them.
 This module gives the lists their rooms and their project files from there,
-the way ``Settings > Experimental > Where the hub reads from`` says:
+the way ``readListsFrom`` in the settings says (the hub moves it to the
+database by itself, :func:`step_by_itself`):
 
 * **files**: as ever; nothing here runs.
 * **side by side**: the files answer. A thread compares them with what the
@@ -47,6 +48,8 @@ STATUS_EVERY_S = 600.0      # the compared count goes to the status file this of
 SAY_EVERY_S = 60.0
 REFUSED_S = 86400.0         # the page says this long why the database was refused
 ROUNDTRIP_S = 900.0
+TRY_AGAIN_S = 3600.0        # the hub's own next try after a refusal; twice as long after each one
+TRY_AGAIN_MOST_S = 12 * 3600.0
 UNCHECKED = "the last check of the database found differences, or none was made yet"
 _SECRET = re.compile(r"token|secret|password|api_?key", re.I)
 
@@ -572,31 +575,61 @@ def refusal(folder: Path) -> str:
     return "" if state_db.may_read() else "The database was not found the same as the files."
 
 
-def switch(folder: Path, compare: Compare, done) -> str:
+def _put_refused(folder: Path, key: str, why: str) -> None:
+    tries = int(_lists_status(folder, key).get("tries") or 0) + 1
+    _put_status(folder, key, refused={"at": time.time(), "why": why}, tries=tries)
+
+
+def step_by_itself(folder: Path, todo: list) -> None:
+    """The hub's own switches (docs/database.md), one step at a time: called
+    every little while with the (compare, done) of what is still to go to the
+    database, in order. Starts the first one's switch when nothing is under way
+    and everything is in; after a refusal waits, then has the files compared
+    again where that was the reason, and tries again."""
+    if not todo or _SWITCHING:
+        return
+    h = state_db.health(folder)
+    if h["state"] != "on":
+        return                              # copying, filling, checking; or stopped, which says why itself
+    compare, done = todo[0]
+    d, last = _lists_status(folder, compare.key), h.get("lastCheck")
+    refused = d.get("refused") or {}
+    wait = min(TRY_AGAIN_MOST_S, TRY_AGAIN_S * 2 ** min(10, max(0, int(d.get("tries") or 0) - 1)))
+    if refused and 0 <= time.time() - refused["at"] < wait:
+        return
+    if (not last or last.get("facts") != state_db.FACTS[0]
+            or refused and not state_db.may_read() and last["at"] <= refused["at"]):
+        state_db.check_now()
+        return
+    switch(folder, compare, done, by_itself=True)
+
+
+def switch(folder: Path, compare: Compare, done, *, by_itself: bool = False) -> str:
     """Read the lists (what ``compare.key`` names) from the database, once a full copy of the hub's data is
     made, the round trip gives every byte back and side by side finds no
     difference; ``done()`` then changes the setting. Runs in the background;
-    returns why it did not begin."""
+    returns why it did not begin. ``by_itself``: the hub's own switch, which
+    shares one full copy with the others and with its next tries."""
     key = compare.key
     with _SWITCH_LOCK:
         if key in _SWITCHING:
             return ""                       # asked twice: one does it
         why = refusal(folder)
         if why:
-            _put_status(folder, key, refused={"at": time.time(), "why": why})
+            _put_refused(folder, key, why)
             return why
         mark = uuid.uuid4().hex
         _SWITCHING[key] = {"step": "copy", "id": mark}
     _put_status(folder, key, refused=None)
-    threading.Thread(target=_switch, args=(folder, compare, done, mark), name=f"{key}-switch", daemon=True).start()
+    threading.Thread(target=_switch, args=(folder, compare, done, mark, by_itself), name=f"{key}-switch", daemon=True).start()
     return ""
 
 
-def _switch(folder: Path, compare: Compare, done, mark: str) -> None:
+def _switch(folder: Path, compare: Compare, done, mark: str, by_itself: bool = False) -> None:
     key, passed = compare.key, 0
     try:
         with _CHECKS:
-            copy = state_db.full_copy(folder)
+            copy = state_db.switch_copy(folder) if by_itself else state_db.full_copy(folder)
             with _SWITCH_LOCK:
                 if _SWITCHING.get(key, {}).get("id") == mark:
                     _SWITCHING[key] = {"step": "check", "id": mark}
@@ -615,9 +648,10 @@ def _switch(folder: Path, compare: Compare, done, mark: str) -> None:
             return                          # the person chose otherwise meanwhile
         try:
             if why:
-                _put_status(folder, key, refused={"at": time.time(), "why": why})
+                _put_refused(folder, key, why)
             else:
-                _put_status(folder, key, switched={"at": time.time(), "copy": str(copy), "notCompared": passed})
+                _put_status(folder, key, tries=None,
+                            switched={"at": time.time(), "copy": str(copy), "notCompared": passed})
                 done()
         except Exception as e:              # noqa: BLE001
             print(f"[{key}] not switched to the database: {e!r}", flush=True)
@@ -657,7 +691,7 @@ def leave(folder: Path, *keys: str) -> None:
         for key in keys or ("lists",):
             _SWITCHING.pop(key, None)
             if _lists_status(folder, key):
-                _put_status(folder, key, switched=None, refused=None)
+                _put_status(folder, key, switched=None, refused=None, tries=None)
 
 
 def health(folder: Path, mode: str, compare: Compare) -> dict:

@@ -85,7 +85,7 @@ takes over the lead, removes the rows that spoke of the dead copy's own work
 ## Why a database of its own
 
 The plan was to keep this in `state.sqlite3`. The tables are in
-`copies/shared.sqlite3` instead: `state.sqlite3` is off by default, it is put
+`copies/shared.sqlite3` instead: a person can switch `state.sqlite3` off, it is put
 aside when damaged, and its one writer can hold it for long. Measured with small
 writes while the writer filled 60 chats of 8,000 messages, one run each:
 
