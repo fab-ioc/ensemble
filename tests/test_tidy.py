@@ -1,4 +1,5 @@
 """The tidy-up engine (#539): nothing without approval, everything undone, old links open."""
+import own_home  # noqa: F401  (first: this run gets its own home)
 import os
 import re
 import sys
@@ -320,7 +321,8 @@ class OldLinks(Base):
                 mock.patch.object(d, "workspace_access_ok", return_value=True):
             fp, how = d.resolve_file_ref_how(old)
             self.assertEqual((fp.read_bytes(), how), (b"# Inbox, first\n", "moved"))
-            self.assertEqual(d.link_verdict(old, [], [], None, lambda p: True)["status"], "ok")
+            says = d.link_verdict(old, [], [], None, lambda p: True)
+            self.assertEqual((says["status"], says.get("fix")), ("fixed", str(fp)))
             if os.name != "nt":
                 self.assertEqual(d.resolve_file_at("p" + quote(old)).read_bytes(), b"# Inbox, first\n")
 
