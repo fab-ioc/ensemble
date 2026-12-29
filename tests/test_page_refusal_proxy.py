@@ -66,6 +66,7 @@ class ThroughTheProxy(unittest.TestCase):
         with mock.patch.object(peer_process.sys, "platform", "linux"), \
              mock.patch.object(peer_process.os, "getuid", lambda: 1000, create=True), \
              mock.patch.object(peer_process, "_linux_tcp_rows", lambda *a: rows), \
+             mock.patch.object(peer_process, "_PROXIES", ()), \
              mock.patch.object(peer_process, "_linux_proxy_uids", lambda: set(proxy_uids)), \
              mock.patch.object(peer_process, "_posix_owners", lambda c: list(owners)), \
              mock.patch.object(peer_process, "_posix_processes",

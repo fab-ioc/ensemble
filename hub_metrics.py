@@ -71,11 +71,13 @@ _PAGES = ("/", "/session", "/fileview", "/startup", "/mcp", "/sw.js", "/favicon.
 
 def route_of(method: str, path: str) -> str:
     """``GET /api/room`` for ``GET /api/room?id=room-1``; an id in the path
-    is ``:id``, a static file ``/static/*``; anything else that is not an
-    API path is ``other``."""
+    is ``:id``, a static file ``/static/*``, a file by its path
+    ``/api/file-at/*``; anything else that is not an API path is ``other``."""
     p = (path or "").split("?", 1)[0].split("#", 1)[0] or "/"
     if p.startswith("/static/"):
         p = "/static/*"
+    elif p.startswith("/api/file-at/"):
+        p = "/api/file-at/*"
     elif p.startswith("/api/"):
         parts = p.split("/")
         p = "/".join(":id" if _ID_SEG.match(s) else s for s in parts[:6])

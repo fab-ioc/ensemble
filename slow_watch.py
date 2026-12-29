@@ -28,6 +28,7 @@ LOOK_S = 3.0
 STEP_S = 0.05
 REST_S = 60.0
 EVERY_S = 0.5
+USED_S = 0.5                # how often a look notes what each thread has used
 THREADS_MAX = 6             # in a line
 PLACES_MAX = 3              # where each was most
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,38 +89,48 @@ def look(look_s: float | None = None, step_s: float = STEP_S, skip: tuple = ()) 
     ``skip``: as in slow_now."""
     look_s = LOOK_S if look_s is None else look_s
     me = threading.get_ident()
-    asked = {ident: (at, route) for ident, (at, route) in list(hub_metrics._OPEN.items())
-             if route.split(" ", 1)[-1] not in skip}
-    slow = {ident: o for ident, o in asked.items() if time.monotonic() - o[0] >= OVER_S}
+    # By kernel id: Python gives an ended thread's own id to the next one.
+    first = {t.ident: t.native_id for t in threading.enumerate()}
+    asked = {first[ident]: (at, route) for ident, (at, route) in list(hub_metrics._OPEN.items())
+             if ident in first and route.split(" ", 1)[-1] not in skip}
+    slow = {tid: o for tid, o in asked.items() if time.monotonic() - o[0] >= OVER_S}
     began, before = time.monotonic(), used()
     places: dict[int, collections.Counter] = {}
     whose: dict[int, str] = {}
+    names: dict[int, str] = {}
+    # A thread that ends during the look has what it had used when last noted.
+    after, noted = dict(before), began
     looks = 0
     while time.monotonic() - began < look_s:
         looks += 1
+        now = {t.ident: t for t in threading.enumerate() if t.native_id and t.ident != me}
+        names.update((t.native_id, t.name) for t in now.values())
         for ident, frame in sys._current_frames().items():
-            if ident == me:
+            if ident not in now:
                 continue
+            tid = now[ident].native_id
             opened = hub_metrics._OPEN.get(ident)
             if opened:
-                whose[ident] = opened[1]
+                whose[tid] = opened[1]
             if at := place(frame):
-                places.setdefault(ident, collections.Counter())[at] += 1
+                places.setdefault(tid, collections.Counter())[at] += 1
         frame = None                        # do not keep a thread's variables alive
+        if time.monotonic() - noted >= USED_S:
+            after.update(used())
+            noted = time.monotonic()
         time.sleep(step_s)
-    after, took = used(), time.monotonic() - began
+    after.update(used())
+    took = time.monotonic() - began
     rows = []
-    for t in threading.enumerate():
-        if t.ident == me:
-            continue
-        cpu, turns = after.get(t.native_id, (0.0, 0))
-        cpu0, turns0 = before.get(t.native_id, (0.0, 0))
-        opened = slow.get(t.ident)
-        who = opened[1] if opened else whose.get(t.ident) or kind(t.name)
-        at = places.get(t.ident) or collections.Counter()
+    for tid, name in names.items():
+        cpu, turns = after.get(tid, (0.0, 0))
+        cpu0, turns0 = before.get(tid, (0.0, 0))
+        opened = slow.get(tid)
+        who = opened[1] if opened else whose.get(tid) or kind(name)
+        at = places.get(tid) or collections.Counter()
         # Without processor times (macOS, Windows) a request goes before the
         # threads that only wait for work.
-        order = (opened is None, opened[0] if opened else 0.0, cpu0 - cpu, t.ident not in asked, -sum(at.values()))
+        order = (opened is None, opened[0] if opened else 0.0, cpu0 - cpu, tid not in asked, -sum(at.values()))
         rows.append((cpu - cpu0, turns - turns0, who, at, order))
     rows.sort(key=lambda r: r[4])
     busiest = max(rows, key=lambda r: r[0], default=None)
@@ -147,10 +158,15 @@ def run(skip: tuple = ()) -> None:
         time.sleep(EVERY_S)
         try:
             line = once(skip)
+            if line:
+                print(line, flush=True)
         except Exception as e:      # noqa: BLE001 — a recorder never harms the hub
             line = f"[held] not recorded: {type(e).__name__}"
+            try:
+                print(line, flush=True)
+            except Exception:       # noqa: BLE001 — the log itself cannot be written
+                pass
         if line:
-            print(line, flush=True)
             time.sleep(REST_S)
 
 

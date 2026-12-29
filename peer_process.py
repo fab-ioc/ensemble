@@ -193,25 +193,76 @@ def _linux_tcp_rows(paths=("/proc/net/tcp", "/proc/net/tcp6")) -> list[tuple[str
     return rows
 
 
+_PROC = "/proc"
+
+# The proxy programs the last look at every process found: (pid, start time,
+# program name, real uid). A place to look first, never an answer: each use
+# reads the process again (_known_proxy_holds).
+_PROXIES: tuple[tuple[str, str, str, int], ...] = ()
+
+
+def _linux_process(pid: str) -> tuple[str, str, str, int]:
+    """(pid, start time, program name, real uid) of a live process, from its
+    /proc files; raises OSError or ValueError when it cannot be read whole.
+    The start time is read before and after, so that all of it is of one
+    process."""
+    def stat() -> tuple[str, str]:
+        with open(f"{_PROC}/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            s = f.read()
+        end = s.rindex(")")                      # a name may hold brackets and spaces
+        return s[end + 1:].split()[19], s[s.index("(") + 1:end].strip()
+
+    was = stat()
+    uid = None
+    with open(f"{_PROC}/{pid}/status", encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            if ln.startswith("Uid:"):
+                uid = int(ln.split()[1])
+                break
+    if uid is None or stat() != was:
+        raise ValueError(f"process {pid} changed while it was read")
+    return pid, was[0], was[1], uid
+
+
+def _known_proxy_holds(uid: int) -> bool:
+    """Whether a proxy program found earlier runs as ``uid`` now: the same
+    process (pid and start time), still that program and that user. Three
+    files read, where looking at every process opens over a thousand, each
+    giving up the interpreter (ED-536). False says nothing: look at them all."""
+    for known in _PROXIES:
+        if known[3] != uid or known[2] not in PROXY_EXES:
+            continue
+        try:
+            if _linux_process(known[0]) == known:
+                return True
+        except (OSError, ValueError, IndexError):
+            continue
+    return False
+
+
 def _linux_proxy_uids() -> set[int]:
-    """The real uids of the running proxy programs (PROXY_EXES), from /proc."""
-    uids = set()
+    """The real uids of the running proxy programs (PROXY_EXES), from /proc:
+    a look at every process. Notes which they were, for _known_proxy_holds."""
+    global _PROXIES
+    uids, found = set(), []
     try:
-        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+        pids = [d for d in os.listdir(_PROC) if d.isdigit()]
     except OSError:
         return uids
     for pid in pids:
         try:
-            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            with open(f"{_PROC}/{pid}/comm", encoding="utf-8", errors="replace") as f:
                 if f.read().strip() not in PROXY_EXES:
                     continue
-            with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+            with open(f"{_PROC}/{pid}/status", encoding="utf-8", errors="replace") as f:
                 for ln in f:
                     if ln.startswith("Uid:"):
                         uids.add(int(ln.split()[1]))
                         break
+            found.append(_linux_process(pid))
         except (OSError, ValueError, IndexError):
             continue
+    _PROXIES = tuple(found)
     return uids
 
 
@@ -237,7 +288,7 @@ def via_proxy(client: tuple[str, int], server: tuple[str, int]) -> bool:
         uid = socket_uid(client, server)
         if uid is None or uid == os.getuid():
             return False
-        return uid in _linux_proxy_uids()
+        return _known_proxy_holds(uid) or uid in _linux_proxy_uids()
     except Exception:                            # noqa: BLE001 - not known to be the proxy
         return False
 
