@@ -589,6 +589,19 @@ class TheNextTime(Base):
         self.assertNotIn("Then the station", self.text(p))
         self.assertIn("Perhaps a bridge, not built", self.text(p))      # #8 is the report it came from, finished long ago
 
+    def test_a_task_that_goes_on_stands_in_the_plan_once_as_it_is_now(self):
+        self.tidied()
+        s = self.road.read_text()
+        self.assertIn("Running", s)
+        self.road.write_text(s.replace("## Sources", "- Typed by hand about it (#4)\n\n## Sources") if "## The plan now" not in s
+                             else s.replace("## The plan now\n\n", "## The plan now\n\n- Typed by hand about it (#4)\n"))
+        (self.docs / "New.md").write_text("one more")
+        p, _ = self.make(tasks=[{"no": 4, "title": "Nearly there", "column": "review"}])
+        plan = [ln["text"] for ln in p["lines"] if ln["part"] == "plan"]
+        self.assertEqual([t for t in plan if "Running" in t], [])
+        self.assertEqual(len([t for t in plan if "Nearly there" in t]), 1)
+        self.assertIn("Typed by hand about it", self.text(p))
+
     def test_a_task_finished_since_leaves_the_plan(self):
         self.tidied()
         (self.docs / "#6 Filter.md").write_text("a filter")

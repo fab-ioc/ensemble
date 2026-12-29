@@ -1157,8 +1157,12 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
         *((x.get("label") or x["id"], tidy_check.clean(x["text"])) for x in decisions))
         for ln in text.split("\n") if tidy_check.WORD_GONE in ln))
     # 2. to 4. what still holds
-    judge_decisions(decisions, said, areas, runs)
     running = {f"#{t['no']}" for t in tasks}
+    ours = set(last.get("planned") or ())
+    for i, x in list(said.items()):                     # written from the board last time: it is written from it again
+        if x["part"] == "plan" and x["text"] in ours and set(re.findall(r"#\d+", x.get("cites") or "")) & running:
+            del said[i]
+    judge_decisions(decisions, said, areas, runs)
     was = set(last.get("running") or ())                # a number can also name the report a line came from: that ends nothing
     for x in said.values():                             # a line about a task that is finished since
         nos = set(re.findall(r"#\d+", x.get("cites") or ""))
@@ -1190,6 +1194,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     out = tidy.proposal(home, docs_dir, items, [{"path": tidy.ROADMAP, "title": p["title"], "text": render(p), "replaces": plan_sha,
                                                  "sources": _rels(p) or [tidy.ROADMAP]}] if lines else [], questions,
                         said=said, lines=lines, areas=areas, title=p["title"], whole=whole, old_sources=sources, began=began, unread=unread, masked=masked, running=sorted(running),
+                        planned=[ln["text"] for ln in lines if ln["part"] == "plan" and all(i[0] == "T" for i in ln["from"])],
                         decided=max([d["at"] for d in decisions], default=float(last.get("decided") or 0)))
     runs.tidy_memo()
     runs.save()
