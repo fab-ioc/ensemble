@@ -9,6 +9,7 @@ import json
 import sqlite3
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -47,13 +48,18 @@ class ByItself(Lists):
         out = contextlib.redirect_stdout(io.StringIO())
         out.__enter__()
         self.addCleanup(out.__exit__, None, None, None)
-        self.addCleanup(lambda: until(lambda: not self.switching()))
+        self.addCleanup(self.ended)
         self.addCleanup(db_lists._SWITCHING.clear)
         self.room(A, line(1))
         self.room(B, line(1) + line(2))
 
     def switching(self):
         return any(t.name.endswith("-switch") for t in threading.enumerate())
+
+    def ended(self):
+        """Nothing writes into the folder any more: a start may still be at its full copy."""
+        state_db.stop()
+        until(lambda: not self.switching() and not any(t.name == "state-database-start" for t in threading.enumerate()))
 
     def saved_file(self) -> dict:
         return json.loads(dashboard.SETTINGS_FILE.read_text())
@@ -305,7 +311,7 @@ class OtherSystems(unittest.TestCase):
 
     def roundtrip(self, name, nice):
         done = mock.Mock(stdout=b'{"wrong": []}', stderr=b"", returncode=0)
-        with mock.patch.object(db_lists.os, "name", name), mock.patch.object(db_lists.shutil, "which", lambda _n: nice), \
+        with mock.patch.object(db_lists, "os", types.SimpleNamespace(name=name)), mock.patch.object(db_lists.shutil, "which", lambda _n: nice), \
                 mock.patch.object(db_lists.subprocess, "CREATE_NO_WINDOW", 1, create=True), \
                 mock.patch.object(db_lists.subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 2, create=True), \
                 mock.patch.object(db_lists.subprocess, "run", return_value=done) as run:
