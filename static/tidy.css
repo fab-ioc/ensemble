@@ -13,8 +13,8 @@
 .td-note > span { flex: 1; min-width: 120px; }
 .td-note.bad > span { color: var(--c-danger-fg); }
 .td-arch { padding: 0 0 var(--s-200) var(--s-400); white-space: normal; }
-.td-arch .td-bar { display: flex; gap: var(--s-200); align-items: center; padding: var(--s-100) var(--s-200) var(--s-100) 0; }
-.td-arch input[type="search"] { flex: 1; min-width: 0; height: 32px; padding: 0 var(--s-200); border: 1px solid var(--border); border-radius: var(--r-200); background: var(--surface); color: var(--fg); font: inherit; font-size: var(--fs-300); }
+.td-arch .td-bar { display: flex; flex-wrap: wrap; gap: var(--s-200); align-items: center; padding: var(--s-100) var(--s-200) var(--s-100) 0; }
+.td-arch input[type="search"] { flex: 1 1 200px; min-width: 0; height: 32px; padding: 0 var(--s-200); border: 1px solid var(--border); border-radius: var(--r-200); background: var(--surface); color: var(--fg); font: inherit; font-size: var(--fs-300); }
 .td-row { display: flex; align-items: flex-start; gap: var(--s-200); min-height: 28px; padding: var(--s-100) var(--s-200) var(--s-100) 0; }
 .td-row .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .td-sub { display: block; font-size: var(--fs-200); line-height: var(--lh-200); color: var(--fg-muted); }

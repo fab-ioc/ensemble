@@ -30,14 +30,15 @@ def answer(text, tokens=100, error=""):
 class Model:
     """A stand-in for both models: every line of a document is a statement, which
     may begin with its kind ("run: ..."); what is run is for everybody, but for
-    the words in ``one``. ``agree``: {words in a line: how a rule corrects it}. ``skip``: names the reader leaves out;
+    the words in ``one``. ``agree``: {words in a line: how a rule corrects it}, ``rules``: the same
+    for a general rule that a newer one replaces. ``skip``: names the reader leaves out;
     ``judge``, ``decide``: {words in it: the verdict}; ``lose``: words of what the
     writer forgets; ``poor``: words of what the check finds missing in its line."""
 
     def __init__(self):
         self.calls, self.skip, self.fail_write = [], set(), False
         self.judge, self.decide, self.lose, self.poor = {"Inbox.md": "ask | - | Which one?"}, {}, (), ()
-        self.one, self.agree = (), {}
+        self.one, self.agree, self.rules = (), {}, {}
         self.meanwhile = lambda: None                    # what happens while a text is written
 
     def of(self, model):
@@ -98,6 +99,11 @@ class Model:
         return answer("\n".join(f"{i} | {rule} | {new}" for i, t in re.findall(r"(?m)^(N\d+) \| (.*)", prompt)
                                 for w, new in self.agree.items() if w in t) or "none | none")
 
+    def among(self, prompt, _system):
+        ids = re.findall(r"(?m)^([NL]\d+) \| (.*)", prompt)
+        return answer("\n".join(f"{i} | {next(o for o, _ in ids if o != i)} | {new}" for i, t in ids
+                                for w, new in self.rules.items() if w in t) or "none | none")
+
     def keeps(self, prompt, _system):
         return answer("\n".join(f"{k} | People copy it" for k in re.findall(r"(?m)^(K\d+) \| Wordmark", prompt)) or "none | none")
 
@@ -106,7 +112,7 @@ class Model:
 
 
 STEPS = ((tr._READ_SYSTEM, "reads"), (tr._AREAS_SYSTEM, "areas"), (tr._DECIDE_SYSTEM, "decides"), (tr._JUDGE_SYSTEM, "judges"),
-         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._AGREE_SYSTEM, "agrees"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
+         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._AGREE_SYSTEM, "agrees"), (tr._RULES_SYSTEM, "among"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
 
 
 class Base(unittest.TestCase):
@@ -203,6 +209,24 @@ class Making(Base):
         self.assertEqual(len(ln["from"]), 2)
         self.assertNotIn("old.sh", self.text(p))
         self.assertEqual(tr.uncarried(p), [])
+
+    def test_general_rules_that_contradict_each_other_are_corrected_first(self):
+        (self.docs / "#5 Speed.md").write_text("run: Test it with `old-test all`")
+        (self.docs / "#2 Inbox again.html").write_text("works: `go.sh` keeps it running")
+        self.model.rules = {"old-test": "#5 Speed.md Test it with `new-test all`"}
+        p, _ = self.make()
+        ln = next(x for x in p["lines"] if "Speed" in x["text"])
+        self.assertEqual((ln["part"], ln["text"]), ("work", "#5 Speed.md Test it with `new-test all`"))
+        self.assertEqual(len(ln["from"]), 2)
+        self.assertNotIn("old-test", self.text(p))
+        checked = self.model.step(tr._AGREE_SYSTEM)                          # the lines are checked against the corrected rule
+        self.assertTrue(checked and all("new-test" in c[2] and "old-test" not in c[2] for c in checked))
+
+    def test_a_line_of_how_it_works_is_checked_too(self):
+        (self.docs / "#5 Speed.md").write_text("works: `old.sh` keeps it running")
+        self.model.agree = {"old.sh": "#5 Speed.md `go.sh` keeps it running"}
+        p, _ = self.make()
+        self.assertNotIn("old.sh", self.text(p))
 
     def test_a_correction_that_loses_the_line_is_not_taken(self):
         _p, ln = self.practical(agree={"old.sh": "No."})

@@ -676,28 +676,49 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
 
 
 _AGREE_SYSTEM = (
-    "You check lines of a project's documentation against its general rules. " + _MATERIAL + "\nYou get RULES (id | words) and LINES "
-    "(id | words). Answer only for a line that tells its reader to do what a rule forbids, or to do it in a way that a rule has "
-    "replaced (another command, tool or place): line id | rule id | the line as it must read now, every other fact kept, "
+    "You check lines of a project's documentation against its general rules. " + _MATERIAL + "\nYou get RULES (id | newest source | "
+    "words) and LINES (id | words). Answer only for a line that tells its reader to do what a rule forbids, or to do it in a way that a "
+    "rule has replaced (another command, tool or place): line id | rule id | the line as it must read now, every other fact kept, "
     "commands in backticks. When there is none: none | none")
+_RULES_SYSTEM = (
+    "You check the general rules of a project's documentation against each other. " + _MATERIAL + "\nYou get RULES (id | newest source | "
+    "words); they were written apart, from sources of different age. Find each pair where both cannot be followed: two different "
+    "commands, tools or places for the same purpose, or one forbids what the other tells. A decision of the owner holds against "
+    "anything else, then the newer source holds. Answer for the rule that does NOT hold: its id | id of the rule that holds | the rule as "
+    "it must read now, every other fact kept, commands in backticks. A rule for another system or another purpose is no "
+    "contradiction. When there is none: none | none")
 
 
 def _agree(fresh: list[dict], rules: list[dict], said: dict[str, dict], runs: Runs) -> None:
-    """A practical line of one subject never contradicts a general rule: they
+    """No line contradicts a general rule, and no general rule another one: they
     were judged apart, and an old document names yesterday's command."""
-    by = {ln["id"]: ln for ln in fresh if ln["part"] in BY_AREA and "`" in ln["text"] and any(said.get(i, {}).get("part") == "work" for i in ln["from"])}
     rule = {ln["id"]: ln for ln in rules}
-    if not by or not rule:
+    if not rule:
         return
-    system = _AGREE_SYSTEM + "\n\nRULES\n" + "\n".join(f"{i} | {_said(ln)}" for i, ln in rule.items())
+    new = {ln["id"]: ln for ln in fresh}
+
+    def row(i: str) -> str:
+        own = [said[x] for x in rule[i]["from"] if x in said]
+        at = max((x["at"] or 0 for x in own), default=0)
+        owner = any(x[0] in "PC" for x in rule[i]["from"])
+        return f"{i} | {_day(at) if at else ''}{', decided by the owner' if owner else ''} | {_said(rule[i])}"
+
+    def take(text: str, by: dict[str, dict]) -> None:
+        for f in _rows(text, 3):
+            ln = by.get(f[0])
+            if ln and len(f) == 3 and f[1] in rule and f[1] != f[0] and len(ln["text"]) * 0.4 < len(f[2]) < len(ln["text"]) * 2 + 80:
+                ln["text"] = _line(tidy_check.clean(f[2]))[:900]
+                ln["from"] = [*ln["from"], *(i for i in rule[f[1]]["from"][:1] if i not in ln["from"])]
+
+    if len(rule) > 1 and any(i in new for i in rule):
+        for text in runs.many("checking", [(WRITER, "RULES\n" + "\n".join(map(row, rule)), _RULES_SYSTEM)]):
+            take(text, {i: ln for i, ln in new.items() if i in rule})
+    by = {ln["id"]: ln for ln in fresh if ln["part"] in BY_AREA and "`" in ln["text"]}
+    system = _AGREE_SYSTEM + "\n\nRULES\n" + "\n".join(map(row, rule))
     ids = list(by)
     for text in runs.many("checking", [(WRITER, "LINES\n" + "\n".join(f"{i} | {by[i]['text']}" for i in ids[k:k + 150]), system)
                                        for k in range(0, len(ids), 150)], warm=True):
-        for f in _rows(text, 3):
-            ln = by.get(f[0])
-            if ln and len(f) == 3 and f[1] in rule and len(ln["text"]) * 0.4 < len(f[2]) < len(ln["text"]) * 2 + 80:
-                ln["text"] = _line(tidy_check.clean(f[2]))[:900]
-                ln["from"] = [*ln["from"], *(i for i in rule[f[1]]["from"][:1] if i not in ln["from"])]
+        take(text, by)
 
 
 def _whole(i: str, x: dict) -> dict:
