@@ -1,5 +1,9 @@
 import own_home  # noqa: F401  (first: this run gets its own home)
 import json
+import os
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -11,6 +15,13 @@ import warm_cache
 import dashboard
 
 
+def build(*mids, title="t"):
+    """A chat's build as threads.build makes one, in small."""
+    recs = [{"mid": m, "text": f"message {m}"} for m in mids]
+    return (len(mids),), {"recs": recs, "by_mid": {r["mid"]: r for r in recs}, "builtAt": 1.0, "namesSig": (1,),
+                          "threads": {"t": {"title": title, "at": (1, 2)}}}
+
+
 class WarmCacheTest(unittest.TestCase):
     def test_round_trip_keeps_paths_and_tuples(self):
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
@@ -18,11 +29,11 @@ class WarmCacheTest(unittest.TestCase):
             state = home / ".ensemble"
             transcript = home / "session.jsonl"
             warm_cache.save(home, state, {"300": [{"id": "one"}]},
-                            {"session": transcript}, {"room-one": ((1, 2), {"items": []})})
+                            {"session": transcript}, {"index": {"room-one": ((1, 2), {"items": []})}})
             loaded = warm_cache.load(home, state)
             self.assertEqual(loaded["sessions"]["300"], [{"id": "one"}])
             self.assertEqual(loaded["transcripts"]["session"], transcript)
-            self.assertEqual(loaded["threads"]["room-one"][0], (1, 2))
+            self.assertEqual(loaded["threads"]["index"]["room-one"][0], (1, 2))
 
     def test_changed_files_do_not_refuse_the_snapshot(self):
         """ED-227: rows are a first answer, read again at once; a transcript
@@ -40,18 +51,172 @@ class WarmCacheTest(unittest.TestCase):
             (folder / "new.jsonl").write_text("new\n", encoding="utf-8")
             self.assertEqual(warm_cache.load(home, state)["sessions"]["300"], [{"id": "one"}])
 
-    def test_torn_snapshot_falls_back_to_the_previous_save(self):
-        """A power cut that leaves the newest save empty or cut off."""
+    def test_a_save_cut_off_leaves_the_one_before(self):
+        """The power goes in the middle of a save, with pages of it on the disk."""
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
-            home = Path(td)
-            state = home / ".ensemble"
-            warm_cache.save(home, state, {"300": [{"id": "old"}]}, {}, {})
-            warm_cache.save(home, state, {"300": [{"id": "new"}]}, {}, {})
-            target = warm_cache.path(state)
-            self.assertTrue(durable.prev_of(target).exists())
-            for torn in (b"", b"\0" * 4096, target.read_bytes()[:100]):
-                target.write_bytes(torn)
-                self.assertEqual(warm_cache.load(home, state)["sessions"]["300"], [{"id": "old"}])
+            home, state = Path(td), Path(td) / ".ensemble"
+            warm_cache.save(home, state, {"300": [{"id": "old"}]}, {}, {"index": {"room-one": build("a", "b")}})
+            code = ("import os, sys; from pathlib import Path; import warm_cache\n"
+                    "home = Path(sys.argv[1])\n"
+                    "warm_cache._Save.drop_the_rest = lambda self: os._exit(7)\n"
+                    "rows = [{'id': 'new', 'x': 'y' * 20000} for _ in range(1000)]\n"
+                    "warm_cache.save(home, home / '.ensemble', {'300': rows}, {}, {})\n")
+            file = warm_cache.path(state)
+            env = {**os.environ, "PYTHONPATH": str(Path(warm_cache.__file__).parent)}
+            done = subprocess.run([sys.executable, "-c", code, str(home)], env=env, timeout=60)
+            self.assertEqual(done.returncode, 7)
+            self.assertTrue(file.with_name(file.name + "-journal").exists(), "it was in the middle")
+            got = warm_cache.load(home, state)
+            self.assertEqual(got["sessions"]["300"], [{"id": "old"}])
+            self.assertEqual(got["threads"]["index"], {"room-one": build("a", "b")})
+
+    def test_a_damaged_database_is_made_anew_by_the_next_save(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            index = {"room-one": build("a")}
+            warm_cache.save(home, state, {"300": [{"id": "one"}]}, {}, {"index": index})
+            file = warm_cache.path(state)
+            whole = file.read_bytes()
+            for torn in (b"", b"\0" * 4096, b"no database at all" * 400, whole[:5000]):
+                file.write_bytes(torn)
+                self.assertIsNone(warm_cache.load(home, state))
+                self.assertEqual(warm_cache.unchanged(state, index), set(), "nothing on it is relied on")
+                warm_cache.save(home, state, {"300": [{"id": "two"}]}, {}, {"index": index})
+                got = warm_cache.load(home, state)
+                self.assertEqual((got["sessions"]["300"], got["threads"]["index"]), ([{"id": "two"}], index))
+
+    def test_a_locked_database_is_not_taken_for_a_damaged_one(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td, \
+                mock.patch.object(warm_cache, "BUSY_S", 0.05):
+            home, state = Path(td), Path(td) / ".ensemble"
+            index = {"room-one": build("a")}
+            warm_cache.save(home, state, {"300": [{"id": "one"}]}, {}, {"index": index})
+            file = warm_cache.path(state)
+            removed = mock.patch.object(warm_cache, "_remove", side_effect=AssertionError("deleted"))
+            other = sqlite3.connect(file, isolation_level=None)
+            try:
+                other.execute("BEGIN EXCLUSIVE")
+                self.assertIsNone(warm_cache.load(home, state))
+                self.assertNotIn(str(file), warm_cache._ANEW)
+                other.execute("ROLLBACK")
+            finally:
+                other.close()
+            with removed:
+                warm_cache.save(home, state, {"300": [{"id": "two"}]}, {}, {"index": index})
+            self.assertEqual(warm_cache.load(home, state)["sessions"]["300"], [{"id": "two"}])
+            # Marked, but a later load reads it: the mark goes.
+            warm_cache._ANEW.add(str(file))
+            self.assertIsNotNone(warm_cache.load(home, state))
+            with removed:
+                warm_cache.save(home, state, {"300": [{"id": "three"}]}, {}, {"index": index})
+
+    def rows_of(self, state):
+        with sqlite3.connect(warm_cache.path(state)) as conn:
+            rows = {(p, f, n): r for r, p, f, n in conn.execute("SELECT rowid, part, field, n FROM piece")}
+        conn.close()
+        return rows
+
+    def test_a_save_writes_only_the_pieces_that_changed(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            lists = {"300": {"at": 1.0, "rows": [{"id": str(i)} for i in range(450)]}}
+            files = {f"s{i}": home / f"{i}.jsonl" for i in range(450)}
+            big, small = build(*map(str, range(450))), build("x")
+
+            def save(**index):
+                return warm_cache.save(home, state, lists, files, {"index": index})
+            self.assertGreater(save(big=big, small=small), 10_000)
+            before = self.rows_of(state)
+            self.assertEqual(save(big=big, small=small), 0)
+            self.assertEqual(self.rows_of(state), before)
+            # One more message in the large chat: its last piece, its signature.
+            more = build(*map(str, range(451)))
+            save(big=more, small=small)
+            after = self.rows_of(state)
+            self.assertEqual({k for k in after if after[k] != before.get(k)},
+                             {("room/big", "recs", 2), ("room/big", "(sig)", 0)})
+            got = warm_cache.load(home, state)
+            self.assertEqual(got["threads"]["index"], {"big": more, "small": small})
+            self.assertEqual((got["sessions"], got["transcripts"]), (lists, files))
+            # Shorter again, and one chat gone: nothing of them stays behind.
+            lists["300"]["rows"] = lists["300"]["rows"][:3]
+            save(big=build("0"))
+            self.assertEqual({k for k in self.rows_of(state) if k[0].startswith("room/")},
+                             {("room/big", f, 0) for f in ("recs", "(sig)", "by_mid(recs)", "threads", "builtAt",
+                                                           "namesSig")})
+            got = warm_cache.load(home, state)
+            self.assertEqual(got["threads"]["index"], {"big": build("0")})
+            self.assertEqual(got["sessions"], lists)
+
+    def test_a_changed_message_in_the_middle_is_written(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            warm_cache.save(home, state, {}, {}, {"index": {"r": build(*map(str, range(450)))}})
+            other = build(*map(str, range(450)))
+            other[1]["recs"][5]["text"] = "edited"
+            warm_cache.save(home, state, {}, {}, {"index": {"r": other}})
+            self.assertEqual(warm_cache.load(home, state)["threads"]["index"]["r"], other)
+
+    def test_the_messages_by_id_are_the_messages(self):
+        """Saved once; and the same objects again, as a build has them."""
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            odd = build("a", "b")
+            odd[1]["by_mid"] = {"a": odd[1]["recs"][0]}         # not all of them: kept as it is
+            warm_cache.save(home, state, {}, {}, {"index": {"r": build("a", "b"), "odd": odd}})
+            index = warm_cache.load(home, state)["threads"]["index"]
+            idx = index["r"][1]
+            self.assertIs(idx["by_mid"]["b"], idx["recs"][1])
+            self.assertEqual(index["odd"], odd)
+
+    def test_a_chat_on_the_disk_is_not_copied_and_a_renamed_one_is(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            index = {"one": build("a"), "two": build("b")}
+            with mock.patch.object(dashboard, "DASHBOARD_DIR", state), \
+                 mock.patch.object(dashboard.threads, "_INDEX", index):
+                def save():
+                    parts = dashboard._warm_threads()
+                    warm_cache.save(home, state, {}, {}, parts)
+                    return set(parts["index"]), parts["same"]
+                self.assertEqual(save(), ({"one", "two"}, set()))
+                self.assertEqual(save(), (set(), {"one", "two"}))
+                # A rename changes the build in place, without a new one.
+                index["one"][1]["threads"]["t"]["title"] = "renamed"
+                index["one"][1]["namesSig"] = (2,)
+                self.assertEqual(save(), ({"one"}, {"two"}))
+                self.assertEqual(warm_cache.load(home, state)["threads"]["index"], index)
+                # The next hub knows what it loaded.
+                self.assertEqual(save(), (set(), {"one", "two"}))
+                # Another copy of the hub saved meanwhile: all are handed over.
+                with mock.patch.object(warm_cache, "_HELD", {"path": "", "token": "", "keys": {}, "recs": {}}):
+                    warm_cache.save(home, state, {}, {}, {"index": {"one": build("z")}})
+                with self.assertRaises(RuntimeError):
+                    warm_cache.save(home, state, {}, {}, {"index": {}, "same": {"one"}})
+                self.assertEqual(save(), ({"one", "two"}, set()))
+                self.assertEqual(warm_cache.load(home, state)["threads"]["index"], index)
+
+    def test_the_file_of_earlier_code_is_read_once(self):
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            old = warm_cache.old_path(state)
+            old.parent.mkdir(parents=True)
+            index = {"r": build("a", "b")}
+            data = {"format": warm_cache.FORMAT, "codexHome": str(warm_cache._codex_home(home)),
+                    "codeVersion": "earlier", "rowsFormat": warm_cache.ROWS_FORMAT,
+                    "threadsFormat": warm_cache.THREADS_FORMAT, "sessions": {"300": {"at": 1.0, "rows": []}},
+                    "transcripts": warm_cache._encode({"s": home / "s.jsonl"}),
+                    "threads": warm_cache._encode({"index": index, "threadSaves": {"r": 2}})}
+            old.write_text(json.dumps(data), encoding="utf-8")
+            durable.prev_of(old).write_text("{}", encoding="utf-8")
+            got = warm_cache.load(home, state)
+            self.assertFalse(got.pop("sameCode"))
+            self.assertEqual(got, {"sessions": data["sessions"], "transcripts": {"s": home / "s.jsonl"},
+                                   "threads": {"index": index, "threadSaves": {"r": 2}}})
+            self.assertTrue(old.exists(), "until there is a save in its place")
+            warm_cache.save(home, state, got["sessions"], got["transcripts"], got["threads"])
+            self.assertFalse(old.exists() or durable.prev_of(old).exists())
+            self.assertEqual(warm_cache.load(home, state), {**got, "sameCode": True})
 
     def test_codex_home_override_is_part_of_snapshot(self):
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
@@ -76,7 +241,7 @@ class WarmCacheTest(unittest.TestCase):
              mock.patch.object(dashboard.threads, "_INDEX", thread), \
              mock.patch.object(dashboard.threads, "build") as build, \
              mock.patch.object(dashboard, "_restart_log"), \
-             mock.patch.object(dashboard.warm_cache, "save") as save:
+             mock.patch.object(dashboard.warm_cache, "save", return_value=0) as save:
             self.assertTrue(dashboard.save_restart_caches(why="periodic"))
             # Nothing new since: the periodic save writes nothing.
             self.assertFalse(dashboard.save_restart_caches(why="periodic"))
@@ -90,18 +255,8 @@ class WarmCacheTest(unittest.TestCase):
         self.assertEqual(save.call_args.args[3], {"s": Path("s.jsonl")})
         self.assertEqual(save.call_args.args[4]["index"]["room-one"][1]["items"], ["held"])
 
-    def test_snapshot_written_through_durable(self):
-        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
-            home = Path(td)
-            state = home / ".ensemble"
-            with mock.patch.object(warm_cache.durable, "write_text", wraps=durable.write_text) as w:
-                warm_cache.save(home, state, {}, {}, {})
-            self.assertTrue(w.call_args.kwargs.get("keep_prev"))
-            self.assertEqual(json.loads(warm_cache.path(state).read_text(encoding="utf-8"))["format"],
-                             warm_cache.FORMAT)
-
     def parts_saved(self, cache, **extra):
-        with mock.patch.object(dashboard, "_SESS_CACHE", cache),              mock.patch.object(dashboard, "_SESS_SAVED", {}),              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None),              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {})),              mock.patch.object(dashboard.threads, "_INDEX", {}),              mock.patch.object(dashboard, "_restart_log") as log,              mock.patch.object(dashboard.warm_cache, "save", **extra) as save:
+        with mock.patch.object(dashboard, "_SESS_CACHE", cache),              mock.patch.object(dashboard, "_SESS_SAVED", {}),              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None),              mock.patch.object(dashboard, "_TRANSCRIPT_INDEX", (str(dashboard.PROJ_DIR), 0.0, {})),              mock.patch.object(dashboard.threads, "_INDEX", {}),              mock.patch.object(dashboard, "_restart_log") as log,              mock.patch.object(dashboard.warm_cache, "save", **{"return_value": 0, **extra}) as save:
             ok = dashboard.save_restart_caches()
         return ok, save, log
 
@@ -153,30 +308,27 @@ class WarmCacheTest(unittest.TestCase):
         self.assertEqual(cache["index"]["room-one"][1]["items"], ["a"])
 
     def test_a_save_with_no_list_overwrites_the_saved_one(self):
-        # PO item 2: no older rows left on disk, in the file or its .prev.
+        # PO item 2: no older rows left on disk.
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
             home = Path(td)
             state = home / ".ensemble"
             with mock.patch.dict("os.environ", {"CODEX_HOME": str(home / "codex")}):
                 warm_cache.save(home, state, {"300": [{"id": "archived"}]}, {}, {})
-                warm_cache.save(home, state, {"300": [{"id": "archived"}]}, {}, {})
-                self.assertTrue(durable.prev_of(warm_cache.path(state)).exists())
                 with mock.patch.object(dashboard, "HOME", home), \
                      mock.patch.object(dashboard, "DASHBOARD_DIR", state):
-                    ok, _, _ = self.parts_saved({}, wraps=warm_cache.save)
+                    ok, _, _ = self.parts_saved({}, side_effect=warm_cache.save)
                 self.assertTrue(ok)
                 self.assertEqual(warm_cache.load(home, state)["sessions"], {})
-                self.assertFalse(durable.prev_of(warm_cache.path(state)).exists())
 
     def test_unchanged_periodic_save_copies_no_thread_builds(self):
-        # PO item 4: the 20 MB deep copy only for a save that is written.
+        # PO item 4: the copies only for a save that is written.
         gen = dashboard._SESS_GEN
         with mock.patch.object(dashboard, "_SESS_CACHE", {300: (time.time(), gen, [{"id": "a"}])}), \
              mock.patch.object(dashboard, "_SESS_SAVED", {}), \
              mock.patch.object(dashboard, "_WARM_SAVED_SIG", None), \
              mock.patch.object(dashboard.threads, "_INDEX", {"room-one": ((1,), {"items": []})}), \
              mock.patch.object(dashboard, "_restart_log"), \
-             mock.patch.object(dashboard.warm_cache, "save"), \
+             mock.patch.object(dashboard.warm_cache, "save", return_value=0), \
              mock.patch.object(dashboard, "_warm_threads", wraps=dashboard._warm_threads) as copies:
             self.assertTrue(dashboard.save_restart_caches(why="periodic"))
             self.assertFalse(dashboard.save_restart_caches(why="periodic"))

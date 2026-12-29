@@ -11,7 +11,7 @@ import request_kinds
 
 ROOT = Path(__file__).resolve().parent.parent
 # The Handler's methods that look at an address, and whose requests they answer.
-ANSWERS = {"do_GET": "GET", "_history_get": "GET", "do_POST": "POST", "_do_POST": "POST", "_push_post": "POST",
+ANSWERS = {"do_GET": "GET", "_do_GET": "GET", "_history_get": "GET", "do_POST": "POST", "_do_POST": "POST", "_push_post": "POST",
            "_do_PUT": "PUT", "_do_DELETE": "DELETE"}
 # Literals there that are no address of their own.
 NOT_KINDS = {("GET", "/session?"), ("POST", "/close"), ("POST", "/close-many"), ("POST", "/auto"),

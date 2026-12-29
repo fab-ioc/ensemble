@@ -79,6 +79,7 @@ class Resumes(unittest.TestCase):
         self.old_dir = chatroom.ROOMS_DIR
         chatroom.ROOMS_DIR = Path(self.temp.name) / "rooms"
         dashboard._RESUMES.clear()
+        dashboard.threads.po_rooms_changed()    # kept for 10 s: not those of the test before
         self.ptys: dict[str, FakePty] = {}
         self.patches = [
             mock.patch.object(dashboard.ptyrun, "get", lambda pid: self.ptys.get(pid)),
@@ -642,6 +643,39 @@ class Resumes(unittest.TestCase):
         status, out = self.post("/api/room/resume", {"roomId": "room-nope", "text": "x"})
         self.assertEqual(status, 404)
 
+    def test_the_answer_to_a_send_in_a_big_chat_is_small(self):
+        """ED-540: it names the chat (a page from before reads ``room.id``)
+        and leaves its messages out; each way keeps its other fields."""
+        room = self.room()
+        self.projects = [{"poRoomId": room["id"]}]
+        for i in range(60):
+            dashboard.chatroom.post_message(room["id"], "user", f"{i} " + "x" * 5000)
+        self.assertGreater(len(json.dumps(dashboard.chatroom.get_room(room["id"]))), 300_000)
+        path, rid, small = "/api/room/resume", room["id"], {"id": room["id"]}
+        with mock.patch.object(dashboard.Handler, "_start_or_resume_room",
+                               side_effect=dashboard.StartRoomError("refused")):
+            status, out = self.post(path, {"roomId": rid, "text": "held", "key": "big:1"})
+        self.assertEqual((status, out["error"], out["kept"], out["send"]["key"]), (400, "refused", True, "big:1"))
+        self.assertLess(len(json.dumps(out)), 5000)
+        spawned = self.handler()
+        with mock.patch.object(dashboard.Handler, "_resume_room_agent_pty", spawned._resume_room_agent_pty):
+            status, out = self.post(path, {"roomId": rid, "key": "big:1", "retry": True})
+            self.assertEqual((status, out["ok"], out["queued"], out["room"]), (200, True, 1, small))
+            self.assertLess(len(json.dumps(out)), 5000)
+            self.join()
+            status, out = self.post(path, {"roomId": rid, "text": "one more", "key": "big:2"})
+            self.assertEqual((status, out["ok"], out["send"]["key"], out["room"]), (200, True, "big:2", small))
+            self.assertTrue({"queued", "delivered"} & set(out), out)
+            self.assertLess(len(json.dumps(out)), 5000)
+            self.join()
+            status, out = self.post(path, {"roomId": rid, "text": "one more", "key": "big:2"})
+            self.assertEqual((status, out["duplicate"], out["send"]["key"]), (200, True, "big:2"))
+            status, out = self.post(path, {"roomId": rid})        # a resume without a text
+            self.assertEqual((status, out["ok"], out["room"]), (200, True, small))
+            self.assertLess(len(json.dumps(out)), 5000)
+        status, out = self.post(path, {"roomId": rid, "discard": True})
+        self.assertEqual((status, set(out)), (200, {"ok", "discarded"}))
+
     def test_the_same_key_is_taken_once(self):
         room = self.room()
         self.projects = [{"poRoomId": room["id"]}]
@@ -652,7 +686,7 @@ class Resumes(unittest.TestCase):
             self.assertTrue(self.post("/api/room/resume", body)[1].get("duplicate"))
         self.join()
         [(pid, lines)] = self.typed().items()
-        self.assertEqual(lines, ["\x1b[200~## Review comments (1)\n\n[point P1]\x1b[201~"])
+        self.assertEqual(lines, ["\x1b[200~## Review comments (1)\n\n[point P1 · main chat]\x1b[201~"])
 
     def test_the_same_key_after_a_refusal_is_a_retry_not_a_second_message(self):
         room = self.room()
@@ -665,14 +699,14 @@ class Resumes(unittest.TestCase):
             status, out = self.post("/api/room/resume", body)        # the page sends it again
             self.assertEqual((status, out["kept"]), (400, True))
         self.assertEqual([i["text"] for i in dashboard.pending_input(room["id"])["items"]],
-                         ["once please\n\n[point P1]"], "the same send was queued twice")
+                         ["once please\n\n[point P1 · main chat]"], "the same send was queued twice")
         spawned = self.handler()
         with mock.patch.object(dashboard.Handler, "_resume_room_agent_pty", spawned._resume_room_agent_pty):
             status, out = self.post("/api/room/resume", body)        # and again: it starts now
         self.assertEqual((status, out["queued"]), (200, 1))
         self.join()
         [(pid, lines)] = self.typed().items()
-        self.assertEqual(lines, ["\x1b[200~once please\n\n[point P1]\x1b[201~"])
+        self.assertEqual(lines, ["\x1b[200~once please\n\n[point P1 · main chat]\x1b[201~"])
         # A plain refusal with nothing held says so: the page keeps the text.
         with mock.patch.object(dashboard.Handler, "_start_or_resume_room",
                                side_effect=dashboard.StartRoomError("refused")):
@@ -700,11 +734,11 @@ class Resumes(unittest.TestCase):
             self.assertFalse(out.get("duplicate"), "the retry was waved off as a duplicate")
             self.join()
             self.assertEqual(self.starts, 2)
-            self.assertEqual(self.typed(), {"pty-claude-2": ["\x1b[200~still coming?\n\n[point P1]\x1b[201~"]})
+            self.assertEqual(self.typed(), {"pty-claude-2": ["\x1b[200~still coming?\n\n[point P1 · main chat]\x1b[201~"]})
             self.assertIsNone(dashboard.pending_input(room["id"]))
             # Delivered, the same key is a duplicate again: nothing goes in twice.
             self.assertTrue(self.post("/api/room/resume", body)[1].get("duplicate"))
-        self.assertEqual(self.typed(), {"pty-claude-2": ["\x1b[200~still coming?\n\n[point P1]\x1b[201~"]})
+        self.assertEqual(self.typed(), {"pty-claude-2": ["\x1b[200~still coming?\n\n[point P1 · main chat]\x1b[201~"]})
 
 
 class ThePage(unittest.TestCase):

@@ -129,7 +129,8 @@ def main() -> None:
     if mode == "restart":
         dashboard.load_restart_caches()
     elif mode == "cold":
-        warm_cache.path(dashboard.DASHBOARD_DIR).unlink(missing_ok=True)
+        for saved in (warm_cache.path, warm_cache.old_path):
+            saved(dashboard.DASHBOARD_DIR).unlink(missing_ok=True)
     server = dashboard.HubServer(("127.0.0.1", 0), dashboard.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
