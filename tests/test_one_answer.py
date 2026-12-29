@@ -197,6 +197,11 @@ def test_the_answers_are_those_each_page_got_before(hub, monkeypatch):
     rid = room["id"]
     for i in range(30):
         dashboard.chatroom.post_message(rid, "user", f"message {i} " + "x" * 200, to="all")
+    # The threads are read beside the first answer, which goes without them.
+    end = time.time() + 20
+    while "threads" not in (json.loads(_plain(f"{hub}/api/room?id={rid}")[2]).get("points") or {}):
+        assert time.time() < end, "the threads were never there"
+        time.sleep(0.05)
     for path in (f"/api/room?id={rid}", f"/api/room/channel?id={rid}", f"/api/room/thread?id={rid}&mid=1",
                  f"/api/point/refs?room={rid}&ids=P1", "/api/room?id=room-none", "/api/room", "/api/room/channel",
                  "/api/room/thread", "/api/point/refs"):
