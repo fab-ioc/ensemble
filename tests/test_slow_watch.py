@@ -50,7 +50,11 @@ class SlowWatch(unittest.TestCase):
         self.busy("reader room-1a2b3c /home/someone 77")
         words = slow_watch.look(0.3)
         self.assertNotIn("/", words)
-        self.assertNotRegex(words, r"1a2b3c|77")
+        self.assertNotRegex(words, r"1a2b3c|77|someone")
+        for name, said in (("cards-room-afa81b2c", "cards"), ("po-digest", "po-digest"), ("Thread-12 (run)", "thread"),
+                           ("room-1a2b3c4d", "thread"), ("warm-rooms", "warm-rooms"),
+                           ("service-check-acme-web", "service-check")):
+            self.assertEqual(slow_watch.kind(name), said)
 
     def test_a_system_that_does_not_tell_the_processor_time(self):
         self.busy("spinner")

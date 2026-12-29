@@ -8,8 +8,8 @@ few dozen lines at most. While nothing is slow it looks at one small dict twice
 a second.
 
 A line holds function names of the hub's own files, endpoints with their ids
-masked (hub_metrics.route_of) and thread names without digits: no chat text,
-no names, no paths.
+masked (hub_metrics.route_of) and the first two words of a thread's name:
+no chat text, no names, no paths.
 """
 from __future__ import annotations
 
@@ -74,6 +74,13 @@ def place(frame) -> str:
     return " < ".join(found)
 
 
+def kind(name: str) -> str:
+    """``cards`` for ``cards-room-1a2b3c4d``: the first two words of a
+    thread's name, before any id or other text put behind them."""
+    name = re.split(r"-?(?:room|proj)-[0-9a-f]", name.lower(), maxsplit=1)[0]
+    return re.match(r"[a-z_]*(?:-[a-z_]+)?", name)[0] or "thread"
+
+
 def look(look_s: float = LOOK_S, step_s: float = STEP_S) -> str:
     """Watch every thread for ``look_s``; the busiest in words."""
     me = threading.get_ident()
@@ -100,8 +107,7 @@ def look(look_s: float = LOOK_S, step_s: float = STEP_S) -> str:
             continue
         cpu, turns = after.get(t.native_id, (0.0, 0))
         cpu0, turns0 = before.get(t.native_id, (0.0, 0))
-        rows.append((cpu - cpu0, turns - turns0, whose.get(t.ident) or re.sub(r"[^a-z_-]+", " ", t.name.lower()).strip(),
-                     places.get(t.ident) or collections.Counter()))
+        rows.append((cpu - cpu0, turns - turns0, whose.get(t.ident) or kind(t.name), places.get(t.ident) or collections.Counter()))
     rows.sort(key=lambda r: (-r[0], -sum(r[3].values())))
     said = []
     for cpu, turns, who, at in rows[:THREADS_MAX]:

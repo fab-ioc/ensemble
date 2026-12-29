@@ -106,5 +106,5 @@ open for 2 s, the hub looks for 3 s at what every thread does and writes one
 long, then the busiest threads, each with its processor time, how often it got
 its turn, and the functions it was in most. Then it rests for a minute.
 Processor times need Linux; elsewhere the line has the functions only. It holds
-function names, endpoints with their ids masked and thread names without
-digits: no chat text, no names, no paths.
+function names, endpoints with their ids masked and the first two words of a
+thread's name: no chat text, no names, no paths.
