@@ -1,9 +1,11 @@
 """The documentation of a tidy-up (#539): everything still true is in it, each document read once."""
+import os
 import own_home  # noqa: F401  (first: this run gets its own home)
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -412,6 +414,21 @@ class Checks(unittest.TestCase):
             names = ["run.py", "sub/run.py:12", "gone.py", "LIMIT_MAX", "LIMIT_OLD", "git push", "<name>.py", "/nowhere/at/all"]
             self.assertEqual(tidy_check.missing(names, code=str(code)), {"gone.py", "LIMIT_OLD", "/nowhere/at/all"})
             self.assertEqual(tidy_check.missing(names, folders=[str(code)]), {"gone.py"})     # no code to look in: files only
+            here = ["run", "sub.run", "x.LIMIT_MAX", "LIMIT_MAX=5", "LIMIT_MAX: 7", "LIMIT_MAX()"]      # the name, not its value or module
+            no_name = ["93bf1be", "#ef4444", ".a-class", "v0.9.1", "sess/ED-4-x", "room-e325b967", "two words here", "--flag", "[data-x=y]"]
+            self.assertEqual(tidy_check.missing(here + no_name + ["LIMIT_OLD: 7"], code=str(code)), {"LIMIT_OLD: 7"})
+            if os.name != "nt":
+                self.assertEqual(tidy_check.missing([r"C:\Users\x\gone.py"], code=str(code)), set())        # on another computer
+
+    def test_a_thousand_names_are_looked_up_in_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "big.py").write_text("\n".join(f"name_{n} = {n}" for n in range(200_000)))
+            for a in (["init", "-q"], ["add", "."]):
+                subprocess.run(["git", "-C", d, *a], check=True)
+            t = time.monotonic()
+            gone = tidy_check.missing([f"lost_{n}" for n in range(1000)] + ["name_7"], code=d)
+            self.assertEqual(len(gone), 1000)               # none passed over because the search took too long
+            self.assertLess(time.monotonic() - t, 30)
 
 
 if __name__ == "__main__":

@@ -68,7 +68,7 @@
     if (s.proposal) return line('A tidy-up is ready. Nothing has changed yet.', btn('open', 'Look'));
     if (s.run && !s.run.emptied && now - s.run.at < 86400) return line('<b>Tidied up.</b>', btn('undo', 'Undo'));
     if (s.quiet) return line(`${plural(s.new, 'document')} ${s.run ? 'since the last tidy-up' : 'and no tidy-up yet'}.`,
-      btn('open', 'Tidy up…') + btn('later', 'Not now', null, 'quiet'));
+      btn('later', 'Not now', null, 'quiet'));
     return '';
   }
   const archOf = pid => { if (!ARCH.has(pid)) ARCH.set(pid, { open: false, q: '', rows: null, more: false, node: null, key: '' }); return ARCH.get(pid); };

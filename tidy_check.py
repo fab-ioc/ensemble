@@ -56,26 +56,56 @@ def named(text: str) -> list[str]:
     return [n.strip() for n in _NAMED.findall(text)]
 
 
+# Things in backticks that name nothing on the disk: a commit, a colour, a version,
+# a branch, a chat, a selector, a value.
+_NO_NAME = re.compile(r"[0-9a-f]{7,40}|#.*|v?\d[\w.%-]*|(?:sess|origin|refs)/.*|(?:room|proj|ask|msg)-?[0-9a-f:]\S*|\.[\w-]+|[\[&,|=+(].*|-+.*")
+
+
+def _core(n: str) -> str:
+    """What to look for: of ``name(...)``, ``name: value`` and ``NAME=value`` the
+    name, of a command its program when that is a file. "" when it names nothing."""
+    first = n.split()[0].rstrip(",;")
+    if " " in n and not re.match(r"[\w.-]+:$", first) and not re.search(r"[\\/]", first) and not _EXT.search(first):
+        return ""
+    if _NO_NAME.fullmatch(first):
+        return ""
+    first = re.sub(r"(?:\(.*|=.*|:(?!//|[\\/]).*|\[.*)$", "", first)
+    return first if len(first) >= 4 else ""
+
+
 def missing(names: Iterable[str], *, code: str = "", folders: Iterable[str] = ()) -> set[str]:
     """Those of ``names`` that are nowhere: not a file or folder of the project
     (``folders``) or its code, not a command, not a word in the code. A name that
     cannot be looked up counts as there."""
-    names = {n for n in names if len(n) >= 4 and not _HOLE.search(n)}
+    core = {n: _core(n) for n in names if len(n) >= 4 and not _HOLE.search(n)}
+    names = {n for n in core if core[n]}
     roots = [os.path.realpath(r) for r in (code, *folders) if r and os.path.isdir(r)]
     if not names or not roots:
         return set()
     files, words_known = _files(roots, code)
     base = {os.path.basename(f).lower() for f in files} | {os.path.basename(os.path.dirname(f)).lower() for f in files}
+    base |= {b.rsplit(".", 1)[0] for b in base if "." in b}     # a module is named without its .py
     ask = set()
     for n in names:
+        if os.name != "nt" and re.match(r"[A-Za-z]:[\\/]|%\w+%|~\\", n):
+            continue                                    # on another computer
         first = n.split()[0]                            # of a command, the program
         if re.match(r"(?:[a-z]+:)?//", n) or "@" in n or shutil.which(first) or _there(first, roots):
             continue
-        if re.split(r"[\\/]", first.rstrip("/\\"))[-1].split(":")[0].lower() not in base:
+        if re.split(r"[\\/]", core[n].rstrip("/\\"))[-1].lower() not in base:
             ask.add(n)
     if not words_known:                                 # no code to look in: only a file can be missing
         return {n for n in ask if _EXT.search(n) and " " not in n}
-    return ask - _grep(code, ask)
+    # of a.b.c the last word: the code writes it without its module
+    kinds = {b.rsplit(".", 1)[1] for b in base if "." in b}     # gone.py is a file here, module.name is not
+    word = {}
+    for n in ask:
+        c, last = core[n], core[n].split(".")[-1]
+        file = re.search(r"[\\/]", c) or "." in c and last.lower() in kinds and "(" not in n
+        if file or last.lower() not in base:
+            word[n] = c if file else last
+    found = _grep(code, set(word.values()))
+    return {n for n, w in word.items() if w not in found}
 
 
 def _there(n: str, roots: list[str]) -> bool:
@@ -106,18 +136,33 @@ def _files(roots: list[str], code: str) -> tuple[list[str], bool]:
     return out, git
 
 
+MAX_CODE = 200_000_000          # bytes of code looked through; past it nothing is called missing
+
+
 def _grep(code: str, names: Iterable[str]) -> set[str]:
-    """Those of ``names`` that stand somewhere in the code: one search for all."""
+    """Those of ``names`` that stand somewhere in the code. The files are read
+    once and searched in memory: ``git grep`` with a thousand names takes minutes."""
     names = list(names)
     if not names:
         return set()
     try:
-        p = subprocess.run(["git", "-C", code, "grep", "-h", "-o", "-I", "-F", "-f", "-"], timeout=60,
-                           input="\n".join(names).encode("utf-8"), capture_output=True)
+        p = subprocess.run(["git", "-C", code, "ls-files", "-z"], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return set(names)                               # not looked up: not called missing
-    if p.returncode not in (0, 1):
+    if p.returncode != 0:
         return set(names)
-    hits = set(p.stdout.decode("utf-8", "replace").split("\n")) - {""}
-    # the longest name at a place is the one shown: a shorter one inside it is there too
-    return {n for n in names if n in hits or any(n in h for h in hits)}
+    parts, size = [], 0
+    for f in p.stdout.split(b"\0"):
+        try:
+            with open(os.path.join(os.fsencode(code), f), "rb") as fh:
+                data = fh.read(5_000_000)
+        except OSError:                                 # deleted, or a folder (a submodule)
+            continue
+        if b"\0" in data[:8000]:
+            continue
+        size += len(data)
+        if size > MAX_CODE:
+            return set(names)
+        parts.append(data)
+    text = b"\n".join(parts)
+    return {n for n in names if n.encode("utf-8", "replace") in text}

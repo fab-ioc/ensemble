@@ -12825,8 +12825,11 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
         return 404, {"error": "not_found"}
     # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel);
     # title: the name a person reads (issue 79), new after a save that changed the heading
-    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
-                 "path": str(fp), "tidied": tidied_document(str(fp)), "title": readable_names.readable_name(
+    # tidied: only of a document in the archive of a tidy-up (#539)
+    put_away = tidied_document(str(fp))
+    return 200, {**({"tidied": put_away} if put_away else {}),
+                 "version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
+                 "path": str(fp), "title": readable_names.readable_name(
                      str(fp), is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns)}
 
 

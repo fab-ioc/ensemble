@@ -478,6 +478,12 @@ def group_of(x: dict) -> tuple[str, str]:
     return ("", x["area"] or _OTHER) if x["part"] in BY_AREA else (x["part"], "")
 
 
+def _beside(ln: dict, g: tuple[str, str], areas: set[str]) -> bool:
+    """Whether a line of the text is seen when the group ``g`` is judged or
+    written. What is practical for one subject stands with that subject."""
+    return ln["part"] == "works" and ln["area"] in areas or ln["part"] == "work" if g[0] == "work" else group_of(ln) == g
+
+
 def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, list[str]]) -> None:
     """The verdict of every statement in ``said`` that has none (``v`` ""). ``lost``: {id: names that were not found}."""
     groups: dict[tuple, list[str]] = {}
@@ -490,7 +496,7 @@ def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, 
     systems, jobs, got = {}, [], {}
     for g, ids in groups.items():
         ids.sort(key=lambda i: (said[i]["area"], said[i]["at"]))
-        old = _old_lines(said, lambda x, g=g: group_of(x) == g)
+        old = _old_lines(said, lambda x, g=g, near={said[i]["area"] for i in ids}: _beside(x, g, near))
         for k in range(0, len(ids), GROUP_MAX):
             some = ids[k:k + GROUP_MAX]
             system = _JUDGE_SYSTEM.replace("{old}", _JUDGE_OLD if old else "") + "\n\n" + shared + "\n\n" + old \
@@ -570,11 +576,14 @@ _WRITE_SYSTEM = (
     "written. Join sources that say the same or belong closely together, at most 5 in a line; do not pile up unlike things. "
     "why = the reason, short, only when a source gives one. "
     "Never write a password, key or token. Never write an id into the text.{more}")
-_WRITE_PARTS = {"": "decision (what the owner or the team decided, a rule) or works (how it works, a limit, a pitfall)"}
+_WRITE_PARTS = {"": "decision (what the owner or the team decided, a rule) or works (how it works, a limit, a pitfall)",
+                "work": "work (EVERY newcomer needs it before the first change, whatever the work is about: how to set up, run, test, check and "
+                        "release the whole, the rules of working here, where the main folders and tools are) or works (needed only by "
+                        "who works on that one subject: its files, its own tests and tools). Few lines are work: at most 6 of 70 sources"}
 _WRITE_MORE = {
     "is": " This part says what the project is, for whom, and where it goes.",
     "plan": " This part is the plan now: the tasks not finished (T ids, with their state), what comes next, in that order. Every T id is named too.",
-    "work": " This part says where things are, and how to run, test, check, release and repair. Begin with what somebody needs on the first day.",
+    "work": " These sources say where things are, and how to run, test, check, release and repair.",
     "open": " This part lists what is open: each text is one question, with what the sources say on each side."}
 _WRITE_OLD = " The lines under ALREADY THERE stay as they are: do not write them again."
 _CHECK_SYSTEM = (
@@ -603,7 +612,8 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
     jobs, meta = [], []
     for g, ids in groups.items():
         ids = sorted(ids, key=lambda i: (said[i]["part"], said[i]["area"], said[i]["at"])) + (list(t) if g[0] == "plan" else [])
-        there = [ln["text"] for ln in lines if (("", ln["area"]) if ln["part"] in BY_AREA else (ln["part"], "")) == g]
+        near = {said[i]["area"] for i in ids if i in said}
+        there = [ln["text"] for ln in lines if _beside(ln, g, near)]
         system = _WRITE_SYSTEM.replace("{parts}", _WRITE_PARTS.get(g[0]) or f"{g[0]}, always").replace(
             "{more}", _WRITE_MORE.get(g[0], "") + (_WRITE_OLD if there else ""))
         for k in range(0, len(ids), WRITE_N):
@@ -621,8 +631,14 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
                 ids = [i for i in dict.fromkeys(re.findall(r"\b[A-Z]\d+[a-z]?\b", f[1])) if i in here]
                 if len(f) < 3 or not ids or not f[2]:
                     continue
-                part = g[0] or (f[0].lower() if f[0].lower() in BY_AREA else said[ids[0]]["part"])
-                fresh.append({"part": part, "area": g[1], "text": _line(tidy_check.clean(f[2]))[:900],
+                part, area = f[0].lower(), g[1]
+                if g[0] == "work":                      # for everybody, or with its subject
+                    part = "work" if part == "work" else "works"
+                    of = [said[i]["area"] or _OTHER for i in ids]
+                    area = max(of, key=of.count) if part == "works" else ""
+                elif g[0] or part not in BY_AREA:
+                    part = g[0] or said[ids[0]]["part"]
+                fresh.append({"part": part, "area": area, "text": _line(tidy_check.clean(f[2]))[:900],
                               "why": _why(f[3]) if len(f) > 3 else "", "from": ids})
                 here -= set(ids)
 
@@ -650,8 +666,35 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
     n = max((int(ln["id"][1:]) for ln in lines if ln["id"][0] == "N"), default=0)
     for ln in fresh:
         n += 1
-        lines.append({"id": f"N{n}", **ln})
+        ln["id"] = f"N{n}"
+    _agree(fresh, [ln for ln in (*lines, *fresh) if ln["part"] == "work"], said, runs)
+    lines += [{"id": ln.pop("id"), **ln} for ln in fresh]
     return whole
+
+
+_AGREE_SYSTEM = (
+    "You check lines of a project's documentation against its general rules. " + _MATERIAL + "\nYou get RULES (id | words) and LINES "
+    "(id | words). Answer only for a line that tells its reader to do what a rule forbids, or to do it in a way that a rule has "
+    "replaced (another command, tool or place): line id | rule id | the line as it must read now, every other fact kept, "
+    "commands in backticks. When there is none: none | none")
+
+
+def _agree(fresh: list[dict], rules: list[dict], said: dict[str, dict], runs: Runs) -> None:
+    """A practical line of one subject never contradicts a general rule: they
+    were judged apart, and an old document names yesterday's command."""
+    by = {ln["id"]: ln for ln in fresh if ln["part"] in BY_AREA and "`" in ln["text"] and any(said.get(i, {}).get("part") == "work" for i in ln["from"])}
+    rule = {ln["id"]: ln for ln in rules}
+    if not by or not rule:
+        return
+    system = _AGREE_SYSTEM + "\n\nRULES\n" + "\n".join(f"{i} | {_said(ln)}" for i, ln in rule.items())
+    ids = list(by)
+    for text in runs.many("checking", [(WRITER, "LINES\n" + "\n".join(f"{i} | {by[i]['text']}" for i in ids[k:k + 150]), system)
+                                       for k in range(0, len(ids), 150)], warm=True):
+        for f in _rows(text, 3):
+            ln = by.get(f[0])
+            if ln and len(f) == 3 and f[1] in rule and len(ln["text"]) * 0.4 < len(f[2]) < len(ln["text"]) * 2 + 80:
+                ln["text"] = _line(tidy_check.clean(f[2]))[:900]
+                ln["from"] = [*ln["from"], *(i for i in rule[f[1]]["from"][:1] if i not in ln["from"])]
 
 
 def _whole(i: str, x: dict) -> dict:
@@ -659,7 +702,8 @@ def _whole(i: str, x: dict) -> dict:
     if i.startswith("T"):
         return {"part": "plan", "area": "", "text": f"{x['kind']}: {x['text']}", "why": "", "from": [i]}
     text = f"{x['ask']} The source says: {x['text']}" if x.get("ask") else x["text"]
-    return {"part": x["part"], "area": x["area"] if x["part"] in BY_AREA else "", "text": text, "why": x.get("why", ""), "from": [i]}
+    part = "works" if x["part"] == "work" else x["part"]
+    return {"part": part, "area": (x["area"] or _OTHER) if part in BY_AREA else "", "text": text, "why": x.get("why", ""), "from": [i]}
 
 
 # --- the text, from its lines and back ------------------------------------------------------

@@ -340,6 +340,32 @@ class Proposal(_Hub):
         tidy.undo(str(self.home), str(self.docs))
         self.assertTrue((self.docs / "#1 Inbox.md").exists())
 
+    def test_a_new_agent_is_pointed_to_the_documentation(self):
+        self.assertEqual(tidy_hub.start_note(self.project), "")             # none yet
+        self.assertEqual(tidy_hub.start_note(None), "")
+        self.prepared()
+        self.assertEqual(tidy_hub.start_note(self.project), "")             # not approved yet
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        task, po = tidy_hub.start_note(self.project), tidy_hub.start_note(self.project, po=True)
+        for note in (task, po):
+            self.assertIn(str(self.home / "ROADMAP.md"), note)
+            self.assertRegex(note, r"down to “[^”]+” \(about [\d,]+ tokens\)")
+            self.assertRegex(note, r"all of it is about [\d,]+ tokens")
+        self.assertIn("Do not change it", task)
+        self.assertIn("never write it anew", po)
+        self.assertIn(po, dashboard.made_po_first_input(self.project))
+        tidy.undo(str(self.home), str(self.docs))
+        self.assertEqual(tidy_hub.start_note(self.project), "")
+
+    def test_an_archived_document_says_why_it_is_there(self):
+        self.prepared()
+        tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        row = next(r for r in tidy.archived(str(self.docs)) if not r["replaced"])
+        said = dashboard.tidied_document(row["path"])
+        self.assertEqual((said["projectId"], said["run"], said["rel"], said["reason"]), (self.pid, row["run"], row["rel"], row["reason"]))
+        self.assertIsNone(dashboard.tidied_document(str(self.docs / "#3 Inbox now.md")))
+        self.assertIsNone(dashboard.tidied_document(str(self.home / "Archive" / "other" / "x.md")))
+
     def test_an_approval_of_something_else_than_what_is_kept_is_refused(self):
         self.prepared()
         seen = tidy_hub.proposal(self.pid)["digest"]
