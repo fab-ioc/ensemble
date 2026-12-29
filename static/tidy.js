@@ -65,6 +65,8 @@
     const now = Date.now() / 1000;
     if (s.running) return line(RUNS[s.running] || 'Working…', btn('open', 'Show'));
     if (s.last && s.last.error && now - s.last.at < 600) return line(h(s.last.error), btn('open', 'Show'), true);
+    const bad = s.last && s.last.emptied && now - s.last.at < 600 ? s.last.emptied.problems : [];
+    if (bad.length) return line(`Not deleted from the archive: ${bad.slice(0, 3).map(h).join('; ')}${bad.length > 3 ? `; ${num(bad.length - 3)} more` : ''}.`, '', true);
     if (s.proposal) return line('A tidy-up is ready. Nothing has changed yet.', btn('open', 'Look'));
     if (s.run && !s.run.emptied && now - s.run.at < 86400) return line('<b>Tidied up.</b>', btn('undo', 'Undo'));
     if (s.quiet) return line(`${plural(s.new, 'document')} ${s.run ? 'since the last tidy-up' : 'and no tidy-up yet'}.`,
@@ -261,7 +263,7 @@
   function doneHtml(l) {
     const r = l.run || {};
     const list = (words, xs) => xs && xs.length ? `<p>${words}</p><ul>${xs.slice(0, 50).map(x => `<li>${h(x.rel ? `${x.rel}: ${x.why}` : x)}</li>`).join('')}</ul>${xs.length > 50 ? `<p class="td-why">${num(xs.length - 50)} more</p>` : ''}` : '';
-    if (l.kind === 'undo') return `<p>Everything is back in its place.</p>${list('Left as they are:', r.skipped)}${list('To look at:', r.problems)}`;
+    if (l.kind === 'undo') return `<p>${(r.problems || []).length ? 'Undone, but not everything is back in its place.' : 'Everything is back in its place.'}</p>${list('Left as they are:', r.skipped)}${list('To look at:', r.problems)}`;
     return `<p><b>Tidied up.</b> ${plural(r.archived, 'document')} went to the archive${r.written ? ', and the Roadmap has the documentation' : ''}.</p>`
       + list('Left where they are, because they changed meanwhile:', r.skipped) + list('To look at:', r.problems);
   }
@@ -320,7 +322,8 @@
     const left = group('dec', 'Decisions', p.decisions, d => row(`${md(d.text, up(p))}${d.at ? ` (${day(d.at)})` : ''}`,
       `${h(d.why)}${d.note || d.now ? `: ${md(d.note || d.now, up(p))}` : ''}${by(d, p)}`, btn('true', 'Still true', { id: d.id }), false, d.id))
       + group('part', 'Documents, a part is taken over', partial(p), i => docName(i, `${plural(i.taken, 'statement')} ${i.taken === 1 ? 'goes' : 'go'} in, ${num(i.gone)} ${i.gone === 1 ? 'is' : 'are'} obsolete`))
-      + group('none', 'Documents, nothing left to take over', spent(p), i => docName(i, h(i.reason) || (i.gone ? plural(i.gone, 'obsolete statement') : '')));
+      + group('none', 'Documents, nothing left to take over', spent(p), i => docName(i, h(i.reason) || (i.gone ? plural(i.gone, 'obsolete statement') : '')))
+      + group('said', 'Messages with no lasting decision', p.none, d => row(`${md(d.text, up(p))}${d.at ? ` (${day(d.at)})` : ''}`, '', btn('true', 'Still true', { id: d.id }), false, d.id));
     if (!left) return '<div class="td-doc"><p>Nothing is obsolete.</p></div>';
     return `<div class="td-split${D.one ? ' one' : ''}"><div>${left}</div><div>${pickedHtml(p)}</div></div>`;
   }
@@ -352,7 +355,9 @@
     const open = p.questions.filter(q => q.state !== 'written').length;
     const warn = (k, words, xs) => xs.length ? `<details data-k="${k}"${D.open.has(k) ? ' open' : ''}><summary>${words}</summary><ul>${xs.map(x => `<li>${h(x)}</li>`).join('')}</ul></details>` : '';
     const warns = warn('missing', `${plural(p.missing.length, 'statement')} that still ${p.missing.length === 1 ? 'holds is' : 'hold are'} not in the text`, p.missing)
-      + warn('notfound', `${plural(p.notfound.length, 'file or command', 'files or commands')} in the text could not be found`, p.notfound.map(x => typeof x === 'string' ? x : x.name || JSON.stringify(x)));
+      + warn('notfound', `${plural(p.notfound.length, 'file or command', 'files or commands')} in the text could not be found`, p.notfound.map(x => typeof x === 'string' ? x : x.name || JSON.stringify(x)))
+      + warn('unread', `${plural(p.unread.length, 'file')} could not be read this time and ${p.unread.length === 1 ? 'is' : 'are'} read again at the next tidy-up`, p.unread)
+      + warn('masked', `${plural(p.masked.length, 'line')} may hold a password. The word was taken out: look at ${p.masked.length === 1 ? 'it' : 'them'}`, p.masked);
     const say = D.said || (waits ? 'An answer is being written' : 'Nothing has changed yet' + (open ? `. ${plural(open, 'question')} open` : ''));
     return head(`Tidy up ${h(p.title || nameOf(D.pid))}`, day(p.at))
       + `<div class="td-tabs" role="tablist">${tabs.map(([k, w]) => `<button type="button" role="tab" id="td-t-${k}" aria-selected="${k === D.tab}" aria-controls="td-panel" tabindex="${k === D.tab ? 0 : -1}" data-td="tab" data-k="${k}">${w}</button>`).join('')}</div>`

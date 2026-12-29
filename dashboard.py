@@ -10416,6 +10416,12 @@ def _files_protected(rel: str, full: str) -> None:
         raise FileOpRefused(403, "protected", why)
 
 
+def _files_not_in_archive(full: str) -> None:
+    """Nothing new is put into what a tidy-up put away."""
+    if why := protected_paths.in_archive(full, protected_places()):
+        raise FileOpRefused(403, "protected", why)
+
+
 def _files_exists_refusal(rel: str, full: str) -> FileOpRefused:
     what = "A folder" if os.path.isdir(full) else "A file"
     return FileOpRefused(409, "exists", f"{what} named “{rel.rsplit('/', 1)[-1]}” is already there.")
@@ -10423,6 +10429,7 @@ def _files_exists_refusal(rel: str, full: str) -> FileOpRefused:
 
 def files_upload_check(home: str, rel: str, full: str, overwrite: bool) -> None:
     """Before the body is read: may a file land at ``rel``?"""
+    _files_not_in_archive(full)
     _files_parent_dirs(home, rel)
     if os.path.lexists(full) and (not overwrite or os.path.isdir(full)):
         raise _files_exists_refusal(rel, full)
@@ -10465,6 +10472,7 @@ def files_upload_commit(proj: dict, home: str, rel: str, full: str, tmp: str, ov
 def files_mkdir(proj: dict, home: str, path) -> dict:
     with file_history.lock(home):
         rel, full = files_path(home, path)
+        _files_not_in_archive(full)
         _files_parent_dirs(home, rel)
         _files_snapshot(proj, home, "mkdir", before=True)
         if os.path.isdir(full):
@@ -10487,6 +10495,7 @@ def files_move(proj: dict, home: str, src, dst, overwrite: bool = False) -> dict
         if not os.path.lexists(ffull):
             raise FileOpRefused(404, "not_found", f"“{frel}” is not there any more.")
         _files_protected(frel, ffull)            # moved away, the PO would not find it
+        _files_not_in_archive(tfull)
         is_dir = os.path.isdir(ffull) and not os.path.islink(ffull)
         fl, tl = frel.lower().split("/"), trel.lower().split("/")
         try:

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import quote
 
@@ -99,6 +100,26 @@ class Screens(test_tidy_hub._Hub):
         self.press(t, ".td-dlg [data-td=undo]")
         self.says(t, "Everything is back in its place.")
         self.assertTrue((self.docs / "#5 Speed.md").exists())
+
+    def test_what_was_left_out_or_went_wrong_is_said(self):
+        self.doc("#5 Speed.md", "The password: Sonnenschein opens it")
+        real = tidy_hub.proposal
+        with_none = lambda pid: (lambda p: p and {**p, "unread": ["README.md"], "said": {**p["said"], "P9": {
+            **next(iter(p["said"].values())), "text": "Thanks a lot", "label": "P9", "rel": "", "v": "out", "reason": "none", "by": ""}}})(real(pid))
+        self.assertEqual(self.prepared(self.model)["error"], "")
+        with mock.patch.object(tidy_hub, "proposal", with_none):
+            t = self.tree()
+            self.press(t, ".td-note [data-td=open]")
+            self.says(t, "1 file could not be read this time")
+            self.says(t, "1 line may hold a password")
+            self.press(t, "#td-t-out")
+            self.says(t, "Messages with no lasting decision")
+            self.says(t, "Thanks a lot")
+        page = lambda last: self.b.ev(t, "(async () => { const g = window.fetch; window.fetch = async (...a) => { const r = await g(...a); if (!/api\\/tidy\\?/.test(String(a[0].url || a[0]))) return r;"
+                                         f" const s = await r.json(); return new Response(JSON.stringify({{...s, proposal: null, running: '', last: {{at: Date.now() / 1000 + 5, error: '', ...{json.dumps(last)}}}}}), "
+                                         "{status: 200, headers: {'Content-Type': 'application/json'}}); }; WS_VIEWS.forEach(v => tidyDocs.load(v)); return 1; })()")
+        page({"kind": "empty", "emptied": {"deleted": 0, "stayed": 0, "problems": ["a.md: Permission denied"]}})
+        self.says(t, "Not deleted from the archive: a.md: Permission denied.", "document.querySelector('.td-note')")
 
     def test_stop_ends_the_run_and_leaves_everything(self):
         self.doc("#5 Speed.md")

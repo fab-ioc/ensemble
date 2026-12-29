@@ -305,7 +305,7 @@ def read(docs: list[dict], notes: dict[str, list], areas: list[str], runs: Runs)
     def one(batch: list) -> int:
         word = hashlib.sha256("".join(b[0] for b in batch).encode()).hexdigest()[:12]   # no text can hold its own
         prompt = "\n\n".join([f"K is {word}\n{_numbered(areas)}",
-                              *(f"<doc {n} {word}>\n{f} ({day})\n{t}\n</doc {n} {word}>" for n, (_k, f, t, day) in enumerate(batch, 1))])
+                              *(f"<doc {n} {word}>\n{tidy_check.clean(f)} ({day})\n{t}\n</doc {n} {word}>" for n, (_k, f, t, day) in enumerate(batch, 1))])
         try:
             got = runs.one(WRITER if batch[0][0] in live else READER, prompt, _READ_SYSTEM, 420, keep=False)
         except Stopped as e:
@@ -409,6 +409,16 @@ def _old_lines(said: dict[str, dict], keep: Callable[[dict], bool] = lambda x: T
     return "THE DOCUMENTATION AS IT IS\n" + "\n".join(rows) + "\n\n" if rows else ""
 
 
+_AGAIN = "JUDGE THESE, every one of them: "        # other words than before: the same question would get the remembered answer
+_OWNER = re.compile(r"\bP\d|(?:^|; )(?:said in |answered(?! by\b))")       # how :func:`_cite` names the owner's words
+_WHICH = "Which holds: what the owner decided, or what is written since?"
+
+
+def _owned(i: str, x: dict | None) -> bool:
+    """Whether the statement ``i`` is the owner's word: a message, an answer, or an earlier line that cites one."""
+    return i[0] in "PC" or bool(x and _OWNER.search(x.get("cites") or ""))
+
+
 def judge_decisions(decisions: list[dict], said: dict[str, dict], areas: list[str], runs: Runs) -> None:
     """Put a verdict for each of ``decisions`` into ``said``; an earlier line that one of them changes goes out."""
     if not decisions:
@@ -418,15 +428,15 @@ def judge_decisions(decisions: list[dict], said: dict[str, dict], areas: list[st
         + "SAID AND ANSWERED\n" + "\n".join(f"{d['id']} | {_day(d['at'])} | {tidy_check.clean(_line(d['text']))[:2500]}" for d in decisions)
     by, got = {d["id"]: d for d in decisions}, {}
 
-    def ask(ids: list[str]) -> None:
-        jobs = [(WRITER, "JUDGE THESE: " + " ".join(ids[i:i + JUDGE_N]), system) for i in range(0, len(ids), JUDGE_N)]
+    def ask(ids: list[str], these: str = "JUDGE THESE: ") -> None:
+        jobs = [(WRITER, these + " ".join(ids[i:i + JUDGE_N]), system) for i in range(0, len(ids), JUDGE_N)]
         for text in runs.many("deciding", jobs, warm=True):
             for f in _rows(text, 6):
                 if len(f) > 1 and (f[0] in by or f[0] in said) and _verdict_ok(f, by, said):
                     got[f[0]] = f
     ask(list(by))
     if left := [i for i in by if i not in got]:
-        ask(left)
+        ask(left, _AGAIN)
     for i, f in got.items():
         if i in by:
             d = by[i]
@@ -457,7 +467,7 @@ def _verdict_ok(f: list[str], by: dict, said: dict) -> bool:
     if f[0] in by:
         return v == "none" or (v == "in" and len(f) >= 5 and bool(f[4])) or (
             v == "out" and len(f) >= 3 and f[2] != f[0] and (_later(f[2], f[0], by) if f[2] in by else f[2] in said))
-    return v == "out" and len(f) >= 3 and f[2] in by
+    return v == "out" and len(f) >= 3 and f[2] in by and (f[2][0] != "A" or not _owned(f[0], said[f[0]]))
 
 
 def _later(a: str, b: str, by: dict) -> bool:
@@ -556,8 +566,8 @@ def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, 
             systems.update(dict.fromkeys(some, system))
             jobs += [some[n:n + JUDGE_N] for n in range(0, len(some), JUDGE_N)]
 
-    def ask(jobs: list[list[str]]) -> None:
-        for ids, text in zip(jobs, runs.many("judging", [(WRITER, "JUDGE THESE: " + " ".join(ids), systems[ids[0]]) for ids in jobs], warm=True)):
+    def ask(jobs: list[list[str]], these: str = "JUDGE THESE: ") -> None:
+        for ids, text in zip(jobs, runs.many("judging", [(WRITER, these + " ".join(ids), systems[ids[0]]) for ids in jobs], warm=True)):
             here = set(ids)
             for f in _rows(text, 5):
                 if f[0] in here and _judged_ok(f, said) or f[0].startswith("L") and said.get(f[0], {}).get("v") == "in" and _old_ok(f, said):
@@ -568,7 +578,7 @@ def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, 
         if i not in got:
             left.setdefault(s, []).append(i)
     if left:
-        ask([ids[n:n + JUDGE_N] for ids in left.values() for n in range(0, len(ids), JUDGE_N)])
+        ask([ids[n:n + JUDGE_N] for ids in left.values() for n in range(0, len(ids), JUDGE_N)], _AGAIN)
     for i in systems:
         f, x = got.get(i, [i, "in"]), said[i]           # never judged: it goes in
         x["v"] = f[1].lower()
@@ -580,7 +590,10 @@ def judge(said: dict[str, dict], tasks: list[dict], runs: Runs, lost: dict[str, 
             x.update(v="in", part="open", by=f[2] if len(f) > 3 and f[2] in said else "", ask=_line(f[-1])[:400])
     for i, f in got.items():
         if i.startswith("L"):
-            if f[1].lower() == "change":
+            if (f[1].lower() == "change" or f[2].lower() == "replaced") and _owned(i, said[i]) \
+                    and not _owned(b := f[2] if f[1].lower() == "change" else f[3], said[b]):
+                said[i].update(part="open", ask=_WHICH, by=b, change=b)     # a document does not undo the owner's word
+            elif f[1].lower() == "change":
                 said[i]["change"] = f[2]
             else:
                 said[i].update(v="out", reason=f[2].lower(), by=f[3] if len(f) > 3 else "", note=_line(f[4])[:200] if len(f) > 4 else "")
@@ -697,7 +710,7 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
     named = {i for ln in fresh for i in ln["from"]}
     again = [(g, left) for g, some in meta if (left := [i for i in some if i not in named])]
     if again:
-        take(runs.many("writing", [(WRITER, f"SUBJECT: {HEAD.get(g[0]) or g[1]}\n\nSOURCES\n" + "\n".join(map(row, left)),
+        take(runs.many("writing", [(WRITER, f"SUBJECT: {HEAD.get(g[0]) or g[1]}\n\nSOURCES, name every one of them\n" + "\n".join(map(row, left)),
                                     next(j[2] for m, j in zip(meta, jobs) if m[0] == g)) for g, left in again]), again)
     # does each line say what its sources say?
     joined = [ln for ln in fresh if any(i in said for i in ln["from"])]
@@ -744,6 +757,13 @@ _JOIN_SYSTEM = (
     "is not about its subject, commands in backticks")
 
 
+_LOST_SYSTEM = (
+    "You check corrections in a project's documentation. " + _MATERIAL + "\nYou get each line: its id | BEFORE: what it said, NOW: "
+    "what it says, HOLDS: newer lines that caused the correction. When BEFORE told something that matters (a rule, a number, a name, a "
+    "condition, an exception; not another wording) that is NOT in NOW, and no line under HOLDS says it is otherwise now, answer: "
+    "id | what is lost. What HOLDS changes is not lost. When nothing is lost in all of them, answer: none | none")
+
+
 def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Runs) -> None:
     """No line of the text contradicts another one or says it again. They were judged by
     subject, and the same thing is told in several. ``lines``: all, ``fresh`` those that are new."""
@@ -752,11 +772,14 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
         return
     by = {ln["id"]: ln for ln in lines}
 
+    def decided(ln: dict) -> float:
+        """When the owner last decided what the line says; 0 when nobody did."""
+        return max((said.get(i, {}).get("at") or 1 for i in ln["from"] if _owned(i, said.get(i))), default=0)
+
     def row(ln: dict) -> str:
         at = max((said[i]["at"] or 0 for i in ln["from"] if i in said), default=0)
-        owner = any(i[0] in "PC" for i in ln["from"]) or re.search(r"\bP\d", ln.get("cites") or "")
         return f"{ln['id']} | {HEAD[ln['part']]} | {time.strftime('%Y-%m-%d %H:%M', time.localtime(at)) if at else ''}" \
-            f"{', decided by the owner' if owner else ''} | {_said(ln)}"
+            f"{', decided by the owner' if decided(ln) else ''} | {_said(ln)}"
 
     def fits(ln: dict, text: str) -> bool:
         return len(ln["text"]) * 0.3 < len(text) < len(ln["text"]) * 2 + 80 \
@@ -770,7 +793,15 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
         for f in _rows(text, 4):
             if len(f) > 2 and f[0] in by and f[1] in by and f[0] != f[1] and not any(i[0] == "T" for i in by[f[0]]["from"]):
                 found.setdefault(f[0], {}).setdefault(f[1], f[2:])
+    for i, hits in found.items():                       # the owner's word gives way only to a later one of the owner
+        for o, f in list(hits.items()):
+            if decided(by[i]) > decided(by[o]) and f[0].lower() != "ask":
+                if f[0].lower() == "said" or "open" in (by[i]["part"], by[o]["part"]):
+                    del hits[o]                         # both stay
+                else:
+                    hits[o] = ["ask", _WHICH]
     gone: set[str] = set()
+    was: dict[str, tuple[dict, list[dict]]] = {}        # corrected: {id: (the line before, the lines that hold)}
 
     def drop(ln: dict, other: dict, reason: str) -> None:
         gone.add(ln["id"])
@@ -778,6 +809,11 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
         for i in ln["from"]:
             if i in said and i not in other["from"]:
                 said[i].update(v="out", reason=reason, by=held, note=other["text"][:200] if reason == "replaced" else "")
+
+    def correct(ln: dict, text: str, others: list[dict]) -> None:
+        was[ln["id"]] = ({**ln}, others)
+        ln["text"] = text
+        cite(ln, others)
 
     def cite(ln: dict, others: Iterable[dict]) -> None:
         ln.pop("cites", None)                           # an earlier line keeps its own: they are with its source
@@ -798,15 +834,14 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
         elif words:
             o, text = next((o, _line(tidy_check.clean(" | ".join(f)))[:900]) for o, f in words.items())
             if fits(ln, text):
-                ln["text"] = text
-                cite(ln, [by[o]])
+                correct(ln, text, [by[o]])
         else:
             o, f = next(iter(hits.items()))
             q = _line(tidy_check.clean(f[1]))[:300] if len(f) > 1 else ""
             src = next((x for x in ln["from"] if x in said), "")
             if len(q) > 8 and src and "T" not in {x[0] for x in by[o]["from"]} and not re.search(r"\b[NL]\d+\b", q):
                 said[src]["ask"] = q
-                ln.update(part="open", area="", why="", text=f"{q} One source says: {ln['text']} Another says: {by[o]['text']}"[:1800])
+                ln.update(part="open", area="", why="", text=f"{q} One source says: {_said(ln)} Another says: {_said(by[o])}")
                 cite(ln, [])
                 ln["from"] = list(dict.fromkeys([*ln["from"], *by[o]["from"]]))
                 gone.add(o)
@@ -817,9 +852,28 @@ def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Ru
             for f in _rows(text, 2):
                 if f[0] in todo and fits(todo[f[0]][0], f[1]):
                     ln, others = todo[f[0]]
-                    ln["text"] = _line(tidy_check.clean(f[1]))[:900]
-                    cite(ln, others)
-    lines[:] = [ln for ln in lines if ln["id"] not in gone]
+                    correct(ln, _line(tidy_check.clean(f[1]))[:900], others)
+    was = {i: x for i, x in was.items() if i not in gone}
+    # does each corrected line still tell what it told? If not, both stand
+    rows = [f"{i} | BEFORE: {before['text']}\n  NOW: {by[i]['text']}\n" + "\n".join(f"  HOLDS: {_said(o)}" for o in others)
+            for i, (before, others) in was.items()]
+    lost: set[str] = set()
+    for text in runs.many("checking", [(READER, "\n\n".join(rows[k:k + 40]), _LOST_SYSTEM) for k in range(0, len(rows), 40)]):
+        lost |= {f[0] for f in _rows(text, 2) if f[0] in was}
+    n = max((int(ln["id"][1:]) for ln in lines if ln["id"][0] == "N"), default=0)
+    out = []
+    for ln in lines:
+        if ln["id"] in gone:
+            continue
+        out.append(ln)
+        if ln["id"] in lost:
+            before, others = was[ln["id"]]
+            n += 1
+            out.append({"id": f"N{n}", "part": ln["part"], "area": ln["area"], "text": ln["text"], "why": "",
+                        "from": list(dict.fromkeys(o["from"][0] for o in others))})
+            ln.clear()
+            ln.update(before)
+    lines[:] = out
 
 
 def _whole(i: str, x: dict) -> dict:
@@ -879,7 +933,7 @@ def cites(ln: dict, p: dict) -> str:
     if ln.get("cites") is not None:
         return ln["cites"]
     up = quote(os.path.basename(p["docs"])) + "/"
-    return "; ".join([c for c in dict.fromkeys(_cite(i, p["said"].get(i), up) for i in ln["from"]) if c][:3])
+    return "; ".join([c for c in dict.fromkeys(_cite(i, p["said"].get(i), up) for i in sorted(ln["from"], key=lambda i: not _owned(i, p["said"].get(i)))) if c][:3])
 
 
 def _md(ln: dict, p: dict) -> str:

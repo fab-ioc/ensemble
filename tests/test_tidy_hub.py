@@ -219,6 +219,27 @@ class Page(_Hub):
         self.do("undo")
         self.assertIn("emptied", self.end()["last"]["error"])
 
+    def test_neither_empty_nor_approve_runs_beside_another_job(self):
+        self.doc("#1 Inbox.md")
+        self.prepared()
+        seen = self.get()["proposal"]["digest"]
+        with mock.patch.object(tidy_hub, "status", return_value={"running": "answers"}):
+            with self.assertRaisesRegex(tidy.Refused, "Wait until"):
+                tidy_hub.act(self.project, "empty", {})
+            with self.assertRaisesRegex(tidy.Refused, "being changed"):
+                tidy_hub._may_approve(self.pid, seen)
+        with mock.patch.object(tidy_hub, "status", return_value={"running": ""}):
+            tidy_hub._may_approve(self.pid, seen)
+            with mock.patch.object(tidy_hub, "_waiting", return_value=True), self.assertRaisesRegex(tidy.Refused, "being changed"):
+                tidy_hub._may_approve(self.pid, seen)
+
+    def test_an_answer_is_kept_without_its_password(self):
+        self.doc("#1 Inbox.md")
+        self.prepared()
+        self.do("answer", seen=self.get()["proposal"]["digest"], n=0, text="The password: hunter22x")
+        self.end()
+        self.assertNotIn("hunter22x", json.dumps(tidy_hub.proposal(self.pid)) + tidy_hub._file(self.pid, "-answers").read_text())
+
     def test_the_quiet_line_and_not_now(self):
         with mock.patch.object(tidy_hub, "QUIET_FROM", 3):
             for i in range(2):

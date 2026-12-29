@@ -101,6 +101,16 @@ def _item_forms(places: Iterable[tuple[str, str]]) -> list[tuple[str, set[str]]]
     return forms
 
 
+_PUT_AWAY = "The archive holds the documents that a tidy-up put away. Only “Empty…” at the archive, under Documents, deletes them."
+
+
+def in_archive(path: str, places: Iterable[tuple[str, str]]) -> str:
+    """Why nothing may be put at ``path``, or "": an archive holds only what a tidy-up put there."""
+    mine = _forms(path) if path else set()
+    return next(("The archive holds only what a tidy-up put away. Choose another folder." for name, its in _item_forms(places)
+                 if name == ARCHIVE and any(_holds(m, it) for it in its for m in mine)), "")
+
+
 def refusal(path: str, places: Iterable[tuple[str, str]]) -> str:
     """Why ``path`` may not be deleted, moved away or replaced, or "" when it
     may. ``places`` are the (home, Documents folder) pairs of the registered
@@ -112,7 +122,7 @@ def refusal(path: str, places: Iterable[tuple[str, str]]) -> str:
         for it in its:
             for m in mine:
                 if name == ARCHIVE and (_holds(m, it) or _holds(it, m)):
-                    return "The archive holds the documents that a tidy-up put away. Only “Empty…” at the archive, under Documents, deletes them."
+                    return _PUT_AWAY
                 if m == it:
                     return f"“{name}” is protected: the project's PO works from it, so it is never deleted."
                 if _holds(m, it):

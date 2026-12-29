@@ -320,6 +320,15 @@ class PutBack(Base):
         self.assertEqual((aside / "ROADMAP.md").read_bytes(), b"mine too")
         self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# Old plan\r\nline\r\n")
 
+    def test_empty_leaves_a_run_that_was_cut_short(self):
+        p = self.plan()
+        with self.dies("_move", 1), self.assertRaises(KeyboardInterrupt):
+            self.apply(p)
+        before = tree(self.home)
+        got = tidy.empty(str(self.docs), str(self.home), sources=True)
+        self.assertEqual((got["deleted"], len(got["problems"]), "cut short" in got["problems"][0]), (0, 1, True))
+        self.assertEqual(tree(self.home), before)
+
     def test_undo_after_a_run_cut_short(self):
         before, p = tree(self.home), self.plan()
         with self.dies("_move", 1), self.assertRaises(KeyboardInterrupt):

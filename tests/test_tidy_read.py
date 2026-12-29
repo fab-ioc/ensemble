@@ -33,12 +33,13 @@ class Model:
     the words in ``one``. ``differ``: [(words in a line, words in the line that holds, the correction)],
     ``joined``: a line after several corrections. ``skip``: names the reader leaves out;
     ``judge``, ``decide``: {words in it: the verdict}; ``lose``: words of what the
-    writer forgets; ``poor``: words of what the check finds missing in its line."""
+    writer forgets; ``poor``: words of what the check finds missing in its line;
+    ``facts``: words that a correction may not lose."""
 
     def __init__(self):
         self.calls, self.skip, self.fail_write = [], set(), False
         self.judge, self.decide, self.lose, self.poor = {"Inbox.md": "ask | - | Which one?"}, {}, (), ()
-        self.one, self.differ, self.joined = (), [], ""
+        self.one, self.differ, self.joined, self.facts = (), [], "", ()
         self.meanwhile = lambda: None                    # what happens while a text is written
 
     def of(self, model):
@@ -102,6 +103,10 @@ class Model:
     def joins(self, prompt, _system):
         return answer("\n".join(f"{i} | {self.joined}" for i in re.findall(r"(?m)^([NL]\d+) \|", prompt)))
 
+    def loses(self, prompt, _system):
+        return answer("\n".join(f"{i} | {w}" for i, was, now in re.findall(r"(?m)^([NL]\d+) \| BEFORE: (.*)\n  NOW: (.*)", prompt)
+                                for w in self.facts if w in was and w not in now) or "none | none")
+
     def keeps(self, prompt, _system):
         return answer("\n".join(f"{k} | People copy it" for k in re.findall(r"(?m)^(K\d+) \| Wordmark", prompt)) or "none | none")
 
@@ -110,7 +115,7 @@ class Model:
 
 
 STEPS = ((tr._READ_SYSTEM, "reads"), (tr._AREAS_SYSTEM, "areas"), (tr._DECIDE_SYSTEM, "decides"), (tr._JUDGE_SYSTEM, "judges"),
-         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._APART_SYSTEM, "apart"), (tr._JOIN_SYSTEM, "joins"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
+         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._APART_SYSTEM, "apart"), (tr._JOIN_SYSTEM, "joins"), (tr._LOST_SYSTEM, "loses"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
 
 
 class Base(unittest.TestCase):
@@ -246,6 +251,90 @@ class Making(Base):
             _p, ln = self.practical()
             self.assertIn("old.sh", ln["text"])
 
+    def test_a_correction_that_loses_a_fact_stands_beside_the_old_line(self):
+        self.model.one, self.model.facts = ("old.sh",), ("8765",)
+        (self.docs / "Wordmark.md").write_text("run: Try the inbox with `old.sh`, never on port 8765")
+        once = [("old.sh", "`go.sh`", "Wordmark.md Try the inbox with `go.sh` as always")]
+        for differ, joined in ((once, ""), ([*once, ("old.sh", "One list for", "Wordmark.md Try the list with `old.sh`")], "Wordmark.md Try the list with `go.sh` now")):
+            self.model.differ, self.model.joined = differ, joined
+            self.memo.clear()
+            p, _ = self.make()
+            old = next(ln for ln in p["lines"] if "8765" in ln["text"])
+            new = p["lines"][p["lines"].index(old) + 1]
+            self.assertEqual((len(old["from"]), new["text"], new["part"], new["area"]), (1, joined or once[0][2], old["part"], old["area"]))
+            self.assertEqual(new["from"], [next(ln for ln in p["lines"] if ln["id"] != new["id"] and w in ln["text"])["from"][0] for _, w, _ in differ])
+            self.assertEqual(len({ln["id"] for ln in p["lines"]}), len(p["lines"]))
+            self.assertEqual(tr.uncarried(p), [])
+
+    def test_a_document_never_changes_or_removes_what_the_owner_decided(self):
+        self.model.judge = {}
+        for new in ("Two lists for everything", "out"):
+            self.model.differ = [("One list for", "Speed.md one", new)]
+            self.memo.clear()
+            p, _ = self.make()
+            q = [q["text"] for q in p["questions"]]
+            self.assertEqual((len(q), q[0].startswith(tr._WHICH)), (1, True))
+            self.assertIn("One list for everything", q[0])
+            self.assertIn("#5 Speed.md one list", q[0])
+            self.assertEqual(p["said"]["P1"]["v"], "in")
+        self.model.differ = [("One list for", "Speed.md one", "said")]
+        self.memo.clear()
+        p, _ = self.make()
+        self.assertEqual((p["questions"], p["said"]["P1"]["v"]), ([], "in"))
+        self.assertIn("#5 Speed.md one list", self.text(p))
+
+    def test_only_a_later_word_of_the_owner_corrects_an_earlier_one(self):
+        self.model.judge = {}
+        self.said = [{"id": "P1", "at": 1_790_000_000, "text": "Blue is the colour"}, {"id": "P2", "at": 1_790_000_009, "text": "Red is the colour"}]
+        self.model.differ = [("Blue is", "Red is", "Red is the colour now")]
+        p, _ = self.make()
+        self.assertEqual((p["questions"], next(ln["text"] for ln in p["lines"] if ln["from"][0] == "P1")), ([], "Red is the colour now"))
+        self.model.differ = [("Red is", "Blue is", "Blue is the colour now")]
+        self.memo.clear()
+        p, _ = self.make()
+        self.assertEqual([q["text"].startswith(tr._WHICH) for q in p["questions"]], [True])
+
+    def test_later_too_a_document_does_not_undo_what_the_owner_decided(self):
+        self.model.judge = {}
+        self.tidied()
+        (self.docs / "New.md").write_text("two lists")
+        for verdict in ("change | S1", "out | replaced | S1 | two lists"):
+            self.model.judge = {"One list": verdict}
+            self.memo.clear()
+            p, _ = self.make()
+            self.assertEqual([q["text"].startswith(tr._WHICH) for q in p["questions"]], [True])
+            i = self.id_of(p, "One list for")
+            self.assertEqual((p["said"][i]["v"], any(i in ln["from"] for ln in p["lines"])), ("in", True))
+        # an answer of the PO, an agent, does not either
+        self.said = [{"id": "A1", "at": time.time() + 9, "text": "Two lists", "label": "answered by the PO"}]
+        self.model.judge, self.model.decide = {}, {}
+        real = self.model.decides
+        with mock.patch.object(self.model, "decides", lambda p, s: answer(real(p, s)["text"] + "".join(
+                f"\n{i} | out | A1 | two lists" for i in re.findall(r"(?m)^(L\d+) \| .*One list for", s)))):
+            p, _ = self.make()
+        self.assertEqual(p["said"][self.id_of(p, "One list for")]["v"], "in")
+
+    def test_the_owners_word_is_named_among_many_sources(self):
+        p = {"docs": str(self.docs), "said": {**{f"S{n}": {"rel": f"a{n}.md", "label": "", "at": 1} for n in range(4)},
+                                              "P1": {"rel": "", "label": "P1", "at": 1}}}
+        self.assertTrue(tr.cites({"from": ["S0", "S1", "S2", "S3", "P1"]}, p).startswith("P1; "))
+
+    def test_nothing_is_corrected_by_a_line_that_is_gone_and_no_task_is_changed(self):
+        self.model.judge = {}
+        self.model.differ = [("Speed.md one", "One list for", "out"), ("Wordmark.md one", "Speed.md one", "Wordmark.md two lists now")]
+        p, _ = self.make()
+        self.assertIn("Wordmark.md one list", self.text(p))
+        self.model.differ = [("Later work", "One list for", "Another work altogether")]
+        self.memo.clear()
+        p, _ = self.make(tasks=[{"no": 9, "title": "Later work", "column": "todo"}])
+        self.assertIn("Later work", self.text(p))
+
+    def test_a_joined_correction_that_names_an_id_is_not_taken(self):
+        self.model.differ = [("old.sh", "`go.sh`", "Wordmark.md Try the inbox with `go.sh`"), ("old.sh", "One list for", "Wordmark.md Try the list with `old.sh`")]
+        self.model.joined = "Wordmark.md Try the list as N1 says"
+        _p, ln = self.practical()
+        self.assertIn("old.sh", ln["text"])
+
     def test_a_folder_without_text_is_no_reason_for_a_new_proposal(self):
         self.tidied()
         (self.docs / "#7 Pictures").mkdir()
@@ -295,13 +384,49 @@ class Making(Base):
         p, _ = self.make()
         self.assertEqual((p["said"][a]["v"], p["said"][b]["v"]), ("out", "in"))
 
+    def test_statements_that_replace_each_other_do_not_all_go(self):
+        self.model.judge = {}
+        p, _ = self.make()
+        a, b = self.id_of(p, "#1 Inbox"), self.id_of(p, "#2 Inbox")
+        os.utime(self.docs / "#1 Inbox.md", (1_790_000_500,) * 2)
+        os.utime(self.docs / "#2 Inbox again.html", (1_790_000_100,) * 2)
+        self.model.judge = {"#1 Inbox": f"out | replaced | {b} | x", "#2 Inbox": f"out | replaced | {a} | x"}
+        self.memo.clear()
+        p, _ = self.make()
+        self.assertEqual((p["said"][a]["v"], p["said"][b]["v"]), ("in", "out"))      # the newest stays
+
+    def test_a_decision_gives_way_only_to_a_later_one(self):
+        self.said = [{"id": f"P{n}", "at": 1_790_000_000 + n, "text": t} for n, t in ((1, "Blue always"), (2, "Red now"))]
+        self.model.decide = {"Blue": "out | P2 | Blue | red", "Red": "out | P1 | Red | blue"}
+        p, _ = self.make()
+        self.assertEqual((p["said"]["P1"]["v"], p["said"]["P2"]["v"]), ("out", "in"))
+        self.said[1] = {"id": "A1", "at": 1_790_000_009, "text": "Red now"}           # what an agent answered
+        self.model.decide = {"Blue": "out | A1 | Blue | red"}
+        self.memo.clear()
+        p, _ = self.make()
+        self.assertEqual(p["said"]["P1"]["v"], "in")
+
+    def test_what_was_not_judged_is_asked_for_once_more(self):
+        self.model.judge = {}
+        for step, system in (("decides", tr._DECIDE_SYSTEM), ("judges", tr._JUDGE_SYSTEM)):
+            real, n = getattr(self.model, step), []
+            with mock.patch.object(self.model, step, lambda p, s, real=real, n=n: answer("nothing") if n.append(1) or len(n) == 1 else real(p, s)):
+                self.memo.clear()
+                self.model.calls.clear()
+                self.make()
+            asked = [c[1] for c in self.model.step(system)]
+            self.assertEqual(asked.count(asked[0]), 2)
+
     def test_a_decision_is_out_only_with_the_one_that_replaced_it(self):
         self.said = [{"id": f"P{n}", "at": 1_790_000_000 + n, "text": t} for n, t in enumerate(("Blue always", "Red now", "Thanks a lot", "No P1 at all"), 1)]
         self.model.decide = {"Blue": "out | P2 | Blue | red", "Thanks": "none", "No P1": "out | P9 | x | y"}
         p, _ = self.make()
-        self.assertEqual({i: x["v"] for i, x in p["said"].items() if i[0] == "P"}, {"P1": "out", "P2": "in", "P4": "in"})
+        self.assertEqual({i: x["v"] for i, x in p["said"].items() if i[0] == "P"}, {"P1": "out", "P2": "in", "P3": "out", "P4": "in"})
         d = tr.view(p)["decisions"]
         self.assertEqual([(x["id"], x["by"], x["note"], x["now"]) for x in d], [("P1", "P2", "red", "Red now")])
+        self.assertEqual([(x["id"], x["text"]) for x in tr.view(p)["none"]], [("P3", "Thanks a lot")])       # no decision: named all the same
+        self.assertEqual(tr.view(p)["counts"]["decisions"], [2, 1])
+        self.assertIn("Thanks a lot", self.text(tr.still_true(p, "P3")))
 
     def test_the_same_answer_as_a_card_and_as_a_message(self):
         got = tr.once([{"id": "C1", "at": 1, "text": "Is it good? -> Yes"}, {"id": "P7", "at": 1, "text": "Re “Is it good?”: yes"},
@@ -321,6 +446,46 @@ class Making(Base):
         self.assertNotIn("hunter22x", everything)
         self.assertNotIn("a1a1a1", everything)
         self.assertIn(tidy_check.GONE, self.text(p))
+
+    def test_no_secret_of_a_title_an_answer_or_the_plan_gets_through(self):
+        word = "hunter22x"
+        self.road.write_text(f"# Plan\n\nThe password: {word} opens it\n")
+        (self.docs / f"#6 password={word}.md").write_text("one list")
+        p, _ = self.make(tasks=[{"no": 9, "title": f"Change password: {word}", "column": "todo"}])
+        self.assertNotIn(word, "".join(c[1] + c[2] for c in self.model.calls))
+        self.assertNotIn(word, str(p["lines"]))
+        self.assertNotIn(word, re.sub(r"\]\(.*", "", self.text(p)))          # the link to that file has its name
+        self.assertNotIn(word, str([i["title"] for i in p["items"]]))
+        self.model.calls.clear()
+        new = tr.settle(p, {**p["questions"][0], "answer": f"The password: {word}"}, tr.Runs(self.model))
+        self.assertNotIn(word, str(self.model.calls) + str(new))
+        p = tr.settled(p, {**p["questions"][0], "answer": f"The password: {word}"}, new)
+        self.assertNotIn(word, str(p["said"]))
+        p["lines"][0]["text"] = f"The password: {word}"
+        self.assertNotIn(word, tr.render({**p, "sources": []}))
+        self.tidied()
+        self.road.write_text(self.road.read_text().replace("## Sources", f"- The password: {word} (P1)\n\n## Sources"))
+        (self.docs / "New.md").write_text("one more")
+        self.model.calls.clear()
+        p, _ = self.make()
+        self.assertNotIn(word, str(self.model.calls) + str(p["said"]))
+
+    def test_what_the_reader_writes_is_cleaned_too(self):
+        with mock.patch.object(self.model, "reads", lambda *_: answer("1 | works | 1 | The password: hunter22x opens it | password: hunter22x")):
+            p, _ = self.make()
+        self.assertNotIn("hunter22x", str(p["said"]) + str(self.notes))
+
+    def test_a_plain_word_after_password_is_told_to_the_person(self):
+        (self.docs / "#5 Speed.md").write_text("The password: Sonnenschein opens it")
+        p, _ = self.make()
+        self.assertNotIn("Sonnenschein", self.text(p) + str(tr.view(p)))
+        self.assertEqual(tr.view(p)["masked"], ["#5 Speed.md: The password: [word removed] opens it"])
+
+    def test_a_kind_the_reader_invents_and_a_pipe_in_a_command_stay(self):
+        (self.docs / "#5 Speed.md").write_text("rule: Never on a Sunday\nrun: Look with `ps aux | grep hub` first")
+        p, _ = self.make()
+        self.assertIn("Never on a Sunday", self.text(p))
+        self.assertIn("`ps aux | grep hub` first", self.text(p))
 
     def test_of_the_code_only_what_somebody_needs_to_begin(self):
         code = self.home.parent / "README.md"
@@ -398,6 +563,26 @@ class TheNextTime(Base):
         p, _ = self.make()
         self.assertIn("- Added by hand\n", self.text(p))
         self.assertIn("Press the red button", self.text(p))
+
+    def test_words_added_below_the_sources_are_read(self):
+        self.tidied()
+        self.assertIn("## Sources", self.road.read_text())
+        sources = tr.parse(self.road.read_text())[1]
+        with open(self.road, "a") as f:
+            f.write("\nThe office key is with the porter.\n- Never deploy on Friday\n")
+        self.assertEqual(tr.parse(self.road.read_text())[1], sources)
+        p, _ = self.make()
+        for words in ("The office key is with the porter.", "Never deploy on Friday"):
+            self.assertIn(words, self.text(p))
+
+    def test_a_plan_line_the_owner_decided_stays_when_its_task_is_finished(self):
+        self.tidied()
+        s = self.road.read_text()
+        self.road.write_text(s.replace("## Sources", "## The plan now\n\n- First the harbour (P7; #9)\n- Then the station (#9)\n\n## Sources"))
+        (self.docs / "New.md").write_text("one more")
+        p, _ = self.make()
+        self.assertIn("First the harbour", self.text(p))
+        self.assertNotIn("Then the station", self.text(p))
 
     def test_a_task_finished_since_leaves_the_plan(self):
         self.tidied()
@@ -486,6 +671,26 @@ class WhenItFails(Base):
         with self.assertRaisesRegex(tr.Stopped, "roadmap"):
             self.make()
 
+    def test_a_text_that_stays_and_could_not_be_read_is_not_forgotten(self):
+        hand, guide = self.home / "PO-HANDOVER.md", self.home.parent / "README.md"
+        hand.write_text("Now the harbour")
+        guide.write_text("run: Type make")
+        for f in (hand, guide):
+            os.utime(f, (1_790_000_000,) * 2)
+        more = [{"rel": "PO-HANDOVER.md", "path": str(hand)}, {"rel": "README.md", "path": str(guide), "code": True}]
+        self.model.skip = {"PO-HANDOVER.md"}
+        with self.assertRaisesRegex(tr.Stopped, "PO-HANDOVER.md could not be read"):
+            self.make(more=more)
+        self.model.skip = {"README.md"}
+        p, _ = self.make(more=more)
+        self.assertEqual(tr.view(p)["unread"], ["README.md"])
+        self.tidied(more=more)
+        self.model.skip = set()
+        (self.docs / "New.md").write_text("one more")
+        p, _ = self.make(more=more)                                        # not changed, but never read
+        self.assertIn("Type make", self.text(p))
+        self.assertEqual(tr.view(p)["unread"], [])
+
     def test_a_text_that_cannot_be_written_is_no_proposal(self):
         self.model.fail_write = True
         with self.assertRaisesRegex(tr.Stopped, "too busy"):
@@ -531,10 +736,13 @@ class Texts(unittest.TestCase):
 
 class Checks(unittest.TestCase):
     def test_secrets(self):
-        for t in ("password: hunter22x", "TOKEN=abcd1234efgh5678", "https://me:s3cret@host/x", "Bearer abcdefgh12345678xyz", "sk-ant-api03-" + "x1" * 12):
+        for t in ("password: hunter22x", "TOKEN=abcd1234efgh5678", "https://me:s3cret@host/x", "Bearer abcdefgh12345678xyz", "sk-ant-api03-" + "x1" * 12,
+                  "DB_PASS=abc123xyz", "pwd: hunter22x", "password is hunter22x", "| password | hunter22x |", "AWS_SECRET_ACCESS_KEY=" + "aB3/" * 10,
+                  "123456789:AA" + "h" * 33, "GOCSPX-" + "a" * 20, "whsec_" + "a" * 20):
             self.assertIn(tidy_check.GONE, tidy_check.clean(t), t)
         for t in ("the password is asked again", "token: the one of the hub", "`GITHUB_TOKEN` is set", "secret: see docs/keys-2026-12.md"):
             self.assertEqual(tidy_check.clean(t), t)
+        self.assertEqual(tidy_check.clean("password: Sonnenschein"), f"password: {tidy_check.WORD_GONE}")
 
     def test_what_is_nowhere(self):
         with tempfile.TemporaryDirectory() as d:
