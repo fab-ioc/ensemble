@@ -57,6 +57,7 @@ import tempfile
 import tidy
 import tidy_find
 import tidy_hub
+import tidy_read
 import threading
 import time
 import traceback
@@ -23887,9 +23888,10 @@ class Handler(BaseHTTPRequestHandler):
                                   "intervalMin": bs.get("backupIntervalMin", 60),
                                   "enabled": bool(bs.get("backupEnabled"))})
             return
-        if p in ("/api/tidy", "/api/tidy/proposal", "/api/tidy/archive"):
+        if p in ("/api/tidy", "/api/tidy/proposal", "/api/tidy/document", "/api/tidy/archive"):
             # ?project=<id>: its tidy-up (#539): what runs and waits, the
-            # proposal whole, or what is in the archive (&q= to search it).
+            # proposal, what was read in one of its documents (&rel=), or what is
+            # in the archive (&q= to search it).
             q = parse_qs(u.query)
             proj = find_project(q.get("project", [""])[0].strip())
             if proj is None:
@@ -23898,7 +23900,14 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/tidy":
                 self._send_json(200, tidy_hub.state(proj))
             elif p == "/api/tidy/proposal":
-                self._send_json(200, {"proposal": tidy_hub.proposal(proj["id"])})
+                waits = tidy_hub.proposal(proj["id"])
+                self._send_json(200, {"proposal": tidy_read.view(waits) if waits else None})
+            elif p == "/api/tidy/document":
+                waits = tidy_hub.proposal(proj["id"])
+                if waits is None:
+                    self._send_json(404, {"error": "no_proposal"})
+                    return
+                self._send_json(200, tidy_read.document(waits, q.get("rel", [""])[0]))
             else:
                 self._send_json(200, {"rows": tidy_find.search(project_documents_dir(proj, persist=False),
                                                                q.get("q", [""])[0][:200])})
@@ -28605,7 +28614,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, prune_state())
             return
         if p in ("/api/tidy/prepare", "/api/tidy/cancel", "/api/tidy/decide", "/api/tidy/answer", "/api/tidy/discard",
-                 "/api/tidy/approve", "/api/tidy/undo", "/api/tidy/restore", "/api/tidy/later"):
+                 "/api/tidy/approve", "/api/tidy/undo", "/api/tidy/restore", "/api/tidy/later", "/api/tidy/empty"):
             # {projectId, ...}: a project's tidy-up (#539, tidy_hub.act). It moves
             # documents and costs tokens: only the dashboard page, never an agent.
             why = self._page_refusal()

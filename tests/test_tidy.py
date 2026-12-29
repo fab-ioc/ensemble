@@ -67,7 +67,7 @@ class Base(unittest.TestCase):
             if it["action"] == tidy.READ:
                 n = it["rel"]
                 it.update({"action": tidy.KEEP} if n == "Wordmark.md" else
-                          {"action": tidy.MERGE, "into": "inbox.md", "reason": "Merged"})
+                          {"action": tidy.PUT_AWAY, "into": "inbox.md", "reason": "Merged"})
         return tidy.proposal(str(self.home), str(self.docs), items, [
             {"path": "ROADMAP.md", "text": "# New plan\n", "sources": ["ROADMAP.md"],
              "replaces": tidy._sha(str(self.home / "ROADMAP.md"))},
@@ -185,10 +185,6 @@ class Approval(Base):
         for ws in ([{**good, "sources": []}], [{**good, "path": "../x.md"}], [good, {**good, "path": "X.md"}]):
             with self.assertRaises(ValueError):
                 tidy.proposal(str(self.home), str(self.docs), [], ws)
-
-    def test_the_plan_is_not_a_document_to_merge_into(self):
-        with self.assertRaisesRegex(tidy.Refused, "written from the board"):
-            tidy.decide(self.plan(), "#3 Shots", tidy.MERGE, "ROADMAP.md")
 
 
 class CarriedOut(Base):
@@ -441,6 +437,47 @@ class PutBack(Base):
         self.assertEqual(got["to"], "#1 Inbox (restored).md")
         self.assertEqual((self.docs / "#1 Inbox.md").read_bytes(), b"newer")
         self.assertEqual((self.docs / got["to"]).read_bytes(), b"# Inbox, first\n")
+
+
+class Emptied(Base):
+    def left(self, run):
+        base = self.home / tidy.ARCHIVE / run["id"]
+        return sorted(str(f.relative_to(base)) for f in base.rglob("*") if f.is_file())
+
+    def test_the_sources_stay_unless_they_are_asked_for_too(self):
+        before = tree(self.docs)
+        run = self.apply()
+        got = tidy.empty(str(self.docs), str(self.home))
+        self.assertEqual((got["deleted"], got["stayed"], got["problems"]), (1, 2, []))
+        self.assertEqual(self.left(run), ["Documents/#1 Inbox.md", "Documents/AB-2-inbox-again.html", "tidy.json"])
+        self.assertEqual(sorted(a["rel"] for a in tidy.archived(str(self.docs))), ["#1 Inbox.md", "AB-2-inbox-again.html"])
+        now = tree(self.home)
+        with self.assertRaisesRegex(tidy.Refused, "emptied"):
+            tidy.undo(str(self.home), str(self.docs))
+        self.assertEqual(tree(self.home), now)
+        tidy.restore(str(self.docs), run["id"], "#1 Inbox.md")                  # what is still there can come back
+        self.assertEqual(tree(self.docs)["#1 Inbox.md"], before["#1 Inbox.md"])
+        self.assertEqual(tidy.empty(str(self.docs), str(self.home), sources=True)["deleted"], 1)
+        self.assertEqual(self.left(run), ["tidy.json"])
+        self.assertTrue((self.docs / "#1 Inbox.md").exists())
+
+    def test_a_link_is_removed_and_never_followed(self):
+        out = self.put("precious.md", b"mine", at=self.home.parent / "elsewhere")
+        run = self.apply()
+        shots = self.home / tidy.ARCHIVE / run["id"] / "Documents" / "#3 Shots"
+        (shots / "link").symlink_to(out.parent)
+        self.assertEqual(tidy.empty(str(self.docs), str(self.home))["problems"], [])
+        self.assertFalse(shots.exists())
+        self.assertEqual(out.read_bytes(), b"mine")
+
+    def test_what_could_not_be_deleted_is_said_and_goes_with_the_next_press(self):
+        run = self.apply()
+        with mock.patch.object(tidy.shutil, "rmtree", side_effect=OSError(13, "Permission denied")):
+            got = tidy.empty(str(self.docs), str(self.home))
+        self.assertEqual(got["deleted"], 0)
+        self.assertTrue(any("#3 Shots" in x for x in got["problems"]))
+        self.assertEqual(tidy.empty(str(self.docs), str(self.home))["deleted"], 1)
+        self.assertNotIn("Documents/#3 Shots/a.png", self.left(run))
 
 
 class OldLinks(Base):

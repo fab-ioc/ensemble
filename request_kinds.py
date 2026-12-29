@@ -46,7 +46,7 @@ _LIST = (
         /api/agent/hooks /api/app/agents /api/app/autostart /api/setup/status /api/hub-typing /api/services
         /api/slack/join-card /api/ptys /api/themes /api/theme-colors /api/favorite-themes /api/jira-config
         /api/update-check /api/update-status /api/restart/drain /api/claude-retention /api/move-check
-        /api/backup/status /api/prune /api/tidy /api/tidy/proposal /api/tidy/archive /api/rotation/status
+        /api/backup/status /api/prune /api/tidy /api/tidy/proposal /api/tidy/document /api/tidy/archive /api/rotation/status
         /api/po/switch /api/digest/status /api/usage
         /api/feedback/who /api/notify /api/database/differences /api/debug/stacks /api/captures
         /api/captures/status /api/captures/tools /api/captures/transcript /api/captures/room
@@ -83,7 +83,7 @@ _LIST = (
         /api/files/upload /api/files/mkdir /api/files/move /api/files/delete /api/history/snapshot
         /api/history/restore /api/checkpoints/restore /api/prune/scan /api/prune/run /api/prune/cancel
         /api/tidy/prepare /api/tidy/cancel /api/tidy/decide /api/tidy/answer /api/tidy/discard
-        /api/tidy/approve /api/tidy/undo /api/tidy/restore /api/tidy/later
+        /api/tidy/approve /api/tidy/undo /api/tidy/restore /api/tidy/later /api/tidy/empty
         /api/captures/start /api/captures/piece /api/captures/finish /api/captures/change
         /api/captures/delete /api/captures/read /api/captures/tools /api/captures/page"""),
     # What surrounds a restart or an update: who may, the wait for a safe

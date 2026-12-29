@@ -166,7 +166,14 @@ class Page(_Hub):
         self.assertEqual(s["last"]["error"], "")
         p = self.get("/proposal")["proposal"]
         self.assertEqual(s["proposal"]["digest"], p["digest"])
-        self.assertTrue(all(w["text"] for w in p["writes"]))
+        self.assertEqual({(x["part"], x["text"]) for x in p["lines"]}, {("open", "Which one?"), ("works", "#5 Speed.md Ten times faster.")})
+        d = self.get("/document", "&rel=%235%20Speed.md")
+        self.assertEqual([x["text"] for x in d["in"]], ["#5 Speed.md Ten times faster."])
+        line = next(x["id"] for x in p["lines"] if x["part"] == "works")
+        s = self.do("decide", seen=p["digest"], id=line, action="obsolete")
+        s = self.do("decide", seen=s["proposal"]["digest"], id=d["in"][0]["id"], action="true")
+        p = self.get("/proposal")["proposal"]
+        self.assertEqual(len(p["lines"]), 2)
         s = self.do("decide", seen=p["digest"], rel="#5 Speed.md", action="keep")
         self.assertIn("changed", self.do("approve", 409, seen=p["digest"])["message"])
         s = self.do("decide", seen=s["proposal"]["digest"], rel="#5 Speed.md", action="archive")
@@ -196,6 +203,21 @@ class Page(_Hub):
         self.assertIn("Approve or discard", self.do("undo", 409)["message"])
         self.assertIsNone(self.do("discard")["proposal"])
 
+    def test_the_archive_is_emptied_by_the_person_only_and_undo_goes_with_it(self):
+        self.doc("#1 Inbox.md")
+        self.doc("#5 Speed.md")
+        model = Model()
+        model.judge["#5 Speed"] = "out | detail"
+        self.prepared(model)
+        self.do("approve", seen=self.get()["proposal"]["digest"])
+        self.assertEqual(self.end()["archived"], 2)
+        self.do("empty")
+        s = self.end()
+        self.assertEqual((s["last"]["error"], s["last"]["emptied"], s["archived"]), ("", {"deleted": 1, "stayed": 1, "problems": []}, 1))
+        self.assertTrue(s["run"]["emptied"])
+        self.do("undo")
+        self.assertIn("emptied", self.end()["last"]["error"])
+
     def test_the_quiet_line_and_not_now(self):
         with mock.patch.object(tidy_hub, "QUIET_FROM", 3):
             for i in range(2):
@@ -211,7 +233,7 @@ class Page(_Hub):
             self.assertTrue(self.get()["quiet"])
 
     def test_only_the_page_may_act(self):
-        for what in ("prepare", "cancel", "decide", "answer", "discard", "approve", "undo", "restore", "later"):
+        for what in ("prepare", "cancel", "decide", "answer", "discard", "approve", "undo", "restore", "later", "empty"):
             got, body = self.json_call("POST", f"/api/tidy/{what}", {"projectId": self.pid})
             self.assertEqual((got, body["error"]), (403, "page_only"), what)
         self.assertEqual(self.json_call("GET", "/api/tidy?project=proj-nope")[0], 404)
@@ -249,7 +271,7 @@ class ThePO(_Hub):
         self.assertNotIn("Which one?", self.typed[0])
         self.assertIn("Which one?", chatroom.get_room(self.po)["messages"][-1]["text"])
         got = self.tool()
-        self.assertEqual(got["questions"][0]["question"], "Which one?")
+        self.assertEqual(got["questions"][0], {"n": 1, "question": "Which one?", "documents": ["Inbox"], "theySay": ["#1 Inbox.md Some words."]})
         self.assertIn("gone", self.tool(proposal="t1", answers=[{"n": 1, "answer": "This."}]))
         self.assertIn("no such question", self.tool(proposal=got["proposal"], answers=[{"n": 0, "answer": "This."}]))
         self.assertIn("list of", self.tool(proposal=got["proposal"], answers=[{"n": "1", "answer": "This."}]))
@@ -312,7 +334,7 @@ class Proposal(_Hub):
         run = tidy_hub.approve(self.project, p["digest"])
         self.assertFalse((self.docs / "#1 Inbox.md").exists())
         self.assertTrue((self.docs / "#3 Inbox now.md").exists())   # its task is open
-        self.assertTrue((self.docs / "Inbox.md").exists())
+        self.assertIn("**Contents:**", (self.home / "ROADMAP.md").read_text())
         self.assertIsNone(tidy_hub.proposal(self.pid))
         self.assertTrue(run["id"])
         tidy.undo(str(self.home), str(self.docs))
@@ -322,10 +344,10 @@ class Proposal(_Hub):
         self.prepared()
         seen = tidy_hub.proposal(self.pid)["digest"]
         rel = next(i["rel"] for i in tidy_hub.proposal(self.pid)["items"] if i["rel"].startswith("#1"))
-        now = tidy_hub.decide(self.pid, seen, rel, "keep")
+        now = tidy_hub.decide(self.pid, seen, "keep", rel)
         self.assertNotEqual(now["digest"], seen)
         for act in (lambda: tidy_hub.approve(self.project, seen),
-                    lambda: tidy_hub.decide(self.pid, seen, rel, "archive")):
+                    lambda: tidy_hub.decide(self.pid, seen, "archive", rel)):
             with self.assertRaises(tidy.Refused):
                 act()
         tidy_hub.approve(self.project, now["digest"])
@@ -351,6 +373,17 @@ class Proposal(_Hub):
         self.assertEqual(len(model.of(tidy_hub.tidy_read.READER)), read)
         self.assertIsNotNone(tidy_hub.proposal(self.pid))
 
+    def test_the_code_is_looked_in_for_what_the_documents_name(self):
+        code = self.home.parent / "code"
+        (code / "docs").mkdir(parents=True)
+        (code / "README.md").write_text("words")
+        (code / "docs" / "a.md").write_text("words")
+        with mock.patch.object(tidy_hub.tidy_check, "missing", return_value=set()) as look:
+            self.use(Model())
+            tidy_hub._prepare({**self.project, "path": str(code)}, lambda: False)
+        self.assertEqual(look.call_args.kwargs["code"], str(code))
+        self.assertEqual([x["rel"] for x in tidy_hub._more({"path": str(code)}, str(self.home))], ["README.md", "docs/a.md"])
+
     def test_one_at_a_time_for_a_project(self):
         go = threading.Event()
         inner = Model()
@@ -367,38 +400,10 @@ class Proposal(_Hub):
         self.ended()
         self.assertIsNone(tidy_hub.status("proj-other")["last"])
 
-    def test_merging_into_a_text_without_its_facts_writes_that_text_again(self):
-        self.doc("#2 Tints.md")
-        self.prepared()
-        p = tidy_hub.proposal(self.pid)
-        before = next(w for w in p["writes"] if w["path"] == "Inbox.md")
-        self.assertNotIn("#2 Tints.md", before["sources"])
-        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md")
-        self.assertEqual(self.ended()["error"], "")
-        q = tidy_hub.proposal(self.pid)
-        self.assertNotEqual(q["digest"], p["digest"])
-        w = next(w for w in q["writes"] if w["path"] == "Inbox.md")
-        self.assertIn("#2 Tints.md", w["sources"])
-        self.assertIn("Tints", w["text"])
-        self.assertEqual(next(i for i in q["items"] if i["rel"] == "#2 Tints.md")["into"], "Inbox.md")
-        tidy_hub.approve(self.project, q["digest"])
-        self.assertFalse((self.docs / "#2 Tints.md").exists())
-
-    def test_a_merge_that_cannot_be_written_changes_nothing(self):
-        self.doc("#2 Tints.md")
-        self.prepared()
-        p = tidy_hub.proposal(self.pid)
-        model = Model()
-        model.fail_write = True
-        self.use(model)
-        tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "Inbox.md")
-        self.assertIn("too busy", self.ended()["error"])
-        self.assertEqual(tidy_hub.proposal(self.pid)["digest"], p["digest"])
-
     def test_an_answer_is_written_into_its_text_and_remembered(self):
         self.prepared()
         p = tidy_hub.proposal(self.pid)
-        n = next(i for i, q in enumerate(p["questions"]) if q["about"] == "Inbox.md")
+        n = 0
         model = Model()
         self.use(model)
         q = tidy_hub.answer(self.pid, p["digest"], {n: "It is one list."}, by="the PO")
@@ -409,7 +414,8 @@ class Proposal(_Hub):
         q = tidy_hub.proposal(self.pid)
         self.assertEqual((q["questions"][n]["answer"], q["questions"][n]["by"], q["questions"][n]["state"]),
                          ("It is one list.", "the PO", "written"))
-        self.assertRegex(model.calls[-1][1], r"\nA1 \|[^\n]*-> It is one list\.")     # an agent's word, not a C
+        self.assertIn("THE ANSWER (the project PO, an agent)", model.calls[-1][1])
+        self.assertIn("- It is one list.", q["writes"][0]["text"])
         self.assertIn(("answered by the PO"), [d["label"] for d in tidy_hub.decisions(self.project)])
         self.assertEqual([d["id"] for d in tidy_hub.decisions(self.project)], ["A1"])       # an agent's, not the person's
         q = tidy_hub.answer(self.pid, q["digest"], {n: "Two lists."})      # the person's word wins
@@ -417,6 +423,9 @@ class Proposal(_Hub):
         with self.assertRaises(tidy.Refused):
             tidy_hub.answer(self.pid, tidy_hub.proposal(self.pid)["digest"], {n: "One."}, by="the PO")
         self.assertEqual([d["text"].rpartition("-> ")[2] for d in tidy_hub.decisions(self.project)], ["Two lists."])
+        text = tidy_hub.proposal(self.pid)["writes"][0]["text"]
+        self.assertIn("- Two lists.", text)
+        self.assertNotIn("It is one list.", text)
         tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
 
     def test_the_persons_answer_outlives_a_discarded_proposal(self):
@@ -430,17 +439,6 @@ class Proposal(_Hub):
         with self.assertRaisesRegex(tidy.Refused, "answered this one already"):
             tidy_hub.answer(self.pid, p["digest"], {0: "The other."}, by="the PO")
         self.assertEqual([(d["id"], d["text"]) for d in tidy_hub.decisions(self.project)], [("C1", "Which one? -> This one.")])
-
-    def test_the_plan_is_never_merged_into(self):
-        self.doc("#2 Tints.md")
-        (self.home / "ROADMAP.md").write_text("# Plan\n\n1. A thing\n")
-        self.prepared()
-        p, model = tidy_hub.proposal(self.pid), Model()
-        self.assertEqual(p["writes"][0]["path"], "ROADMAP.md")
-        self.use(model)
-        with self.assertRaisesRegex(tidy.Refused, "written from the board"):
-            tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "ROADMAP.md")
-        self.assertEqual(model.calls, [])
 
     def test_a_question_asked_while_the_approval_waits_is_seen(self):
         f, real, n = self.docs / "#1 Inbox.md", tidy_hub.held, []

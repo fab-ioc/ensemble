@@ -208,9 +208,10 @@ WRITES = [
     W("/api/notify/unsubscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/<n>"}),
     W("/api/move-check", {"repair": False}),
     W("/api/claude-retention/keep"),
-    # a tidy-up: nothing here may start one (it asks the models), so those two name no project
+    # a tidy-up: nothing here may start one (it asks the models), and none may empty an archive, so those three name no project
     W("/api/tidy/prepare", {"projectId": "none"}),
     W("/api/tidy/undo", {"projectId": "none"}),
+    W("/api/tidy/empty", {"projectId": "none"}),
     W("/api/tidy/cancel", {"projectId": "<project>"}),
     W("/api/tidy/decide", {"projectId": "<project>", "seen": "x", "rel": "a.md", "action": "keep"}),
     W("/api/tidy/answer", {"projectId": "<project>", "seen": "x", "n": 0, "text": "Yes"}),

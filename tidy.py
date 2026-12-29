@@ -5,13 +5,14 @@ Documents folder, and the texts to write. Making one changes nothing in the
 project. :func:`apply` carries out exactly the proposal the person approved (it
 is named by its digest), and only for the files that are still what they were.
 
-Nothing is ever deleted. What is put away is moved to ``Archive/<run>/`` beside
+A tidy-up deletes nothing. What is put away is moved to ``Archive/<run>/`` beside
 the Documents folder, each file at the path it had, so two tidy-ups never meet
 on a name. A file that a new text replaces is copied there first. ``tidy.json``
 in that folder says what the run did; it is written before the first move, so
 a run cut short can be undone like a finished one. :func:`undo` puts the last
 run back, bytes, times and paths, and keeps what the run had written (and what
-was typed into it since) under ``Archive/<run>/undone/``.
+was typed into it since) under ``Archive/<run>/undone/``. Only :func:`empty`
+deletes, on the person's own press; a run it took from can no longer be undone.
 
 :func:`moved_to` answers where a path that is gone is now: old links go on
 working. No imports from the hub: dashboard.py hands in what it knows.
@@ -36,8 +37,8 @@ import protected_paths
 ARCHIVE = "Archive"
 MANIFEST = "tidy.json"
 ROADMAP = "ROADMAP.md"
-KEEP, PUT_AWAY, MERGE, LEAVE, READ = "keep", "archive", "merge", "leave", "read"
-ACTIONS = (KEEP, PUT_AWAY, MERGE)           # what the person may choose for an entry
+KEEP, PUT_AWAY, LEAVE, READ = "keep", "archive", "leave", "read"
+ACTIONS = (KEEP, PUT_AWAY)                  # what the person may choose for an entry
 PICTURES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".mp4", ".webm", ".mov"))
 _RUN_RE = protected_paths.RUN_RE
 
@@ -188,15 +189,16 @@ def _all_made(path: str, made: Callable[[str], bool]) -> bool:
 # --- the proposal ----------------------------------------------------------
 
 def proposal(home: str, docs_dir: str, items: list[dict], writes: Iterable[dict] = (),
-             questions: Iterable[dict] = ()) -> dict:
+             questions: Iterable[dict] = (), **more) -> dict:
     """What the person reviews. ``items``: :func:`sort_entries` with every
     ``read`` decided. ``writes``: {"path": "ROADMAP.md" or a name in Documents,
     "text", "sources": [names or references], "replaces": :func:`sha_of` the
     bytes the text was made from, "" for a new document}: what is there when it
-    is carried out must still be that."""
+    is carried out must still be that. ``more``: what tidy_read keeps with it;
+    ``decided`` of it, the time of the newest decision used, goes to the run."""
     by = {}
     for it in items:
-        if it["action"] not in (KEEP, PUT_AWAY, MERGE, LEAVE):
+        if it["action"] not in (KEEP, PUT_AWAY, LEAVE):
             raise ValueError(f"no decision for {it['rel']}")
         by[it["rel"]] = it
     ws, paths = [], set()
@@ -210,9 +212,8 @@ def proposal(home: str, docs_dir: str, items: list[dict], writes: Iterable[dict]
             raise ValueError(f"{rel} is written twice")
         paths.add(rel.lower())
         ws.append({"path": rel, "text": w["text"], "sources": list(w["sources"]),
-                   "replaces": w["replaces"], "title": w.get("title") or rel,
-                   "changed": list(w.get("changed") or ()), "dropped": int(w.get("dropped") or 0)})
-    p = {"v": 1, "home": str(home), "docs": str(docs_dir), "at": time.time(),
+                   "replaces": w["replaces"], "title": w.get("title") or rel})
+    p = {**more, "v": 2, "home": str(home), "docs": str(docs_dir), "at": time.time(),
          "items": list(by.values()), "writes": ws, "questions": list(questions)}
     p["digest"] = digest(p)
     return p
@@ -224,21 +225,17 @@ def digest(p: dict) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def decide(p: dict, rel: str, action: str, into: str = "") -> dict:
+def decide(p: dict, rel: str, action: str) -> dict:
     """The proposal with another decision for one entry."""
     if action not in ACTIONS:
         raise Refused("That is not a decision for a document.")
-    if action == MERGE and into == ROADMAP:
-        raise Refused("The plan is written from the board and the decisions. Choose a document to merge into.")
-    if action == MERGE and into not in {w["path"] for w in p["writes"]}:
-        raise Refused("There is no new document of that name to merge into.")
     items, found = [], False
     for it in p["items"]:
         if it["rel"] == rel:
             found = True
             if it["action"] == LEAVE:
                 raise Refused(f"“{rel}” is left alone: {it['reason']}.")
-            it = {**it, "action": action, "reason": "Your choice", "into": into if action == MERGE else ""}
+            it = {**it, "action": action, "reason": "Your choice"}
         items.append(it)
     if not found:
         raise Refused(f"“{rel}” is not in this proposal.")
@@ -360,10 +357,11 @@ def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
         rid = _new_run(base)
         folder = base / rid
         run = {"v": 1, "at": time.time(), "proposal": approved, "state": "applying", "docs": docs, "home": home,
+               "decided": p.get("decided") or 0,
                "kept": {i["rel"]: i.get("sha", "") for i in p["items"] if i["action"] == KEEP},
                "left": [i["rel"] for i in p["items"] if i["action"] == LEAVE],
-               "items": [{k: i.get(k, "") for k in ("rel", "title", "no", "reason", "sha", "into")}
-                         | {"state": "planned"} for i in p["items"] if i["action"] in (PUT_AWAY, MERGE)],
+               "items": [{k: i.get(k, "") for k in ("rel", "title", "no", "reason", "sha", "into", "taken")}
+                         | {"state": "planned"} for i in p["items"] if i["action"] == PUT_AWAY],
                "writes": [{"path": w["path"], "sources": w["sources"], "replaces": w["replaces"],
                            "sha": sha_of(data), "state": "planned"} for w, data in zip(p["writes"], texts)]}
         _save(folder, run)
@@ -523,6 +521,8 @@ def undo(home: str, docs_dir: str, *, plan_lock: ContextManager | None = None) -
         if not live:
             raise Refused("There is no tidy-up to undo.")
         run = copy.deepcopy(live[-1])
+        if run.get("emptied"):                          # never the run before it: its texts have been replaced since
+            raise Refused("The archive was emptied, so the last tidy-up can no longer be undone.")
         rid = run.pop("id")
         folder = archive_dir(docs_dir) / rid
         run.update(docs=docs_dir, home=home, state="undoing")
@@ -550,6 +550,58 @@ def undo(home: str, docs_dir: str, *, plan_lock: ContextManager | None = None) -
             run["state"] = "undone"
         _save(folder, run)
         return {**run, "id": rid, "problems": problems}
+
+
+def empty(docs_dir: str, home: str, *, sources: bool = False) -> dict:
+    """Delete what is in the archive for good: the person's own press. Documents
+    that the documentation names as a source stay unless ``sources``. Each run is
+    marked before anything of it goes, so one cut short is finished by the next
+    press. Returns {"deleted", "stayed", "problems"}."""
+    deleted, stayed, problems = 0, 0, []
+    with history.lock(home):
+        named = {(a["run"], a["rel"]) for a in archived(docs_dir) if a["source"]} if not sources else set()
+        for r in runs(docs_dir):
+            run = copy.deepcopy(r)
+            rid = run.pop("id")
+            folder = archive_dir(docs_dir) / rid
+            if run["state"] in ("applying", "undoing"):
+                problems.append(f"{rid}: it was cut short. Undo it first")
+                continue
+            goes = [it for it in run["items"] if it["state"] == "moved" and os.path.lexists(folder / "Documents" / it["rel"])]
+            stayed += sum((rid, it["rel"]) in named for it in goes)
+            goes = [it for it in goes if (rid, it["rel"]) not in named]
+            olds = [folder / d for d in ("replaced", "undone") if os.path.lexists(folder / d)]
+            if not goes and not olds:
+                continue
+            run["emptied"] = time.time()
+            for it in run["items"]:                     # gone in a press that was cut short
+                if it["state"] == "moved" and not os.path.lexists(folder / "Documents" / it["rel"]):
+                    it["state"] = "deleted"
+            _save(folder, run)
+            for it in goes:
+                try:
+                    _delete(folder / "Documents" / it["rel"], folder)
+                    it["state"] = "deleted"
+                    deleted += 1
+                except OSError as e:
+                    problems.append(f"{it['rel']}: {e.strerror or e}")
+            for d in olds:
+                try:
+                    _delete(d, folder)
+                except OSError as e:
+                    problems.append(f"{d.name}: {e.strerror or e}")
+            _save(folder, run)
+    return {"deleted": deleted, "stayed": stayed, "problems": problems}
+
+
+def _delete(path: Path, folder: Path) -> None:
+    """One thing inside a run's own folder. A link is removed, never followed."""
+    if _under(str(path), str(folder)) is None or os.path.islink(folder) or os.path.islink(path.parent):
+        raise OSError("it is not in the archive")
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 # --- finding -------------------------------------------------------------
@@ -587,21 +639,23 @@ def new_entries(docs_dir: str) -> int:
 def archived(docs_dir: str) -> list[dict]:
     """What is in the archive now, the newest tidy-up first. ``replaced``: the
     old words of a document that has new ones; it is read there, and comes back
-    with Undo only."""
-    out = []
-    for r in reversed(runs(docs_dir)):
+    with Undo only. ``source``: the documentation names it as one."""
+    out, live = [], runs(docs_dir)
+    sources = {s for r in live if r.get("state") != "undone" for w in r["writes"] if w["state"] == "written" for s in w["sources"]}
+    for r in reversed(live):
         base = archive_dir(docs_dir) / r["id"] / "Documents"
         for it in r["items"]:
             p = base / it["rel"]
             if it["state"] in ("moved", "planned") and os.path.lexists(p):
                 out.append({"run": r["id"], "at": r["at"], "rel": it["rel"], "title": it["title"], "no": it["no"],
-                            "reason": it["reason"], "into": it["into"], "path": str(p), "replaced": False})
+                            "reason": it["reason"], "into": it["into"], "path": str(p), "replaced": False,
+                            "source": it["rel"] in sources})
         for w in r["writes"]:
             p = archive_dir(docs_dir) / r["id"] / "replaced" / w["path"]
             if r.get("state") != "undone" and w["state"] == "written" and w["replaces"] and p.is_file():
                 out.append({"run": r["id"], "at": r["at"], "rel": w["path"], "title": os.path.splitext(w["path"])[0],
                             "no": None, "reason": "Its words before this tidy-up", "into": w["path"], "path": str(p),
-                            "replaced": True})
+                            "replaced": True, "source": False})
     return out
 
 

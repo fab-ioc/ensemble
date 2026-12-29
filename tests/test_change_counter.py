@@ -411,7 +411,7 @@ NOT_COUNTED = {
         attachments._claim bringfiles.bring dashboard.files_upload_commit dashboard.files_move
         dashboard.create_cs_session dashboard.Handler._files_upload history.ensure history.restore
         project_docs.apply_migration slack_channel._copy_canvas slack_join.set_up plan_picture._redraw
-        tidy._copy tidy._save tidy._take_back tidy.apply
+        tidy._copy tidy._save tidy_hub._ask tidy._take_back tidy.apply
         backup._add_excludes backup.ensure_repo""",
     "counted by the project record it saves next": "dashboard.set_project_icon",
     "counted by the settings saved next": "dashboard._keep_unreadable",

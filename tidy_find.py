@@ -13,7 +13,7 @@ import tidy
 import tidy_read
 
 KEEP_CHARS = 40_000_000             # of all texts in memory; the dashboard's own are 3 million
-ENTRY_CHARS = 2_000_000             # of one entry: the whole text, not the cut one the model reads
+ENTRY_CHARS = 2_000_000             # of one file; a longer one is found by its title
 AROUND = 60                         # characters shown on each side of the first word found
 
 _TEXTS: dict[str, tuple[tuple, str]] = {}       # path -> (what it was then, its words)
@@ -34,7 +34,7 @@ def text(path: str) -> str:
         hit = _TEXTS.get(path)
     if hit and hit[0] == sig:
         return hit[1]
-    words = re.sub(r"\s+", " ", tidy_read.text_of(path, ENTRY_CHARS))
+    words = re.sub(r"\s+", " ", " ".join(t["text"] for t in tidy_read.texts_of(path, ENTRY_CHARS) or ()))
     with _LOCK:
         if sum(len(t) for _, t in _TEXTS.values()) + len(words) > KEEP_CHARS:
             _TEXTS.clear()

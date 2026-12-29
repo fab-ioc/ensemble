@@ -21,10 +21,10 @@ every address that starts that way.
 | Batch | Read | Write | Stream | All |
 |---|---|---|---|---|
 | B3 (#500) | 3 | 0 | 1 | 4 |
-| B5 (#502) | 114 | 0 | 0 | 114 |
-| B6 (#503) | 0 | 135 | 0 | 135 |
+| B5 (#502) | 115 | 0 | 0 | 115 |
+| B6 (#503) | 0 | 136 | 0 | 136 |
 | B7 (#504) | 1 | 10 | 3 | 14 |
-| All | 118 | 145 | 4 | 267 |
+| All | 119 | 146 | 4 | 269 |
 
 ## B3 (#500)
 
@@ -130,6 +130,7 @@ every address that starts that way.
 | GET | `/api/themes` | read |
 | GET | `/api/tidy` | read |
 | GET | `/api/tidy/archive` | read |
+| GET | `/api/tidy/document` | read |
 | GET | `/api/tidy/proposal` | read |
 | GET | `/api/update-check` | read |
 | GET | `/api/update-status` | read |
@@ -284,6 +285,7 @@ every address that starts that way.
 | POST | `/api/tidy/cancel` | write |
 | POST | `/api/tidy/decide` | write |
 | POST | `/api/tidy/discard` | write |
+| POST | `/api/tidy/empty` | write |
 | POST | `/api/tidy/later` | write |
 | POST | `/api/tidy/prepare` | write |
 | POST | `/api/tidy/restore` | write |
