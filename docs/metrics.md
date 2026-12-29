@@ -96,3 +96,17 @@ more. The slow reads a page polls (`GET /api/room`, `/api/room/channel`,
 writes no traceback for it; the endpoint's `gone` and `goneTotal` count it.
 Work other requests wait for or keep (a shared, cached build) always
 finishes.
+
+## `[held]`: what held a slow moment
+
+A `[slow]` line in the hub's log (an answer of 5 s or more) says how long the
+answer computed and waited, not for whom it waited. When a request has been
+open for 2 s, the hub looks for 3 s at what every thread does and writes one
+`[held]` line (`slow_watch.py`, ED-535): how many requests were open that
+long, then up to 6 threads, each with its processor time, how often it got its
+turn, and the functions it was in most: the busiest first, then the slow
+requests, the longest first, also those that only wait, then the next busiest.
+Then it rests for a minute. Processor times need Linux; elsewhere the line has
+the functions only and begins with the slow requests. It holds
+function names, endpoints with their ids masked and the first two words of a
+thread's name: no chat text, no names, no paths.

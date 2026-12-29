@@ -410,10 +410,14 @@ def suggest(raw: str, roots: list[str], limit: int = 8, budget: Budget | None = 
             if n == low or os.path.splitext(n)[1] != ext:
                 continue
             st = _stem(n)
-            ratio = difflib.SequenceMatcher(None, stem, st).ratio()
             m = _NO_RE.match(st)
-            if no and m and m.group(1) == no.group(1):
-                ratio = max(ratio, 0.8)
+            same_no = bool(no and m and m.group(1) == no.group(1))
+            near = difflib.SequenceMatcher(None, stem, st)
+            # The two quick ratios are never under the real one, which costs
+            # far more: asked of every file of the kind in the folders (ED-535).
+            if not same_no and (near.real_quick_ratio() < 0.72 or near.quick_ratio() < 0.72):
+                continue
+            ratio = max(near.ratio(), 0.8) if same_no else near.ratio()
             if ratio < 0.72:
                 continue
             for depth, full in entries:

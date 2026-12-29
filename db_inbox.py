@@ -108,8 +108,8 @@ def _messages(conn, room_id: str, facts, lines: dict | None = None) -> Short:
     found: list = []
     for n in range(0, len(logged), 500):
         some = logged[n:n + 500]
-        found += conn.execute(f"SELECT seq, body FROM messages WHERE chat=? AND seq IN ({','.join('?' * len(some))}) "
-                              "ORDER BY seq", (room_id, *some)).fetchall()
+        found += state_db.in_one_step(conn, "seq, body", f"FROM messages WHERE chat=? AND seq IN "
+                                      f"({','.join('?' * len(some))}) ORDER BY seq", (room_id, *some))
     before = lines or {}
     now = {at: hit if (hit := before.get(at)) and hit[0] == b else (b, state_db._parsed(b)) for at, b in found}
     if lines is not None:
@@ -172,7 +172,8 @@ def _ledger(k: _Kept, room_id: str) -> dict | None:
     conn = k.held.store.conn
     version = conn.execute("PRAGMA data_version").fetchone()[0]
     if version != k.version:
-        k.stats = {p: (m, s) for p, m, s in conn.execute("SELECT path, mtime, size FROM files WHERE area='points'")}
+        k.stats = {p: (m, s) for p, m, s in state_db.in_one_step(
+            conn, "path, mtime, size", "FROM files WHERE area='points'")}
         k.version = version
     path = f"points/{room_id}.json"
     stat, hit = k.stats.get(path), k.ledgers.get(room_id)

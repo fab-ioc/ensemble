@@ -176,7 +176,8 @@ def _card(store, room_id: str, stat: tuple[int, int], logged: bool) -> tuple[str
         elif chatroom._logged_count(room) > 0:
             return None                     # its log is missing: the room is not read
         if isinstance(inline, list):        # an older hub wrote them beside the log
-            ids = {i for i, in store.conn.execute("SELECT id FROM messages WHERE chat=?", (room_id,))} if logged else set()
+            ids = {i for i, in state_db.in_one_step(
+                store.conn, "id", "FROM messages WHERE chat=?", (room_id,))} if logged else set()
             inline = [m for m in inline if isinstance(m, dict) and m.get("id") not in ids]
         else:
             inline = []
@@ -217,7 +218,8 @@ def _refresh(h: _Held) -> None:
     if version == h.version:
         return
     stats: dict[str, list] = {}
-    for path, room, mtime, size in conn.execute("SELECT path, room, mtime, size FROM files WHERE area='chat'"):
+    # After every write to the database, under _LOCK: never row by row.
+    for path, room, mtime, size in state_db.in_one_step(conn, "path, room, mtime, size", "FROM files WHERE area='chat'"):
         stats.setdefault(room, [None, None])[path.endswith(".jsonl")] = (mtime, size)
     for room, (head, log) in stats.items():
         if h.stats.get(room) == (head, log):
@@ -265,12 +267,14 @@ def project_texts(paths: list[Path], records: tuple[str, ...], *, trusted: bool 
                 conn = h.store.conn
                 conn.execute("BEGIN")
                 try:
-                    held = {p: (m, s) for p, m, s in conn.execute("SELECT path, mtime, size FROM project_files")}
+                    held = {p: (m, s) for p, m, s in state_db.in_one_step(
+                        conn, "path, mtime, size", "FROM project_files")}
                     held.update((r, h.store.held_one(r)) for r in records)
                     want = {str(p): state_db._stat(p) for p in paths}
                     want.update((r, state_db._stat(h.dir / r)) for r in records)
                     if all(held.get(p) == st for p, st in want.items()):
-                        out = dict(conn.execute("SELECT path, body FROM project_files"))
+                        out = {p: bytes.fromhex(b) for p, b in state_db.in_one_step(
+                            conn, "path, hex(body)", "FROM project_files")}
                         out = {p: out[p] for p in map(str, paths) if p in out}
                         out.update((r, h.store.content(r)) for r in records if want[r])
                         return out

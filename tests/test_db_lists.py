@@ -139,6 +139,22 @@ class Rooms(Lists):
         self.assertEqual(sorted(read), [A, B])
         self.assertEqual((held[A][chatroom.CARD_KEY]["last"], held[B]["title"]), ("newer", "Renamed"))
 
+    def test_a_change_does_not_step_through_every_row(self):
+        """ED-535: Python gives up its lock at each row handed over; beside busy
+        threads the read after every write took seconds."""
+        for n in range(60):
+            self.room(f"room-{n:08x}", line(1), updatedAt=9.0 - n / 100)
+        self.trusted()
+        self.same()
+        conn, rows = db_lists._HELD.store.conn, []
+        self.addCleanup(setattr, conn, "row_factory", None)
+        conn.row_factory = lambda _, row: rows.append(1) or row
+        self.room("room-00000003", line(1) + line(2, "newer"), updatedAt=9.5)
+        self.saved("room-00000003")
+        self.same()
+        self.assertTrue(rows)
+        self.assertLess(len(rows), 30)
+
     def test_an_append_works_the_facts_forward(self):
         self.room(A, line(1))
         self.trusted()
