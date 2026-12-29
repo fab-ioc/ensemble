@@ -7,7 +7,9 @@ Comment would be, taken back when the send is refused, and Undo."""
 from __future__ import annotations
 
 import own_home  # noqa: F401  (first: this run gets its own home)
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -296,6 +298,141 @@ class TheBoxAnswers(_Cards):
         self.assertNotIn(mid, points.load(rid)["asks"], "the card is open again")
 
 
+PAGE_JS = r"""
+const vm = require('vm');
+const { code, steps, mid, asks } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const plain = s => String(s ?? '');
+(async () => {
+  const out = [];
+  for (const { act, reply, open } of steps) {
+    const posted = [], notes = [];
+    const ctx = { esc, attSplit: t => ({ paths: [], words: t }), stripRefBlocks: t => t, withPathAbbrevs: (t, f) => f(),
+      ROOM: 'room-po', SOLO_MODE: true, URL, replyKey: () => '', setTimeout: () => 0, ptTicket: () => 0,
+      cardTextHtml: esc, hubUrlWords: plain, cardText: s => ({ html: esc(s), words: plain(s), links: [] }), cardWords: plain,
+      ROOM_OBJ: { openCards: open.map(n => ({ mid, n, question: asks[n].question })) },
+      pointsNote: t => notes.push(t), refresh: async () => posted.push('refresh'),
+      postOk: async p => { posted.push(p); return JSON.parse(JSON.stringify(reply)); } };
+    vm.createContext(ctx);
+    vm.runInContext(code + `
+      renderBubbles = () => {};
+      pointsChanged = p => { POINTS = p; };
+      globalThis.t = { askCardHtml, askSend, askUndo, askClose, askReopen, askUndoOffer, pointMaps,
+        setItems: v => { LAST_ITEMS = v; }, points: () => POINTS };`, ctx);
+    const T = ctx.t, key = mid + ':0';
+    const m = { id: mid, from: 'claude', kind: 'human', text: 'Why it is asked.', ts: Date.now() / 1000, asks };
+    T.setItems([m]);
+    if (act === 'answer') await T.askSend(key, 'Red', ctx.postOk);
+    if (act === 'close') await T.askClose(key);
+    if (act === 'undo') { T.askUndoOffer(key); await T.askUndo({ dataset: { ask: key } }); }
+    if (act === 'reopen') { T.askUndoOffer(key); await T.askReopen(key); }
+    out.push({ act, posted, notes, card: T.askCardHtml(m, asks[0], 2, T.pointMaps(T.points())),
+      open: ctx.ROOM_OBJ.openCards.map(c => c.n) });
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+class SmallAnswers(_Cards):
+    """ED-541: the answers to a card's buttons name the chat and leave its
+    messages out, as the answer to a send does (ED-540)."""
+
+    def setUp(self):
+        super().setUp()
+        self.rid = self.solo_room()
+        for i in range(60):
+            chatroom.post_message(self.rid, "claude", f"{i} " + "x" * 5000)
+        two = [{"label": "Red"}, {"label": "Blue"}]
+        self.mid = self._ask(self.rid, [{"question": "Which colour for the door?", "options": two},
+                                        {"question": "Which size for the lamp?", "options": two}])
+        self.assertGreater(len(json.dumps(chatroom.get_room(self.rid))), 300_000)
+        for p in (mock.patch.object(dashboard, "_pty_alive", return_value=True),
+                  mock.patch.object(dashboard.Handler, "_page_refusal", return_value=""),
+                  mock.patch.object(dashboard.Handler, "_resume_room", self._resume([]))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _small(self, path, **body):
+        status, r = http(path, body)
+        self.assertEqual((status, r["ok"]), (200, True), r)
+        self.assertLess(len(json.dumps(r)), 5000, path)
+        self.assertEqual(r.get("room", {"id": self.rid}), {"id": self.rid}, path)
+        return r
+
+    def _open(self):
+        return [c["n"] for c in asks.open_cards(chatroom.get_room(self.rid))]
+
+    def _steps(self):
+        """Each button of a card once, as the page presses them: what the hub
+        answered and the open cards before."""
+        at, steps = {"roomId": self.rid, "mid": self.mid, "n": 0}, []
+        for act, path, more, left, state in (
+                ("close", "/api/room/ask/close", {}, [1], "closed"),
+                ("reopen", "/api/room/ask/reopen", {}, [0, 1], None),
+                ("answer", "/api/room/ask", {"option": "Red"}, [1], "option"),
+                ("undo", "/api/room/ask/undo", {}, None, "undone")):
+            before = self._open()
+            r = self._small(path, **at, **more)
+            got = (r["points"]["asks"].get(self.mid) or {}).get("0")
+            self.assertTrue(got[state] if state else got is None, (act, got))
+            self.assertEqual(r["points"], json.loads(json.dumps(points.view(self.rid))), "what the next read of the chat says")
+            if left is not None:
+                self.assertEqual(self._open(), left, act)
+            steps.append({"act": act, "reply": r, "open": before})
+        self.assertTrue(steps[-1]["reply"]["followUp"], "read already: the agent is told")
+        return steps
+
+    def test_answer_close_and_undo(self):
+        steps = {s["act"]: s["reply"] for s in self._steps()}
+        for act in ("close", "answer", "undo"):
+            self.assertEqual(steps[act]["room"], {"id": self.rid}, "a page from before may read room.id")
+            self.assertTrue(steps[act]["send"]["key"], "the message it added")
+
+    def test_a_refused_answer_and_the_clears_of_the_inbox_and_the_chat(self):
+        with mock.patch.object(dashboard.Handler, "_resume_room", side_effect=dashboard.StartRoomError("no")):
+            status, r = http("/api/room/ask", {"roomId": self.rid, "mid": self.mid, "n": 0, "option": "Red"})
+        self.assertEqual((status, r["error"]), (400, "no"))
+        self.assertLess(len(json.dumps(r)), 5000)
+        self.assertEqual(self._open(), [0, 1])
+        item = {"roomId": self.rid, "mid": self.mid, "n": 0}
+        many = self._small("/api/room/ask/close-many", items=[item], quiet=True)
+        self.assertEqual((many["closed"], self._open()), ([item], [1]))
+        back = self._small("/api/room/ask/reopen-many", batch=many["batch"], items=many["closed"])
+        self.assertEqual((back["reopened"], self._open()), ([item], [0, 1]))
+        cleared = self._small("/api/room/points/decisions", roomId=self.rid, action="clear")
+        self.assertEqual(cleared["points"]["needs"]["decisions"], [])
+        self._small("/api/room/points/decisions", roomId=self.rid, action="undo", before=cleared["before"])
+        self._small("/api/attention/done", roomIds=[self.rid])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_the_page_draws_the_same_from_the_small_answer(self):
+        """The page's own functions, given the hub's answers and the same with
+        the whole chat in them, as they were."""
+        msg = next(m for m in chatroom.get_room(self.rid)["messages"] if m["id"] == self.mid)
+        small = self._steps()
+        whole = [{**s, "reply": {**s["reply"], "room": chatroom.get_room(self.rid)}} for s in small]
+
+        def page(steps):
+            r = subprocess.run([NODE, "-e", PAGE_JS], capture_output=True, encoding="utf-8", timeout=60,
+                               input=json.dumps({"code": NOUN + "\n" + fold_block(SRC), "steps": steps,
+                                                 "mid": self.mid, "asks": msg["asks"]}))
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        got = page(small)
+        self.assertEqual(got, page(whole))
+        by = {g["act"]: g for g in got}
+        self.assertEqual([g["posted"] for g in got], [["/api/room/ask/close"], ["/api/room/ask/reopen", "refresh"],
+                                                      ["/api/room/ask"], ["/api/room/ask/undo"]])
+        self.assertIn("Closed by you", by["close"]["card"])
+        self.assertEqual(by["close"]["open"], [1])
+        self.assertNotIn("Closed by you", by["reopen"]["card"])
+        self.assertIn('data-ask', by["reopen"]["card"])
+        self.assertIn("<strong>Red</strong>", by["answer"]["card"])
+        self.assertIn("told to ignore", by["undo"]["notes"][0])
+        self.assertNotEqual(by["undo"]["card"], by["answer"]["card"])
+
+
 NODE_JS = r"""
 const vm = require('vm');
 const { code, pick } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -355,8 +492,6 @@ console.log(JSON.stringify(out));
 class TheCard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import json
-        import subprocess
         r = subprocess.run([NODE, "-e", NODE_JS], input=json.dumps({"code": NOUN + "\n" + fold_block(SRC), "pick": PICK}),
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         if r.returncode:
