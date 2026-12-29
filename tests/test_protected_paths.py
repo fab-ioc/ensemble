@@ -67,6 +67,26 @@ class TheCheck(unittest.TestCase):
         for p in parts:
             self.assertIn("put away", protected_paths.refusal(str(p), self.places))
         self.assertEqual(protected_paths.refusal(str(run.parent / "mine"), self.places), "")
+        tool = run.parent / "my tool"               # a list of that name in a folder that is no tidy-up's
+        tool.mkdir()
+        (tool / "tidy.json").write_text("{}")
+        protected_paths.forget()
+        self.assertEqual(protected_paths.refusal(str(tool), self.places), "")
+
+    def test_a_look_under_way_when_an_archive_is_made_is_not_kept(self):
+        run, real = self.home / "Archive" / "2026-12-29", protected_paths.items
+
+        def items(*a):
+            out = real(*a)
+            if not run.exists():                    # made right after the look
+                run.mkdir(parents=True)
+                (run / "tidy.json").write_text("{}")
+                protected_paths.forget()
+            return out
+        protected_paths.forget()
+        with mock.patch.object(protected_paths, "items", items):
+            protected_paths.refusal(str(run), self.places)
+        self.assertIn("put away", protected_paths.refusal(str(run), self.places))
 
     def test_everything_else_may_go(self):
         for p in (self.home / "notes.md", self.home / "ROADMAP.md.bak", self.home / "old" / "ROADMAP.md",

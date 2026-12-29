@@ -19,12 +19,14 @@ No imports from the hub: dashboard.py and prune.py both hand it the
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from typing import Iterable
 
 NAMES = ("PO-HANDOVER.md", "PO-HANDOVER-ARCHIVE.md", "ROADMAP.md", "project.json")
 ARCHIVE, MANIFEST = "Archive", "tidy.json"      # tidy.py's; it imports this module
+RUN_RE = re.compile(r"\d{4}-\d{2}-\d{2}(-\d+)?\Z")      # the name of a tidy-up's folder in there
 LOWER_NAMES = frozenset(n.lower() for n in NAMES)
 
 
@@ -60,10 +62,11 @@ def items(home: str, documents_dir: str = "") -> list[tuple[str, str]]:
 
 def archives(documents_dir: str) -> list[tuple[str, str]]:
     """The archive's parts that hold what tidy-ups put away: of each run its
-    list and its folders. A person's own folder of that name has no such list."""
+    list and its folders. A folder without such a list, or of another name, is a
+    person's own."""
     base = os.path.join(os.path.dirname(os.path.normpath(documents_dir)), ARCHIVE)
     try:
-        runs = [os.path.join(base, n) for n in sorted(os.listdir(base))]
+        runs = [os.path.join(base, n) for n in sorted(os.listdir(base)) if RUN_RE.match(n)]
     except OSError:
         return []
     return [(ARCHIVE, os.path.join(run, part)) for run in runs if os.path.isfile(os.path.join(run, MANIFEST))
@@ -71,7 +74,7 @@ def archives(documents_dir: str) -> list[tuple[str, str]]:
 
 
 _CACHE_S = 30.0
-_cache: dict = {"key": None, "at": 0.0, "forms": []}
+_cache: dict = {"key": None, "at": 0.0, "forms": [], "asked": 0}
 _cache_lock = threading.Lock()
 
 
@@ -79,6 +82,7 @@ def forget() -> None:
     """A tidy-up made a new archive: look again."""
     with _cache_lock:
         _cache["key"] = None
+        _cache["asked"] += 1            # a look already under way is not kept
 
 
 def _item_forms(places: Iterable[tuple[str, str]]) -> list[tuple[str, set[str]]]:
@@ -89,9 +93,11 @@ def _item_forms(places: Iterable[tuple[str, str]]) -> list[tuple[str, set[str]]]
     with _cache_lock:
         if _cache["key"] == key and now - _cache["at"] < _CACHE_S:
             return _cache["forms"]
+        asked = _cache["asked"]
     forms = [(name, _forms(item)) for home, docs in key for name, item in items(home, docs)]
     with _cache_lock:
-        _cache.update(key=key, at=now, forms=forms)
+        if _cache["asked"] == asked:
+            _cache.update(key=key, at=now, forms=forms)
     return forms
 
 

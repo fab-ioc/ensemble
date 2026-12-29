@@ -244,6 +244,19 @@ class CarriedOut(Base):
         self.assertEqual(run["writes"][0]["why"], "Its task is not finished")
         self.assertEqual((self.docs / "AB-4-running.md").read_bytes(), b"still open")
 
+    def test_a_plan_changed_while_it_is_copied_is_not_replaced(self):
+        plan, real = self.home / "ROADMAP.md", tidy._copy
+
+        def copy(src, dst):
+            if src == str(plan):
+                plan.write_bytes(b"typed just now")
+            real(src, dst)
+        with mock.patch.object(tidy, "_copy", copy):
+            run = self.apply()
+        self.assertEqual((run["writes"][0]["state"], run["writes"][0]["why"]),
+                         ("skipped", "It changed after the proposal was made"))
+        self.assertEqual(plan.read_bytes(), b"typed just now")
+
     def test_the_plan_is_written_and_put_back_under_its_lock(self):
         plan, seen = self.home / "ROADMAP.md", []
 
@@ -369,6 +382,47 @@ class PutBack(Base):
         aside = self.home / tidy.ARCHIVE / run["id"] / "undone"
         self.assertEqual({f.read_bytes() for f in aside.glob("ROADMAP*")}, {b"typed first", b"typed since"})
         self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# Old plan\r\nline\r\n")
+
+    def test_a_plan_that_cannot_be_read_is_a_problem_and_is_not_overwritten(self):
+        run, plan, real = self.apply(), self.home / "ROADMAP.md", tidy.fingerprint
+        plan.write_bytes(b"typed since")
+        with mock.patch.object(tidy, "fingerprint", lambda p: None if str(p) == str(plan) else real(p)):
+            got = self.undo()
+        self.assertEqual((got["state"], got["problems"]), ("undoing", ["ROADMAP.md: it cannot be read now"]))
+        self.assertEqual(plan.read_bytes(), b"typed since")
+        self.assertEqual(self.undo()["state"], "undone")
+        self.assertEqual((self.home / tidy.ARCHIVE / run["id"] / "undone" / "ROADMAP.md").read_bytes(), b"typed since")
+        self.assertEqual(plan.read_bytes(), b"# Old plan\r\nline\r\n")
+
+    def test_an_undo_cut_short_is_finished_and_leaves_what_was_typed_after_it(self):
+        # It dies after a text is back but before that is noted, or at the first entry.
+        plan, new = self.home / "ROADMAP.md", self.docs / "inbox.md"
+        for name, after in (("_save", 2), ("_save", 4), ("_bring_back", 0)):
+            with self.subTest(name=name, after=after):
+                run = self.apply()
+                with self.dies(name, after), self.assertRaises(KeyboardInterrupt):
+                    self.undo()
+                self.assertEqual(plan.read_bytes(), b"# Old plan\r\nline\r\n")
+                plan.write_bytes(b"typed after")
+                gone = not new.exists()
+                self.assertEqual(gone, (name, after) != ("_save", 2))
+                if gone:
+                    new.write_bytes(b"somebody's")
+                got = self.undo()
+                self.assertEqual((got["state"], got["problems"]), ("undone", []))
+                self.assertEqual(plan.read_bytes(), b"typed after")
+                self.assertEqual(new.exists() and new.read_bytes(), gone and b"somebody's")
+                self.assertTrue((self.docs / "#1 Inbox.md").exists())
+                self.assertEqual((self.home / tidy.ARCHIVE / run["id"] / "undone" / "inbox.md").read_bytes(), b"# Inbox\n")
+                new.unlink(missing_ok=True)
+                self.put("ROADMAP.md", b"# Old plan\r\nline\r\n", at=self.home)
+
+    def test_a_copy_that_is_gone_is_a_problem_every_time(self):
+        run = self.apply()
+        (self.home / tidy.ARCHIVE / run["id"] / "replaced" / "ROADMAP.md").unlink()
+        for _ in range(2):
+            self.assertEqual(self.undo()["problems"], ["ROADMAP.md: its earlier text is not in the archive"])
+        self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# New plan\n")
 
     def test_restore_one(self):
         run = self.apply()

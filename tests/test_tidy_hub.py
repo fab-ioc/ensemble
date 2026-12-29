@@ -409,7 +409,7 @@ class Proposal(_Hub):
         q = tidy_hub.proposal(self.pid)
         self.assertEqual((q["questions"][n]["answer"], q["questions"][n]["by"], q["questions"][n]["state"]),
                          ("It is one list.", "the PO", "written"))
-        self.assertIn("-> It is one list.", model.calls[-1][1])
+        self.assertRegex(model.calls[-1][1], r"\nA1 \|[^\n]*-> It is one list\.")     # an agent's word, not a C
         self.assertIn(("answered by the PO"), [d["label"] for d in tidy_hub.decisions(self.project)])
         self.assertEqual([d["id"] for d in tidy_hub.decisions(self.project)], ["A1"])       # an agent's, not the person's
         q = tidy_hub.answer(self.pid, q["digest"], {n: "Two lists."})      # the person's word wins

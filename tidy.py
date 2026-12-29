@@ -39,7 +39,7 @@ ROADMAP = "ROADMAP.md"
 KEEP, PUT_AWAY, MERGE, LEAVE, READ = "keep", "archive", "merge", "leave", "read"
 ACTIONS = (KEEP, PUT_AWAY, MERGE)           # what the person may choose for an entry
 PICTURES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".mp4", ".webm", ".mov"))
-_RUN_RE = re.compile(r"\d{4}-\d{2}-\d{2}(-\d+)?\Z")
+_RUN_RE = protected_paths.RUN_RE
 
 _read: dict[str, tuple[tuple, dict]] = {}      # tidy.json -> (its time and size, what it says)
 _READ_MAX = 200
@@ -472,18 +472,35 @@ def restore(docs_dir: str, rid: str, rel: str) -> dict:
         raise Refused(f"“{rel}” is not in the archive.")
 
 
-def _take_back(w: dict, path: str, old: Path, aside: Path) -> None:
+def _take_back(w: dict, path: str, old: Path, aside: Path, note: Callable[[], None]) -> None:
     """One text a run wrote, or was about to: what was there before it is there
     again, and what is there now is kept in ``aside``. Raises OSError with the
-    reason when that cannot be done; nothing is overwritten then."""
-    now = _sha(path)
+    reason when that cannot be done; nothing is overwritten then.
+
+    ``back`` in ``w`` is saved by ``note`` right before the one step that puts
+    the text back: an undo cut short after it knows that this text is done, and
+    what is at ``path`` since then is somebody's own."""
+    there, now = os.path.lexists(path), _sha(path)
     if not w["replaces"]:
+        if w.get("back") and os.path.lexists(aside.with_name(w["back"])):
+            return
+        if there and not now and w["state"] == "planned":
+            raise OSError("it cannot be read now")
         # planned: the run was cut short; without its words the file is somebody else's
-        if os.path.lexists(path) and (w["state"] == "written" or now == w["sha"]):
-            _move(path, _free(str(aside), "later"))
+        if there and (w["state"] == "written" or now == w["sha"]):
+            to = _free(str(aside), "later")
+            w["back"] = os.path.basename(to)
+            note()
+            _move(path, to)
         return
-    if now == w["replaces"]:                            # never written, put back already, or the same words
+    if w.get("back") and not os.path.lexists(old):
+        return
+    if there and not now:                               # its words could not be kept
+        raise OSError("it cannot be read now")
+    if now == w["replaces"]:                            # never written, or the same words
         if _sha(str(old)) == now:
+            w["back"] = old.name
+            note()
             os.replace(old, path)                       # with the times it had
         return
     if not old.exists():
@@ -492,8 +509,10 @@ def _take_back(w: dict, path: str, old: Path, aside: Path) -> None:
         raise OSError("its earlier text is not in the archive")
     if _sha(str(old)) != w["replaces"]:
         raise OSError("its earlier text in the archive is damaged")
-    if os.path.lexists(path) and _sha(str(aside)) != now:
+    if there and _sha(str(aside)) != now:
         _copy(path, Path(_free(str(aside), "later")))
+    w["back"] = old.name
+    note()
     os.replace(old, path)
 
 
@@ -516,10 +535,11 @@ def undo(home: str, docs_dir: str, *, plan_lock: ContextManager | None = None) -
                     continue
                 try:
                     _take_back(w, _target(home, docs_dir, w["path"]), folder / "replaced" / w["path"],
-                               folder / "undone" / w["path"])
+                               folder / "undone" / w["path"], lambda: _save(folder, run))
                     w["state"] = "undone"
                 except OSError as e:
                     problems.append(f"{w['path']}: {e.strerror or e}")
+                _save(folder, run)
         for it in run["items"]:
             if it["state"] in ("moved", "planned"):
                 try:
