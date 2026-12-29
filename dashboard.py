@@ -18351,14 +18351,25 @@ def _warm_lists() -> tuple[dict, dict]:
 
 
 def _warm_threads() -> dict:
-    """Deep copies of the thread builds (some 20 MB: a quarter second under
-    the lock), so only taken for a save that will be written."""
+    """The thread builds that are not on the disk yet, and the names of those
+    that are (``same``). Copies: the save walks them unlocked. Of the balloons
+    only their list: nothing changes one once it is made, and they are nearly
+    all of a build (ED-540: copying every build stopped the hub for 0.3 s)."""
     with threads._LOCK:
-        thread_indexes = copy.deepcopy(threads._INDEX)
+        held = dict(threads._INDEX)
+    same = warm_cache.unchanged(DASHBOARD_DIR, held)
+    index = {}
+    for rid in held.keys() - same:
+        with threads._LOCK:         # one at a time: a rename changes a build in place (_names_now)
+            sig, idx = held[rid]
+            recs = idx.get("recs")
+            memo = {id(r): r for r in recs or ()}       # by_mid holds the same ones
+            index[rid] = (sig, {k: list(v) if v is recs else copy.deepcopy(v, memo) for k, v in idx.items()})
+    with threads._LOCK:
         thread_saves = dict(threads.SAVES)
     with points._LOCK:
         point_saves = dict(points.SAVES)
-    return {"index": thread_indexes, "threadSaves": thread_saves, "pointSaves": point_saves}
+    return {"index": index, "same": same, "threadSaves": thread_saves, "pointSaves": point_saves}
 
 
 def _warm_parts() -> tuple[dict, dict, dict]:
@@ -18367,7 +18378,7 @@ def _warm_parts() -> tuple[dict, dict, dict]:
 
 
 # Row fields that change on their own (time, live state): not a reason to
-# write the 20 MB file again; the next start reads them fresh anyway.
+# save again; the next start reads them fresh anyway.
 _WARM_SIG_SKIP = frozenset({"idleSeconds", "isLive", "status", "pid", "attention", "resuming",
                              "runSince", "runState", "doing", "idleSince"})
 
@@ -18379,7 +18390,7 @@ def _builds_sig(index: dict) -> int:
 
 
 def _warm_sig(sessions: dict, transcript: dict, thread_cache: dict, builds: int | None = None) -> tuple:
-    """Whether the parts changed enough since the last save to write 20 MB
+    """Whether the parts changed enough since the last save to save
     again: the rows (a label or an archive too), the index's size, and the
     signature each thread build was made from (``builds`` when already
     taken from the live index)."""
@@ -18407,7 +18418,7 @@ def _save_restart_caches(why: str) -> bool:
     global _WARM_SAVED_SIG
     try:
         sessions, transcript = _warm_lists()
-        # Nothing changed since the last save: say so before copying 20 MB.
+        # Nothing changed since the last save: say so before copying anything.
         with threads._LOCK:
             builds = _builds_sig(threads._INDEX)
         sig = _warm_sig(sessions, transcript, {}, builds)
@@ -18415,13 +18426,13 @@ def _save_restart_caches(why: str) -> bool:
             return False
         thread_cache = _warm_threads()
         t0 = time.time()
-        # No list read yet: the file is still written, for the transcripts
-        # and thread builds.
-        warm_cache.save(HOME, DASHBOARD_DIR, sessions, transcript, thread_cache,
-                        drop_prev=not sessions)
+        # No list read yet: still saved, for the transcripts and thread builds.
+        wrote = warm_cache.save(HOME, DASHBOARD_DIR, sessions, transcript, thread_cache)
         _WARM_SAVED_SIG = sig
-        _restart_log(f"warm caches saved ({why}, {time.time() - t0:.1f}s): {len(sessions)} session lists, "
-                     f"{len(transcript)} transcripts, {len(thread_cache['index'])} thread builds")
+        new = len(thread_cache["index"])
+        _restart_log(f"warm caches saved ({why}, {time.time() - t0:.1f}s, {wrote / 1e6:.1f} MB written): "
+                     f"{len(sessions)} session lists, {len(transcript)} transcripts, "
+                     f"{new + len(thread_cache['same'])} thread builds, {new} of them new")
         return True
     except Exception as exc:     # noqa: BLE001 — a restart goes ahead without it
         _restart_log(f"warm caches not saved: {exc!r}")
