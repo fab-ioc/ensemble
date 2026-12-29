@@ -6197,7 +6197,7 @@ def claude_turns_classified(tpath: Path) -> list[dict]:
     file_sig = sig
     room_id, identity = _session_input_context(tpath.stem)
     provenance_sig = input_provenance.signature(room_id)
-    sig = (*sig, *provenance_sig)
+    sig = (*sig, *provenance_sig, room_id, identity)    # its owner may be found only later
     held = _held_turns(key, sig)
     if held is not None:
         return held
@@ -6373,7 +6373,7 @@ def kept_turns_classified(tpath: Path) -> list[dict] | None:
     key = str(tpath)
     state = turnstore.state(_turnstore_db(), key)
     room_id, identity = _session_input_context(tpath.stem)
-    sig = ("kept", state, *input_provenance.signature(room_id))
+    sig = ("kept", state, *input_provenance.signature(room_id), room_id, identity)
     if state is not None:
         held = _held_turns(key, sig)
         if held is not None:

@@ -267,6 +267,9 @@ def scan(state_dir: Path) -> dict[str, tuple[int, int]]:
     return out
 
 
+PIECE = 500                 # rows of a chat handed over at once (bodies)
+
+
 def in_one_step(conn, columns: str, rest: str, args: tuple = ()) -> list[list]:
     """The rows of ``SELECT columns rest``, handed over by SQLite as one value.
     Python lets its lock go at every row and waits for it again, up to 5 ms
@@ -275,6 +278,21 @@ def in_one_step(conn, columns: str, rest: str, args: tuple = ()) -> list[list]:
     names = ",".join(f"c{i}" for i in range(columns.count(",") + 1))
     return json.loads(conn.execute(f"WITH q({names}) AS (SELECT {columns} {rest})"
                                    f" SELECT json_group_array(json_array({names})) FROM q", args).fetchone()[0])
+
+
+def bodies(conn, table: str, chat: str) -> list[str]:
+    """The ``body`` of a chat's rows in ``messages`` or ``points``, in order,
+    PIECE at a time: a whole chat as one value (37 MB) kept every other thread
+    out for 0.12 s while it was parsed. One statement: one moment of the
+    database, also while another thread writes."""
+    out: list[str] = []
+    for piece, in conn.execute(
+            f"SELECT (SELECT json_group_array(body) FROM (SELECT body FROM {table} WHERE chat=?1 "
+            f"AND seq>=s.a AND seq<s.a+{PIECE} ORDER BY seq)) "
+            f"FROM (SELECT DISTINCT seq/{PIECE}*{PIECE} AS a FROM {table} WHERE chat=?1 AND seq>=0) AS s "
+            "ORDER BY s.a", (chat,)):
+        out += json.loads(piece)
+    return out
 
 
 def _stat(p: Path) -> tuple[int, int] | None:
@@ -464,7 +482,7 @@ class Store:
         return len(got[1])
 
     def _bodies(self, room: str) -> list[str]:
-        return [b for b, in in_one_step(self.conn, "body", "FROM messages WHERE chat=? ORDER BY seq", (room,))]
+        return bodies(self.conn, "messages", room)
 
     def facts_of(self, room: str) -> dict | None:
         """What the lists say from the chat's messages, None when not worked out by this version."""
@@ -560,7 +578,7 @@ class Store:
             return None
         if rec[1] is None:
             return rec[0].encode("utf-8")
-        parts = [b for b, in in_one_step(self.conn, "body", "FROM points WHERE chat=? ORDER BY seq", (room,))]
+        parts = bodies(self.conn, "points", room)
         return join_ledger(rec[0], parts, rec[1]).encode("utf-8")
 
     def columns_differ(self, path: str) -> str:

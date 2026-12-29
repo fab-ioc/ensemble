@@ -28,8 +28,8 @@ _LAST_PUT: dict[str, float] = {}
 # A live transcript grows every few seconds: store it at most this often (a
 # cold read then parses that one file again, not all of them).
 PUT_EVERY = 30.0
-# The paths that have a row, listed at once: {db: (connection, its
-# total_changes, listed at, paths)}. ``has`` is asked of every past session of
+# The rows, listed at once: {db: (connection, its total_changes, listed at,
+# {path: (size, mtime)})}. ``has`` is asked of every past session of
 # a chat, hundreds in a row from several threads, and a query each (which gives
 # the interpreter away, holding _LOCK) made them queue for seconds (ED-535).
 # Listed again after any change through this connection, and every PATHS_S for
@@ -127,19 +127,37 @@ def get(db: Path, path: str, sig: tuple[int, int], ver: str) -> list[dict] | Non
         return None
 
 
+def _listed(db: Path, anew: bool = False) -> tuple:
+    """The entry of _PATHS for ``db``, listed again when it is old."""
+    key = str(db)
+
+    def holds(hit) -> bool:
+        return (hit is not None and _CONN.get(key) is hit[0] and hit[0].total_changes == hit[1]
+                and time.monotonic() - hit[2] <= PATHS_S)
+    hit = _PATHS.get(key)
+    if anew or not holds(hit):
+        with _LOCK:
+            hit = _PATHS.get(key)           # listed while this one waited for the lock?
+            if anew or not holds(hit):
+                conn = _conn(db)
+                changes, at = conn.total_changes, time.monotonic()
+                # One value, not a row at a time (state_db.in_one_step).
+                rows = json.loads(conn.execute(
+                    "SELECT json_group_array(json_array(path, size, mtime)) FROM turns").fetchone()[0])
+                hit = _PATHS[key] = (conn, changes, at, {p: (size, mtime) for p, size, mtime in rows})
+    return hit
+
+
 def kept(db: Path) -> dict[str, tuple[str, int, int]]:
     """Every stored file by its name without ``.jsonl`` (a session id):
     ``{name: (path, size, mtime_ns)}``. A file deleted since (Free disk
     space, #260) keeps its row: its text is read from here (#265)."""
     out: dict[str, tuple[str, int, int]] = {}
     try:
-        with _LOCK:
-            # One value, not a row at a time (state_db.in_one_step).
-            rows = json.loads(_conn(db).execute(
-                "SELECT json_group_array(json_array(path, size, mtime)) FROM turns").fetchone()[0])
+        rows = _listed(db, anew=True)[3].copy()     # ``has`` answers from this listing too
     except (OSError, sqlite3.Error, ValueError):
         return out
-    for path, size, mtime in rows:
+    for path, (size, mtime) in rows.items():
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
         if name.endswith(".jsonl"):
             out[name[:-6]] = (path, size, mtime)
@@ -147,34 +165,27 @@ def kept(db: Path) -> dict[str, tuple[str, int, int]]:
 
 
 def has(db: Path, path: str) -> bool:
-    """Whether a row for ``path`` is stored."""
-    key = str(db)
+    """Whether a row for ``path`` is stored. A "no" is asked of the database
+    itself: another process may have stored it since the listing."""
     try:
-        hit = _PATHS.get(key)
-        if (hit is None or _CONN.get(key) is not hit[0] or hit[0].total_changes != hit[1]
-                or time.monotonic() - hit[2] > PATHS_S):
-            with _LOCK:
-                hit = _PATHS.get(key)       # listed while this one waited for the lock?
-                conn = _conn(db)
-                if (hit is None or hit[0] is not conn or conn.total_changes != hit[1]
-                        or time.monotonic() - hit[2] > PATHS_S):
-                    changes, at = conn.total_changes, time.monotonic()
-                    rows = conn.execute("SELECT json_group_array(path) FROM turns").fetchone()[0]
-                    hit = _PATHS[key] = (conn, changes, at, frozenset(json.loads(rows)))
-        return path in hit[3]
-    except (OSError, sqlite3.Error):
+        if path in _listed(db)[3]:
+            return True
+        with _LOCK:
+            return _conn(db).execute("SELECT 1 FROM turns WHERE path=?", (path,)).fetchone() is not None
+    except (OSError, sqlite3.Error, ValueError):
         return False
 
 
 def state(db: Path, path: str) -> tuple | None:
-    """Changes when this process changes the row of ``path``: ``put`` stored
-    it, or anything but ``put`` wrote to the store. What was read from the
-    row holds while this is the same. No query; None: not known."""
+    """Changes when the row of ``path`` does: ``put`` stored it, anything but
+    ``put`` wrote to the store through this connection, or (seen within
+    PATHS_S) another process stored another reading of the file. What was read
+    from the row holds while this is the same. None: not known."""
     key = str(db)
     try:
-        conn = _CONN.get(key)
-        return None if conn is None else (conn, conn.total_changes - _OWN.get(key, 0), _PUTS.get(path, 0))
-    except sqlite3.Error:
+        conn, _, _, rows = _listed(db)
+        return conn, conn.total_changes - _OWN.get(key, 0), _PUTS.get(path, 0), rows.get(path)
+    except (OSError, sqlite3.Error, ValueError):
         return None
 
 
@@ -227,8 +238,9 @@ def put(db: Path, path: str, sig: tuple[int, int], ver: str, turns: list[dict],
             _PUTS[path] = _PUTS.get(path, 0) + 1
             _OWN[str(db)] = _OWN.get(str(db), 0) + conn.total_changes - before
             if listed is not None and listed[0] is conn and listed[1] == before:
-                _PATHS[str(db)] = (conn, conn.total_changes, listed[2],
-                                   listed[3] if path in listed[3] else listed[3] | {path})
+                if conn.total_changes != before:    # else an older reading: not stored
+                    listed[3][path] = tuple(sig)
+                _PATHS[str(db)] = (conn, conn.total_changes, *listed[2:])
             _LAST_PUT[path] = now
         return True
     except (OSError, sqlite3.Error, ValueError, TypeError):
