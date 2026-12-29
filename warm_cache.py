@@ -18,7 +18,8 @@ The parts lie in a small database of their own, in pieces of some hundred rows
 (ED-540: as one file, 84 MB were encoded and written again every five minutes
 for a few changed rows, and the hub stood still meanwhile). A save writes the
 pieces that changed, in one transaction: a power cut leaves the save before it.
-The one file of earlier code is read once, and goes with the first save.
+The one file of earlier code is read once, and goes with the first save. After
+a return to that code it is newer than the database, and the newer one is read.
 """
 from __future__ import annotations
 
@@ -304,6 +305,10 @@ def load(home: Path, state: Path) -> dict | None:
     file = path(state)
     if not file.exists():
         return _load_old(home, state)
+    if _old_is_newer(state):
+        got = _load_old(home, state)
+        if got is not None:
+            return got
     with _LOCK:
         try:
             got = _load(file, home)
@@ -353,6 +358,23 @@ def _load(file: Path, home: Path) -> dict | None:
     return {"sessions": sessions, "transcripts": parts["transcripts"][""],
             "threads": {**parts.get("threads", {}), "index": index},
             "sameCode": meta.get("codeVersion") == _code_version()}
+
+
+def _old_is_newer(state: Path) -> bool:
+    """Whether the one file of earlier code was written after the database: the
+    hub went back to that code for a while (ED-541). A save here removes the
+    file, so one a save could not remove is older than what it wrote."""
+    try:
+        saved = path(state).stat().st_mtime_ns
+    except OSError:
+        return False
+    for f in (old_path(state), durable.prev_of(old_path(state))):
+        try:
+            if f.stat().st_mtime_ns > saved:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def _load_old(home: Path, state: Path) -> dict | None:

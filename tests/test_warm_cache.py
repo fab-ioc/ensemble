@@ -218,6 +218,41 @@ class WarmCacheTest(unittest.TestCase):
             self.assertFalse(old.exists() or durable.prev_of(old).exists())
             self.assertEqual(warm_cache.load(home, state), {**got, "sameCode": True})
 
+    def test_the_file_of_earlier_code_wins_when_it_is_newer_than_the_database(self):
+        """ED-541: back to earlier code for a while, then forward again."""
+        def old_file(at, rows, **other):
+            old.write_text(json.dumps({
+                "format": warm_cache.FORMAT, "codexHome": str(warm_cache._codex_home(home)),
+                "codeVersion": "earlier", "rowsFormat": warm_cache.ROWS_FORMAT,
+                "threadsFormat": warm_cache.THREADS_FORMAT, "sessions": rows, "transcripts": {},
+                "threads": warm_cache._encode({"index": {"r": build("a", "b", "c")}, "threadSaves": {"r": 9}}),
+                **other}), encoding="utf-8")
+            os.utime(old, ns=(at, at))
+
+        with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
+            home, state = Path(td), Path(td) / ".ensemble"
+            old, now = warm_cache.old_path(state), {"300": {"at": 2.0, "rows": [{"id": "now"}]}}
+            before = {"300": {"at": 1.0, "rows": [{"id": "before"}]}}
+            warm_cache.save(home, state, before, {}, {"index": {"r": build("a")}, "threadSaves": {"r": 1}})
+            saved = warm_cache.path(state).stat().st_mtime_ns
+            # Left behind by a save that could not remove it: the database is the newer one.
+            old_file(saved - 10**9, now)
+            self.assertEqual(warm_cache.load(home, state)["sessions"], before)
+            # Newer, but not to be read: the database is better than nothing.
+            old_file(saved + 10**9, now, format=-1)
+            self.assertEqual(warm_cache.load(home, state)["sessions"], before)
+            old_file(saved + 10**9, now)
+            got = warm_cache.load(home, state)
+            self.assertEqual((got["sessions"], got["threads"]),
+                             (now, {"index": {"r": build("a", "b", "c")}, "threadSaves": {"r": 9}}))
+            # Only its copy from the save before is left (a cut while it was written).
+            old.rename(durable.prev_of(old))
+            self.assertEqual(warm_cache.load(home, state)["sessions"], now)
+            # The next save puts it in the database, and the file goes.
+            warm_cache.save(home, state, got["sessions"], got["transcripts"], got["threads"])
+            self.assertFalse(old.exists() or durable.prev_of(old).exists())
+            self.assertEqual(warm_cache.load(home, state), {**got, "sameCode": True})
+
     def test_codex_home_override_is_part_of_snapshot(self):
         with tempfile.TemporaryDirectory(prefix="ensemble-warm-") as td:
             home = Path(td)
