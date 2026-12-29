@@ -45,6 +45,7 @@ BATCH_DOCS = 6
 AT_ONCE = 16                    # model runs side by side: they wait on the network
 SAVE_EVERY = 20                 # seconds
 JUDGE_N, WRITE_N = 120, 70      # ids in one run
+APART_N = 130                   # lines of the text compared with all others in one run
 GROUP_MAX = 700                 # statements seen side by side
 QUESTIONS = 10                  # put to the person; all are in the text
 AREAS = 16
@@ -99,9 +100,13 @@ class Runs:
             self.save()
             self._saved = time.monotonic()
 
+    @staticmethod
+    def key(model: str, prompt: str, system: str) -> str:
+        return hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8", "replace")).hexdigest()
+
     def one(self, model: str, prompt: str, system: str, timeout: int = 600, keep: bool = True) -> str:
         """The answer's text. A failed run is tried once more; then Stopped."""
-        key = hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8", "replace")).hexdigest()
+        key = self.key(model, prompt, system)
         self.used.add(key)
         if keep and key in self.memo:
             return self.memo[key]
@@ -125,9 +130,11 @@ class Runs:
         done = 0
         self.progress(phase, 0, len(jobs))
         first = {}
-        for n, j in enumerate(jobs):
-            first.setdefault(j[2], n)
-        rounds = [list(first.values()), [n for n in range(len(jobs)) if first[jobs[n][2]] != n]] if warm else [range(len(jobs))]
+        for n, j in enumerate(jobs if warm else ()):
+            if self.key(*j) not in self.memo:           # one that is remembered warms nothing
+                first.setdefault(j[2], n)
+        alone = set(first.values())
+        rounds = [sorted(alone), [n for n in range(len(jobs)) if n not in alone]]
         with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="tidy-run") as pool:
             for ns in rounds:
                 for n, got in zip(ns, pool.map(lambda n: self.one(*jobs[n]), ns)):
@@ -670,55 +677,107 @@ def write(said: dict[str, dict], lines: list[dict], tasks: list[dict], runs: Run
     for ln in fresh:
         n += 1
         ln["id"] = f"N{n}"
-    _agree(fresh, [ln for ln in (*lines, *fresh) if ln["part"] == "work"], said, runs)
-    lines += [{"id": ln.pop("id"), **ln} for ln in fresh]
-    return whole
+    fresh = [{"id": ln.pop("id"), **ln} for ln in fresh]
+    lines += fresh
+    _apart(fresh, lines, said, runs)
+    has = {i for ln in lines for i in ln["from"]}
+    return [i for i in whole if i in has]
 
 
-_AGREE_SYSTEM = (
-    "You check lines of a project's documentation against its general rules. " + _MATERIAL + "\nYou get RULES (id | newest source | "
-    "words) and LINES (id | words). Answer only for a line that tells its reader to do what a rule forbids, or to do it in a way that a "
-    "rule has replaced (another command, tool or place): line id | rule id | the line as it must read now, every other fact kept, "
-    "commands in backticks. When there is none: none | none")
-_RULES_SYSTEM = (
-    "You check the general rules of a project's documentation against each other. " + _MATERIAL + "\nYou get RULES (id | newest source | "
-    "words); they were written apart, from sources of different age. Find each pair where both cannot be followed: two different "
-    "commands, tools or places for the same purpose, or one forbids what the other tells. A decision of the owner holds against "
-    "anything else, then the newer source holds. Answer for the rule that does NOT hold: its id | id of the rule that holds | the rule as "
-    "it must read now, every other fact kept, commands in backticks. A rule for another system or another purpose is no "
-    "contradiction. When there is none: none | none")
+_APART_SYSTEM = (
+    "You look for contradictions and repetitions inside a project's documentation. " + _MATERIAL + "\nIts lines were written apart, "
+    "from sources of different age, so a line may still tell what a newer one has changed. You get ALL LINES (id | part | newest "
+    "source | words) and the ids to check. For each of these look through all lines, also those of other subjects, for one about the same thing "
+    "that cannot be true at the same time: another number, state, place, command, tool or way for the same purpose; done against not "
+    "done, on against off, there against removed; or one tells to do what the other forbids. A decision of the owner holds against "
+    "anything older, and the newer source against the older. More detail, another case, another system, or a rule with its exception "
+    "is no contradiction. Answer for the line that does NOT hold, be it the one to check or the one it meets, one line each:\n"
+    "id | id of the line that holds | the line as it must read now, every other fact kept, commands in backticks\n"
+    "id | id of the line that holds | out     (nothing is left of it; or an open question that the other line answers)\n"
+    "id | id of the other line | said     (the other line tells everything it tells, every number, name and condition too)\n"
+    "id | id of the other line | ask | the question, at most 25 words     (only when neither the dates nor the owner settle it)\n"
+    "Never write an id into the words. When there is nothing: none | none")
+_JOIN_SYSTEM = (
+    "Lines of a project's documentation must be corrected. " + _MATERIAL + "\nYou get each line (its id | words) and under it what holds now, from "
+    "newer lines. Answer for each: id | the line as it must read now, with every correction, every other fact kept, nothing added that "
+    "is not about its subject, commands in backticks")
 
 
-def _agree(fresh: list[dict], rules: list[dict], said: dict[str, dict], runs: Runs) -> None:
-    """No line contradicts a general rule, and no general rule another one: they
-    were judged apart, and an old document names yesterday's command."""
-    rule = {ln["id"]: ln for ln in rules}
-    if not rule:
+def _apart(fresh: list[dict], lines: list[dict], said: dict[str, dict], runs: Runs) -> None:
+    """No line of the text contradicts another one or says it again. They were judged by
+    subject, and the same thing is told in several. ``lines``: all, ``fresh`` those that are new."""
+    ask = [ln["id"] for ln in fresh if not any(i[0] == "T" for i in ln["from"])]
+    if not ask or len(lines) < 2:
         return
-    new = {ln["id"]: ln for ln in fresh}
+    by = {ln["id"]: ln for ln in lines}
 
-    def row(i: str) -> str:
-        own = [said[x] for x in rule[i]["from"] if x in said]
-        at = max((x["at"] or 0 for x in own), default=0)
-        owner = any(x[0] in "PC" for x in rule[i]["from"])
-        return f"{i} | {_day(at) if at else ''}{', decided by the owner' if owner else ''} | {_said(rule[i])}"
+    def row(ln: dict) -> str:
+        at = max((said[i]["at"] or 0 for i in ln["from"] if i in said), default=0)
+        owner = any(i[0] in "PC" for i in ln["from"]) or re.search(r"\bP\d", ln.get("cites") or "")
+        return f"{ln['id']} | {HEAD[ln['part']]} | {time.strftime('%Y-%m-%d %H:%M', time.localtime(at)) if at else ''}" \
+            f"{', decided by the owner' if owner else ''} | {_said(ln)}"
 
-    def take(text: str, by: dict[str, dict]) -> None:
-        for f in _rows(text, 3):
-            ln = by.get(f[0])
-            if ln and len(f) == 3 and f[1] in rule and f[1] != f[0] and len(ln["text"]) * 0.4 < len(f[2]) < len(ln["text"]) * 2 + 80:
-                ln["text"] = _line(tidy_check.clean(f[2]))[:900]
-                ln["from"] = [*ln["from"], *(i for i in rule[f[1]]["from"][:1] if i not in ln["from"])]
+    def fits(ln: dict, text: str) -> bool:
+        return len(ln["text"]) * 0.3 < len(text) < len(ln["text"]) * 2 + 80 \
+            and not any(i in by for i in set(re.findall(r"\b[NL]\d+\b", text)) - set(re.findall(r"\b[NL]\d+\b", ln["text"])))
 
-    if len(rule) > 1 and any(i in new for i in rule):
-        for text in runs.many("checking", [(WRITER, "RULES\n" + "\n".join(map(row, rule)), _RULES_SYSTEM)]):
-            take(text, {i: ln for i, ln in new.items() if i in rule})
-    by = {ln["id"]: ln for ln in fresh if ln["part"] in BY_AREA and "`" in ln["text"]}
-    system = _AGREE_SYSTEM + "\n\nRULES\n" + "\n".join(map(row, rule))
-    ids = list(by)
-    for text in runs.many("checking", [(WRITER, "LINES\n" + "\n".join(f"{i} | {by[i]['text']}" for i in ids[k:k + 150]), system)
-                                       for k in range(0, len(ids), 150)], warm=True):
-        take(text, by)
+    system = _APART_SYSTEM + "\n\nALL LINES\n" + "\n".join(map(row, lines))
+    found: dict[str, dict[str, list[str]]] = {}
+    for text in runs.many("comparing", [(WRITER, "CHECK THESE: " + " ".join(ask[k:k + APART_N]), system)
+                                        for k in range(0, len(ask), APART_N)], warm=True):
+        for f in _rows(text, 4):
+            if len(f) > 2 and f[0] in by and f[1] in by and f[0] != f[1] and not any(i[0] == "T" for i in by[f[0]]["from"]):
+                found.setdefault(f[0], {}).setdefault(f[1], f[2:])
+    gone: set[str] = set()
+
+    def drop(ln: dict, other: dict, reason: str) -> None:
+        gone.add(ln["id"])
+        held = next((i for i in other["from"] if i in said), "")
+        for i in ln["from"]:
+            if i in said and i not in other["from"]:
+                said[i].update(v="out", reason=reason, by=held, note=other["text"][:200] if reason == "replaced" else "")
+
+    def cite(ln: dict, others: Iterable[dict]) -> None:
+        ln.pop("cites", None)                           # an earlier line keeps its own: they are with its source
+        ln["from"] = list(dict.fromkeys([*ln["from"], *(o["from"][0] for o in others)]))
+
+    for i, hits in found.items():                       # what goes first: nothing is corrected by a line that is gone
+        for o, f in hits.items():
+            if i not in gone and o not in gone and f[0].lower() in ("out", "said"):
+                drop(by[i], by[o], "said" if f[0].lower() == "said" else "replaced")
+    join = []
+    for i, hits in found.items():
+        ln, hits = by[i], {o: f for o, f in hits.items() if o not in gone and f[0].lower() not in ("out", "said")}
+        if i in gone or not hits:
+            continue
+        words = {o: f for o, f in hits.items() if f[0].lower() != "ask"}
+        if len(words) > 1:
+            join.append((ln, [by[o] for o in words]))
+        elif words:
+            o, text = next((o, _line(tidy_check.clean(" | ".join(f)))[:900]) for o, f in words.items())
+            if fits(ln, text):
+                ln["text"] = text
+                cite(ln, [by[o]])
+        else:
+            o, f = next(iter(hits.items()))
+            q = _line(tidy_check.clean(f[1]))[:300] if len(f) > 1 else ""
+            src = next((x for x in ln["from"] if x in said), "")
+            if len(q) > 8 and src and "T" not in {x[0] for x in by[o]["from"]} and not re.search(r"\b[NL]\d+\b", q):
+                said[src]["ask"] = q
+                ln.update(part="open", area="", why="", text=f"{q} One source says: {ln['text']} Another says: {by[o]['text']}"[:1800])
+                cite(ln, [])
+                ln["from"] = list(dict.fromkeys([*ln["from"], *by[o]["from"]]))
+                gone.add(o)
+    todo = {ln["id"]: (ln, others) for ln, others in join if ln["id"] not in gone}
+    if todo:
+        rows = [f"{i} | {ln['text']}\n" + "\n".join(f"  HOLDS NOW: {_said(o)}" for o in others) for i, (ln, others) in todo.items()]
+        for text in runs.many("comparing", [(WRITER, "\n\n".join(rows[k:k + 40]), _JOIN_SYSTEM) for k in range(0, len(rows), 40)]):
+            for f in _rows(text, 2):
+                if f[0] in todo and fits(todo[f[0]][0], f[1]):
+                    ln, others = todo[f[0]]
+                    ln["text"] = _line(tidy_check.clean(f[1]))[:900]
+                    cite(ln, others)
+    lines[:] = [ln for ln in lines if ln["id"] not in gone]
 
 
 def _whole(i: str, x: dict) -> dict:
@@ -899,6 +958,13 @@ def kept(items: list[dict], docs_dir: str, runs: Runs) -> None:
 
 # --- the whole ----------------------------------------------------------------------
 
+def _written(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0.0
+
+
 def _text(path: str) -> tuple[str, str]:
     """(words, sha) of a text that will be replaced: what is there when the
     proposal is carried out must be the very bytes that were read."""
@@ -927,6 +993,12 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     for it in items:
         if it["action"] in (tidy.READ, tidy.PUT_AWAY) and it["rel"] in back:
             it.update(action=tidy.KEEP, reason="You brought it back from the archive")
+    began, read_to = time.time(), {}
+    for it in items:                                    # looked at each time: it may have a text now
+        if it["action"] == tidy.READ:
+            read_to[it["rel"]] = texts = texts_of(os.path.join(docs_dir, it["rel"]))
+            if not texts:
+                it.update(action=tidy.LEAVE, reason="No text that can be read" if texts == [] else "Too long to be read as a document")
     to_read = [i for i in items if i["action"] == tidy.READ]
     try:
         plan, plan_sha = _text(os.path.join(home, tidy.ROADMAP))
@@ -944,15 +1016,13 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
     # 1. read
     docs = []
     for it in to_read:
-        texts = texts_of(os.path.join(docs_dir, it["rel"]))
-        if not texts:
-            it.update(action=tidy.LEAVE, reason="No text that can be read" if texts == [] else "Too long to be read as a document")
-        else:
-            docs.append({"rel": it["rel"], "no": it.get("no"), "it": it, "texts": texts})
+        docs.append({"rel": it["rel"], "no": it.get("no"), "it": it, "texts": read_to[it["rel"]]})
     if rest:
         docs.append({"rel": tidy.ROADMAP, "texts": [{"file": tidy.ROADMAP, "at": os.stat(os.path.join(home, tidy.ROADMAP)).st_mtime,
                                                      "text": plain(rest, tidy.ROADMAP)}], "file": tidy.ROADMAP})
     for x in more:
+        if old and _written(x["path"]) <= float(last.get("began") or 0):
+            continue                                    # not changed since: its lines are there
         if texts := texts_of(x["path"]):
             near = tidy._under(x["path"], home)
             docs.append({"rel": x["rel"], "texts": texts, "file": near or x["path"], "code": x.get("code")})
@@ -1011,7 +1081,7 @@ def make(home: str, docs_dir: str, items: list[dict], *, notes: dict, decisions:
                               "sources": list(dict.fromkeys(said[i]["rel"] or said[i]["label"] for i in ln["from"] if i in said))})
     out = tidy.proposal(home, docs_dir, items, [{"path": tidy.ROADMAP, "title": p["title"], "text": render(p), "replaces": plan_sha,
                                                  "sources": _rels(p) or [tidy.ROADMAP]}] if lines else [], questions,
-                        said=said, lines=lines, areas=areas, title=p["title"], whole=whole, old_sources=sources,
+                        said=said, lines=lines, areas=areas, title=p["title"], whole=whole, old_sources=sources, began=began,
                         decided=max([d["at"] for d in decisions], default=float(last.get("decided") or 0)))
     runs.tidy_memo()
     runs.save()

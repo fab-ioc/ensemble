@@ -30,15 +30,15 @@ def answer(text, tokens=100, error=""):
 class Model:
     """A stand-in for both models: every line of a document is a statement, which
     may begin with its kind ("run: ..."); what is run is for everybody, but for
-    the words in ``one``. ``agree``: {words in a line: how a rule corrects it}, ``rules``: the same
-    for a general rule that a newer one replaces. ``skip``: names the reader leaves out;
+    the words in ``one``. ``differ``: [(words in a line, words in the line that holds, the correction)],
+    ``joined``: a line after several corrections. ``skip``: names the reader leaves out;
     ``judge``, ``decide``: {words in it: the verdict}; ``lose``: words of what the
     writer forgets; ``poor``: words of what the check finds missing in its line."""
 
     def __init__(self):
         self.calls, self.skip, self.fail_write = [], set(), False
         self.judge, self.decide, self.lose, self.poor = {"Inbox.md": "ask | - | Which one?"}, {}, (), ()
-        self.one, self.agree, self.rules = (), {}, {}
+        self.one, self.differ, self.joined = (), [], ""
         self.meanwhile = lambda: None                    # what happens while a text is written
 
     def of(self, model):
@@ -94,15 +94,13 @@ class Model:
                 out.append(f"{n} | {ln.split(' |')[0].strip()}")
         return answer("\n".join(out) or "none | none")
 
-    def agrees(self, prompt, system):
-        rule = re.search(r"(?m)^(N\d+|L\d+) \|", system)[1]
-        return answer("\n".join(f"{i} | {rule} | {new}" for i, t in re.findall(r"(?m)^(N\d+) \| (.*)", prompt)
-                                for w, new in self.agree.items() if w in t) or "none | none")
+    def apart(self, _prompt, system):
+        rows = re.findall(r"(?m)^([NL]\d+) \| [^|]* \| [^|]* \| (.*)", system)
+        return answer("\n".join(f"{i} | {next(o for o, u in rows if o != i and holds in u)} | {new}" for i, t in rows
+                                for w, holds, new in self.differ if w in t) or "none | none")
 
-    def among(self, prompt, _system):
-        ids = re.findall(r"(?m)^([NL]\d+) \| (.*)", prompt)
-        return answer("\n".join(f"{i} | {next(o for o, _ in ids if o != i)} | {new}" for i, t in ids
-                                for w, new in self.rules.items() if w in t) or "none | none")
+    def joins(self, prompt, _system):
+        return answer("\n".join(f"{i} | {self.joined}" for i in re.findall(r"(?m)^([NL]\d+) \|", prompt)))
 
     def keeps(self, prompt, _system):
         return answer("\n".join(f"{k} | People copy it" for k in re.findall(r"(?m)^(K\d+) \| Wordmark", prompt)) or "none | none")
@@ -112,7 +110,7 @@ class Model:
 
 
 STEPS = ((tr._READ_SYSTEM, "reads"), (tr._AREAS_SYSTEM, "areas"), (tr._DECIDE_SYSTEM, "decides"), (tr._JUDGE_SYSTEM, "judges"),
-         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._AGREE_SYSTEM, "agrees"), (tr._RULES_SYSTEM, "among"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
+         (tr._WRITE_SYSTEM, "writes"), (tr._CHECK_SYSTEM, "checks"), (tr._APART_SYSTEM, "apart"), (tr._JOIN_SYSTEM, "joins"), (tr._KEEP_SYSTEM, "keeps"), (tr._SETTLE_SYSTEM, "settles"))
 
 
 class Base(unittest.TestCase):
@@ -201,36 +199,83 @@ class Making(Base):
         self.assertIn(ln["from"][0], p["whole"])
         self.assertEqual(ln["part"], "works")
 
-    def test_a_line_a_general_rule_contradicts_is_corrected(self):
-        p, ln = self.practical(agree={"old.sh": "Wordmark.md Try the inbox with `go.sh`"})
+    def test_a_line_that_a_newer_one_contradicts_is_corrected(self):
+        self.model.differ = [("old.sh", "`go.sh`", "Wordmark.md Try the inbox with `go.sh`")]
+        p, ln = self.practical()
         self.assertEqual(ln["text"], "Wordmark.md Try the inbox with `go.sh`")
-        rule = next(x for x in p["lines"] if x["part"] == "work")
-        self.assertIn(rule["from"][0], ln["from"])                          # its own source, and the rule's
-        self.assertEqual(len(ln["from"]), 2)
+        self.assertEqual(len(ln["from"]), 2)                                # its own source, and that of the line that holds
         self.assertNotIn("old.sh", self.text(p))
         self.assertEqual(tr.uncarried(p), [])
 
-    def test_general_rules_that_contradict_each_other_are_corrected_first(self):
-        (self.docs / "#5 Speed.md").write_text("run: Test it with `old-test all`")
-        (self.docs / "#2 Inbox again.html").write_text("works: `go.sh` keeps it running")
-        self.model.rules = {"old-test": "#5 Speed.md Test it with `new-test all`"}
-        p, _ = self.make()
-        ln = next(x for x in p["lines"] if "Speed" in x["text"])
-        self.assertEqual((ln["part"], ln["text"]), ("work", "#5 Speed.md Test it with `new-test all`"))
-        self.assertEqual(len(ln["from"]), 2)
-        self.assertNotIn("old-test", self.text(p))
-        checked = self.model.step(tr._AGREE_SYSTEM)                          # the lines are checked against the corrected rule
-        self.assertTrue(checked and all("new-test" in c[2] and "old-test" not in c[2] for c in checked))
+    def test_a_line_corrected_by_two_is_written_once_with_both(self):
+        self.model.differ = [("old.sh", "`go.sh`", "Wordmark.md Try the inbox with `go.sh`"), ("old.sh", "One list for", "Wordmark.md Try the list with `old.sh`")]
+        self.model.joined = "Wordmark.md Try the list with `go.sh`"
+        p, ln = self.practical()
+        self.assertEqual((ln["text"], len(ln["from"])), (self.model.joined, 3))
+        self.assertEqual(len(self.model.step(tr._JOIN_SYSTEM)), 1)
 
-    def test_a_line_of_how_it_works_is_checked_too(self):
-        (self.docs / "#5 Speed.md").write_text("works: `old.sh` keeps it running")
-        self.model.agree = {"old.sh": "#5 Speed.md `go.sh` keeps it running"}
-        p, _ = self.make()
-        self.assertNotIn("old.sh", self.text(p))
+    def test_a_line_of_which_nothing_is_left_goes_and_so_does_its_source(self):
+        for word, reason in (("out", "replaced"), ("said", "said")):
+            self.model.differ = [("Speed.md one", "One list for", word)]
+            p, _ = self.make(memo={})
+            self.assertNotIn("Speed.md one", self.text(p))
+            x = p["said"][self.id_of(p, "Speed.md one")]
+            self.assertEqual((x["v"], x["reason"], x["by"]), ("out", reason, "P1"))
+            self.assertEqual(tr.uncarried(p), [])
 
-    def test_a_correction_that_loses_the_line_is_not_taken(self):
-        _p, ln = self.practical(agree={"old.sh": "No."})
-        self.assertIn("old.sh", ln["text"])
+    def test_two_lines_that_remove_each_other_do_not_both_go(self):
+        self.model.differ = [("Speed.md one", "One list for", "said"), ("One list for", "Speed.md one", "said")]
+        p, _ = self.make()
+        self.assertEqual(("Speed.md one" in self.text(p)) + ("One list for" in self.text(p)), 1)
+
+    def test_two_lines_nothing_settles_become_one_question(self):
+        self.model.judge = {}
+        self.model.differ = [("Speed.md one", "One list for", "ask | One list or two?")]
+        p, _ = self.make()
+        self.assertEqual([q["text"][:16] for q in p["questions"]], ["One list or two?"])
+        ln = next(x for x in p["lines"] if x["id"] == p["questions"][0]["about"])
+        self.assertIn("P1", ln["from"])
+        self.assertEqual(ln["part"], "open")
+        self.assertEqual(len([x for x in p["lines"] if "P1" in x["from"]]), 1)
+        self.assertEqual(tr.uncarried(p), [])
+
+    def test_a_correction_that_loses_the_line_or_names_an_id_is_not_taken(self):
+        for new in ("No.", "Wordmark.md Try the inbox as N1 says it"):
+            self.model.differ = [("old.sh", "`go.sh`", new)]
+            self.memo.clear()
+            _p, ln = self.practical()
+            self.assertIn("old.sh", ln["text"])
+
+    def test_a_folder_without_text_is_no_reason_for_a_new_proposal(self):
+        self.tidied()
+        (self.docs / "#7 Pictures").mkdir()
+        (self.docs / "#7 Pictures" / "a.bin").write_bytes(b"\0\1")
+        self.model.calls.clear()
+        self.assertIsNone(self.make()[0])
+        self.assertEqual(self.model.calls, [])
+
+    def test_a_text_that_stays_is_judged_again_only_when_it_changed(self):
+        guide = self.home / "README.md"
+        guide.write_text("run: Begin with `go.sh`")
+        os.utime(guide, (1_790_000_000,) * 2)
+        more = [{"rel": "README.md", "path": str(guide)}]
+        self.tidied(more=more)
+        (self.docs / "New.md").write_text("one more")
+        p, _ = self.make(more=more)
+        self.assertNotIn("README.md", [x["rel"] for x in p["said"].values()])
+        self.assertIn("Begin with `go.sh`", self.text(p))                  # its line is there
+        guide.write_text("run: Begin with `run.sh`")
+        os.utime(guide, (time.time() + 5,) * 2)
+        p, _ = self.make(more=more)
+        self.assertIn("README.md", [x["rel"] for x in p["said"].values()])
+
+    def test_the_first_run_that_is_not_remembered_warms_the_others(self):
+        order = []
+        runs = tr.Runs(lambda m, p, s, t: order.append(p) or time.sleep(.05) or answer(p), {tr.Runs.key("sonnet", "a", "S"): "a"})
+        ended = []
+        with mock.patch.object(runs, "progress", lambda _ph, n, _of: ended.append((n, len(order)))):
+            self.assertEqual(runs.many("x", [("sonnet", p, "S") for p in "abcd"], warm=True), list("abcd"))
+        self.assertEqual((order[0], ended[1]), ("b", (1, 1)))
 
     def test_a_statement_nobody_judged_goes_in(self):
         self.model.judge["#5 Speed"] = "out | replaced | S99 | an invented id"

@@ -358,6 +358,7 @@ def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
         folder = base / rid
         run = {"v": 1, "at": time.time(), "proposal": approved, "state": "applying", "docs": docs, "home": home,
                "decided": p.get("decided") or 0,
+               "began": p.get("began") or 0,
                "kept": {i["rel"]: i.get("sha", "") for i in p["items"] if i["action"] == KEEP},
                "left": [i["rel"] for i in p["items"] if i["action"] == LEAVE],
                "items": [{k: i.get(k, "") for k in ("rel", "title", "no", "reason", "sha", "into", "taken")}

@@ -233,7 +233,8 @@
   const big = (a, words, cls, off) => `<button type="button" class="rm-btn${cls ? ' ' + cls : ''}" data-td="${a}"${off ? ' disabled' : ''}>${words}</button>`;
 
   const PHASE = { looking: 'Looking at the documents', grouping: 'Finding the subjects', reading: 'Reading', deciding: 'Checking what you said and decided',
-    judging: 'Checking what is still true', writing: 'Writing the documentation', checking: 'Checking the text against its sources' };
+    judging: 'Checking what is still true', writing: 'Writing the documentation', checking: 'Checking the text against its sources',
+    comparing: 'Looking for lines that contradict each other' };
   function runWords(s) {
     if (s.running !== 'prepare') return RUNS[s.running] || 'Working…';
     return (PHASE[s.phase] || 'Working') + (s.total ? `: ${num(s.done)} of ${num(s.total)}` : '') + '…';
