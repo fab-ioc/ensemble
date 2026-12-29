@@ -8293,9 +8293,10 @@ def _was_key(setting: str) -> tuple:
 
 def _settings_now() -> dict | None:
     """The settings, or None when they cannot be read just now (out of file
-    handles, a Windows sharing error, #519)."""
+    handles, a Windows sharing error, #519; a file broken while the hub runs)."""
     try:
-        return load_settings()
+        st = load_settings()
+        return None if st.get("database") is False and settings_problem() else st       # False: always, of such a file
     except (OSError, ValueError):
         return None
 

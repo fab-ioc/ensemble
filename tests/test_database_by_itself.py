@@ -417,6 +417,21 @@ class ASettingsFileThatCannotBeRead(ByItself):
         self.assertEqual(dashboard.SETTINGS_FILE.read_bytes(), text)
         self.assertEqual(self.reads(), ["files"] * 3)
 
+    def test_broken_while_everything_is_read_from_the_database(self):
+        self.start()
+        self.assertTrue(self.drive())
+        good = dashboard.SETTINGS_FILE.read_bytes()
+        for name, text in self.TEXTS.items():
+            with self.subTest(name):
+                dashboard.SETTINGS_FILE.write_bytes(text)
+                self.look()
+                self.assertEqual(self.reads(), ["database"] * 3)
+                self.assertIn("cannot be read", dashboard.database_health()["settings"])
+        dashboard._READ_FROM_WAS.clear()                # a new start
+        self.assertEqual(self.reads(), ["files"] * 3)
+        dashboard.SETTINGS_FILE.write_bytes(good)
+        self.assertEqual(self.reads(), ["database"] * 3)
+
     def test_the_mark_some_editors_begin_a_file_with(self):
         dashboard.SETTINGS_FILE.write_text('\ufeff{"database": false}', encoding="utf-8")
         self.start()
