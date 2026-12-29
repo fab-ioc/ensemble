@@ -55,6 +55,19 @@ class TheCheck(unittest.TestCase):
         self.assertIn("holds the project's", why)
         self.assertTrue(protected_paths.refusal(str(self.home.parent), self.places))
 
+    def test_the_archive_of_a_tidy_up_is_refused(self):
+        run = self.home / "Archive" / "2026-12-29"
+        (run / "Documents").mkdir(parents=True)
+        (run / "Documents" / "old.md").write_text("x")
+        parts = (run.parent, run, run / "Documents", run / "tidy.json")
+        for p in parts:                             # a person's own folder of that name
+            self.assertEqual(protected_paths.refusal(str(p), self.places), "")
+        (run / "tidy.json").write_text("{}")
+        protected_paths.forget()
+        for p in parts:
+            self.assertIn("put away", protected_paths.refusal(str(p), self.places))
+        self.assertEqual(protected_paths.refusal(str(run.parent / "mine"), self.places), "")
+
     def test_everything_else_may_go(self):
         for p in (self.home / "notes.md", self.home / "ROADMAP.md.bak", self.home / "old" / "ROADMAP.md",
                   self.docs / "#1 report.md", self.home / "Documents2"):

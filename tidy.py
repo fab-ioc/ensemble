@@ -18,6 +18,7 @@ working. No imports from the hub: dashboard.py hands in what it knows.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -26,7 +27,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, ContextManager, Iterable
 
 import durable
 import history
@@ -92,11 +93,16 @@ def fingerprint(path: str) -> dict | None:
     return {"sha": h.hexdigest(), "files": n, "bytes": size}
 
 
-def _names(path: str) -> list[str]:
-    """The file names an entry holds (its own, for a file)."""
+def sha_of(data: bytes) -> str:
+    """The ``sha`` that :func:`fingerprint` gives a file of these bytes."""
+    return hashlib.sha256(f"F\0\0{len(data)}\0{hashlib.sha256(data).hexdigest()}\0".encode("ascii")).hexdigest()
+
+
+def _names(path: str, folders: bool = False) -> list[str]:
+    """The file names an entry holds (its own, for a file); its folders' too when asked."""
     if not os.path.isdir(path) or os.path.islink(path):
         return [os.path.basename(path)]
-    return [f for _, _, fs in os.walk(path) for f in fs]
+    return [n for _, ds, fs in os.walk(path) for n in ((*ds, *fs) if folders else fs)]
 
 
 # --- the first sort: only what the hub knows, nothing is read ---------------
@@ -142,7 +148,7 @@ def sort_entries(docs_dir: str, *, title_of: Callable[[str], tuple[int | None, s
         if name == "PO Plan.html":
             say(KEEP, "The plan drawn from the board")
             continue
-        nos = {no} | {title_of(n)[0] for n in inside}
+        nos = {no} | {title_of(n)[0] for n in _names(path, folders=True)}
         if nos & open_no:
             say(LEAVE, "Its task is not finished")
             continue
@@ -185,23 +191,26 @@ def proposal(home: str, docs_dir: str, items: list[dict], writes: Iterable[dict]
              questions: Iterable[dict] = ()) -> dict:
     """What the person reviews. ``items``: :func:`sort_entries` with every
     ``read`` decided. ``writes``: {"path": "ROADMAP.md" or a name in Documents,
-    "text", "sources": [names or references]}."""
+    "text", "sources": [names or references], "replaces": :func:`sha_of` the
+    bytes the text was made from, "" for a new document}: what is there when it
+    is carried out must still be that."""
     by = {}
     for it in items:
         if it["action"] not in (KEEP, PUT_AWAY, MERGE, LEAVE):
             raise ValueError(f"no decision for {it['rel']}")
         by[it["rel"]] = it
-    ws = []
+    ws, paths = [], set()
     for w in writes:
         rel = w["path"]
         if not _plain(rel):
             raise ValueError(f"not a name in Documents: {rel}")
         if not w.get("sources"):
             raise ValueError(f"{rel} names no source")
-        target = _target(home, docs_dir, rel)
-        old = fingerprint(target) if os.path.lexists(target) else None
+        if rel.lower() in paths:
+            raise ValueError(f"{rel} is written twice")
+        paths.add(rel.lower())
         ws.append({"path": rel, "text": w["text"], "sources": list(w["sources"]),
-                   "replaces": old["sha"] if old else "", "title": w.get("title") or rel,
+                   "replaces": w["replaces"], "title": w.get("title") or rel,
                    "changed": list(w.get("changed") or ()), "dropped": int(w.get("dropped") or 0)})
     p = {"v": 1, "home": str(home), "docs": str(docs_dir), "at": time.time(),
          "items": list(by.values()), "writes": ws, "questions": list(questions)}
@@ -219,6 +228,8 @@ def decide(p: dict, rel: str, action: str, into: str = "") -> dict:
     """The proposal with another decision for one entry."""
     if action not in ACTIONS:
         raise Refused("That is not a decision for a document.")
+    if action == MERGE and into == ROADMAP:
+        raise Refused("The plan is written from the board and the decisions. Choose a document to merge into.")
     if action == MERGE and into not in {w["path"] for w in p["writes"]}:
         raise Refused("There is no new document of that name to merge into.")
     items, found = [], False
@@ -277,6 +288,25 @@ def _move(src: str, dst: str) -> None:
     os.rename(src, dst)
 
 
+def _copy(src: str, dst: Path) -> None:
+    """A copy with the times of ``src``; ``dst`` is there whole or not at all."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(f".{dst.name}.part")
+    part.unlink(missing_ok=True)
+    with open(src, "rb") as a, open(part, "wb") as b:
+        shutil.copyfileobj(a, b)
+        b.flush()
+        os.fsync(b.fileno())
+    shutil.copystat(src, part)
+    os.replace(part, dst)
+
+
+def _sha(path: str) -> str:
+    """The sha of what is at ``path``; "" when nothing is, or it cannot be read."""
+    fp = fingerprint(path) if os.path.lexists(path) else None
+    return fp["sha"] if fp else ""
+
+
 def runs(docs_dir: str) -> list[dict]:
     """The tidy-ups of this archive, oldest first."""
     base, out = archive_dir(docs_dir), []
@@ -306,9 +336,10 @@ def _new_run(base: Path) -> str:
 
 def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
           open_tasks: Iterable[int] = (), title_of: Callable[[str], tuple[int | None, str]] | None = None,
-          places: Iterable[tuple[str, str]] = ()) -> dict:
+          places: Iterable[tuple[str, str]] = (), plan_lock: ContextManager | None = None) -> dict:
     """Carry out ``p``, which the person approved by its digest. ``held`` and
     ``open_tasks`` are what they are now, not when the proposal was made.
+    ``plan_lock``: what whoever else writes ROADMAP.md holds.
     Returns the run: its items' ``state`` is moved, or skipped with ``why``."""
     if not approved or approved != digest(p):
         raise Refused("This is not the proposal that was approved. Nothing was changed.")
@@ -316,6 +347,13 @@ def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
     held_forms = [(os.path.normcase(os.path.realpath(x)), why) for x, why in (held or {}).items()]
     open_no, places = set(open_tasks), list(places)
     base = archive_dir(docs)
+    texts = [w["text"].encode("utf-8") for w in p["writes"]]
+
+    def stays(path: str, rel: str, no: int | None = None) -> str:
+        """Why it may not be touched now."""
+        nos = {title_of(n)[0] for n in [rel, *_names(path, folders=True)]} if title_of else {no}
+        return _held(path, held_forms) or ("Its task is not finished" if nos & open_no else "")
+
     with history.lock(home):
         if any(r.get("proposal") == approved and r.get("state") != "undone" for r in runs(docs)):
             raise Refused("This proposal was already carried out.")
@@ -327,41 +365,45 @@ def apply(p: dict, approved: str, *, held: dict[str, str] | None = None,
                "items": [{k: i.get(k, "") for k in ("rel", "title", "no", "reason", "sha", "into")}
                          | {"state": "planned"} for i in p["items"] if i["action"] in (PUT_AWAY, MERGE)],
                "writes": [{"path": w["path"], "sources": w["sources"], "replaces": w["replaces"],
-                           "sha": "", "state": "planned"} for w in p["writes"]]}
+                           "sha": sha_of(data), "state": "planned"} for w, data in zip(p["writes"], texts)]}
         _save(folder, run)
+        protected_paths.forget()                        # the new folder is protected from now on
 
         def skip(x: dict, why: str) -> None:
             x.update(state="skipped", why=why)
 
         # The new texts first: when one cannot be written, its sources stay.
         failed = set()
-        for w, new in zip(run["writes"], p["writes"]):
-            path = _target(home, docs, w["path"])
-            try:
-                now = fingerprint(path) if os.path.lexists(path) else None
-                if os.path.lexists(path) and (now is None or os.path.islink(path) or os.path.isdir(path)):
-                    skip(w, "Something else has this name now")
-                elif (now["sha"] if now else "") != w["replaces"]:
-                    skip(w, "It changed after the proposal was made")
-                else:
-                    if now:
-                        old = folder / "replaced" / w["path"]
-                        old.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(path, old)
-                    durable.write_text(Path(path), new["text"].encode("utf-8"))
-                    w["sha"] = fingerprint(path)["sha"]
-                    w["state"] = "written"
-            except OSError as e:
-                skip(w, f"It could not be written: {e.strerror or e}")
-            if w["state"] == "skipped":
-                failed.add(w["path"])
-        _save(folder, run)
+
+        def write(w: dict, data: bytes) -> None:
+            path, old = _target(home, docs, w["path"]), folder / "replaced" / w["path"]
+            why = stays(path, w["path"]) if w["path"] != ROADMAP else ""
+            now = fingerprint(path) if os.path.lexists(path) else None
+            if why:
+                return skip(w, why)
+            if os.path.lexists(path) and (now is None or os.path.islink(path) or os.path.isdir(path)):
+                return skip(w, "Something else has this name now")
+            if now:
+                _copy(path, old)
+            if (_sha(str(old)) if now else "") != w["replaces"]:        # the copy: exactly what is replaced
+                old.unlink(missing_ok=True)
+                return skip(w, "It changed after the proposal was made")
+            durable.write_text(Path(path), data)
+            w["state"] = "written"
+
+        with plan_lock or contextlib.nullcontext():
+            for w, data in zip(run["writes"], texts):
+                try:
+                    write(w, data)
+                except OSError as e:
+                    skip(w, f"It could not be written: {e.strerror or e}")
+                if w["state"] == "skipped":
+                    failed.add(w["path"])
+                _save(folder, run)
         for it in run["items"]:
             src = os.path.join(docs, it["rel"])
-            nos = {title_of(n)[0] for n in [it["rel"], *_names(src)]} if title_of else {it["no"]}
             why = (not _plain(it["rel"]) and "Not a name in Documents"
-                   or _held(src, held_forms)
-                   or (nos & open_no and "Its task is not finished")
+                   or stays(src, it["rel"], it["no"])
                    or protected_paths.refusal(src, places)
                    or (it["into"] in failed and f"“{it['into']}” was not written"))
             if why:
@@ -388,14 +430,14 @@ def _load(docs_dir: str, rid: str) -> dict:
     raise Refused("There is no such tidy-up.")
 
 
-def _free(path: str) -> str:
+def _free(path: str, word: str = "restored") -> str:
     """``path``, or the first name beside it that nothing has."""
     if not os.path.lexists(path):
         return path
     stem, ext = os.path.splitext(path)
     n = 1
     while True:
-        p = f"{stem} (restored{'' if n == 1 else f' {n}'}){ext}"
+        p = f"{stem} ({word}{'' if n == 1 else f' {n}'}){ext}"
         if not os.path.lexists(p):
             return p
         n += 1
@@ -430,7 +472,32 @@ def restore(docs_dir: str, rid: str, rel: str) -> dict:
         raise Refused(f"“{rel}” is not in the archive.")
 
 
-def undo(home: str, docs_dir: str) -> dict:
+def _take_back(w: dict, path: str, old: Path, aside: Path) -> None:
+    """One text a run wrote, or was about to: what was there before it is there
+    again, and what is there now is kept in ``aside``. Raises OSError with the
+    reason when that cannot be done; nothing is overwritten then."""
+    now = _sha(path)
+    if not w["replaces"]:
+        # planned: the run was cut short; without its words the file is somebody else's
+        if os.path.lexists(path) and (w["state"] == "written" or now == w["sha"]):
+            _move(path, _free(str(aside), "later"))
+        return
+    if now == w["replaces"]:                            # never written, put back already, or the same words
+        if _sha(str(old)) == now:
+            os.replace(old, path)                       # with the times it had
+        return
+    if not old.exists():
+        if w["state"] == "planned":                     # the run did not get to it
+            return
+        raise OSError("its earlier text is not in the archive")
+    if _sha(str(old)) != w["replaces"]:
+        raise OSError("its earlier text in the archive is damaged")
+    if os.path.lexists(path) and _sha(str(aside)) != now:
+        _copy(path, Path(_free(str(aside), "later")))
+    os.replace(old, path)
+
+
+def undo(home: str, docs_dir: str, *, plan_lock: ContextManager | None = None) -> dict:
     """Put the last tidy-up back whole. Can be called again when it was cut short."""
     with history.lock(home):
         live = [r for r in runs(docs_dir) if r.get("state") != "undone"]
@@ -443,22 +510,16 @@ def undo(home: str, docs_dir: str) -> dict:
         _save(folder, run)
         problems = []
         # What the run wrote goes aside first: an entry may need its name.
-        for w in run["writes"]:
-            path, old = _target(home, docs_dir, w["path"]), folder / "replaced" / w["path"]
-            aside = folder / "undone" / w["path"]
-            if w["state"] not in ("written", "planned"):
-                continue
-            try:
-                if old.exists():
-                    if os.path.lexists(path) and not aside.exists():
-                        aside.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(path, aside)
-                    os.replace(old, path)
-                elif w["state"] == "written" and not w["replaces"] and os.path.lexists(path) and not aside.exists():
-                    _move(path, str(aside))
-                w["state"] = "undone"
-            except OSError as e:
-                problems.append(f"{w['path']}: {e.strerror or e}")
+        with plan_lock or contextlib.nullcontext():
+            for w in run["writes"]:
+                if w["state"] not in ("written", "planned"):
+                    continue
+                try:
+                    _take_back(w, _target(home, docs_dir, w["path"]), folder / "replaced" / w["path"],
+                               folder / "undone" / w["path"])
+                    w["state"] = "undone"
+                except OSError as e:
+                    problems.append(f"{w['path']}: {e.strerror or e}")
         for it in run["items"]:
             if it["state"] in ("moved", "planned"):
                 try:

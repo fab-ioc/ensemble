@@ -111,6 +111,12 @@ class Facts(_Hub):
         asks.forget()
         self.assertEqual(tidy_hub.held(self.project), {})
 
+    def test_a_link_to_a_place_in_a_document_holds_it(self):
+        plain, hashed = self.doc("Plain.md"), self.doc("#1 Inbox.md")
+        rid = self.task(1, "done")
+        self.ask(rid, "Is it good?", f"See [a]({plain}#part) and [b]({hashed}#an-other).")
+        self.assertEqual({os.path.basename(k) for k in tidy_hub.held(self.project)}, {"Plain.md", "#1 Inbox.md"})
+
     def test_decisions_are_what_the_person_said_and_answered(self):
         rid = self.task(1, "done")
         self.send(rid, "Put the list on the left, always.", at=self.t0)
@@ -405,12 +411,47 @@ class Proposal(_Hub):
                          ("It is one list.", "the PO", "written"))
         self.assertIn("-> It is one list.", model.calls[-1][1])
         self.assertIn(("answered by the PO"), [d["label"] for d in tidy_hub.decisions(self.project)])
+        self.assertEqual([d["id"] for d in tidy_hub.decisions(self.project)], ["A1"])       # an agent's, not the person's
         q = tidy_hub.answer(self.pid, q["digest"], {n: "Two lists."})      # the person's word wins
         self.ended()
         with self.assertRaises(tidy.Refused):
             tidy_hub.answer(self.pid, tidy_hub.proposal(self.pid)["digest"], {n: "One."}, by="the PO")
         self.assertEqual([d["text"].rpartition("-> ")[2] for d in tidy_hub.decisions(self.project)], ["Two lists."])
         tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+
+    def test_the_persons_answer_outlives_a_discarded_proposal(self):
+        self.prepared()
+        tidy_hub.answer(self.pid, tidy_hub.proposal(self.pid)["digest"], {0: "This one."})
+        self.ended()
+        tidy_hub.discard(self.pid)
+        self.prepared()
+        p = tidy_hub.proposal(self.pid)
+        self.assertNotIn("answer", p["questions"][0])
+        with self.assertRaisesRegex(tidy.Refused, "answered this one already"):
+            tidy_hub.answer(self.pid, p["digest"], {0: "The other."}, by="the PO")
+        self.assertEqual([(d["id"], d["text"]) for d in tidy_hub.decisions(self.project)], [("C1", "Which one? -> This one.")])
+
+    def test_the_plan_is_never_merged_into(self):
+        self.doc("#2 Tints.md")
+        (self.home / "ROADMAP.md").write_text("# Plan\n\n1. A thing\n")
+        self.prepared()
+        p, model = tidy_hub.proposal(self.pid), Model()
+        self.assertEqual(p["writes"][0]["path"], "ROADMAP.md")
+        self.use(model)
+        with self.assertRaisesRegex(tidy.Refused, "written from the board"):
+            tidy_hub.decide(self.pid, p["digest"], "#2 Tints.md", "merge", "ROADMAP.md")
+        self.assertEqual(model.calls, [])
+
+    def test_a_question_asked_while_the_approval_waits_is_seen(self):
+        f, real, n = self.docs / "#1 Inbox.md", tidy_hub.held, []
+
+        def held(project):
+            n.append(1)
+            return real(project) | ({str(f): tidy_hub.CARD_HOLDS} if len(n) > 1 else {})
+        self.prepared()
+        with mock.patch.object(tidy_hub, "held", held):
+            tidy_hub.approve(self.project, tidy_hub.proposal(self.pid)["digest"])
+        self.assertTrue(f.exists())
 
     def test_an_answer_that_cannot_be_written_does_not_block_the_approval(self):
         self.prepared()

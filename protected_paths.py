@@ -6,6 +6,9 @@ A project's home holds ``PO-HANDOVER.md``, ``PO-HANDOVER-ARCHIVE.md``,
 :func:`refusal` before it removes a path: a path that is one of those, or a
 folder that holds one, is refused with a sentence the person can read.
 
+The ``Archive`` folder beside Documents is protected too once a tidy-up (#539)
+has put documents there: what makes a tidy-up safe is that they stay.
+
 Names are compared without regard to case: Windows and macOS find
 ``roadmap.md`` when asked for ``ROADMAP.md``. Paths are compared as written and
 as they resolve on disk (a short 8.3 name, a link).
@@ -21,6 +24,7 @@ import time
 from typing import Iterable
 
 NAMES = ("PO-HANDOVER.md", "PO-HANDOVER-ARCHIVE.md", "ROADMAP.md", "project.json")
+ARCHIVE, MANIFEST = "Archive", "tidy.json"      # tidy.py's; it imports this module
 LOWER_NAMES = frozenset(n.lower() for n in NAMES)
 
 
@@ -50,12 +54,31 @@ def items(home: str, documents_dir: str = "") -> list[tuple[str, str]]:
     out = [(n, os.path.join(home, n)) for n in NAMES]
     if documents_dir:
         out.append((os.path.basename(os.path.normpath(documents_dir)) or documents_dir, documents_dir))
+        out += archives(documents_dir)
     return out
+
+
+def archives(documents_dir: str) -> list[tuple[str, str]]:
+    """The archive's parts that hold what tidy-ups put away: of each run its
+    list and its folders. A person's own folder of that name has no such list."""
+    base = os.path.join(os.path.dirname(os.path.normpath(documents_dir)), ARCHIVE)
+    try:
+        runs = [os.path.join(base, n) for n in sorted(os.listdir(base))]
+    except OSError:
+        return []
+    return [(ARCHIVE, os.path.join(run, part)) for run in runs if os.path.isfile(os.path.join(run, MANIFEST))
+            for part in (MANIFEST, "Documents", "replaced", "undone")]
 
 
 _CACHE_S = 30.0
 _cache: dict = {"key": None, "at": 0.0, "forms": []}
 _cache_lock = threading.Lock()
+
+
+def forget() -> None:
+    """A tidy-up made a new archive: look again."""
+    with _cache_lock:
+        _cache["key"] = None
 
 
 def _item_forms(places: Iterable[tuple[str, str]]) -> list[tuple[str, set[str]]]:
@@ -82,6 +105,8 @@ def refusal(path: str, places: Iterable[tuple[str, str]]) -> str:
     for name, its in _item_forms(places):
         for it in its:
             for m in mine:
+                if name == ARCHIVE and _holds(m, it):
+                    return "The archive holds the documents that a tidy-up put away, so it is never deleted."
                 if m == it:
                     return f"“{name}” is protected: the project's PO works from it, so it is never deleted."
                 if _holds(m, it):

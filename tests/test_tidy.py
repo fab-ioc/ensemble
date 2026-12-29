@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import file_refs  # noqa: E402
+import protected_paths  # noqa: E402
 import tidy  # noqa: E402
 
 
@@ -68,8 +69,21 @@ class Base(unittest.TestCase):
                 it.update({"action": tidy.KEEP} if n == "Wordmark.md" else
                           {"action": tidy.MERGE, "into": "inbox.md", "reason": "Merged"})
         return tidy.proposal(str(self.home), str(self.docs), items, [
-            {"path": "ROADMAP.md", "text": "# New plan\n", "sources": ["ROADMAP.md"]},
-            {"path": "inbox.md", "text": "# Inbox\n", "sources": ["#1 Inbox.md", "AB-2-inbox-again.html"]}])
+            {"path": "ROADMAP.md", "text": "# New plan\n", "sources": ["ROADMAP.md"],
+             "replaces": tidy._sha(str(self.home / "ROADMAP.md"))},
+            {"path": "inbox.md", "text": "# Inbox\n", "sources": ["#1 Inbox.md", "AB-2-inbox-again.html"],
+             "replaces": tidy._sha(str(self.docs / "inbox.md"))}])
+
+    def dies(self, name, after=0):
+        """Within it, the process dies at call ``after`` + 1 of tidy.<name>."""
+        real, n = getattr(tidy, name), []
+
+        def call(*a, **kw):
+            if len(n) >= after:
+                raise KeyboardInterrupt
+            n.append(1)
+            return real(*a, **kw)
+        return mock.patch.object(tidy, name, call)
 
     def apply(self, p=None, **kw):
         p = p or self.plan()
@@ -94,6 +108,14 @@ class TheSort(Base):
     def test_a_folder_with_a_document_of_an_open_task_is_left(self):
         self.put("P7 Talk/AB-4-notes.md", b"x")
         self.assertEqual(self.by()["P7 Talk"]["action"], "leave")
+
+    def test_a_folder_with_a_folder_of_an_open_task_is_left(self):
+        self.put("Stuff/AB-4 Drafts/a.md", b"x")
+        self.put("Drawings/#3 Old/a.png", b"x")
+        by = self.by()
+        self.assertEqual((by["Stuff"]["action"], by["Drawings"]["reason"]), ("leave", "Pictures only"))
+        run = self.apply(self.plan(open_tasks=[]), open_tasks=[4])     # opened after the proposal
+        self.assertEqual(self.state(run, "Stuff")["state"], "skipped")
 
     def test_a_document_an_open_card_links_to_is_left(self):
         held = {str(self.docs / "#3 Shots" / "a.png"): "An open question links to it"}
@@ -158,9 +180,15 @@ class Approval(Base):
             self.apply(p)
 
     def test_a_text_without_a_source_or_outside_documents_is_refused(self):
-        for w in ({"path": "x.md", "text": "a", "sources": []}, {"path": "../x.md", "text": "a", "sources": ["b"]}):
+        good = {"path": "x.md", "text": "a", "sources": ["b"], "replaces": ""}
+        tidy.proposal(str(self.home), str(self.docs), [], [good])
+        for ws in ([{**good, "sources": []}], [{**good, "path": "../x.md"}], [good, {**good, "path": "X.md"}]):
             with self.assertRaises(ValueError):
-                tidy.proposal(str(self.home), str(self.docs), [], [w])
+                tidy.proposal(str(self.home), str(self.docs), [], ws)
+
+    def test_the_plan_is_not_a_document_to_merge_into(self):
+        with self.assertRaisesRegex(tidy.Refused, "written from the board"):
+            tidy.decide(self.plan(), "#3 Shots", tidy.MERGE, "ROADMAP.md")
 
 
 class CarriedOut(Base):
@@ -200,6 +228,41 @@ class CarriedOut(Base):
         self.assertEqual((self.docs / "inbox.md").read_bytes(), b"someone else's")
         self.assertEqual(self.state(run, "#1 Inbox.md")["state"], "skipped")
         self.assertEqual(self.state(run, "#3 Shots")["state"], "moved")
+
+    def test_a_text_that_is_held_now_is_not_written_and_its_sources_stay(self):
+        self.put("inbox.md", b"an earlier one")
+        for now in ({"held": {str(self.docs / "inbox.md"): "An open question links to it"}},):
+            run = self.apply(**now)
+            self.assertEqual((self.docs / "inbox.md").read_bytes(), b"an earlier one")
+            self.assertEqual(run["writes"][1]["why"], "An open question links to it")
+            self.assertEqual(self.state(run, "#1 Inbox.md")["state"], "skipped")
+
+    def test_a_text_of_a_task_that_is_open_now_is_not_written(self):
+        p = tidy.proposal(str(self.home), str(self.docs), [], [
+            {"path": "AB-4-running.md", "text": "new", "sources": ["x"], "replaces": tidy._sha(str(self.docs / "AB-4-running.md"))}])
+        run = self.apply(p)
+        self.assertEqual(run["writes"][0]["why"], "Its task is not finished")
+        self.assertEqual((self.docs / "AB-4-running.md").read_bytes(), b"still open")
+
+    def test_the_plan_is_written_and_put_back_under_its_lock(self):
+        plan, seen = self.home / "ROADMAP.md", []
+
+        class Lock:
+            def __enter__(self):
+                seen.append(plan.read_bytes())
+
+            def __exit__(self, *a):
+                seen.append(plan.read_bytes())
+        self.apply(plan_lock=Lock())
+        tidy.undo(str(self.home), str(self.docs), plan_lock=Lock())
+        old, new = b"# Old plan\r\nline\r\n", b"# New plan\n"
+        self.assertEqual(seen, [old, new, new, old])
+
+    def test_what_the_archive_holds_is_protected_at_once(self):
+        places = [(str(self.home), str(self.docs))]
+        self.assertEqual(protected_paths.refusal(str(self.home / tidy.ARCHIVE), places), "")
+        self.apply(places=places)
+        self.assertIn("put away", protected_paths.refusal(str(self.home / tidy.ARCHIVE), places))
 
     def test_protected_files_are_refused(self):
         inner = self.docs / "#3 Shots"          # another project's home, inside this folder
@@ -249,22 +312,63 @@ class PutBack(Base):
         self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# Old plan\r\nline\r\n")
 
     def test_undo_after_a_run_cut_short(self):
-        before, p, move, n = tree(self.home), self.plan(), tidy._move, []
-
-        def dies(a, b):
-            if n:
-                raise KeyboardInterrupt
-            n.append(1)
-            move(a, b)
-        tidy._move = dies
-        try:
-            with self.assertRaises(KeyboardInterrupt):
-                self.apply(p)
-        finally:
-            tidy._move = move
+        before, p = tree(self.home), self.plan()
+        with self.dies("_move", 1), self.assertRaises(KeyboardInterrupt):
+            self.apply(p)
         self.assertNotEqual(tree(self.home), before)
         self.undo()
         self.assertEqual(tree(self.home), before)
+
+    def test_undo_after_a_run_cut_short_between_a_text_and_its_note(self):
+        before = tree(self.home)
+        for saves in (1, 2):                            # the plan is written; then the new document too
+            with self.dies("_save", saves), self.assertRaises(KeyboardInterrupt):
+                self.apply()
+            self.assertNotEqual(tree(self.home), before)
+            self.assertEqual(self.undo()["problems"], [])
+            self.assertEqual(tree(self.home), before)
+
+    def test_undo_after_a_run_cut_short_leaves_what_somebody_else_wrote(self):
+        with self.dies("_save", 1), self.assertRaises(KeyboardInterrupt):
+            self.apply()                                # inbox.md was not written yet
+        self.put("inbox.md", b"mine")
+        self.undo()
+        self.assertEqual((self.docs / "inbox.md").read_bytes(), b"mine")
+
+    def test_a_copy_cut_short_is_never_put_back(self):
+        before = tree(self.home)
+        with mock.patch.object(tidy.shutil, "copystat", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.undo()["problems"], [])
+        self.assertEqual(tree(self.home), before)
+
+    def test_a_damaged_copy_is_a_problem_and_the_plan_stays(self):
+        run = self.apply()
+        kept = self.home / tidy.ARCHIVE / run["id"] / "replaced" / "ROADMAP.md"
+        whole = kept.read_bytes()
+        kept.write_bytes(whole[:4])
+        got = self.undo()
+        self.assertEqual((got["state"], got["problems"]), ("undoing", ["ROADMAP.md: its earlier text in the archive is damaged"]))
+        self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# New plan\n")
+        kept.write_bytes(whole)
+        self.assertEqual(self.undo()["state"], "undone")
+        self.assertEqual((self.home / "ROADMAP.md").read_bytes(), whole)
+
+    def test_words_typed_between_two_tries_of_undo_are_kept(self):
+        run, real = self.apply(), os.replace
+        self.put("ROADMAP.md", b"typed first", at=self.home)
+
+        def locked(a, b):
+            if str(b) == str(self.home / "ROADMAP.md"):
+                raise PermissionError(13, "in use")
+            return real(a, b)
+        with mock.patch.object(tidy.os, "replace", locked):
+            self.assertEqual(self.undo()["problems"], ["ROADMAP.md: in use"])
+        self.put("ROADMAP.md", b"typed since", at=self.home)
+        self.assertEqual(self.undo()["problems"], [])
+        aside = self.home / tidy.ARCHIVE / run["id"] / "undone"
+        self.assertEqual({f.read_bytes() for f in aside.glob("ROADMAP*")}, {b"typed first", b"typed since"})
+        self.assertEqual((self.home / "ROADMAP.md").read_bytes(), b"# Old plan\r\nline\r\n")
 
     def test_restore_one(self):
         run = self.apply()

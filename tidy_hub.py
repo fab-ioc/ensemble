@@ -72,13 +72,19 @@ def held(project: dict) -> dict[str, str]:
             words = [c["question"] for c in cards if c["mid"] == mid]
             text = _d.points._balloon_text(r["id"], mid, {}) or ""
             for ln in link_check.page_links("\n\n".join([text, *words])):
-                last = re.split(r"[\\/]", unquote(ln["path"]).rstrip("/\\"))[-1].lower()
-                if last not in names:           # most cards: no folder is walked for them
+                path = ln["path"]
+                if _last(path) not in names:    # a name can hold a "#"; else it starts a place in the page
+                    path = path.rpartition("#")[0]
+                if _last(path) not in names:    # most cards: no folder is walked for them
                     continue
-                fp, _how = _d.resolve_file_ref_how(ln["path"], r["id"], r.get("cwd") or "", dirs=True)
+                fp, _how = _d.resolve_file_ref_how(path, r["id"], r.get("cwd") or "", dirs=True)
                 if fp is not None and os.path.realpath(fp).startswith(docs + os.sep):
                     out[str(fp)] = CARD_HOLDS
     return out
+
+
+def _last(path: str) -> str:
+    return re.split(r"[\\/]", unquote(path).rstrip("/\\"))[-1].lower()
 
 
 def title_of(project: dict) -> Callable[[str], tuple[int | None, str]]:
@@ -110,7 +116,8 @@ def made_by_agent(project: dict, home: str) -> Callable[[str], bool] | None:
 
 def decisions(project: dict) -> list[dict]:
     """What the person said and answered in the project's chats, oldest first:
-    [{id, at, text, label}]. A point of the PO's chat keeps its number."""
+    [{id, at, text, label}]. A point of the PO's chat keeps its number. What the
+    PO, an agent, answered in the person's place is told apart: ids A1, A2..."""
     out, po = [], project.get("poRoomId") or ""
     for r in _rooms(project):
         led = _d.db_inbox.ledger(r["id"])
@@ -130,13 +137,14 @@ def decisions(project: dict) -> list[dict]:
                                 "label": "answered" + (f" in {where}" if where else "")})
     for a in _read(_file(project["id"], "-answers")).get("answers") or []:
         out.append({"id": "", "at": a["at"], "text": f"{a['question']} -> {a['answer']}",
-                    "label": f"answered by {a['by']}" if a.get("by") else "answered"})
+                    "label": f"answered by {a['by']}" if a.get("by") else "answered", "by": a.get("by") or ""})
     out = sorted(out, key=lambda p: p["at"])[-DECISIONS_MAX:]
-    n = 0
+    n = {"A": 0, "C": 0}
     for p in out:
         if not p["id"]:
-            n += 1
-            p["id"] = f"C{n}"
+            kind = "A" if p.get("by") else "C"
+            n[kind] += 1
+            p["id"] = f"{kind}{n[kind]}"
     return out
 
 
@@ -239,8 +247,8 @@ def answer(pid: str, seen: str, said: dict[int, str], by: str = "") -> dict:
             words = str(words).strip()[:2000]
             if not 0 <= n < len(qs) or not words:
                 raise tidy.Refused("There is no such question, or the answer is empty.")
-            if by and qs[n].get("answer") and not qs[n].get("by"):
-                raise tidy.Refused("The person has answered this one already.")
+            if by and any(k["question"] == qs[n]["text"] and not k.get("by") for k in kept):    # of an earlier one too
+                raise tidy.Refused(f"The person has answered this one already: question {n + 1}.")
             qs[n].update(answer=words, by=by, state="waits" if tidy_read.text_for(p, qs[n]) else "written")
             kept = [k for k in kept if k["question"] != qs[n]["text"]] \
                 + [{"question": qs[n]["text"], "answer": words, "by": by, "at": time.time()}]
@@ -271,7 +279,7 @@ def _write_answers(pid: str, stop: Callable[[], bool]) -> None:
             q["digest"] = tidy.digest(q)
             return q
         try:
-            said = [{"id": f"C{n}", "at": time.time(), "text": f"{q['text']} -> {q['answer']}",
+            said = [{"id": f"{'A' if q.get('by') else 'C'}{n}", "at": time.time(), "text": f"{q['text']} -> {q['answer']}",
                      "label": f"answered by {q['by']}" if q.get("by") else "answered"} for n, q in enumerate(mine, 1)]
             project = _d.find_project(pid)
             new = tidy_read.settle(p, path, said, open_tasks(project) if project else [], _ask, spend)
@@ -426,10 +434,10 @@ def _may_approve(pid: str, seen: str) -> None:
 
 def _approve(project: dict, seen: str) -> dict:
     pid = project["id"]
-    holds, tasks = held(project), [t["no"] for t in open_tasks(project)]    # slow: not under the lock
+    held(project)                       # slow the first time: not under the lock
     with _LOCK:
-        run = tidy.apply(_seen(pid, seen), seen, held=holds, open_tasks=tasks,
-                         title_of=title_of(project), places=_d.protected_places())
+        run = tidy.apply(_seen(pid, seen), seen, held=held(project), open_tasks=[t["no"] for t in open_tasks(project)],
+                         title_of=title_of(project), places=_d.protected_places(), plan_lock=_d._ROADMAP_LOCK)
         _file(pid).unlink(missing_ok=True)
     changes.note("tasks", pid)
     return run
@@ -478,7 +486,7 @@ def _later(project: dict) -> None:
 
 def _undo(project: dict) -> dict:
     with _LOCK:
-        run = tidy.undo(_d.project_home(project, create=False), _docs(project))
+        run = tidy.undo(_d.project_home(project, create=False), _docs(project), plan_lock=_d._ROADMAP_LOCK)
     changes.note("tasks", project["id"])
     return run
 
