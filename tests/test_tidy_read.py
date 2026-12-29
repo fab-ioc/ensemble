@@ -1,6 +1,6 @@
 """The documentation of a tidy-up (#539): everything still true is in it, each document read once."""
-import os
 import own_home  # noqa: F401  (first: this run gets its own home)
+import os
 import re
 import subprocess
 import sys
@@ -536,7 +536,7 @@ class Checks(unittest.TestCase):
             no_name = ["93bf1be", "#ef4444", ".a-class", "v0.9.1", "sess/ED-4-x", "room-e325b967", "two words here", "--flag", "[data-x=y]"]
             self.assertEqual(tidy_check.missing(here + no_name + ["LIMIT_OLD: 7"], code=str(code)), {"LIMIT_OLD: 7"})
             if os.name != "nt":
-                self.assertEqual(tidy_check.missing([r"C:\Users\x\gone.py"], code=str(code)), set())        # on another computer
+                self.assertEqual(tidy_check.missing([r"C:\Users\sam\gone.py"], code=str(code)), set())        # on another computer
 
     def test_a_thousand_names_are_looked_up_in_time(self):
         with tempfile.TemporaryDirectory() as d:

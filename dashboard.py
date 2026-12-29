@@ -11971,6 +11971,7 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
             seen.add(k)
             bases.append(x)
 
+    projects = load_projects()
     add(cwd)
     if room_id:
         try:
@@ -11982,7 +11983,6 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
         for part in rm.get("participants") or []:
             if isinstance(part, dict):
                 add(part.get("cwd"))
-        projects = load_projects()
         pid = _task_project(rm, load_session_projects(), projects)
         pj = next((x for x in projects if x.get("id") == pid), None) if pid else None
         if pj:
@@ -11994,7 +11994,7 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
             add(pj.get("path"))
     elif cwd:                   # the Roadmap, or its proposal (#539): it names files of the code too
         at = os.path.normcase(os.path.normpath(cwd))
-        for x in load_projects():
+        for x in projects:
             try:
                 if os.path.normcase(os.path.normpath(project_home(x, create=False))) == at:
                     add(x.get("path"))
@@ -12005,7 +12005,7 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
     # folders are tried for the path as written, never walked for a name.
     search = list(bases)
     roots = set()
-    for x in load_projects():
+    for x in projects:
         try:
             roots.add(str(Path(project_home(x, create=False)).parent))
         except Exception:
