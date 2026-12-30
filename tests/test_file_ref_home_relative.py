@@ -47,6 +47,14 @@ class HomeRelativePaths(unittest.TestCase):
         self.assertNotIn(str(self.home), search)
         self.assertNotIn(str(self.projects), search)
 
+    def test_a_page_in_the_projects_folder_names_a_file_of_the_code(self):
+        code = self.home / "dev" / "bot"
+        (code / "docs").mkdir(parents=True)
+        (code / "docs" / "run.md").write_text("x", encoding="utf-8")
+        dashboard.load_projects.return_value[0]["path"] = str(code)
+        self.assertEqual(dashboard.resolve_file_ref_how("docs/run.md", cwd=str(self.proj)), (code / "docs" / "run.md", "relative"))
+        self.assertIsNone(dashboard.resolve_file_ref_how("docs/run.md", cwd=str(self.proj / "task-a"))[0])
+
 
 if __name__ == "__main__":
     unittest.main()

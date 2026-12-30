@@ -54,6 +54,10 @@ import file_owner
 import front_door
 import sys
 import tempfile
+import tidy
+import tidy_find
+import tidy_hub
+import tidy_read
 import threading
 import time
 import traceback
@@ -267,6 +271,7 @@ experimental.bind(sys.modules[__name__])
 agent_switch.bind(sys.modules[__name__])
 usage.kind_on = agent_switch.is_on       # a kind switched off is not read (#445)
 service_hub.bind(sys.modules[__name__])
+tidy_hub.bind(sys.modules[__name__])
 stall.bind(sys.modules[__name__])
 first_run.bind(sys.modules[__name__])
 idle.bind(sys.modules[__name__])
@@ -1145,7 +1150,7 @@ PAGE_FILES = ("index.html", "session.html", "fileview.html", "capture.html", "st
               "static/capture-meet.js", "static/capture-watch.js", "static/capture.js", "static/captures.js", "static/captures.css", "static/hub-resilience.js", "static/hub-line.js",
               "static/filedrag.js",
               "static/setup-wizard.js", "static/setup-wizard.css",
-              "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css",
+              "static/feedback.js", "static/feedback.css", "static/whatsnew.js", "static/whatsnew.css", "static/tidy.js", "static/tidy.css",
               "static/hl.js", "static/comments.js", "static/attach.js", "static/actions.js",
               "static/selbar.js", "static/noun.js", "static/taskcard.js", "static/pointrefs.js",
               "static/pagekey.js", "static/filelinks.js", "static/mdtables.js", "static/progress.js", "static/progress.css",
@@ -9096,6 +9101,7 @@ def made_po_first_input(project: dict, brought: dict | None = None) -> str:
                  f"works in, {'were' if n != 1 else 'was'} copied to the project's folder "
                  f"{project_home(project, create=False)} ({n} file{'s' if n != 1 else ''}): that copy is the "
                  f"one to work on from now on, and the original folder is left as it was. ")
+    known = tidy_hub.start_note(project, po=True)
     return board_brief.prepend(sys.modules[__name__], project, (
         f"{MADE_PO_PREFIX}{po_usage.head()} | You are now the product owner (PO) of the project '{name}' in "
         f"Ensemble ({'a documents project' if docs else 'a code project'}); "
@@ -9106,10 +9112,11 @@ def made_po_first_input(project: dict, brought: dict | None = None) -> str:
         f"{' and its paragraph on a documents project’s PO' if docs else ''}. "
         f"2) From what you already know, write {hp} (your handover: what the project is, "
         f"priorities, decisions and why, what is in flight, what you have promised) and {rp} "
-        f"(the roadmap). Write the handover first: this conversation is long, and the hub will "
+        f"({'the documentation; it exists, see below' if known else 'the roadmap'}). Write the handover first: this conversation is long, and the hub will "
         f"later start a fresh PO session that knows only those two files. "
         f"3) Then tell {operator_name()} in a few lines what you understood the project to be "
-        f"and what you would start first, and wait for the answer before starting any task."))
+        f"and what you would start first, and wait for the answer before starting any task."
+        f"{' ' + known if known else ''}"))
 
 
 def made_po_fresh_input(project: dict) -> str:
@@ -9120,6 +9127,7 @@ def made_po_fresh_input(project: dict) -> str:
     name = project.get("name") or project["id"]
     hp, rp = rotation.handover_path(project), roadmap_path(project)
     where = project_home(project, create=False) if docs else project.get("path", "")
+    known = tidy_hub.start_note(project, po=True)
     return board_brief.prepend(sys.modules[__name__], project, (
         f"{MADE_PO_PREFIX}{po_usage.head()} | You are the new product owner (PO) of the project '{name}' in Ensemble "
         f"({'a documents project' if docs else 'a code project'}), started fresh by {operator_name()} "
@@ -9127,10 +9135,10 @@ def made_po_fresh_input(project: dict) -> str:
         f"report to you and you have the ensemble_* tools of a PO. {ASK_NOTE} {LINK_NOTE} {TASK_NAME_NOTE} "
         f"1) Read the `ensemble` skill, section \"Running a project as its PO\""
         f"{' and its paragraph on a documents project’s PO' if docs else ''}. "
-        f"2) Learn the project from its folder {where}: read what is there (a README, notes, "
+        f"2) {known + ' For what it does not say, look in the folder' if known else 'Learn the project from its folder'} {where}: read what is there (a README, notes, "
         f"{'the documents' if docs else 'the code and its history'}) without changing anything. "
-        f"3) Write {hp} (your handover: what the project is, what you found, open questions) and {rp} "
-        f"(the roadmap as far as you can tell). "
+        f"3) Write {hp} (your handover: what the project is, what you found, open questions)"
+        f"{'' if known else f' and {rp} (the roadmap as far as you can tell)'}. "
         f"4) Then tell {operator_name()} in a few lines what you understood the project to be, what you "
         f"need to know from them, and what you would start first, and wait for the answer before "
         f"starting any task."))
@@ -10391,11 +10399,32 @@ def protected_places() -> list[tuple[str, str]]:
     return out
 
 
+def tidied():
+    """Where a tidy-up put the document that was at a path (tidy.py), as a
+    function answering "" when none moved it: an old link opens the document in
+    the archive. The projects are read at its first call, once: most links open
+    without it."""
+    docs: list[str] | None = None
+
+    def to(path: str) -> str:
+        nonlocal docs
+        if docs is None:
+            docs = [d for _, d in protected_places() if d and tidy.archive_dir(d).is_dir()]
+        return next((at for at in (tidy.moved_to(path, d) for d in docs) if at), "")
+    return to
+
+
 def _files_protected(rel: str, full: str) -> None:
     """A Files-panel delete, move or replace aimed at a project's PO
     documents (ROADMAP.md, PO-HANDOVER.md, its Documents folder...) is refused."""
     why = protected_paths.refusal(full, protected_places())
     if why:
+        raise FileOpRefused(403, "protected", why)
+
+
+def _files_not_in_archive(full: str) -> None:
+    """Nothing new is put into what a tidy-up put away."""
+    if why := protected_paths.in_archive(full, protected_places()):
         raise FileOpRefused(403, "protected", why)
 
 
@@ -10406,6 +10435,7 @@ def _files_exists_refusal(rel: str, full: str) -> FileOpRefused:
 
 def files_upload_check(home: str, rel: str, full: str, overwrite: bool) -> None:
     """Before the body is read: may a file land at ``rel``?"""
+    _files_not_in_archive(full)
     _files_parent_dirs(home, rel)
     if os.path.lexists(full) and (not overwrite or os.path.isdir(full)):
         raise _files_exists_refusal(rel, full)
@@ -10448,6 +10478,7 @@ def files_upload_commit(proj: dict, home: str, rel: str, full: str, tmp: str, ov
 def files_mkdir(proj: dict, home: str, path) -> dict:
     with file_history.lock(home):
         rel, full = files_path(home, path)
+        _files_not_in_archive(full)
         _files_parent_dirs(home, rel)
         _files_snapshot(proj, home, "mkdir", before=True)
         if os.path.isdir(full):
@@ -10470,6 +10501,7 @@ def files_move(proj: dict, home: str, src, dst, overwrite: bool = False) -> dict
         if not os.path.lexists(ffull):
             raise FileOpRefused(404, "not_found", f"“{frel}” is not there any more.")
         _files_protected(frel, ffull)            # moved away, the PO would not find it
+        _files_not_in_archive(tfull)
         is_dir = os.path.isdir(ffull) and not os.path.islink(ffull)
         fl, tl = frel.lower().split("/"), trel.lower().split("/")
         try:
@@ -11934,7 +11966,8 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
     """(bases, search): folders a relative file mention ("docs/plan.md") may be relative to, in
     the order file_refs documents: an explicit cwd, then the room's own
     folders (cwd, task dir, shared cwd, each agent's cwd), then its project's
-    home, Documents folder and code folder. The other tasks' folders are not
+    home, Documents folder and code folder. Without a room, a cwd that is a
+    project's home brings that project's code folder. The other tasks' folders are not
     among them: a file of another task is reached through the project home,
     and trying or walking each one costs a whole checkout.
     The project is found the same way _task_project finds it for a task-id
@@ -11953,6 +11986,7 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
             seen.add(k)
             bases.append(x)
 
+    projects = load_projects()
     add(cwd)
     if room_id:
         try:
@@ -11964,7 +11998,6 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
         for part in rm.get("participants") or []:
             if isinstance(part, dict):
                 add(part.get("cwd"))
-        projects = load_projects()
         pid = _task_project(rm, load_session_projects(), projects)
         pj = next((x for x in projects if x.get("id") == pid), None) if pid else None
         if pj:
@@ -11974,12 +12007,20 @@ def _file_ref_places(room_id: str = "", cwd: str = "") -> tuple[list[str], list[
             except Exception:
                 pass
             add(pj.get("path"))
+    elif cwd:                   # the Roadmap, or its proposal (#539): it names files of the code too
+        at = os.path.normcase(os.path.normpath(cwd))
+        for x in projects:
+            try:
+                if os.path.normcase(os.path.normpath(project_home(x, create=False))) == at:
+                    add(x.get("path"))
+            except Exception:       # noqa: BLE001 — a project without a folder has no code either
+                pass
     # P261: agents also write a path from the user's home or from the folder
     # that holds the projects ("EnsembleProjects/<project>/x.html"). Those
     # folders are tried for the path as written, never walked for a name.
     search = list(bases)
     roots = set()
-    for x in load_projects():
+    for x in projects:
         try:
             roots.add(str(Path(project_home(x, create=False)).parent))
         except Exception:
@@ -12013,7 +12054,7 @@ def unlinked_mentions(text: str, room_id: str = "") -> list[dict]:
     search = [x for x in search if ok(x)]
 
     def resolve(raw: str):
-        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget)[0]
+        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget, moved=tidied())[0]
     return link_check.unlinked(text, resolve)
 
 
@@ -12056,13 +12097,13 @@ def link_check_content(name: str, args: dict, room_id: str, answer: str = "", id
 def resolve_file_ref_how(raw: str, room_id: str = "", cwd: str = "",
                          dirs: bool = False) -> tuple[Path | None, str]:
     """file_refs.resolve over the room's folders: (the file, how it was
-    found — "absolute", "relative" or "tail"), or (None, "")."""
+    found — "absolute", "relative", "moved" or "tail"), or (None, "")."""
     if not (raw or "").strip():
         return None, ""
     bases, search = _file_ref_places(room_id, cwd)
     ok = _readable_check()
     return file_refs.resolve(raw, bases, dirs=dirs, search=[x for x in search if ok(x)],
-                             budget=file_refs.Budget())
+                             budget=file_refs.Budget(), moved=tidied())
 
 
 def resolve_file_ref(raw: str, room_id: str = "", cwd: str = "") -> Path | None:
@@ -12293,7 +12334,8 @@ def link_verdict(path: str, bases: list[str], search: list[str], budget, ok, tai
     periodic recheck walks no folder). ``ok``: _readable_check(). An "ok"
     answer also has "at", the file it opens (for its readable name)."""
     try:
-        fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget)
+        fp, how = file_refs.resolve(path, bases, dirs=True, search=search if tail else [], budget=budget,
+                                     moved=tidied())
     except (OSError, ValueError):
         fp, how = None, ""
     written = path.strip()
@@ -12335,7 +12377,7 @@ def link_review(text: str, room_id: str = "", cwd: str = "") -> dict:
     search = [x for x in search if ok(x)]
 
     def resolve(raw: str):
-        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget)[0]
+        return file_refs.resolve(raw, bases, dirs=True, search=search, budget=budget, moved=tidied())[0]
     return link_check.check(text, resolve, lambda p: link_verdict(p, bases, search, budget, ok))
 
 
@@ -12701,6 +12743,11 @@ def resolve_file_at(tail: str) -> Path | None:
     if not workspace_access_ok(real):
         return None
     fp = Path(real)
+    if not fp.is_file():
+        to = tidied()(real)            # a page's own link to a document a tidy-up moved
+        if not to or not workspace_access_ok(to):
+            return None
+        fp = Path(to)
     return fp if fp.is_file() else None
 
 
@@ -12802,9 +12849,30 @@ def file_version_answer(raw: str, room_id: str = "", cwd: str = "") -> tuple[int
         return 404, {"error": "not_found"}
     # path: where the file is, a relative link resolved (#428: a chat's file link opened as a panel);
     # title: the name a person reads (issue 79), new after a save that changed the heading
-    return 200, {"version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
+    # tidied: only of a document in the archive of a tidy-up (#539)
+    put_away = tidied_document(str(fp))
+    return 200, {**({"tidied": put_away} if put_away else {}),
+                 "version": f"{st.st_mtime_ns}-{st.st_size}", "mtime": st.st_mtime, "size": st.st_size,
                  "path": str(fp), "title": readable_names.readable_name(
                      str(fp), is_dir=False, size=st.st_size, mtime_ns=st.st_mtime_ns)}
+
+
+def tidied_document(path: str) -> dict | None:
+    """What a tidy-up (#539) says of a document in its archive, for the strip
+    above it: {projectId, run, rel, at, reason, below}. ``rel`` is "" when it
+    cannot be restored by itself (the earlier words of a document that has new
+    ones); ``below`` is the file's path in an archived folder, "" for a file."""
+    if f"{os.sep}{tidy.ARCHIVE}{os.sep}" not in path:
+        return None
+    for pr in load_projects():
+        docs = project_documents_dir(pr, persist=False)
+        if tidy._under(path, str(tidy.archive_dir(docs))) is None:
+            continue
+        for x in tidy.archived(docs):
+            if path == x["path"] or tidy._under(path, x["path"]) is not None:
+                return {"projectId": pr["id"], "run": x["run"], "rel": "" if x["replaced"] else x["rel"], "at": x["at"], "reason": x["reason"],
+                        "below": tidy._under(path, x["path"]) or ""}
+    return None
 
 
 def file_download_mime(path: Path) -> str:
@@ -23907,6 +23975,30 @@ class Handler(BaseHTTPRequestHandler):
                                   "intervalMin": bs.get("backupIntervalMin", 60),
                                   "enabled": bool(bs.get("backupEnabled"))})
             return
+        if p in ("/api/tidy", "/api/tidy/proposal", "/api/tidy/document", "/api/tidy/archive"):
+            # ?project=<id>: its tidy-up (#539): what runs and waits, the
+            # proposal, what was read in one of its documents (&rel=), or what is
+            # in the archive (&q= to search it).
+            q = parse_qs(u.query)
+            proj = find_project(q.get("project", [""])[0].strip())
+            if proj is None:
+                self._send_json(404, {"error": "no_such_project"})
+                return
+            if p == "/api/tidy":
+                self._send_json(200, tidy_hub.state(proj))
+            elif p == "/api/tidy/proposal":
+                waits = tidy_hub.proposal(proj["id"])
+                self._send_json(200, {"proposal": tidy_read.view(waits) if waits else None})
+            elif p == "/api/tidy/document":
+                waits = tidy_hub.proposal(proj["id"])
+                if waits is None:
+                    self._send_json(404, {"error": "no_proposal"})
+                    return
+                self._send_json(200, tidy_read.document(waits, q.get("rel", [""])[0]))
+            else:
+                self._send_json(200, {"rows": tidy_find.search(project_documents_dir(proj, persist=False),
+                                                               q.get("q", [""])[0][:200])})
+            return
         if p == "/api/prune":
             # Freeing disk space (#260): the preview, the deletion's progress
             # and its result, and the retention rule's last run.
@@ -25200,18 +25292,20 @@ class Handler(BaseHTTPRequestHandler):
         cwd = seat_folders.launch_folder(room_full, ident, cwd or recorded or default,
                                          scratch, moved=moved)
         rtk_args, rtk_env, rtk_brief = _rtk_task_wiring(room_full, agent_key, part.get("role", ""))
+        known = tidy_hub.start_note(find_project(room_full.get("projectId") or "")) if prompt is None else ""
+        known = f"\n\n{known}" if known else ""
         if prompt is not None:
             briefing = prompt
         elif collab:
             teammates = [{"identity": p["identity"], "role": p.get("role", "")}
                          for p in room_full["participants"]
                          if p.get("kind") == "agent" and p["identity"] != ident]
-            briefing = collab_briefing(ident, part.get("role", ""), teammates, task)
+            briefing = collab_briefing(ident, part.get("role", ""), teammates, task) + known
         else:
             # solo: the task is just the first prompt, plus how to report —
             # a one-agent task has no chat, so without the tool its finished
             # work is only visible to whoever is watching this terminal.
-            briefing = task + SOLO_REPORT_NOTE
+            briefing = task + SOLO_REPORT_NOTE + known
         if rtk_brief:
             briefing += "\n\n" + rtk_brief
         ag = agents.get_agent(agent_key)
@@ -28609,6 +28703,23 @@ class Handler(BaseHTTPRequestHandler):
                                                           "message": msg or "A preview or a deletion is already running."})
                 return
             self._send_json(200, prune_state())
+            return
+        if p in ("/api/tidy/prepare", "/api/tidy/cancel", "/api/tidy/decide", "/api/tidy/answer", "/api/tidy/discard",
+                 "/api/tidy/approve", "/api/tidy/undo", "/api/tidy/restore", "/api/tidy/later", "/api/tidy/empty"):
+            # {projectId, ...}: a project's tidy-up (#539, tidy_hub.act). It moves
+            # documents and costs tokens: only the dashboard page, never an agent.
+            why = self._page_refusal()
+            if why:
+                self._send_json(403, {"error": "page_only", "message": why})
+                return
+            proj = find_project(str(data.get("projectId") or "").strip())
+            if proj is None:
+                self._send_json(404, {"error": "no_such_project"})
+                return
+            try:
+                self._send_json(200, tidy_hub.act(proj, p.rpartition("/")[2], data))
+            except tidy.Refused as e:
+                self._send_json(409, {"error": "refused", "message": str(e)})
             return
         if p == "/api/history/restore":
             # {projectId, rev, path}: put an old version back. A write, so only

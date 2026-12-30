@@ -55,6 +55,43 @@ class TheCheck(unittest.TestCase):
         self.assertIn("holds the project's", why)
         self.assertTrue(protected_paths.refusal(str(self.home.parent), self.places))
 
+    def test_the_archive_of_a_tidy_up_is_refused(self):
+        run = self.home / "Archive" / "2026-12-29"
+        (run / "Documents").mkdir(parents=True)
+        (run / "Documents" / "old.md").write_text("x")
+        parts = (run.parent, run, run / "Documents", run / "tidy.json")
+        for p in parts:                             # a person's own folder of that name
+            self.assertEqual(protected_paths.refusal(str(p), self.places), "")
+        (run / "tidy.json").write_text("{}")
+        protected_paths.forget()
+        for p in parts:
+            self.assertIn("put away", protected_paths.refusal(str(p), self.places))
+        for p in (run / "Documents" / "old.md", run / "Documents" / "#3 F" / "a.md", run / "replaced" / "ROADMAP.md"):
+            self.assertIn("put away", protected_paths.refusal(str(p), self.places))
+            self.assertIn("put away", protected_paths.in_archive(str(p), self.places))
+        self.assertEqual(protected_paths.in_archive(str(self.docs / "new.md"), self.places), "")
+        self.assertEqual(protected_paths.refusal(str(run.parent / "mine"), self.places), "")
+        tool = run.parent / "my tool"               # a list of that name in a folder that is no tidy-up's
+        tool.mkdir()
+        (tool / "tidy.json").write_text("{}")
+        protected_paths.forget()
+        self.assertEqual(protected_paths.refusal(str(tool), self.places), "")
+
+    def test_a_look_under_way_when_an_archive_is_made_is_not_kept(self):
+        run, real = self.home / "Archive" / "2026-12-29", protected_paths.items
+
+        def items(*a):
+            out = real(*a)
+            if not run.exists():                    # made right after the look
+                run.mkdir(parents=True)
+                (run / "tidy.json").write_text("{}")
+                protected_paths.forget()
+            return out
+        protected_paths.forget()
+        with mock.patch.object(protected_paths, "items", items):
+            protected_paths.refusal(str(run), self.places)
+        self.assertIn("put away", protected_paths.refusal(str(run), self.places))
+
     def test_everything_else_may_go(self):
         for p in (self.home / "notes.md", self.home / "ROADMAP.md.bak", self.home / "old" / "ROADMAP.md",
                   self.docs / "#1 report.md", self.home / "Documents2"):
@@ -95,6 +132,22 @@ class TheFilesPanel(Hub):
         self.assertEqual(body["error"], "protected")
         self.assertIn("“ROADMAP.md” is protected", body["message"])
         self.assertTrue((self.home / "ROADMAP.md").exists())
+
+    def test_nothing_goes_into_or_out_of_what_a_tidy_up_put_away(self):
+        run = self.home / "Archive" / "2026-12-29"
+        (run / "Documents").mkdir(parents=True)
+        (run / "Documents" / "old.md").write_text("x")
+        (run / "tidy.json").write_text("{}")
+        protected_paths.forget()
+        old, new = "Archive/2026-12-29/Documents/old.md", "Archive/2026-12-29/Documents/new.md"
+        for do in (lambda: dashboard.files_delete(self.proj, self.h, old), lambda: dashboard.files_move(self.proj, self.h, old, "old.md"),
+                   lambda: dashboard.files_move(self.proj, self.h, "notes.md", new), lambda: dashboard.files_mkdir(self.proj, self.h, new),
+                   lambda: dashboard.files_upload_check(self.h, *dashboard.files_path(self.h, new), False)):
+            with self.assertRaises(dashboard.FileOpRefused) as cm:
+                do()
+            self.assertIn("put away", cm.exception.message)
+        self.assertEqual([p.name for p in (run / "Documents").iterdir()], ["old.md"])
+        dashboard.files_upload_check(self.h, *dashboard.files_path(self.h, f"{self.docs_name}/new.md"), False)
 
     def test_other_files_still_delete(self):
         dashboard.files_delete(self.proj, self.h, "notes.md")

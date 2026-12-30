@@ -94,11 +94,20 @@ const TaskCard = (() => {
     return (ctx._res = { by, names: new RegExp(`(?<![\\w-])(${alts})(?![\\w-])`, 'gi'),
       before: new RegExp(`(?<![\\w-])(${alts})${POSS}(?:\\s+(?:${nouns}))?${POSS}${VERSION}${LINK}(?:\\s*[:,–—-])?\\s*\\(?\\s*$`, 'i') });
   }
-  // What the sentence holding `start` says before it.
+  // What the sentence holding `start` says before it. Read back line by line
+  // from there: a long document (#539: 689 KB, 3,000 numbers) read from its
+  // top for each number stopped the page for six seconds.
   function sentenceBefore(plain, start) {
-    let a = 0;
-    for (const m of plain.slice(0, start).matchAll(SENTENCE_END_RE)) a = m.index + m[0].length;
-    return plain.slice(a, start);
+    for (let end = start; ;) {
+      const from = plain.lastIndexOf('\n', end - 1) + 1;
+      let a = -1;
+      for (const m of plain.slice(from, end).matchAll(SENTENCE_END_RE)) a = from + m.index + m[0].length;
+      if (a >= 0) return plain.slice(a, start);
+      if (from <= 1) return plain.slice(0, start);   // 1: the text begins with an empty line
+      const prev = from > 1 ? plain.lastIndexOf('\n', from - 2) : -1;
+      if (prev >= 0 && /^[ \t]*$/.test(plain.slice(prev + 1, from - 1))) return plain.slice(from, start);   // an empty line ends it
+      end = from - 1;
+    }
   }
   function readProject(plain, start, end, ctx) {
     const R = nameRes(ctx), own = ctx.own || '';

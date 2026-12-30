@@ -576,7 +576,7 @@ const FILES = `(() => {
     .filter(([, , w, h]) => w < 44 - 0.5 || h < 44 - 0.5);
   return { vw: innerWidth, vh: innerHeight, scrollW: document.documentElement.scrollWidth, scrollH: document.documentElement.scrollHeight,
     pane: box(pane), paneShown: vis(pane), mounted: !!wsp, empty: (pane.querySelector('.dp-empty') || {}).textContent || '',
-    roots: [...pane.querySelectorAll('.wse.wsroot')].map(e => [e.querySelector('.nm').textContent, e.querySelector('.wsroot-kind').textContent, e.title]),
+    roots: [...pane.querySelectorAll('.wse.wsroot')].map(e => [e.querySelector('.nm').textContent, (e.querySelector('.wsroot-kind') || {}).textContent || '', e.title]),
     // #447: a row reads by its readable name, the file's own name under it when they differ (.nm-r).
     files: [...pane.querySelectorAll('.wsp-tree .wse.file .nm')].map(e => (e.querySelector('.nm-r') || e).textContent),
     titles: [...pane.querySelectorAll('.wsp-tree .wse.file .nm')].map(e => (e.querySelector('.nm-t') || e).textContent),

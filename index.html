@@ -2279,6 +2279,7 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
   .rm-doc.md h4 { font-size: var(--fs-400); line-height: var(--lh-400); font-weight: 600; margin: var(--s-400) 0 var(--s-200); }
   .rm-doc.md h5, .rm-doc.md h6 { font-size: var(--fs-300); line-height: var(--lh-300); font-weight: 600; margin: var(--s-300) 0 var(--s-100); }
   .rm-doc.md ul, .rm-doc.md ol { padding-left: var(--s-600); }
+  .rm-doc.long > ul, .rm-doc.long > ol { content-visibility: auto; contain-intrinsic-size: auto 1500px; }
   .rm-doc.md pre.cb code { font-size: var(--fs-200); }
   .rm-doc.md pre.cb[data-lang]::before { font-size: var(--fs-100); }
   .rm-doc.md th { font-weight: 600; }
@@ -5400,6 +5401,8 @@ body #detail-panel .dp-summary:has(> .now-warn) { background:var(--c-warning-bg)
 <!-- What's new (#339): the update chip on the user button, its menu item and dialog. -->
 <link rel="stylesheet" href="/static/whatsnew.css">
 <script src="/static/whatsnew.js" defer></script>
+<link rel="stylesheet" href="/static/tidy.css">
+<script src="/static/tidy.js" defer></script>
 <!-- Video captures (#512, Experimental): the panel, and what opens the recorder. -->
 <link rel="stylesheet" href="/static/captures.css">
 <script src="/static/captures.js" defer></script>
@@ -12448,9 +12451,10 @@ function wsPaintTree(v) {
   // as a property, not an attribute: it is the whole tree, and there is no
   // reason to serialise it into the DOM.
   if (tree._wsSig === html) return;           // nothing moved on disk — leave the DOM alone
-  const keep = tree.scrollTop;
+  const keep = tree.scrollTop, td = window.tidyDocs, typing = td && td.typing(v);
   tree._wsSig = html;
   tree.innerHTML = html;
+  if (td) { td.mount(v, tree); if (typing) v.tdNode.box.focus({ preventScroll: true }); }
   if (v.ctx.kind === 'task') v.taskRoom = wsRoomForPath(v, '');
   else v.taskFolders = wsTaskFoldersOf(projectById(v.ctx.projectId));
   try {
@@ -12863,6 +12867,12 @@ function wsFrameMessage(src, d) {
       wsRecentNote(v.recent, t.path, t.st);
       clearTimeout(v.persistTimer);
       v.persistTimer = setTimeout(() => wsPersist(v), 400);
+    } else if (d.type === 'fv-moved') {
+      // Its Restore put the file back (#539): the new path in place of this tab.
+      if (typeof d.path !== 'string' || !d.path) return;
+      const old = t.path;
+      wsOpenTab(v, d.path);
+      if (!wsSame(old, d.path)) wsCloseTab(v, old);
     } else if (d.type === 'fv-missing') {
       if (wsPanelMissing(v, t)) return;   // a panel coming back after a reload, its file gone: closed quietly
       wsTabGone(t, v.dirs);
@@ -13329,8 +13339,10 @@ function wsDocsTip(it) {
 function wsDocsNodeHtml(v, st, rm) {
   if (!wsDocsProject(v)) return '';
   const open = v.docsOpen !== false, cur = v.mark || v.sel;
-  const head = `<div class="wse dir wsroot documents" data-docs="1" title="${esc(nounText('The roadmap, then the reports and design notes of the {project}’s tasks, newest first'))}">`
-    + `<span class="tw">${open ? '▾' : '▸'}</span><span class="nm">Documents</span><span class="wsroot-kind">documents</span></div>`;
+  // Tidy up (#539, static/tidy.js): its line above, its button, the archive below.
+  const td = typeof tidyDocs === 'undefined' ? null : tidyDocs;
+  const head = (td ? td.note(v) : '') + `<div class="wse dir wsroot documents" data-docs="1" title="${esc(nounText('The roadmap, then the reports and design notes of the {project}’s tasks, newest first'))}">`
+    + `<span class="tw">${open ? '▾' : '▸'}</span><span class="nm">Documents</span>${td ? td.button(v) : ''}</div>`;
   if (!open) return head + '<div class="wsk" data-docs="1" hidden></div>';
   // real: the file's name under the readable one (#447), when the hub sent one.
   const row = (path, name, tag, tip, when, attr, real) => `<div class="wse file doc${wsSame(cur, path) ? ' on' : ''}" data-path="${esc(path)}"${attr || ''} title="${esc(tip)}">`
@@ -13356,7 +13368,7 @@ function wsDocsNodeHtml(v, st, rm) {
   body += items.map(it => row(it.path, label(it), it.ref || (it.inCode ? 'docs' : it.no ? '#' + it.no : ''), wsDocsTip(it), wsDocsDate(it.mtime), '',
                              it.readable ? wsTabName(it.path) : '')).join('');
   if (d.truncated) body += `<div class="wse none">The ${items.length.toLocaleString('en-US')} newest only; the rest are in ${esc(dir)}.</div>`;
-  return head + `<div class="wsk" data-docs="1">${body}</div>`;
+  return head + `<div class="wsk" data-docs="1">${body}${td ? td.archive(v) : ''}</div>`;
 }
 // What the Documents node says of the roadmap: its last read.
 function wsDocsRm(v) {
@@ -13442,6 +13454,7 @@ async function wsDocsLoad(v, force) {
   } catch (e) { st.err = (e && e.message) || 'failed'; }
   finally { st.inFlight = false; st.at = Date.now(); }
   rmLoad(pj.id, false);
+  if (window.tidyDocs) tidyDocs.load(v);
   wsPaintTree(v);
   const f = v.find;
   if (!f.recent && f.mode === 'files' && f.q.trim()) { wsfRank(v); wsfPaint(v); }
@@ -13627,6 +13640,7 @@ function wsMount(el, ctx) {
   const tree = el.querySelector('.wsp-tree');
   tree.onclick = async (e) => {
     if (e.target.closest('.wse-more, .wse-edit, .wse-wait')) return;   // a row's menu, a name being typed, a renamed row waiting (the Files panel's)
+    if (window.tidyDocs && tidyDocs.click(v, e)) return;
     if (e.target.closest('.wse[data-docs]')) {   // the Documents node
       v.docsOpen = v.docsOpen === false;
       wsPersist(v); wsPaintTree(v);
@@ -15813,6 +15827,9 @@ function rmPaint(panel, pid) {
       + `<p>The roadmap is <code>ROADMAP.md</code> in this ${esc(noun('one'))}’s folder. The ${esc(noun('one'))}’s PO keeps it current, and you can write or change it here.${tool ? '' : ' The file is created the first time someone saves.'}</p>`
       + `<button type="button" class="rm-btn primary" data-rm="edit">Write the roadmap</button></div>`);
   } else {
+    // A documentation of hundreds of KB (#539): the browser lays out only the
+    // lists on the screen. Finding text in the page still finds all of it.
+    doc.classList.toggle('long', d.text.length > 200000);
     writeSlot(doc, rmMd(st, d.text));
   }
 }
@@ -30306,7 +30323,7 @@ window.addEventListener('message', (ev) => {
   // "Changes in this turn" on a checkpoint mark in a chat framed here (#197).
   if (d && d.type === 'checkpoint-diff' && d.roomId && /^\d+$/.test(String(d.n)) && ev.origin === location.origin) openTurnChanges(String(d.roomId), +d.n);
   // A file viewer in a Workspace tab, saying how the tab was left.
-  if (d && (d.type === 'fv-state' || d.type === 'fv-missing' || d.type === 'fv-key') && ev.origin === location.origin) wsFrameMessage(ev.source, d);
+  if (d && (d.type === 'fv-state' || d.type === 'fv-missing' || d.type === 'fv-moved' || d.type === 'fv-key') && ev.origin === location.origin) wsFrameMessage(ev.source, d);
 });
 // A task named in text (room-1a2b3c4d) opens here, in the page; with a
 // modifier key it opens in a new tab, which lands on the same task.
